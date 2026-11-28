@@ -336,7 +336,12 @@ internal static class StructuredCfgLoweringTests
             "const t=.(20,22);return t[0]+t[1];",
             "const Record r=.{a=42};return r.a;",
             "const Record<infer R> r=.{};const Record<R> s=();const Record<R> t={||};return 42;",
-            "const Tuple<infer T> t=.();const Tuple<T> u=(||);const Tuple<T> v=();return 42;"
+            "const Tuple<infer T> t=.();const Tuple<T> u=(||);const Tuple<T> v=();return 42;",
+            "const int v=42;const Record r={:v};return r.v;",
+            "const int v=42;const r=(:v);return r.v;",
+            "const int v=42;const r=.{:v};return r.v;",
+            "const int v=40;const int w=2;const r={:v,:w};return r.v+r.w;",
+            "const int v=42;const Record<infer R> r=(:v);const Record<R> s={v:v};return s.v;"
         }) Check("fnc main():int{" + body + "}",42,"empty product: " + body, executeClr: true);
         foreach (string body in new[] {
             "const Record<infer R> r=();const Tuple<R> t=();return 0;",
@@ -365,10 +370,19 @@ internal static class StructuredCfgLoweringTests
             "const r=. /*gap*/ {};return 0;",
             "const t=.(.);return 0;", // Unit slot ABI not implemented in this bounded profile.
             "const r=.{x=.};return 0;",
+            "const int v=42;const r={v: :v};return 0;",
+            "const int v=42;const r={:v,v:5};return 0;",
+            "const int v=42;const r=(:v,:v);return 0;",
+            "const r={:missing};return 0;",
+            "const r=(:v);const int v=42;return 0;",
+            "val int v=42;const r={:v};return 0;",
+            "const int v=42;const r={:\"v\"};return 0;",
+            "const int v=42;const r={:v.x};return 0;",
+            "const int v=42;const r=.( :v );return 0;",
             "const struct s={};return 0;",
             "const t=();const Record r=t;return 0;"
         }) Reject("fnc main():int{" + body + "}", "empty product boundary: " + body);
-        Console.WriteLine("EMPTY_LOCAL_PRODUCT_CORECLR_PASS positives=17 negatives=28");
+        Console.WriteLine("EMPTY_LOCAL_PRODUCT_CORECLR_PASS positives=22 negatives=37");
     }
 
     public static void RunStoredPair()
