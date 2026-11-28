@@ -406,6 +406,8 @@ internal static class StructuredCfgLoweringTests
             "const v:=42;const r=(:,v);return 0;",
             "const int v=42;const r={v: :v};return 0;",
             "const int v=42;const r={:v,v:5};return 0;",
+            "const int v=42;const r=.{v:=42};return 0;",
+            "const int v=42;const r=.{:v,w:=5};return 0;",
             "const int v=42;const r=(:v,:v);return 0;",
             "const r={:missing};return 0;",
             "const r=(:v);const int v=42;return 0;",
@@ -416,7 +418,7 @@ internal static class StructuredCfgLoweringTests
             "const struct s={};return 0;",
             "const t=();const Record r=t;return 0;"
         }) Reject("fnc main():int{" + body + "}", "empty product boundary: " + body);
-        Console.WriteLine("EMPTY_LOCAL_PRODUCT_CORECLR_PASS positives=31 negatives=46");
+        Console.WriteLine("EMPTY_LOCAL_PRODUCT_CORECLR_PASS positives=31 negatives=48");
     }
 
     public static void RunStoredPair()
