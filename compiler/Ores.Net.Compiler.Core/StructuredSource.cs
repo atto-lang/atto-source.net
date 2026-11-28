@@ -2035,7 +2035,8 @@ public static partial class OresStructuredParser
                 if (tokens[index + 3].Text == "(" && index + 4 < tokens.Count &&
                     tokens[index + 4].Text is ")" or "." or "||") return true;
                 return tokens[index + 3].Text == "(" && index + 5 < tokens.Count &&
-                    tokens[index + 5].Text is (":" or "=" or ":=");
+                    (tokens[index + 4].Text == ":" ||
+                     tokens[index + 5].Text is (":" or "=" or ":="));
             }
             if (tokens[index + 2].Text == "<") return true;
             return index + 4 < tokens.Count && tokens[index + 3].Text == "=" &&
@@ -2212,10 +2213,13 @@ public static partial class OresStructuredParser
                     continue;
                 }
                 int offset = Current.Offset;
+                // Capture is a Record item, not an arbitrary RHS expression.
+                bool capture = wrapper == "Record" && Take(":");
                 string field = wrapper == "Tuple"
                     ? values.Count.ToString(CultureInfo.InvariantCulture) : NamedAggregateIdentifier();
                 bool pairEntry = false;
-                if (wrapper == "Record")
+                if (capture) ordinaryField = true;
+                else if (wrapper == "Record")
                 {
                     pairEntry = Take(":=");
                     if (!pairEntry)
@@ -2227,7 +2231,18 @@ public static partial class OresStructuredParser
                 else if (wrapper == "struct") Expect(":");
                 if (!explicitFields.Add(field)) throw Error("E_DUPLICATE_FIELD: duplicate aggregate field");
                 overlap.Remove(field);
-                var expr = Expr(depth + 1);
+                // Name was already validated as a lexical identifier. Resolve
+                // only an initialized immutable scalar binding, without
+                // treating the lexical field label as a runtime name lookup.
+                StructuredExpr expr;
+                if (capture)
+                {
+                    var resolved = Lookup(field, offset);
+                    expr = new StructuredRead(offset, field, resolved.Type);
+                    if (!IsCompileTimeScalar(expr))
+                        throw Error("E_RECORD_CAPTURE: requires initialized constexpr scalar");
+                }
+                else expr = Expr(depth + 1);
                 if (expr.Type is not (IrValueType.Bool or IrValueType.I64))
                     throw Error("E_TYPE_INFER_AMBIGUOUS: only bool/int constant fields admitted");
                 long value;
