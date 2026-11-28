@@ -1222,7 +1222,7 @@ public static partial class OresStructuredParser
                      source[index + 1] == '=') index += 2;
             else if (index + 1 < source.Length &&
                 (((ch == '<' || ch == '>') && source[index + 1] == '=') ||
-                 source.Substring(index, 2) is "->" or "::" or ":=" or "&&" or "||"))
+                 source.Substring(index, 2) is "->" or "::" or ":=" or "&&" or "||" or ".(" or ".{"))
                 index += 2;
             // Functional value application is a checked expression operator,
             // never an actor graph or a general closure capability.
@@ -1261,7 +1261,11 @@ public static partial class OresStructuredParser
                 throw new FormatException($"E_LINKED_GUEST_EFFECT_UNSUPPORTED: linked guest effect ABI is not verified at offset {offset}");
             previousWasString = tokenText is "String" or "string";
             previousWasSync = tokenText == "sync";
-            sawTupleDeclaration |= previousWasConst && tokenText == "Tuple";
+            // Merely admit bracket tokens lexically. ReadProgram still requires
+            // each bracket to be consumed by an authenticated static projection.
+            sawTupleDeclaration |= (previousWasConst && tokenText == "Tuple") ||
+                (previousToken == "=" && tokenText == ".(") ||
+                (previousToken == "(" && tokenText == "||");
             previousWasConst = tokenText == "const";
             beforePreviousToken = previousToken;
             previousToken = tokenText;
@@ -2017,22 +2021,27 @@ public static partial class OresStructuredParser
         {
             if (Current.Text != "const" || index + 3 >= tokens.Count) return false;
             string kind = tokens[index + 1].Text;
+            if (kind is "Unit" or "Map")
+                return index + 5 < tokens.Count && tokens[index + 3].Text == "=" &&
+                    (kind == "Unit" ? tokens[index + 4].Text == "("
+                        : tokens[index + 4].Text == "{" && tokens[index + 5].Text == "}");
             if (kind is not ("Record" or "Tuple" or "struct"))
             {
                 if (tokens[index + 2].Text != "=") return false;
-                if (tokens[index + 3].Text == "{") return true;
+                if (tokens[index + 3].Text is "{" or ".{" or ".(") return true;
                 if (index + 5 < tokens.Count && tokens[index + 4].Text == "with" && tokens[index + 5].Text == "{") return true;
-                // The zero-slot () literal has a Tuple default in untyped
-                // local bindings. Do not reinterpret grouped scalar expressions.
+                // Anonymous () and (.) are Unit; (||) is explicitly Tuple.
+                // Do not reinterpret ordinary grouped scalar expressions.
                 if (tokens[index + 3].Text == "(" && index + 4 < tokens.Count &&
-                    tokens[index + 4].Text == ")") return true;
+                    tokens[index + 4].Text is ")" or "." or "||") return true;
                 return tokens[index + 3].Text == "(" && index + 5 < tokens.Count &&
                     tokens[index + 5].Text is (":" or "=" or ":=");
             }
             if (tokens[index + 2].Text == "<") return true;
             return index + 4 < tokens.Count && tokens[index + 3].Text == "=" &&
-                (kind == "Record" ? tokens[index + 4].Text is ("{" or "(")
-                    : tokens[index + 4].Text == (kind == "struct" ? "{" : "("));
+                (kind == "Record" ? tokens[index + 4].Text is ("{" or "(" or ".{" or ".(")
+                    : kind == "Tuple" ? tokens[index + 4].Text is ("(" or ".(" or ".{")
+                    : tokens[index + 4].Text == "{");
         }
 
         // Aggregate names are erased by static scalar lowering. Do not let
@@ -2065,7 +2074,7 @@ public static partial class OresStructuredParser
         private (StructuredStmt Statement, bool Returns) NamedAggregate(int depth, int at)
         {
             Expect("const");
-            bool explicitWrapper = Current.Text is "Record" or "Tuple" or "struct";
+            bool explicitWrapper = Current.Text is "Record" or "Tuple" or "struct" or "Unit" or "Map";
             string wrapper = explicitWrapper ? Current.Text : "Record";
             if (explicitWrapper) index++;
             string? alias = null;
@@ -2089,12 +2098,41 @@ public static partial class OresStructuredParser
             }
             string rowName = NamedAggregateIdentifier();
             if (scopes.Any(scope => scope.ContainsKey(rowName)) ||
-                aggregateScopes.Any(scope => scope.ContainsKey(rowName)))
+                aggregateScopes.Any(scope => scope.ContainsKey(rowName)) ||
+                localTypeScopes.Any(scope => scope.Contains(rowName)))
                 throw Error("Duplicate aggregate binding");
             Expect("=");
-            if (!explicitWrapper && Current.Text == "(" &&
-                index + 1 < tokens.Count && tokens[index + 1].Text == ")")
-                wrapper = "Tuple";
+            if (!explicitWrapper)
+            {
+                if (Current.Text == ".(") wrapper = "Tuple";
+                else if (Current.Text == ".{") wrapper = "Record";
+                else if (index + 1 < tokens.Count)
+                {
+                    if (Current.Text == "{" && tokens[index + 1].Text == "}") wrapper = "Map";
+                    else if (Current.Text == "(" && tokens[index + 1].Text is ")" or ".") wrapper = "Unit";
+                    else if (Current.Text == "(" && tokens[index + 1].Text == "||") wrapper = "Tuple";
+                }
+            }
+            if (Current.Text is ".(" or ".{" &&
+                wrapper != (Current.Text == ".(" ? "Tuple" : "Record"))
+                throw Error("E_AGGREGATE_KIND: explicit dot aggregate kind mismatch");
+            if (wrapper is "Unit" or "Map")
+            {
+                // Closed metadata only: no Unit or Map runtime ABI.
+                if (alias is not null) throw Error("E_AGGREGATE_KIND: unsupported empty alias");
+                if (wrapper == "Unit")
+                {
+                    Expect("("); Take("."); Expect(")");
+                }
+                else { Expect("{"); Expect("}"); }
+                Expect(";");
+                var empty = new ClosedAggregateSpreadPlan(ClosedAggregateKind.ReadonlyRecord);
+                aggregateScopes[^1].Add(rowName, new StaticAggregate(empty.InferShape(),
+                    new System.Collections.ObjectModel.ReadOnlyDictionary<string, StructuredExpr>(
+                        new Dictionary<string, StructuredExpr>(StringComparer.Ordinal)), wrapper));
+                return (new StructuredLet(at, "$aggregate_" + aggregateSentinels++, IrValueType.I64,
+                    new StructuredInt(at, 0), StructuredBindingKind.Const), false);
+            }
             if (Take("infer"))
             {
                 if (wrapper != "Record" || alias is null || introduce)
@@ -2120,14 +2158,20 @@ public static partial class OresStructuredParser
                 Expect("with");
                 withBase = FindAggregate(originName);
                 if (withBase is null || withBase.Shape.Kind != ClosedAggregateKind.ReadonlyRecord ||
-                    withBase.Wrapper is ("Tuple" or "Pair") || scopes.Any(scope => scope.ContainsKey(originName)) ||
+                    withBase.Wrapper is ("Tuple" or "Pair" or "Unit" or "Map") || scopes.Any(scope => scope.ContainsKey(originName)) ||
                     withBase.Values.Values.Any(v => v is not StructuredInt and not StructuredBool))
                     throw Error("WITH_BACKEND_UNSUPPORTED: E_RECORD_WITH: requires earlier immutable scalar Record");
                 if (Current.Text != "{") throw Error("E_RECORD_WITH: expected braces");
             }
-            string open = wrapper == "struct" || (wrapper == "Record" && Current.Text == "{") ? "{" : "(";
+            bool dotted = Current.Text is ".(" or ".{";
+            string open = wrapper == "struct" || (wrapper == "Record" && Current.Text is "{" or ".{") ? "{" : "(";
             string close = open == "{" ? "}" : ")";
-            Expect(open);
+            Expect(dotted ? "." + open : open);
+            // The adjacent || token is the empty explicit bar form only
+            // after an aggregate opener. Nonempty bar forms remain fenced.
+            bool emptyBars = !dotted && Take("||");
+            if (emptyBars && (wrapper != (open == "{" ? "Record" : "Tuple") || Current.Text != close))
+                throw Error("E_AGGREGATE_KIND: invalid empty aggregate bar delimiter");
             var plan = new ClosedAggregateSpreadPlan(wrapper == "struct"
                 ? ClosedAggregateKind.ExactStruct : ClosedAggregateKind.ReadonlyRecord);
             var values = new Dictionary<string, StructuredExpr>(StringComparer.Ordinal);
@@ -2142,7 +2186,7 @@ public static partial class OresStructuredParser
             int entries = 0;
             if (Current.Text == close &&
                 (wrapper == "struct" || withBase is not null ||
-                    (wrapper == "Record" && open == "{" && !explicitWrapper)))
+                    (wrapper == "Record" && open == "{" && !explicitWrapper && !dotted && !emptyBars)))
                 throw Error("E_LITERAL_KIND: empty braces require explicit Record in this profile");
             if (Current.Text != close) do
             {
@@ -2153,7 +2197,7 @@ public static partial class OresStructuredParser
                     string originName = NamedAggregateIdentifier();
                     var origin = FindAggregate(originName);
                     if (origin is null || scopes.Any(scope => scope.ContainsKey(originName)) || origin.Shape.Kind != ClosedAggregateKind.ReadonlyRecord ||
-                        origin.Wrapper is ("Tuple" or "Pair") || origin.Values.Values.Any(v => v is not StructuredInt and not StructuredBool))
+                        origin.Wrapper is ("Tuple" or "Pair" or "Unit" or "Map") || origin.Values.Values.Any(v => v is not StructuredInt and not StructuredBool))
                         throw Error("E_RECORD_SPREAD: requires an earlier constant Record");
                     foreach (var entry in origin.Values)
                     {
@@ -2404,7 +2448,7 @@ public static partial class OresStructuredParser
                         if (source is null)
                             throw new FormatException(
                                 $"Aggregate spread requires an immutable earlier row at offset {sourceAt}");
-                        if (source.Wrapper is "Tuple" or "Pair") throw Error("Product cannot spread into a named row");
+                        if (source.Wrapper is "Tuple" or "Pair" or "Unit" or "Map") throw Error("Product cannot spread into a named row");
                         plan.AddCheckedSpread(source.Shape);
                         // Iterate canonical checked source shape, never a dynamic dictionary.
                         foreach (var field in source.Shape.Fields)
@@ -2486,7 +2530,7 @@ public static partial class OresStructuredParser
                         if (origin is null)
                             throw new FormatException(
                                 $"Aggregate spread requires a previous immutable closed local at offset {offset}");
-                        if (origin.Wrapper is "Tuple" or "Pair")
+                        if (origin.Wrapper is "Tuple" or "Pair" or "Unit" or "Map")
                             throw Error("Product cannot spread into a named row");
                         // A const value requires every spread field to be a
                         // compile-time scalar. A runtime val row may only be
@@ -3887,6 +3931,14 @@ public static partial class OresStructuredParser
                 {
                     if (!Take(".")) throw Error("Aggregate value cannot escape its compile-time local");
                     field = Name();
+                }
+                if (aggregate.Wrapper == "Unit")
+                    throw Error("E_UNIT_VALUE_UNSUPPORTED: Unit cannot be projected as scalar");
+                if (aggregate.Wrapper == "Map")
+                {
+                    if (field != "size") throw Error("E_EMPTY_MAP_PROFILE: only size() admitted");
+                    Expect("("); Expect(")");
+                    return new StructuredInt(offset, 0);
                 }
                 if (!aggregate.Values.TryGetValue(field, out var exact))
                     throw Error("Unknown inferred aggregate field");
