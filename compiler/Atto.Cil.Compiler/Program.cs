@@ -1311,7 +1311,7 @@ internal sealed class CIL(List<Function> functions, bool allowStdio)
                     return b.Op is ">" or ">=" or "eq" or "==" ? CheckedType.Bool : CheckedType.Int;
                 }
                 case Call c:
-                    if (c.Intrinsic && bound.Contains(c.Name))
+                    if (c.Intrinsic && (owner.Args.Contains(c.Name) || bound.Contains(c.Name)))
                         throw new CompilerError("E_APPLY_PROFILE", "static callable receiver is shadowed");
                     if (!_symbols.TryGetValue(c.Name, out var target))
                         throw new CompilerError("E_SYMBOL", c.Name);
