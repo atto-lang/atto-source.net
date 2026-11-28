@@ -17,7 +17,7 @@ internal sealed record Literal(long Number) : Expression;
 internal sealed record Sequence(List<Expression> Items) : Expression;
 internal sealed record Arg(string Name) : Expression;
 internal sealed record Binary(string Op, Expression Left, Expression Right) : Expression;
-internal sealed record Call(string Name, List<Expression> Args) : Expression;
+internal sealed record Call(string Name, List<Expression> Args, bool Intrinsic = false, bool RecordApply = false) : Expression;
 // Only a direct call operand can carry this label; it is never a value expression.
 internal sealed record NamedActual(string Name, Expression Value) : Expression;
 internal sealed record RecurState(string Name, Expression Init);
@@ -67,6 +67,7 @@ internal sealed class Parser
     private readonly List<int> _offsets = [];
     private readonly string _source;
     private int _position;
+    private bool _originalTokenStream = true;
     internal List<int> RedundantReturnOffsets { get; } = [];
     private string Peek => _tokens[_position];
     private bool Eat(string s) { if (Peek != s) return false; _position++; return true; }
@@ -145,9 +146,9 @@ internal sealed class Parser
         if (_tokens.Contains("RawPointer", StringComparer.Ordinal))
             return ParseReusableSlot();
         var records = NominalRecordSource.Lower(_tokens);
-        if (records is not null) { _tokens.Clear(); _tokens.AddRange(records); }
+        if (records is not null) { _originalTokenStream = false; _tokens.Clear(); _tokens.AddRange(records); }
         var contextual = ContextualIntSource.Lower(_tokens);
-        if (contextual is not null) { _tokens.Clear(); _tokens.AddRange(contextual); }
+        if (contextual is not null) { _originalTokenStream = false; _tokens.Clear(); _tokens.AddRange(contextual); }
         // A lexed Pointer token is admitted only by the closed local read-lease profile.
         if (_tokens.Contains("Pointer", StringComparer.Ordinal))
         {
@@ -837,6 +838,44 @@ internal sealed class Parser
     }
 
     // Return-position bare seq owns commas until the semicolon.
+    // Only immediate fixed scalar factories are admitted here; no heap Product
+    // or implicit Pair extraction. Preserve actual source order for BindCall.
+    private Call ParseStaticApply(string name, int depth)
+    {
+        if (!_originalTokenStream)
+            throw new CompilerError("E_APPLY_PROFILE", "Product factory requires original source tokens");
+        bool record = Eat("Record");
+        if (!record && !Eat("Tuple"))
+            throw new CompilerError("E_APPLY_PROFILE", "expected one fixed Tuple.of or Record.of");
+        Require("."); Require("of"); Require("(");
+        List<Expression> values = [];
+        var names = new HashSet<string>(StringComparer.Ordinal);
+        if (!Eat(")"))
+        {
+            while (true)
+            {
+                if (values.Count >= 8) throw new CompilerError("E_LIMIT", "8 apply slots");
+                string? label = null;
+                if (record)
+                {
+                    label = Name();
+                    if (!names.Add(label)) throw new CompilerError("E_NAMED_DUP", label);
+                    int colon = _position;
+                    Require(":");
+                    if (Peek != "=" || _offsets[_position] != _offsets[colon] + 1)
+                        throw new CompilerError("E_PAIR_UNSUPPORTED", "Record.of requires contiguous := fields");
+                    Require("=");
+                }
+                var value = ParseExpr(0, depth + 1);
+                values.Add(label is null ? value : new NamedActual(label, value));
+                if (Eat(")")) break;
+                Require(",");
+                if (Eat(")")) break;
+            }
+        }
+        Require(")");
+        return new Call(name, values, Intrinsic: true, RecordApply: record);
+    }
     private Expression ParseReturnExpr()
     {
         if (StartsBareSequence())
@@ -973,6 +1012,22 @@ internal sealed class Parser
             {
                 left = new Call(name, ArgumentsAfterOpen(depth));
             }
+            else if (Eat("."))
+            {
+                if (!_originalTokenStream)
+                    throw new CompilerError("E_APPLY_PROFILE", "static callable requires original source tokens");
+                if (Eat("call"))
+                {
+                    Require("(");
+                    left = new Call(name, ArgumentsAfterOpen(depth), Intrinsic: true);
+                }
+                else if (Eat("apply"))
+                {
+                    Require("(");
+                    left = ParseStaticApply(name, depth);
+                }
+                else throw new CompilerError("E_APPLY_PROFILE", "unverified callable member");
+            }
             else left = new Arg(name);
         }
         while (true)
@@ -999,7 +1054,7 @@ internal sealed class Parser
                     string target;
                     List<Expression> args;
                     if (left is Arg a) { target = a.Name; args = []; }
-                    else if (left is Call c) { target = c.Name; args = new List<Expression>(c.Args); }
+                    else if (left is Call c && !c.Intrinsic) { target = c.Name; args = new List<Expression>(c.Args); }
                     else throw new CompilerError("E_PARSE", "reverse pipeline requires a named function");
                     if (args.Count >= 8) throw new CompilerError("E_LIMIT", "8 call arguments");
                     var rhs = ParseExpr(precedence, depth + 1, op);
@@ -1256,8 +1311,14 @@ internal sealed class CIL(List<Function> functions, bool allowStdio)
                     return b.Op is ">" or ">=" or "eq" or "==" ? CheckedType.Bool : CheckedType.Int;
                 }
                 case Call c:
+                    if (c.Intrinsic && (owner.Args.Contains(c.Name) || bound.Contains(c.Name)))
+                        throw new CompilerError("E_APPLY_PROFILE", "static callable receiver is shadowed");
                     if (!_symbols.TryGetValue(c.Name, out var target))
                         throw new CompilerError("E_SYMBOL", c.Name);
+                    if (c.Intrinsic && (_functions[target].MutableWrite != null || _functions[target].MutableScalar))
+                        throw new CompilerError("E_POINTER_AUTHORITY", "static callable intrinsic cannot bind pointer ABI");
+                    if (c.RecordApply && _functions[target].Args.Any(n => n == "_"))
+                        throw new CompilerError("E_APPLY_PROFILE", "Record apply requires retained formal names");
                     if (c.Args.Any(a => a is NamedActual) && _functions[target].MutableWrite != null)
                         throw new CompilerError("E_POINTER_AUTHORITY", "named scalar call cannot bind mutable pointer ABI");
                     var callPlan = BindCall(c, _functions[target]);
