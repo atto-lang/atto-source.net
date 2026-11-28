@@ -1776,6 +1776,12 @@ public static partial class OresStructuredParser
                     Expect("routine");
                 }
                 int at = Current.Offset;
+                IrValueType? prefixResult = null;
+                if (Take("<"))
+                {
+                    prefixResult = Take("void") ? IrValueType.Void : Type();
+                    Expect(">");
+                }
                 string name = Name();
                 // This NativeAOT slice does not lower once-only initialization
                 // barriers. Do not silently compile a lifecycle hook into an
@@ -1784,6 +1790,8 @@ public static partial class OresStructuredParser
                     throw Error("module init requires once-only reachable initialization lowering");
                 if (Take("<"))
                 {
+                    if (prefixResult.HasValue)
+                        throw Error("E_GENERIC_UNSUPPORTED: angle return with generic callable binder requires checked generic result resolution");
                     // Admit only a provably parametric identity body. No
                     // runtime generic ABI, reflection, or erased fallback.
                     if (!ordinaryFunction || !entry || exposed || trapped ||
@@ -1878,11 +1886,22 @@ public static partial class OresStructuredParser
                 if (parameters.Sum(p => p.Type == IrValueType.OptionI64 ? 2 : 1)
                     > OresCfgVerifier.MaxMethodParameters)
                     throw Error("E_OPTION_ABI_BUDGET: flattened parameters exceed the verified method slot limit");
-                bool arrowReturn = Take("->");
-                if (!arrowReturn) Expect(":");
-                if (Current.Text == "(")
-                    throw Error("Tuple-v2 shorthand return requires typed tuple ownership/ABI lowering");
-                IrValueType resultType = Take("void") ? IrValueType.Void : Type();
+                bool arrowReturn = false;
+                IrValueType resultType;
+                if (prefixResult is IrValueType prefix)
+                {
+                    if (Current.Text is ":" or "->")
+                        throw Error("E_RETURN_ANNOTATION: duplicate return type");
+                    resultType = prefix;
+                }
+                else
+                {
+                    arrowReturn = Take("->");
+                    if (!arrowReturn) Expect(":");
+                    if (Current.Text == "(")
+                        throw Error("Tuple-v2 shorthand return requires typed tuple ownership/ABI lowering");
+                    resultType = Take("void") ? IrValueType.Void : Type();
+                }
                 if (resultType == IrValueType.FixedArrayI64)
                     throw Error("E_ARRAY_ABI_UNSUPPORTED: fixed array method results need verified scalar layout ABI");
                 if (name == "main" && entry)

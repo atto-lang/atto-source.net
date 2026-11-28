@@ -381,6 +381,26 @@ internal static class StructuredCfgLoweringTests
 
     public static void Run()
     {
+        Check("pub fnc <int> main() { return 42; }", 42, "angle entry", executeClr:true);
+        Check("fnc <int> twice(int x) { return x*2; } pub fnc main():int { return twice(21); }",
+            42, "angle helper", executeClr:true);
+        Check("fnc <bool> below(int x) { return x < 42; } pub fnc main():int { if below(41) { return 42; } else { return 0; } }",
+            42, "angle bool and comparison", executeClr:true);
+        foreach (var bad in new[] {
+            "fnc <> main() { return 42; }",
+            "fnc <int main() { return 42; }",
+            "fnc <int,string> main() { return 42; }",
+            "fnc <Missing> main() { return 42; }",
+            "fnc <int> main(): int { return 42; }",
+            "fnc <int> main() -> int { return 42; }",
+            "fnc <int> main() {}",
+            "fnc <bool> main() { return true; }"
+        })
+        {
+            try { _ = OresStructuredCfgLowering.Lower(bad); }
+            catch (FormatException) { continue; }
+            throw new Exception("Invalid angle return was admitted: " + bad);
+        }
         // The checked scalar path evaluates and emits real CIL; no non-Copy
         // ownership or NativeAOT claim is implied by these CoreCLR targets.
         foreach (var body in new[]{
@@ -494,6 +514,7 @@ internal static class StructuredCfgLoweringTests
             ("denote type Count = Count; fnc main():int{return 42;}", "E_DENOTE_CYCLE"),
             ("denote type Count = Missing; fnc main():int{return 42;}", "E_DENOTE_UNKNOWN"),
             ("denote type Count = 5 | 6 | 7; fnc main():int{return 42;}", "E_DENOTE_RHS_UNSUPPORTED"),
+            ("denote type Count = 5; fnc main():int{return 42;}", "E_DENOTE_RHS_UNSUPPORTED"),
             ("denote type Count = int /* union */ | bool; fnc main():int{return 42;}", "E_DENOTE_RHS_UNSUPPORTED"),
             ("denote type Count = int; denote type Count = bool; fnc main():int{return 42;}", "E_DENOTE_NAME"),
             ("denote pub type Count = int; fnc main():int{return 42;}", "E_DENOTE_VISIBILITY_UNSUPPORTED"),
