@@ -32,8 +32,11 @@ mixed=tests/fixtures/task-inline-cil/canonical-stdout-v1-mixed-trapped-task.atto
 test "$(git hash-object "$mixed")" = 5b122c0396240cee7d0be125f952655560b1e78d
 deny "$mixed" E_PERMISSION
 grouped=tests/fixtures/task-inline-cil/main-grouped-defer-stdout.atto
-test "$(git hash-object "$grouped")" = 997e06a15ce35793d230942d3ef889e3b60820cc
+test "$(git hash-object "$grouped")" = d6dfeb1dfeebb39998f76d70968cff33f6e943ef
 deny "$grouped" E_PERMISSION
+# Checked arithmetic may throw; never weaken the nonthrowing cleanup gate.
+sed 's/count = 5; count = 10;/count = count + 3; count = count * 2;/' "$grouped" > "$work/reject-throwing-cleanup.atto"
+deny "$work/reject-throwing-cleanup.atto" "block must contain only nonthrowing scalar assignments" --capability stdio.out.write
 for variant in 'stdio.out.write(42)' 'process.stdout.write(42)' 'stdio.stderr.write("D")' 'process.stderr.write("D")' 'stdio.out.write("D", "X")' 'process.stdout.write("D", "X")' 'stdio.out.write("\n")' 'process.stdout.write("\n")' 'stdio.stdout.write("D")'; do
   printf 'pub fnc main():int{val Result<int,Error> r=trap! sync task<int>{defer %s;return 42;};return 42;}\n' "$variant" > "$work/reject.atto"
   echo "Rejecting $variant"

@@ -4,7 +4,7 @@ pub fnc main(): int {
   val Result<int, Error> failure = trap! sync task<int> {
     count = count + 2;
     defer stdio.out.write("D");
-    defer { count = count + 3; count = count * 2; }
+    defer { count = 5; count = 10; }
     defer process.stdout.write("E");
     val int value = missing.unwrap();
     count = count + 100;
