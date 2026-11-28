@@ -2238,9 +2238,12 @@ public static partial class OresStructuredParser
                 if (capture)
                 {
                     var resolved = Lookup(field, offset);
-                    expr = new StructuredRead(offset, field, resolved.Type);
-                    if (!IsCompileTimeScalar(expr))
+                    if (resolved.Kind != StructuredBindingKind.Const || !resolved.ConstantValue.HasValue ||
+                        resolved.Type is not (IrValueType.Bool or IrValueType.I64))
                         throw Error("E_RECORD_CAPTURE: requires initialized constexpr scalar");
+                    expr = resolved.Type == IrValueType.Bool
+                        ? new StructuredBool(offset, resolved.ConstantValue.Value != 0)
+                        : new StructuredInt(offset, resolved.ConstantValue.Value);
                 }
                 else expr = Expr(depth + 1);
                 if (expr.Type is not (IrValueType.Bool or IrValueType.I64))
