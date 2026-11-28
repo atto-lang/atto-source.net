@@ -1202,7 +1202,7 @@ public static partial class OresStructuredParser
             // still rejects arrow syntax outside its admitted grammar.
             else if (ch == '-' && index + 1 < source.Length &&
                      source[index + 1] == '>') index += 2;
-            else if (attachedStructTarget && ch == '\u2022') index++;
+            else if (ch == '\u2022') index++;
             else if (attachedStructTarget && ch == '<' && index + 1 < source.Length && source[index + 1] == '-') index += 2;
             else if (ch == '~')
                 throw new FormatException(
@@ -1770,18 +1770,37 @@ public static partial class OresStructuredParser
                 if (Current.Text is "class" or "actor")
                     throw Error("Nominal class/actor methods require receiver-erased method slots, type/borrow checking and Native AOT CIL lowering; unsupported in .NET structured frontend");
                 bool ordinaryFunction = Take("fnc");
+                bool marked = ordinaryFunction;
                 if (!ordinaryFunction)
                 {
                     if (frozenProvider) throw Error("E_UNSUPPORTED: frozen provider supports ordinary root functions only");
-                    Expect("routine");
+                    marked = Take("routine");
                 }
                 int at = Current.Offset;
                 IrValueType? prefixResult = null;
-                if (Take("<"))
+                bool wrapped = Take("<");
+                bool bare = !wrapped && Current.Text is ("int" or "bool" or "void");
+                if (wrapped || bare)
                 {
+                    if (frozenProvider && bare)
+                        throw Error("E_UNSUPPORTED: frozen provider bare prefix requires separate qualification");
                     prefixResult = Take("void") ? IrValueType.Void : Type();
-                    Expect(">");
+                    if (wrapped) Expect(">");
+                    bool separator = Take("•") || Take("<-");
+                    if (!separator && Current.Text == "<" && index + 1 < tokens.Count &&
+                        tokens[index + 1].Text == "-" &&
+                        Current.Offset + 1 == tokens[index + 1].Offset)
+                    {
+                        index += 2;
+                        separator = true;
+                    }
+                    if (frozenProvider && separator)
+                        throw Error("E_UNSUPPORTED: frozen provider prefix separator requires separate qualification");
+                    if (bare && !separator)
+                        throw Error("E_RETURN_ANNOTATION: bare prefix requires contiguous <- or •");
                 }
+                else if (!marked)
+                    throw Error("Expected fnc/routine or typed return prefix");
                 string name = Name();
                 // This NativeAOT slice does not lower once-only initialization
                 // barriers. Do not silently compile a lifecycle hook into an
