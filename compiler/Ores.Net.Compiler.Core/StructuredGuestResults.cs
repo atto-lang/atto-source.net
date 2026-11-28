@@ -21,7 +21,8 @@ public sealed record StructuredPropagate(int At, StructuredExpr Operand, IrValue
     : StructuredExpr(At, PayloadType);
 public sealed record StructuredErrorTest(int At, StructuredExpr Error, string Name, bool IsType)
     : StructuredExpr(At, IrValueType.Bool);
-internal sealed record StructuredLexicalDefer(int At, IReadOnlyList<StructuredSet> Cleanup) : StructuredStmt(At);
+internal sealed record StructuredLexicalDefer(int At, IReadOnlyList<StructuredStmt> Cleanup) : StructuredStmt(At);
+internal sealed record StructuredDeferredStdout(int At, string Text) : StructuredStmt(At);
 public sealed record StructuredSignal(int At, StructuredExpr Error, CfgGuestEffect Effect)
     : StructuredStmt(At);
 
@@ -220,7 +221,8 @@ public static partial class OresStructuredParser
                     case StructuredLexicalDefer deferred:
                         if (inherited is not null || cleanup.Count >= 8 ||
                             deferred.Cleanup.Count == 0 || deferred.Cleanup.Count > 16 ||
-                            deferred.Cleanup.Any(set => !TrapInlinePure(set.Value)))
+                            deferred.Cleanup.Any(stmt => stmt is not StructuredDeferredStdout &&
+                                (stmt is not StructuredSet set || !TrapInlinePure(set.Value))))
                             throw Error("E_LEXICAL_CLEANUP_UNSUPPORTED: only eight root scalar registrations with at most sixteen assignments each are admitted");
                         cleanup.Add(deferred);
                         break;
