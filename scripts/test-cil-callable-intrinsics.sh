@@ -45,12 +45,19 @@ for spec in 'f.apply(Tuple.of(4))|E_ARITY' 'f.apply(Record.of(x:=4,x:=2))|E_NAME
   rm -f "$work/rejected.dll"
   rc=0
   dotnet run --no-build -c Release --project "$compiler" -- "$work/bad.atto" "$work/rejected.dll" >"$work/out" 2>"$work/err" || rc=$?
-  test "$rc" -eq 2 && test ! -e "$work/rejected.dll"
-  grep -Fq "$code:" "$work/err"
+  if [[ "$rc" != 2 || -e "$work/rejected.dll" ]] || ! grep -Fq "$code:" "$work/err"; then
+    printf 'REJECT_FAILED expr=%s status=%s expected=%s\n' "$expr" "$rc" "$code" >&2
+    cat "$work/err" >&2
+    exit 1
+  fi
+  printf 'REJECT_PASS expr=%s code=%s\n' "$expr" "$code"
 done
 printf 'fnc f(int x,int y):int{return x*10+y;} fnc g(int f):int{return f.apply(Tuple.of(4,2));} pub fnc main():int{return g(1);}\n' > "$work/bad.atto"
 rc=0
 dotnet run --no-build -c Release --project "$compiler" -- "$work/bad.atto" "$work/rejected.dll" >"$work/out" 2>"$work/err" || rc=$?
-test "$rc" -eq 2 && test ! -e "$work/rejected.dll"
-grep -Fq E_APPLY_PROFILE: "$work/err"
+if [[ "$rc" != 2 || -e "$work/rejected.dll" ]] || ! grep -Fq E_APPLY_PROFILE: "$work/err"; then
+  printf 'REJECT_SHADOW_FAILED status=%s\n' "$rc" >&2
+  cat "$work/err" >&2
+  exit 1
+fi
 echo ATTO_STATIC_CALLABLE_GUEST_PASS
