@@ -328,7 +328,15 @@ internal static class StructuredCfgLoweringTests
             "const Record<infer R> r=();const Record<R> s={};return 42;",
             "const Tuple<infer T> t=();const Tuple<T> u=();return 42;",
             "const Record r=();const s={...r,a:42};return s.a;",
-            "const Record r=();const s=r with {a:42};return s.a;"
+            "const Record r=();const s=r with {a:42};return s.a;",
+            "const u=();const Unit v=(.);const w=(.);return 42;",
+            "const m={};return 42+m.size();",
+            "const Map m={};return 42+m.size();",
+            "const r=.{};const s={||};const t=.();const q=(||);return 42;",
+            "const t=.(20,22);return t[0]+t[1];",
+            "const Record r=.{a=42};return r.a;",
+            "const Record<infer R> r=.{};const Record<R> s=();const Record<R> t={||};return 42;",
+            "const Tuple<infer T> t=.();const Tuple<T> u=(||);const Tuple<T> v=();return 42;"
         }) Check("fnc main():int{" + body + "}",42,"empty product: " + body, executeClr: true);
         foreach (string body in new[] {
             "const Record<infer R> r=();const Tuple<R> t=();return 0;",
@@ -342,11 +350,25 @@ internal static class StructuredCfgLoweringTests
             "const Record r=();return r.a;",
             "const Record r=();return r[0];",
             "const t=();return t.a;",
-            "const r={};return 0;",
+            "const m={};const r={...m};return 0;",
+            "const m={};const r=m with {a:1};return 0;",
+            "const u=();const r={...u};return 0;",
+            "const Record r=.();return 0;",
+            "const Tuple t=.{};return 0;",
+            "const Record r=(||);return 0;",
+            "const Tuple t=(.);return 0;",
+            "const Unit u=.();return 0;",
+            "const Unit u=(5);return 0;",
+            "const r=.{};return r.size();",
+            "const t=.();return t[0];",
+            "const t=. (42);return 0;",
+            "const r=. /*gap*/ {};return 0;",
+            "const t=.(.);return 0;", // Unit slot ABI not implemented in this bounded profile.
+            "const r=.{x=.};return 0;",
             "const struct s={};return 0;",
             "const t=();const Record r=t;return 0;"
         }) Reject("fnc main():int{" + body + "}", "empty product boundary: " + body);
-        Console.WriteLine("EMPTY_LOCAL_PRODUCT_CORECLR_PASS positives=9 negatives=14");
+        Console.WriteLine("EMPTY_LOCAL_PRODUCT_CORECLR_PASS positives=17 negatives=28");
     }
 
     public static void RunStoredPair()
