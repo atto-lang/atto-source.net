@@ -2232,6 +2232,8 @@ public static partial class OresStructuredParser
                 else if (wrapper == "Record")
                 {
                     pairEntry = Take(":=");
+                    if (pairEntry && dotted)
+                        throw Error("E_LITERAL_KIND: dotted Record Pair storage requires checked lowering");
                     if (!pairEntry)
                     {
                         if (!Take(":")) Expect("=");
