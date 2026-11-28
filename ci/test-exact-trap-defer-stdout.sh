@@ -52,9 +52,28 @@ for receiver in stdio process; do
   printf 'pub fnc main():int{val Result<int,Error> r=trap! sync task<int>{let int %s=0;defer %s("D");return 42;};return 42;}\n' "$receiver" "$alias" > "$work/shadow-inner.atto"
   deny "$work/shadow-inner.atto" 'deferred stdout requires an unshadowed endpoint' --capability stdio.out.write
 done
-for source in "$source" "$work/process-alias.atto" "$mixed" "$grouped"; do
+# Boundary witnesses for the finite cleanup model: root limit, per-literal
+# bound, and a fault edge before a later registration.
+{
+  printf 'pub fnc main():int{val Result<int,Error> r=trap! sync task<int>{'
+  for letter in A B C D E F G H; do printf 'defer stdio.out.write("%s");' "$letter"; done
+  printf 'return 42;};return 42;}\n'
+} > "$work/eight.atto"
+sed 's/return 42;};/defer stdio.out.write("I");return 42;};/' "$work/eight.atto" > "$work/nine.atto"
+deny "$work/nine.atto" 'only eight root scalar registrations' --capability stdio.out.write
+literal="$(printf '%0256d' 0)"
+printf 'pub fnc main():int{val Result<int,Error> r=trap! sync task<int>{defer stdio.out.write("%s");return 42;};return 42;}\n' "$literal" > "$work/literal256.atto"
+printf 'pub fnc main():int{val Result<int,Error> r=trap! sync task<int>{defer stdio.out.write("%sX");return 42;};return 42;}\n' "$literal" > "$work/literal257.atto"
+deny "$work/literal257.atto" 'bounded printable ASCII literals' --capability stdio.out.write
+printf 'pub fnc main():int{val Option<int> missing=None;val Result<int,Error> r=trap! sync task<int>{defer stdio.out.write("A");val int x=missing.unwrap();defer stdio.out.write("B");return x;};guard r.is_err(){return 1;}return 42;}\n' > "$work/fault-prefix.atto"
+for source in "$source" "$work/process-alias.atto" "$mixed" "$grouped" "$work/eight.atto" "$work/literal256.atto" "$work/fault-prefix.atto"; do
 expected=D
-if [[ "$source" == "$mixed" || "$source" == "$grouped" ]]; then expected=ED; fi
+case "$source" in
+  "$mixed"|"$grouped") expected=ED;;
+  "$work/eight.atto") expected=HGFEDCBA;;
+  "$work/literal256.atto") expected="$literal";;
+  "$work/fault-prefix.atto") expected=A;;
+esac
 echo "Compiling exact granted fixture"
 oresnet check "$source" --capability stdio.out.write
 oresnet compile "$source" --out "$work/OresGenerated.dll" --capability stdio.out.write
