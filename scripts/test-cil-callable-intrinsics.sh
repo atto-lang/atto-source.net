@@ -52,12 +52,19 @@ for spec in 'f.apply(Tuple.of(4))|E_ARITY' 'f.apply(Record.of(x:=4,x:=2))|E_NAME
   fi
   printf 'REJECT_PASS expr=%s code=%s\n' "$expr" "$code"
 done
-printf 'fnc f(int x,int y):int{return x*10+y;} fnc g(int f):int{return f.apply(Tuple.of(4,2));} pub fnc main():int{return g(1);}\n' > "$work/bad.atto"
-rc=0
-dotnet run --no-build -c Release --project "$compiler" -- "$work/bad.atto" "$work/rejected.dll" >"$work/out" 2>"$work/err" || rc=$?
-if [[ "$rc" != 2 || -e "$work/rejected.dll" ]] || ! grep -Fq E_APPLY_PROFILE: "$work/err"; then
-  printf 'REJECT_SHADOW_FAILED status=%s\n' "$rc" >&2
-  cat "$work/err" >&2
-  exit 1
-fi
+for source in \
+  'fnc f(int x,int y):int{return x*10+y;} fnc g(int f):int{return f.apply(Tuple.of(4,2));} pub fnc main():int{return g(1);}' \
+  'fnc f(int x,int y):int{return x*10+y;} fnc g(int f):int{return f.call(4,2);} pub fnc main():int{return g(1);}' \
+  'fnc f(int x,int y):int{return x*10+y;} pub fnc main():int{val f=1;return f.apply(Record.of(y:=2,x:=4));}' \
+  'fnc f(int x,int y):int{return x*10+y;} pub fnc main():int{val f=1;return f.call(4,2);}'; do
+  printf '%s\n' "$source" > "$work/bad.atto"
+  rm -f "$work/rejected.dll"
+  rc=0
+  dotnet run --no-build -c Release --project "$compiler" -- "$work/bad.atto" "$work/rejected.dll" >"$work/out" 2>"$work/err" || rc=$?
+  if [[ "$rc" != 2 || -e "$work/rejected.dll" ]] || ! grep -Fq E_APPLY_PROFILE: "$work/err"; then
+    printf 'REJECT_SHADOW_FAILED status=%s source=%s\n' "$rc" "$source" >&2
+    cat "$work/err" >&2
+    exit 1
+  fi
+done
 echo ATTO_STATIC_CALLABLE_GUEST_PASS
