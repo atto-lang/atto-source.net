@@ -1231,12 +1231,23 @@ public static partial class OresParser
                 throw new FormatException(
                     $"MODEL_LOWERING_UNSUPPORTED: .NET requires typed nominal ModelGraph lowering at offset {Current.Offset}");
             Expect("fnc");
+            bool angleReturn = Take("<");
+            if (angleReturn) { Expect("int"); Expect(">"); }
             Expect("main");
             Expect("(");
             Expect(")");
-            bool arrowReturn = !Take(":");
-            if (arrowReturn) Expect("->");
-            Expect("int");
+            bool arrowReturn = false;
+            if (angleReturn)
+            {
+                if (Current.Text is ":" or "->")
+                    throw new FormatException($"E_RETURN_ANNOTATION: duplicate return type at offset {Current.Offset}");
+            }
+            else
+            {
+                arrowReturn = !Take(":");
+                if (arrowReturn) Expect("->");
+                Expect("int");
+            }
             bool braced = Take("{");
             bool explicitSeparator = false;
             if (!braced)

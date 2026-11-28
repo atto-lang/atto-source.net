@@ -381,6 +381,26 @@ internal static class StructuredCfgLoweringTests
 
     public static void Run()
     {
+        Check("pub fnc <int> main() { return 42; }", 42, "angle entry", executeClr:true);
+        Check("fnc <int> twice(int x) { return x*2; } pub fnc main():int { return twice(21); }",
+            42, "angle helper", executeClr:true);
+        Check("fnc <bool> below(int x) { return x < 42; } pub fnc main():int { if below(41) { return 42; } else { return 0; } }",
+            42, "angle bool and comparison", executeClr:true);
+        foreach (var bad in new[] {
+            "fnc <> main() { return 42; }",
+            "fnc <int main() { return 42; }",
+            "fnc <int,string> main() { return 42; }",
+            "fnc <Missing> main() { return 42; }",
+            "fnc <int> main(): int { return 42; }",
+            "fnc <int> main() -> int { return 42; }",
+            "fnc <int> main() {}",
+            "fnc <bool> main() { return true; }"
+        })
+        {
+            try { _ = OresStructuredCfgLowering.Lower(bad); }
+            catch (FormatException) { continue; }
+            throw new Exception("Invalid angle return was admitted: " + bad);
+        }
         // The checked scalar path evaluates and emits real CIL; no non-Copy
         // ownership or NativeAOT claim is implied by these CoreCLR targets.
         foreach (var body in new[]{
