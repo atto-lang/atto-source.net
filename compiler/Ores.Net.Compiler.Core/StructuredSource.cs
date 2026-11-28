@@ -2173,6 +2173,14 @@ public static partial class OresStructuredParser
             bool emptyBars = !dotted && Take("||");
             if (emptyBars && (wrapper != (open == "{" ? "Record" : "Tuple") || Current.Text != close))
                 throw Error("E_AGGREGATE_KIND: invalid empty aggregate bar delimiter");
+            bool normalizedMarker = wrapper == "Record" && open == "(" && !dotted && !emptyBars &&
+                Current.Text == ":" && index + 1 < tokens.Count && tokens[index + 1].Text is ("," or ")");
+            if (normalizedMarker)
+            {
+                Expect(":");
+                if (Take(",") && Current.Text == close)
+                    throw Error("E_LITERAL_KIND: empty marked Record uses (:)");
+            }
             var plan = new ClosedAggregateSpreadPlan(wrapper == "struct"
                 ? ClosedAggregateKind.ExactStruct : ClosedAggregateKind.ReadonlyRecord);
             var values = new Dictionary<string, StructuredExpr>(StringComparer.Ordinal);
@@ -2214,7 +2222,9 @@ public static partial class OresStructuredParser
                 }
                 int offset = Current.Offset;
                 // Capture is a Record item, not an arbitrary RHS expression.
-                bool capture = wrapper == "Record" && Take(":");
+                bool capture = wrapper == "Record" && (Take(":") ||
+                    (normalizedMarker && PortableUnicodeIdentifier.IsName(Current.Text) &&
+                     index + 1 < tokens.Count && tokens[index + 1].Text is ("," or ")")));
                 string field = wrapper == "Tuple"
                     ? values.Count.ToString(CultureInfo.InvariantCulture) : NamedAggregateIdentifier();
                 bool pairEntry = false;
@@ -2267,7 +2277,7 @@ public static partial class OresStructuredParser
             } while (true);
             Expect(close);
             Expect(";");
-            if (wrapper == "Record" && open == "(" && entries != 0 && !ordinaryField)
+            if (wrapper == "Record" && open == "(" && entries != 0 && !ordinaryField && !normalizedMarker)
                 throw Error("E_LITERAL_KIND: Pair-only parentheses are not Record");
             if (overlap.Count > 0) throw Error("E_RECORD_SPREAD: unresolved overlapping spreads");
             var shape = plan.InferShape();
