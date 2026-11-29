@@ -40,7 +40,7 @@ echo "RECORD_NATIVE_AOT_GUEST source_blob=$(git hash-object "$scratch/capture.at
 sha256sum "$compiler" "$app"
 negative=0
 for case in \
-    'E_RECORD_CAPTURE|const r=(:,missing);return 0;' \
+    'Undefined local|const r=(:,missing);return 0;' \
     'E_DUPLICATE_FIELD|const int v=42;const r={:v,v:1};return 0;' \
     'E_RECORD_CAPTURE|val int v=42;const r=(:,v);return 0;' \
     'E_LITERAL_KIND|const int v=42;const r=.{v:=42};return 0;'; do
