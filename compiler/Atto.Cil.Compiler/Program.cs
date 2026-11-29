@@ -277,8 +277,17 @@ internal sealed class Parser
             new Function(NamedStage.Identity,[param],CheckedType.Int,[new ReturnStmt(expression)], CompilerGenerated:true)];
     }
 
-    internal List<Function> Parse()
+    internal List<Function> Parse() => ParseCore(false);
+
+    // Preserve declaration identity: never project an erased namespace or
+    // source-synthesized helper as if it were a user callable.
+    internal List<Function> ParseIndexDeclarations() => ParseCore(true);
+
+    private List<Function> ParseCore(bool indexDeclarations)
     {
+        if (indexDeclarations && (_tokens.Any(t => t is "use" or "namespace" or "Pointer" or "RawPointer") ||
+            Enumerable.Range(0, _tokens.Count - 1).Any(i => _tokens[i] == "|>" && _tokens[i + 1] == "fnc")))
+            throw new CompilerError("E_INDEX_PROFILE", "expected unrewritten root scalar declarations");
         for (int i=0;i+1<_tokens.Count;i++)
             if (_tokens[i]=="|>" && _tokens[i+1]=="fnc")
                 return ParseNamedStage();
@@ -288,8 +297,12 @@ internal sealed class Parser
         if (_tokens.Contains("RawPointer", StringComparer.Ordinal))
             return ParseReusableSlot();
         var records = NominalRecordSource.Lower(_tokens);
+        if (indexDeclarations && records is not null)
+            throw new CompilerError("E_INDEX_PROFILE", "nominal record lowering changes declaration identity");
         if (records is not null) { _originalTokenStream = false; _tokens.Clear(); _tokens.AddRange(records); }
         var contextual = ContextualIntSource.Lower(_tokens);
+        if (indexDeclarations && contextual is not null)
+            throw new CompilerError("E_INDEX_PROFILE", "contextual lowering changes declaration identity");
         if (contextual is not null) { _originalTokenStream = false; _tokens.Clear(); _tokens.AddRange(contextual); }
         // A lexed Pointer token is admitted only by the closed local read-lease profile.
         if (_tokens.Contains("Pointer", StringComparer.Ordinal))
@@ -2079,6 +2092,8 @@ internal static class Program
 {
     private static int Main(string[] args)
     {
+        if (args.Length > 0 && args[0] == "--index-facts-v1")
+            return IndexDeclarationsV1.Run(args);
         if (args.Length == 3 && args[0] == "--counted-ready-v1") return CountedReadyCompiler.Run(args[1], args[2]);
         if ((args.Length != 2 && args.Length != 3) ||
             !args[0].EndsWith(".atto", StringComparison.Ordinal) ||

@@ -3,6 +3,25 @@ using System.Text;
 using System.Globalization;
 using Ores.Net.Runtime;
 
+// Canonical compiler-checked declaration projection; no guest execution.
+if (args.Length > 0 && args[0] == "--index-facts-v1")
+{
+    try
+    {
+        if (args.Length != 3 || args[1].StartsWith("-", StringComparison.Ordinal) ||
+            Path.GetExtension(args[1]) != ".atto")
+            throw new FormatException("usage: oresnet --index-facts-v1 SOURCE.atto LOGICAL_UNIT");
+        string facts = IndexDeclarationsV1.Emit(ReadBoundedSource(args[1], rejectBom: true), args[2]);
+        Console.Write(facts);
+        return 0;
+    }
+    catch (Exception ex) when (ex is FormatException or IOException or UnauthorizedAccessException or ArgumentException)
+    {
+        Console.Error.WriteLine("oresnet: " + ex.Message);
+        return 1;
+    }
+}
+
 // Linkage is an explicit build choice, not an execution-profile switch.
 // The bounded module and frozen-package compiler paths produce a single
 // source-linked CIL assembly. NativeAOT linking is a separate host step.
@@ -40,23 +59,6 @@ if (packageLinkage is not null &&
     return 2;
 }
 
-
-if (args.Length > 0 && args[0] == "--index-facts-v1")
-{
-    try
-    {
-        if (args.Length != 3 || Path.GetExtension(args[1]) != ".atto")
-            throw new ArgumentException("usage: oresnet --index-facts-v1 SOURCE.atto LOGICAL.atto");
-        string facts = IndexDeclarationsV1.Emit(ReadBoundedSource(args[1], rejectBom: true), args[2]);
-        Console.Write(facts);
-        return 0;
-    }
-    catch (Exception ex) when (ex is FormatException or IOException or UnauthorizedAccessException or ArgumentException)
-    {
-        Console.Error.WriteLine("oresnet: " + ex.Message);
-        return 1;
-    }
-}
 
 if (args.Length > 0 && args[0] == "emit-readonly-reference-csharp")
 {
