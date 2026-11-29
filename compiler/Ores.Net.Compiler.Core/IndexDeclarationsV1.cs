@@ -31,10 +31,16 @@ public static class IndexDeclarationsV1
     private static bool Name(string s) =>
         s.Length is >= 1 and <= 128 && Regex.IsMatch(s, @"\A[A-Za-z_][A-Za-z0-9_]*\z",
             RegexOptions.CultureInvariant);
-    private static bool Unit(string s) =>
-        s.Length is >= 6 and <= 512 && s.EndsWith(".atto", StringComparison.Ordinal) &&
-        s.Split('/').All(p => p is not ("." or "..") &&
-            Regex.IsMatch(p, @"\A[A-Za-z0-9_.-]+\z", RegexOptions.CultureInvariant));
+    // Same lossless UTF-8 unit identity as Rust/Java/JS; no normalization.
+    private static bool Unit(string s)
+    {
+        if (!s.EndsWith(".atto", StringComparison.Ordinal) ||
+            s.Any(c => char.IsControl(c) || c == ':' || c == '\\') ||
+            s.Split('/').Any(p => p.Length == 0 || p is "." or ".."))
+            return false;
+        try { return new UTF8Encoding(false, true).GetByteCount(s) <= 1024; }
+        catch (EncoderFallbackException) { return false; }
+    }
     private static string Type(IrValueType type) => type switch
     {
         IrValueType.I64 => "int", IrValueType.Bool => "bool",
