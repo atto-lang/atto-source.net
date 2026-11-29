@@ -59,6 +59,38 @@ internal static class StaticFactsV0Tests
         Reject(() => IndexCfgV1.Emit(chain, "../bad.atto"), "invalid CFG logical path");
 
         const string scalar = "fnc main():int{return 2+3*4;}";
+        var canonical = StaticFactsV0Exporter.IndexFactsV1(scalar, "src/main.atto");
+        var mainRows = canonical.Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(Root).ToArray();
+        Require(mainRows.Length == 2 && mainRows[0].GetProperty("schema").GetString() == "atto-index-facts-v1",
+            "canonical declaration stream");
+        Require(mainRows[0].GetProperty("source_sha256").GetString() ==
+            Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(scalar))).ToLowerInvariant(),
+            "canonical source byte digest");
+        Require(mainRows[1].GetProperty("id").GetString() == "main/0" &&
+            mainRows[1].GetProperty("ret").GetString() == "int" &&
+            mainRows[1].GetProperty("coverage").GetString() == "partial" &&
+            mainRows[1].GetProperty("line").GetInt32() == 0, "partial declaration only");
+        Require(canonical == StaticFactsV0Exporter.IndexFactsV1(scalar, "src/main.atto"),
+            "deterministic JSONL");
+        foreach (string invalid in new[] { "../x.atto", "/x.atto", "src//x.atto", "a:b.atto",
+            "src\\x.atto", "", "src/.", "src/..", "x\u0085.atto", "\ud800.atto" })
+            Reject(() => StaticFactsV0Exporter.IndexFactsV1(scalar, invalid), "invalid unit");
+        Require(StaticFactsV0Exporter.ValidIndexUnit("src/日本😀.atto"), "literal Unicode unit");
+        Require(StaticFactsV0Exporter.ValidIndexUnit(new string('a', 4096)), "long logical identity");
+        foreach (string key in new[] { "x.ores", "src/no_suffix", "src/日本😀", new string('é', 510) + ".atto" })
+            Require(Root(StaticFactsV0Exporter.IndexFactsV1(scalar, key).Split('\n')[0]).GetProperty("unit").GetString() == key, "lossless logical unit");
+        Reject(() => StaticFactsV0Exporter.IndexFactsV1("fnc main():int{return unbound;}", "x.atto"),
+            "invalid typed source");
+        Reject(() => StaticFactsV0Exporter.IndexFactsV1("fnc main():int{return 0;} fnc other():int{return 1;}", "x.atto"),
+            "hidden extra declaration");
+        // Both checked entry points agree on the shared declaration profile.
+        var broadMain = IndexDeclarationsV1.Emit(scalar, "src/main.atto").Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(Root).ToArray();
+        Require(broadMain.Length == 2 && broadMain[1].GetRawText() == mainRows[1].GetRawText(),
+            "verified scalar and structured CFG declaration projection agree");
+        foreach (var key in new[] {"src/日本😀", "src/a b.atto", "main.ores"})
+            Require(Root(IndexDeclarationsV1.Emit(scalar,key).Split('\n')[0]).GetProperty("unit").GetString() ==
+                Root(StaticFactsV0Exporter.IndexFactsV1(scalar,key).Split('\n')[0]).GetProperty("unit").GetString(),
+                "shared logical unit identity");
         string first = StaticFactsV0Exporter.FromCompiledScalarSource(scalar);
         string second = StaticFactsV0Exporter.FromCompiledScalarSource(scalar);
         Require(first == second, "production scalar export deterministic");
