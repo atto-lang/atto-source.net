@@ -58,8 +58,14 @@ internal static class AttoCallableLanguageVersionTests
         MustReject(marked, -1, "E_LANGUAGE_VERSION");
         MustReject(marked, int.MaxValue, "E_LANGUAGE_VERSION");
 
+        const string angle = "pub fnc <int> main() { return 42; }";
+        if (CompileAndExecute(angle, 1) != 42 || CompileAndExecute(angle, 2) != 42)
+            throw new Exception("Angle return scalar CIL result mismatch");
+        MustReject("pub fnc <int> main(): int { return 42; }", 2, "E_RETURN_ANNOTATION");
+        MustReject("pub fnc <int> main() -> int { return 42; }", 2, "E_RETURN_ANNOTATION");
+
         // No flags: preserve the preexisting Oreslang compiler behavior.
         _ = OresParser.Parse("pub fnc main() -> int :: return 42; end");
-        Console.WriteLine("ATTO_NET_CALLABLE_VERSION_SCALAR_PASS|compiled=5|negative=9|full_parity=false");
+        Console.WriteLine("ATTO_NET_CALLABLE_VERSION_SCALAR_PASS|compiled=7|negative=11|full_parity=false");
     }
 }
