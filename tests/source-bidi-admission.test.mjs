@@ -23,7 +23,12 @@ test('real .NET CLI check rejects source bidi controls, including comments', asy
       encoding:'utf8', timeout:120000
     });
     assert.equal(build.status, 0, build.stderr || build.stdout);
-    const dll = join(directory, 'Ores.Net.Compiler.dll');
+    const dll = join(directory, 'oresnet.dll');
+    const control = spawnSync('dotnet', [dll, '--help'], {encoding:'utf8', timeout:15000});
+    assert.doesNotMatch(control.stderr || '', /specified command or file was not found/);
+    await writeFile(sourcePath, safe);
+    const positive = spawnSync('dotnet', [dll, 'check', sourcePath], {encoding:'utf8', timeout:15000});
+    assert.equal(positive.status, 0, positive.stderr || positive.stdout);
     for (const cp of bidiControls) {
       for (const value of [safe + ' // ', '/* ']) {
         const text = value.startsWith('/* ')
