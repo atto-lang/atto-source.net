@@ -2164,15 +2164,17 @@ public static partial class OresStructuredParser
             {
                 if (tokens[index + 2].Text != "=") return false;
                 if (tokens[index + 3].Text == "{") return true;
+                if (tokens[index + 3].Text == "." && index + 4 < tokens.Count && tokens[index + 4].Text == "{") return true;
                 if (index + 5 < tokens.Count && tokens[index + 4].Text == "with" && tokens[index + 5].Text == "{") return true;
                 // Do not reinterpret an ordinary grouped scalar expression.
                 return tokens[index + 3].Text == "(" &&
-                    (tokens[index + 4].Text == ")" ||
+                    (tokens[index + 4].Text is (")" or ":") ||
                      index + 5 < tokens.Count && tokens[index + 5].Text is (":" or "=" or ":="));
             }
             if (tokens[index + 2].Text == "<") return true;
             return index + 4 < tokens.Count && tokens[index + 3].Text == "=" &&
-                (kind == "Record" ? tokens[index + 4].Text is ("{" or "(")
+                (kind == "Record" ? (tokens[index + 4].Text is ("{" or "(") ||
+                    tokens[index + 4].Text == "." && index + 5 < tokens.Count && tokens[index + 5].Text == "{")
                     : tokens[index + 4].Text == (kind == "struct" ? "{" : "("));
         }
 
@@ -2263,9 +2265,12 @@ public static partial class OresStructuredParser
                     throw Error("WITH_BACKEND_UNSUPPORTED: E_RECORD_WITH: requires earlier immutable scalar Record");
                 if (Current.Text != "{") throw Error("E_RECORD_WITH: expected braces");
             }
+            bool dottedRecord = wrapper == "Record" && Current.Text == "." && index + 1 < tokens.Count && tokens[index + 1].Text == "{";
+            if (dottedRecord) Expect(".");
             if (!explicitWrapper && Current.Text == "(")
             {
                 if (tokens[index + 1].Text == ")") wrapper = "Tuple";
+                else if (tokens[index + 1].Text == ":") { /* explicit marked Record */ }
                 else if (tokens[index + 2].Text == ":=")
                     throw Error("E_PAIR_UNSUPPORTED: grouped Pair and Tuple of Pairs require nominal product lowering");
                 else if (tokens[index + 2].Text != ":")
@@ -2274,14 +2279,14 @@ public static partial class OresStructuredParser
             string open = wrapper == "struct" || (wrapper == "Record" && Current.Text == "{") ? "{" : "(";
             string close = open == "{" ? "}" : ")";
             Expect(open);
-            bool braceMarker = false;
-            if (wrapper == "Record" && open == "{" && Current.Text == ":" &&
-                index + 1 < tokens.Count && tokens[index + 1].Text is ("," or "}"))
+            bool recordMarker = false;
+            if (wrapper == "Record" && Current.Text == ":" &&
+                index + 1 < tokens.Count && (tokens[index + 1].Text == "," || tokens[index + 1].Text == close))
             {
                 Expect(":");
-                braceMarker = true;
+                recordMarker = true;
                 if (Take(",") && Current.Text == close)
-                    throw Error("E_LITERAL_KIND: empty marked Record uses {:}");
+                    throw Error("E_LITERAL_KIND: empty marked Record cannot have a comma");
             }
             var plan = new ClosedAggregateSpreadPlan(wrapper == "struct"
                 ? ClosedAggregateKind.ExactStruct : ClosedAggregateKind.ReadonlyRecord);
@@ -2294,7 +2299,7 @@ public static partial class OresStructuredParser
                 foreach (var entry in withBase.Values) values.Add(entry.Key, entry.Value);
             }
             int entries = 0;
-            if (Current.Text == close && !explicitWrapper && wrapper == "Record" && !braceMarker)
+            if (Current.Text == close && !explicitWrapper && wrapper == "Record" && !recordMarker && !dottedRecord)
                 throw Error("E_EMPTY_AGGREGATE: untyped empty braces are ambiguous");
             if (Current.Text == close && wrapper == "struct")
                 throw Error("E_EMPTY_AGGREGATE: empty Struct is not admitted in this scalar profile");
@@ -2321,11 +2326,11 @@ public static partial class OresStructuredParser
                     if (!Take(",") || Current.Text == close) break;
                     continue;
                 }
-                bool colonCapture = wrapper == "Record" && open == "{" && Take(":");
+                bool colonCapture = wrapper == "Record" && Take(":");
                 int offset = Current.Offset;
                 string field = wrapper == "Tuple"
                     ? values.Count.ToString(CultureInfo.InvariantCulture) : NamedAggregateIdentifier();
-                bool capture = colonCapture || (braceMarker && Current.Text is ("," or "}"));
+                bool capture = colonCapture || (recordMarker && (Current.Text == "," || Current.Text == close));
                 bool pairEntry = false;
                 if (wrapper == "Record" && !capture)
                 {
@@ -2337,6 +2342,7 @@ public static partial class OresStructuredParser
                     else
                     {
                         pairEntry = Take(":=");
+                        if (pairEntry && dottedRecord) throw Error("E_LITERAL_KIND: dotted Record Pair storage is unsupported");
                         if (!pairEntry && !Take(":")) Expect("=");
                     }
                 }
@@ -2367,7 +2373,7 @@ public static partial class OresStructuredParser
                 if (values.Count > 64) throw Error("AGGREGATE_FIELD_BUDGET");
                 if (!Take(","))
                 {
-                    if (pairEntry && !braceMarker && open == "{" && Current.NewlineBefore &&
+                    if (pairEntry && !recordMarker && open == "{" && Current.NewlineBefore &&
                         PortableUnicodeIdentifier.IsName(Current.Text)) continue;
                     break;
                 }
