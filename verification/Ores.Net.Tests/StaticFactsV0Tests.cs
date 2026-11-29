@@ -45,6 +45,19 @@ internal static class StaticFactsV0Tests
             "suspends fnc main():int{return 0;}"})
             Reject(()=>IndexDeclarationsV1.Emit(bad,"main.atto"),"unsupported or invalid declaration profile");
 
+        var cfgText = IndexCfgV1.Emit(chain, "src/scalar_chain.atto");
+        var cfg = Root(cfgText);
+        Require(cfg.GetProperty("schema").GetString() == "atto-index-scalar-cfg-v1", "CFG schema");
+        Require(cfg.GetProperty("source_sha256").GetString() == "0f1e58f6498709a43f27e086211ab9cf9290ea8b01ec2c7678326669c1472ea6", "CFG source receipt");
+        var graph = cfg.GetProperty("functions").EnumerateArray().ToArray();
+        Require(graph.Select(g => g.GetProperty("name").GetString()).SequenceEqual(new[]{"increment","twice","main"}), "CFG method boundaries");
+        Require(graph[2].GetProperty("blocks").EnumerateArray().SelectMany(b => b.GetProperty("ops").EnumerateArray()).Count(o => o.GetProperty("op").GetString() == "Call") == 2, "actual typed call instructions");
+        Require(cfgText == IndexCfgV1.Emit(chain, "src/scalar_chain.atto"), "deterministic CFG receipt");
+        var branchCfg = Root(IndexCfgV1.Emit("fnc main():int{if true{return 42;}else{return 7;}}", "branch.atto"));
+        Require(branchCfg.GetProperty("functions")[0].GetProperty("blocks").EnumerateArray().Any(b => b.GetProperty("term").GetProperty("op").GetString() == "branch"), "actual CFG branch");
+        Reject(() => IndexCfgV1.Emit("fnc main():int{return true;}", "bad.atto"), "invalid CFG input");
+        Reject(() => IndexCfgV1.Emit(chain, "../bad.atto"), "invalid CFG logical path");
+
         const string scalar = "fnc main():int{return 2+3*4;}";
         string first = StaticFactsV0Exporter.FromCompiledScalarSource(scalar);
         string second = StaticFactsV0Exporter.FromCompiledScalarSource(scalar);
