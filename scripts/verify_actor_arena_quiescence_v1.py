@@ -60,7 +60,8 @@ def validate(doc):
         "contract", "version", "scope", "required_invariants", "backend_support"
     }:
         raise ContractError("unknown or missing top-level fields")
-    if doc["contract"] != "oreslang-actor-arena-quiescence-v1" or doc["version"] != 1:
+    if (doc["contract"] != "oreslang-actor-arena-quiescence-v1"
+            or type(doc["version"]) is not int or doc["version"] != 1):
         raise ContractError("contract identity/version mismatch")
     if doc["scope"] != SCOPE:
         raise ContractError("scope must not promote runtime certification")
@@ -92,6 +93,10 @@ def validate(doc):
 
 def self_test(base):
     mutations = [
+        lambda d: d.update({"version": True}),
+        lambda d: d.update({"version": 1.0}),
+        lambda d: d.update({"version": "1"}),
+        lambda d: d.update({"version": None}),
         lambda d: d["required_invariants"].pop(),
         lambda d: d["required_invariants"].reverse(),
         lambda d: d["backend_support"].pop("forge"),
@@ -117,7 +122,7 @@ def self_test(base):
         pass
     else:
         raise ContractError("duplicate-key self-test accepted")
-    print("ACTOR_ARENA_QUIESCENCE_V1_SELFTEST_PASS: mutations=11")
+    print("ACTOR_ARENA_QUIESCENCE_V1_SELFTEST_PASS: mutations=15")
 
 def main():
     args = sys.argv[1:]
