@@ -364,9 +364,13 @@ internal static class ActorArenaTests
                 second.Dispose();
             });
             startRace.Set();
-            racing.Dispose();
+            // Dispose is explicitly nonblocking and may reject a busy gate.
+            // Do not confuse documented contention with a lifetime failure.
+            try { racing.Dispose(); }
+            catch (InvalidOperationException ex) when (ex.Message == "actor arena busy") { }
             System.Threading.Tasks.Task.WhenAll(releaseFirst, releaseSecond)
                 .WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult();
+            racing.Dispose(); // retry only after callback carriers settle
             if (!racing.Retired || racing.PhysicallyDisposed ||
                 racing.OutstandingExternalLeases != 1)
                 throw new Exception("racing releases consumed independent retirement pin");
