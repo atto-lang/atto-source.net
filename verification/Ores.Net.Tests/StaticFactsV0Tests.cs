@@ -22,6 +22,27 @@ internal static class StaticFactsV0Tests
 
     public static void Run()
     {
+        const string chain = "fnc increment(int input): int { return input + 1; }\nfnc twice(int input): int { return input + input; }\nfnc main(): int { return twice(increment(10)); }\n";
+        var facts = IndexDeclarationsV1.Emit(chain, "src/scalar_chain.atto");
+        var rows = facts.Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(Root).ToArray();
+        Require(rows.Length == 6, "facts-v1 inventory");
+        Require(rows[0].GetProperty("source_sha256").GetString() ==
+            "0f1e58f6498709a43f27e086211ab9cf9290ea8b01ec2c7678326669c1472ea6", "portable source digest");
+        Require(rows.Where(r=>r.GetProperty("kind").GetString()=="function")
+            .Select(r=>r.GetProperty("id").GetString()).SequenceEqual(new[]{"increment/1","twice/1","main/0"}), "portable function identities");
+        Require(rows.Where(r=>r.GetProperty("kind").GetString()=="binding")
+            .Select(r=>r.GetProperty("id").GetString()).SequenceEqual(new[]{"increment/1#input@0","twice/1#input@0"}), "portable parameter identities");
+        Require(rows.Where(r=>r.GetProperty("kind").GetString()=="function")
+            .All(r=>r.GetProperty("coverage").GetString()=="partial"), "no invented body facts");
+        Require(facts == IndexDeclarationsV1.Emit(chain,"src/scalar_chain.atto"), "deterministic facts-v1");
+        foreach (var path in new[]{"../main.atto","/main.atto","a//main.atto","a:b.atto","a\\b.atto","main.ores"})
+            Reject(()=>IndexDeclarationsV1.Emit(chain,path),"invalid logical unit");
+        foreach (var bad in new[]{"fnc main():int{return unbound;}","fnc main():int{return true;}",
+            "fnc hidden():int{return missing;} fnc main():int{return 0;}",
+            "use namespace example; fnc main():int{return 0;}",
+            "suspends fnc main():int{return 0;}"})
+            Reject(()=>IndexDeclarationsV1.Emit(bad,"main.atto"),"unsupported or invalid declaration profile");
+
         const string scalar = "fnc main():int{return 2+3*4;}";
         string first = StaticFactsV0Exporter.FromCompiledScalarSource(scalar);
         string second = StaticFactsV0Exporter.FromCompiledScalarSource(scalar);
