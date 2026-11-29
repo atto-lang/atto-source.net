@@ -11,7 +11,7 @@ internal static class DeclaredActorCounterV2Tests
     }
 
     private static void Reject(IReadOnlyDictionary<string, string> original,
-        string path, string before, string after, string reason)
+        string path, string before, string after, string reason, string? expectedDiagnostic = null)
     {
         var changed = new Dictionary<string, string>(original, StringComparer.Ordinal);
         if (!changed[path].Contains(before, StringComparison.Ordinal))
@@ -21,7 +21,8 @@ internal static class DeclaredActorCounterV2Tests
         {
             _ = OresParser.InspectExternalCounterV2(changed);
         }
-        catch (FormatException) { return; }
+        catch (FormatException ex) when (expectedDiagnostic is null ||
+            ex.Message.Contains(expectedDiagnostic, StringComparison.Ordinal)) { return; }
         throw new Exception("declared Counter v2 admitted: " + reason);
     }
 
@@ -132,7 +133,9 @@ internal static class DeclaredActorCounterV2Tests
         Reject(units, r, "self.handle_state(critical-write ", "state_ro(", "read alias cannot acquire write loan");
         Reject(units, r, "self.handle_state(critical-read ", "state_w(", "write alias cannot acquire read loan");
         Reject(units, r, "self.handle_state(critical-write ", "state_w(critical-write ", "duplicate mode");
-        Reject(units, r, "val int snapshot", "val int state_ro", "alias shadowing");
+        const string shadowDiagnostic = "E_EXTERNAL_RECEIVE: lexical actor/self/loan authority shadowed";
+        // Rename both declaration and use so a syntax mismatch cannot satisfy this test.
+        Reject(units, r, "snapshot", "state_ro", "alias shadowing", shadowDiagnostic);
 
         // Rebind the actual external receiver to the loan binder while leaving
         // the rest of the well-formed source unchanged. Both read and write
@@ -142,7 +145,12 @@ internal static class DeclaredActorCounterV2Tests
         Require(header.Success, "external receiver mutation control");
         string originalReceiver = header.Groups[1].Value;
         Require(originalReceiver != "s", "receiver shadow mutation must change source");
-        Reject(units, r, header.Value, "external mtd(Counter s)", "loan shadows explicit nominal receiver");
+        var renamed = new Dictionary<string, string>(units, StringComparer.Ordinal);
+        renamed[r] = renamed[r].Replace(header.Value, "external mtd(Counter freshReceiver)", StringComparison.Ordinal);
+        Require(renamed[r] != units[r] &&
+                DeclaredActorCounterV2Emitter.EmitCSharp(OresParser.InspectExternalCounterV2(renamed)) == compiled,
+            "fresh explicit receiver must preserve lowering");
+        Reject(units, r, header.Value, "external mtd(Counter s)", "loan shadows explicit nominal receiver", shadowDiagnostic);
         // Distinguish the reader and writer binders so either direction is tested.
         var distinct = new Dictionary<string, string>(units, StringComparer.Ordinal);
         distinct[r] = distinct[r].Replace("critical-read |s| -> s.total",
@@ -150,9 +158,11 @@ internal static class DeclaredActorCounterV2Tests
         Require(distinct[r] != units[r], "read binder mutation control");
         Require(DeclaredActorCounterV2Emitter.EmitCSharp(OresParser.InspectExternalCounterV2(distinct)) == compiled,
             "independent lexical read binder changed native output");
+        Reject(distinct, r, header.Value, "external mtd(Counter s)",
+            "write loan alone shadows explicit receiver", shadowDiagnostic);
         Reject(distinct, r, header.Value, "external mtd(Counter readerOnly)",
-            "read loan shadows explicit receiver");
-        Reject(units, r, header.Value, "external mtd(Counter _)", "discard receiver is not authority");
+            "read loan alone shadows explicit receiver", shadowDiagnostic);
+        Reject(units, r, header.Value, "external mtd(Counter _)", "discard receiver is not authority", shadowDiagnostic);
 
         var differentStop = new Dictionary<string, string>(units, StringComparer.Ordinal);
         differentStop[r] = differentStop[r].Replace("if mail.value == 4",
