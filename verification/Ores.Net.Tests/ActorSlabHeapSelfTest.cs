@@ -15,6 +15,7 @@ internal static class ActorSlabHeapSelfTest
         BudgetFailureIsAtomic();
         LargeRequestsAndGranuleRespectNativeWidth();
         HandlesFifoStaleAndQuarantine();
+        HandleTableLifecycleMatchesNativeBackends();
         StressIntegrity();
         SmallClassSteadyStateAllocatesNoManagedBytes();
         GoldenMatchesCppAndRust();
@@ -131,6 +132,34 @@ internal static class ActorSlabHeapSelfTest
         while (small.AllocateHandle(16, 8, out var x) == SlabStatus.Ok) { n++; small.FreeHandle(x); }
         Check(n == 6 && small.Stats.QuarantinedHandles == 2, "quarantine after 3 generations per slot");
         Check(small.Allocate(16, 8, out _) == SlabStatus.Ok, "Offset32 unaffected");
+    }
+
+    private static void HandleTableLifecycleMatchesNativeBackends()
+    {
+        using var h = new ActorSlabHeap(new ActorSlabHeapConfig(1 << 20, 1 << 20)
+        { HandleCapacity = 3, HandleGenerationBits = 2 });
+        var bits = h.HandleSlotBits;
+        for (uint generation = 1; generation <= h.HandleMaxGeneration; generation++)
+        {
+            for (uint slot = 1; slot <= 3; slot++)
+            {
+                uint candidate = (generation << (int)bits) | slot;
+                var before = h.Stats;
+                Check(h.ResolveHandle(candidate, out var missing) == SlabStatus.StaleHandle && missing == 0,
+                    "unissued slot is not live");
+                Check(h.FreeHandle(candidate) == SlabStatus.StaleHandle, "unissued slot cannot be freed");
+                Check(h.Stats.Equals(before), "rejected handle leaves accounting unchanged");
+                Check(h.AllocateHandle(32, 8, out var issued) == SlabStatus.Ok && issued == candidate,
+                    "unchanged FIFO handle encoding");
+                Check(h.ResolveHandle(issued, out var word) == SlabStatus.Ok &&
+                    h.Bytes(word, 32, out var data) == SlabStatus.Ok && !data.ContainsAnyExcept((byte)0),
+                    "issued slot resolves to zeroed storage");
+                Check(h.FreeHandle(issued) == SlabStatus.Ok, "issued slot released");
+                Check(h.ResolveHandle(issued, out _) == SlabStatus.StaleHandle, "retired generation rejected");
+            }
+        }
+        Check(h.Stats.QuarantinedHandles == 3 && h.Stats.LiveObjects == 0, "quarantine without leaks");
+        Check(h.AllocateHandle(32, 8, out _) == SlabStatus.HandleTableFull, "no generation wrap");
     }
 
     private static void StressIntegrity()
