@@ -425,6 +425,20 @@ public unsafe sealed class ActorArena : IDisposable
     }
 
     /// <summary>
+    /// Trusted internal evidence that this exact actor turn was issued by this
+    /// arena, remains live, and is running on its admitted carrier thread.
+    /// Numeric actor IDs alone are never authorization for profiling or layout.
+    /// </summary>
+    internal void ValidateOwnerTurn(ActorArenaTurn turn)
+    {
+        lock (_gate)
+        {
+            ValidateTurnLocked(turn);
+            EnsureAdmissionOpenLocked();
+        }
+    }
+
+    /// <summary>
     /// Allocate persistent actor-private bytes. Returned storage is zeroed.
     /// Partial frees are non-compacting; the bump region resets only once all
     /// persistent allocations are gone.
@@ -713,6 +727,47 @@ public unsafe sealed class ActorArena : IDisposable
                 throw new InvalidOperationException("Duplicate lifetime-pin issuance");
             _externalPins++;
             return pin;
+        }
+    }
+
+    /// <summary>
+    /// Trusted host adapter: acquire a lifetime-only pin before starting the
+    /// external operation. The factory runs once outside the arena gate; it
+    /// must not capture a turn or use guest memory from a completion callback.
+    /// A terminal task is a physical completion receipt, not a guest-resume
+    /// authority or permission to free a still-running external operation.
+    /// </summary>
+    public System.Threading.Tasks.Task TrackExternalCompletion(
+        ActorArenaTurn turn, Func<System.Threading.Tasks.Task> start)
+    {
+        ArgumentNullException.ThrowIfNull(start);
+        var pin = AcquireLifetimePin(turn);
+        try
+        {
+            var pending = start() ?? throw new InvalidOperationException("External operation returned no completion task");
+            return ActorArenaExternalCompletion.Await(pending, pin);
+        }
+        catch
+        {
+            pin.Dispose();
+            throw;
+        }
+    }
+
+    public System.Threading.Tasks.Task<T> TrackExternalCompletion<T>(
+        ActorArenaTurn turn, Func<System.Threading.Tasks.Task<T>> start)
+    {
+        ArgumentNullException.ThrowIfNull(start);
+        var pin = AcquireLifetimePin(turn);
+        try
+        {
+            var pending = start() ?? throw new InvalidOperationException("External operation returned no completion task");
+            return ActorArenaExternalCompletion.Await(pending, pin);
+        }
+        catch
+        {
+            pin.Dispose();
+            throw;
         }
     }
 
@@ -1102,3 +1157,20 @@ public unsafe sealed class ActorArena : IDisposable
     }
 }
 
+// Safe async boundary: no native pointer or turn authority crosses await.
+internal static class ActorArenaExternalCompletion
+{
+    internal static async System.Threading.Tasks.Task Await(
+        System.Threading.Tasks.Task pending, ActorArenaLifetimePin pin)
+    {
+        using (pin)
+            await pending.ConfigureAwait(false);
+    }
+
+    internal static async System.Threading.Tasks.Task<T> Await<T>(
+        System.Threading.Tasks.Task<T> pending, ActorArenaLifetimePin pin)
+    {
+        using (pin)
+            return await pending.ConfigureAwait(false);
+    }
+}

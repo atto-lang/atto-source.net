@@ -8,13 +8,18 @@ public enum IrValueType
     Bool,
     // Method result only. Void must not be an SSA value, local, or parameter.
     Void,
-    // Source-only tagged (is_some:bool, value:i64) pair in the closed
-    // structured Option<int> slice. It NEVER occupies a single CFG SSA slot
-    // or CIL local: only its verified primitive components can be emitted.
+    // Closed structured Option<int>. Locals and parameters use scalar pairs;
+    // verified helper results use a private CIL value type at the call boundary.
     OptionI64,
     // Source-only bounded, immutable Array<int>: its elements are distinct
     // verified i64 SSA values, not CLR arrays or native guest pointers.
-    FixedArrayI64
+    FixedArrayI64,
+    GuestError,
+    ResultI64,
+    ResultOptionI64,
+    GuestText,
+    ResultI64Text,
+    ResultI64TextOrError
 }
 
 public enum IrOpcode
@@ -28,7 +33,12 @@ public enum IrOpcode
     SignedRemainderLiteral,
     // Exact framework API signature: System.Math.Abs(System.Int64) -> System.Int64.
     DotnetMathAbsI64,
-    DotnetMathMaxI64
+    DotnetMathMaxI64,
+    // Named signed-64 Integer.rem/mod/pow: verified static calls into
+    // Ores.Net.Runtime.StrictSigned64Arithmetic (appended; ordinals above stay stable).
+    StrictRem,
+    StrictMod,
+    StrictPow
 }
 
 /// <summary>
@@ -142,7 +152,8 @@ public static class OresIrVerifier
                     throw new FormatException("Removed Oreslang operator '%' in verified IR");
                 if (instruction.Opcode is not (IrOpcode.CheckedAdd or
                     IrOpcode.CheckedSubtract or IrOpcode.CheckedMultiply or
-                    IrOpcode.CheckedDivide))
+                    IrOpcode.CheckedDivide or IrOpcode.BitXor or
+                    IrOpcode.StrictRem or IrOpcode.StrictMod or IrOpcode.StrictPow))
                     throw new FormatException("Unknown IR opcode");
 
                 if (instruction.Constant.HasValue ||
@@ -188,7 +199,7 @@ public static class OresIrLowering
 {
     private const int MaxAstNodes = 100_000;
     private const int MaxPendingValues = 256;
-    private readonly record struct Pending(Expression Node, bool Finish);
+    private readonly record struct Pending(Expression Node, bool Finish, bool Cleanup = false);
 
     public static VerifiedIrFunction Lower(Expression root, string name = "main",
         DotnetHostImportPolicy? policy = null)
@@ -199,6 +210,7 @@ public static class OresIrLowering
         var instructions = new List<IrInstruction>();
         pending.Push(new Pending(root, false));
         int visited = 0;
+        var patternValues = new Dictionary<int,int>();
 
         int Constant(long value)
         {
@@ -235,10 +247,37 @@ public static class OresIrLowering
             var current = pending.Pop();
             var node = current.Node ??
                 throw new FormatException("Null AST node");
+            if (current.Cleanup)
+            {
+                if (node is not ScalarPatternApply done)
+                    throw new FormatException("Invalid scalar pattern cleanup");
+                foreach (int slot in done.Slots)
+                    if (slot >= 0 && !patternValues.Remove(slot))
+                        throw new FormatException("Missing scalar pattern slot");
+                continue;
+            }
             if (current.Finish)
             {
                 switch (node)
                 {
+                    case ScalarPatternApply pattern:
+                    {
+                        if (pattern.Roots.Count != pattern.Slots.Count || pattern.Roots.Count > 8 ||
+                            results.Count < pattern.Roots.Count)
+                            throw new FormatException("Invalid scalar pattern arity");
+                        // Root instructions have already executed in source order.
+                        // Their SSA IDs, not AST expressions, are bound into the body.
+                        for (int i=pattern.Slots.Count-1;i>=0;i--)
+                        {
+                            int value=results.Pop();
+                            int slot=pattern.Slots[i];
+                            if (slot < -1 || (slot >= 0 && !patternValues.TryAdd(slot,value)))
+                                throw new FormatException("Invalid or duplicate scalar pattern slot");
+                        }
+                        pending.Push(new Pending(pattern, false, Cleanup: true));
+                        pending.Push(new Pending(pattern.Body, false));
+                        break;
+                    }
                     case Unary { Operator: '+' }:
                         break;
                     case Unary { Operator: '-' }:
@@ -255,6 +294,17 @@ public static class OresIrLowering
                         if (results.Count < 1)
                             throw new FormatException("CLR intrinsic operand underflow");
                         results.Push(EmitDotnetAbs(results.Pop()));
+                        break;
+                    }
+                    case EntryScalarProjection projection:
+                    {
+                        if (results.Count < 2)
+                            throw new FormatException("IR lowering Entry operand underflow");
+                        int right = results.Pop();
+                        int left = results.Pop();
+                        // Every SSA instruction is executed in order, including
+                        // the unused value; selecting an earlier ID is legal.
+                        results.Push(projection.SelectKey ? left : right);
                         break;
                     }
                     case DotnetMathMaxI64:
@@ -292,6 +342,24 @@ public static class OresIrLowering
                         results.Push(EmitBinary(opcode, left, right));
                         break;
                     }
+                    case NamedIntegerRem:
+                    case NamedIntegerMod:
+                    case NamedIntegerPow:
+                    {
+                        if (results.Count < 2)
+                            throw new FormatException("IR intrinsic operand underflow");
+                        int right = results.Pop();
+                        int left = results.Pop();
+                        var op = node switch
+                        {
+                            NamedIntegerRem => IrOpcode.StrictRem,
+                            NamedIntegerMod => IrOpcode.StrictMod,
+                            NamedIntegerPow => IrOpcode.StrictPow,
+                            _ => throw new FormatException("Unsupported typed Integer operation")
+                        };
+                        results.Push(EmitBinary(op, left, right));
+                        break;
+                    }
                     default:
                         throw new FormatException("Invalid IR lowering finish frame");
                 }
@@ -302,12 +370,29 @@ public static class OresIrLowering
                     throw new FormatException("IR AST node budget exceeded");
                 switch (node)
                 {
+                    case ScalarPatternSlot slot:
+                        if (!patternValues.TryGetValue(slot.Id,out int value))
+                            throw new FormatException("Unbound scalar pattern slot");
+                        results.Push(value);
+                        break;
+                    case ScalarPatternApply pattern:
+                        if (pattern.Roots.Count != pattern.Slots.Count || pattern.Roots.Count > 8)
+                            throw new FormatException("Invalid scalar pattern arity");
+                        pending.Push(new Pending(pattern,true));
+                        for (int i=pattern.Roots.Count-1;i>=0;i--)
+                            pending.Push(new Pending(pattern.Roots[i],false));
+                        break;
                     case Literal literal:
                         results.Push(Constant(literal.Value));
                         break;
                     case DotnetMathAbsI64 host:
                         pending.Push(new Pending(node, true));
                         pending.Push(new Pending(host.Value, false));
+                        break;
+                    case EntryScalarProjection projection:
+                        pending.Push(new Pending(node, true));
+                        pending.Push(new Pending(projection.Second, false));
+                        pending.Push(new Pending(projection.First, false));
                         break;
                     case DotnetMathMaxI64 hostMax:
                         pending.Push(new Pending(node, true));
@@ -323,6 +408,26 @@ public static class OresIrLowering
                         pending.Push(new Pending(binary.Right, false));
                         pending.Push(new Pending(binary.Left, false));
                         break;
+                    case NamedBitXor bitXor:
+                        pending.Push(new Pending(bitXor, true));
+                        pending.Push(new Pending(bitXor.Right, false));
+                        pending.Push(new Pending(bitXor.Left, false));
+                        break;
+                    case NamedIntegerRem call:
+                        pending.Push(new Pending(call, true));
+                        pending.Push(new Pending(call.Right, false));
+                        pending.Push(new Pending(call.Left, false));
+                        break;
+                    case NamedIntegerMod call:
+                        pending.Push(new Pending(call, true));
+                        pending.Push(new Pending(call.Right, false));
+                        pending.Push(new Pending(call.Left, false));
+                        break;
+                    case NamedIntegerPow call:
+                        pending.Push(new Pending(call, true));
+                        pending.Push(new Pending(call.Right, false));
+                        pending.Push(new Pending(call.Left, false));
+                        break;
                     default:
                         throw new FormatException("Unsupported AST node");
                 }
@@ -330,7 +435,7 @@ public static class OresIrLowering
             if (results.Count > MaxPendingValues)
                 throw new FormatException("IR evaluation stack budget exceeded");
         }
-        if (results.Count != 1)
+        if (patternValues.Count != 0 || results.Count != 1)
             throw new FormatException("IR lowering must yield exactly one result");
         return OresIrVerifier.Verify(new IrFunction(name, IrValueType.I64,
             instructions, results.Pop()), policy);
