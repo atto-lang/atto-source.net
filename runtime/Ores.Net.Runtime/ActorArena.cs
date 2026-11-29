@@ -142,10 +142,14 @@ public sealed unsafe class ActorArena : IDisposable
             for (var i = 0; i < SlotCount; ++i)
             {
                 if (_slots[i].Live || _slots[i].Generation == 0) continue;
-                _slots[i].Live = true;
-                _slots[i].Length = length;
+                // Allocate the managed capability before committing the
+                // native slot. If handle construction fails (e.g. OOM),
+                // no live slot or phantom quota charge has been published.
+                var handle = new Handle(_domain, i, _slots[i].Generation);
                 CryptographicOperations.ZeroMemory(new Span<byte>(_memory + i * SlotBytes, SlotBytes));
-                return new Handle(_domain, i, _slots[i].Generation);
+                _slots[i].Length = length;
+                _slots[i].Live = true;
+                return handle;
             }
             throw new InvalidOperationException("actor arena slot quota exhausted");
         }
