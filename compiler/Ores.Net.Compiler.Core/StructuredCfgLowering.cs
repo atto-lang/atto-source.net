@@ -761,7 +761,7 @@ public static partial class OresStructuredCfgLowering
                         current = While(loop, current, variables, localExit);
                         break;
                     case StructuredDoMatch match:
-                        current = LowerMatch(match.Match, current, variables).Join;
+                        current = LowerMatch(match.Match, current, variables, localExit).Join;
                         break;
                     case StructuredDoSyncTask task:
                         current = LowerInlineTask(task.Task, current, variables).Join;
