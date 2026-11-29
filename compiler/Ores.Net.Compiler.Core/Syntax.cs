@@ -4,6 +4,7 @@ namespace Ores.Net.Compiler;
 
 public abstract record Expression;
 public sealed record Literal(long Value) : Expression;
+internal sealed record UnsignedLiteral(ulong Value) : Expression;
 public sealed record Unary(char Operator, Expression Value) : Expression;
 public sealed record Binary(char Operator, Expression Left, Expression Right) : Expression;
 // Source-only closed scalar projection. Each root has one ordered evaluation;
@@ -852,6 +853,7 @@ public static partial class OresParser
                 _i += 2;
                 return new Token("->", start);
             }
+            if (ch == '•') { _i++; return new Token("•", start); }
             // Preserve the explicit free-function header/body separator.
             if (ch == ':' && _i + 1 < text.Length && text[_i + 1] == ':')
             {
@@ -893,7 +895,7 @@ public static partial class OresParser
         }
     }
 
-    private sealed class Reader(List<Token> tokens, DotnetHostImportPolicy policy, string source, int? languageVersion)
+    private sealed class Reader(List<Token> tokens, DotnetHostImportPolicy policy, string source, int? languageVersion, bool unsignedScalar = false)
     {
         // Macro definitions are compiler-only. Neither these declarations nor
         // their arguments appear in OresIR/CIL, and no runtime expansion exists.
@@ -1175,6 +1177,18 @@ public static partial class OresParser
 
         public Expression ParseProgram()
         {
+            if (unsignedScalar)
+            {
+                Expect("pub");
+                Expect("fnc"); Expect("main"); Expect("("); Expect(")");
+                Expect(":");
+                if (!Take("u64")) Expect("uint");
+                Expect("{"); Expect("return");
+                var result = ParseAdd(0);
+                Expect(";"); Expect("}");
+                if (Current.Text.Length != 0) throw new FormatException($"Unexpected unsigned source at offset {Current.Offset}");
+                return result;
+            }
             SkipFileExports();
             if (Take("import"))
             {
@@ -1230,13 +1244,41 @@ public static partial class OresParser
             if (Current.Text == "model")
                 throw new FormatException(
                     $"MODEL_LOWERING_UNSUPPORTED: .NET requires typed nominal ModelGraph lowering at offset {Current.Offset}");
-            Expect("fnc");
+            bool marked = Take("fnc") || Take("routine");
+            bool angleReturn = Take("<");
+            bool prefixReturn = angleReturn || Current.Text == "int";
+            if (prefixReturn)
+            {
+                Expect("int");
+                if (angleReturn) Expect(">");
+                bool separator = Take("•");
+                if (!separator && Current.Text == "<" && _index + 1 < tokens.Count &&
+                    tokens[_index + 1].Text == "-" &&
+                    Current.Offset + 1 == tokens[_index + 1].Offset)
+                {
+                    _index += 2;
+                    separator = true;
+                }
+                if (!angleReturn && !separator)
+                    throw new FormatException("E_RETURN_ANNOTATION: bare prefix requires contiguous <- or •");
+            }
+            else if (!marked)
+                throw new FormatException("Expected fnc/routine or scalar return prefix");
             Expect("main");
             Expect("(");
             Expect(")");
-            bool arrowReturn = !Take(":");
-            if (arrowReturn) Expect("->");
-            Expect("int");
+            bool arrowReturn = false;
+            if (prefixReturn)
+            {
+                if (Current.Text is ":" or "->")
+                    throw new FormatException($"E_RETURN_ANNOTATION: duplicate return type at offset {Current.Offset}");
+            }
+            else
+            {
+                arrowReturn = !Take(":");
+                if (arrowReturn) Expect("->");
+                Expect("int");
+            }
             bool braced = Take("{");
             bool explicitSeparator = false;
             if (!braced)
@@ -1336,7 +1378,7 @@ public static partial class OresParser
         private Expression ParseAdd(int depth)
         {
             CheckDepth(depth);
-            Expression left = PatternAhead() ? ParseTuplePattern(depth + 1) : ParseMul(depth + 1);
+            Expression left = !unsignedScalar && PatternAhead() ? ParseTuplePattern(depth + 1) : ParseMul(depth + 1);
             while (Current.Text is "+" or "-")
             {
                 char op = Current.Text[0];
@@ -1355,25 +1397,59 @@ public static partial class OresParser
         private Expression ParseMul(int depth)
         {
             CheckDepth(depth);
-            Expression left = ParseUnary(depth + 1);
+            Expression left = ParseIdentityCast(depth + 1);
             while (Current.Text is "*" or "/")
             {
                 char op = Current.Text[0];
                 // Checked int/int division remains unsupported in this
                 // i64-only bootstrap; % is removed at lexical admission.
-                if (op == '/')
+                if (op == '/' && !unsignedScalar)
                     throw new FormatException(
                         "Checked integer division requires typed guest error lowering; unsupported in the i64 source subset");
                 _index++;
-                var rhs = ParseUnary(depth + 1);
+                var rhs = ParseIdentityCast(depth + 1);
                 left = new Binary(op, left, rhs);
             }
             return left;
         }
 
+        // Checked identity erases only the exact signed-i64 type witness.
+        // Unsigned and closed tuple-pattern profiles retain their existing gates.
+        private Expression ParseIdentityCast(int depth)
+        {
+            var value = ParseUnary(depth);
+            while (Current.Text == "as")
+            {
+                int at = Current.Offset;
+                if (unsignedScalar || _patternScope is not null)
+                    throw new FormatException($"Checked scalar cast requires exact int identity in .NET i64 bootstrap at offset {at}");
+                _index++;
+                if (!Take("int"))
+                    throw new FormatException($"Checked scalar cast requires exact int identity in .NET i64 bootstrap at offset {at}");
+            }
+            return value;
+        }
+
         private Expression ParseUnary(int depth)
         {
             CheckDepth(depth);
+            if (unsignedScalar)
+            {
+                if (Take("("))
+                {
+                    var inner = ParseAdd(depth + 1);
+                    Expect(")");
+                    return inner;
+                }
+                string unsignedRaw = Current.Text;
+                string digits = unsignedRaw.Replace("_", "", StringComparison.Ordinal);
+                if (digits.Length == 0 || digits.Any(ch => ch is < '0' or > '9') ||
+                    (digits.Length > 1 && digits[0] == '0') ||
+                    !ulong.TryParse(digits, NumberStyles.None, CultureInfo.InvariantCulture, out ulong value))
+                    throw new FormatException($"Expected exact u64 literal at offset {Current.Offset}");
+                _index++;
+                return new UnsignedLiteral(value);
+            }
             if (Current.Text == "spawn")
                 throw new FormatException($"E_SPAWN_OPTIONS_UNSUPPORTED: actor spawn requires typed initialization, resource admission and runtime lowering at offset {Current.Offset}");
             if (_patternScope is not null)
