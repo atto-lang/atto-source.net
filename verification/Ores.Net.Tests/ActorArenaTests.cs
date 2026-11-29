@@ -336,6 +336,45 @@ internal static class ActorArenaTests
             !newIncarnation.PhysicallyDisposed || newIncarnation.OutstandingExternalLeases != 0)
             throw new Exception("new incarnation did not settle its own lifetime pin");
 
+        // Two callback carriers race with retirement. Keep a third pin
+        // as an explicit barrier: neither duplicate release nor retirement
+        // may reclaim until that last independent pin is settled.
+        for (int iteration = 0; iteration < 8; ++iteration)
+        {
+            using var racing = new ActorArena(409, iteration + 1);
+            var racingTurn = racing.BeginTurn(409, iteration + 1);
+            var first = racing.AcquireExternalLease(racingTurn);
+            var second = racing.AcquireExternalLease(racingTurn);
+            var last = racing.AcquireExternalLease(racingTurn);
+            racing.EndTurn(racingTurn);
+            using var startRace = new System.Threading.ManualResetEventSlim(false);
+            var releaseFirst = System.Threading.Tasks.Task.Run(() =>
+            {
+                if (!startRace.Wait(TimeSpan.FromSeconds(5)))
+                    throw new Exception("first release barrier timed out");
+                first.Dispose();
+                first.Dispose();
+            });
+            var releaseSecond = System.Threading.Tasks.Task.Run(() =>
+            {
+                if (!startRace.Wait(TimeSpan.FromSeconds(5)))
+                    throw new Exception("second release barrier timed out");
+                second.Dispose();
+                second.Dispose();
+            });
+            startRace.Set();
+            racing.Dispose();
+            System.Threading.Tasks.Task.WhenAll(releaseFirst, releaseSecond)
+                .WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult();
+            if (!racing.Retired || racing.PhysicallyDisposed ||
+                racing.OutstandingExternalLeases != 1)
+                throw new Exception("racing releases consumed independent retirement pin");
+            last.Dispose();
+            last.Dispose();
+            if (!racing.PhysicallyDisposed || racing.OutstandingExternalLeases != 0)
+                throw new Exception("last racing pin did not reclaim arena exactly once");
+        }
+
         using var restarted = new ActorArena(101, 2);
         var tr = restarted.BeginTurn(101, 2);
         ExpectFailure(() => restarted.Read(tr, h));
