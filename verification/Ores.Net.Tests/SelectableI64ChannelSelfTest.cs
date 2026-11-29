@@ -734,8 +734,90 @@ internal static class SelectableI64ChannelSelfTest
         Require(channel.TryRead(out var second) && second == 22, "newer payload second");
     }
 
+    // Same event alphabet, bounds, and census as the native C++ oracle
+    // in LLVM #1223 and Forge #431. This exercises the actual runtime API.
+    private static void BoundedBatchHistoryRefinement()
+    {
+        var traces = 0;
+        var steps = 0;
+        long[][] payloads =
+        {
+            System.Array.Empty<long>(),
+            new long[] { long.MinValue },
+            new long[] { 0, long.MaxValue },
+            new long[] { 7, -1, 8 }
+        };
+        for (var capacity = 1; capacity <= 3; capacity++)
+        {
+            var combinations = 1;
+            for (var length = 1; length <= 4; length++)
+            {
+                combinations *= 6;
+                for (var code = 0; code < combinations; code++)
+                {
+                    var channel = new SelectableI64Channel(capacity, 4);
+                    var queue = new System.Collections.Generic.Queue<long>();
+                    var closed = false;
+                    var events = code;
+                    for (var i = 0; i < length; i++, steps++, events /= 6)
+                    {
+                        var op = events % 6;
+                        if (op < 4)
+                        {
+                            var payload = payloads[op];
+                            var expected = closed
+                                ? SelectableI64Channel.WriteStatus.Closed
+                                : payload.Length > capacity - queue.Count
+                                    ? SelectableI64Channel.WriteStatus.WouldBlock
+                                    : SelectableI64Channel.WriteStatus.Written;
+                            var actual = op == 1
+                                ? channel.TryWriteResult(payload[0])
+                                : channel.TryWriteBatch(payload);
+                            Require(actual == expected, "bounded history write status");
+                            if (expected == SelectableI64Channel.WriteStatus.Written)
+                                foreach (var value in payload) queue.Enqueue(value);
+                        }
+                        else if (op == 4)
+                        {
+                            var actual = channel.TryReadResult();
+                            if (queue.Count == 0)
+                                Require(actual.Status == (closed
+                                    ? SelectableI64Channel.ReadStatus.Eof
+                                    : SelectableI64Channel.ReadStatus.WouldBlock),
+                                    "bounded history empty or EOF");
+                            else
+                                Require(actual.Status == SelectableI64Channel.ReadStatus.Value &&
+                                    actual.Value == queue.Dequeue(), "bounded history FIFO");
+                        }
+                        else
+                        {
+                            Require(channel.Close() == !closed, "bounded history close");
+                            closed = true;
+                        }
+                        Require(channel.Count == queue.Count && channel.Closed == closed,
+                            "bounded history state");
+                        Require(channel.PendingReaders == 0 && channel.PendingWriters == 0,
+                            "immediate attempts never register waiters");
+                    }
+                    _ = channel.Close();
+                    while (queue.Count != 0)
+                    {
+                        var actual = channel.TryReadResult();
+                        Require(actual.Status == SelectableI64Channel.ReadStatus.Value &&
+                            actual.Value == queue.Dequeue(), "bounded history final drain");
+                    }
+                    Require(channel.TryReadResult().Status == SelectableI64Channel.ReadStatus.Eof,
+                        "bounded history terminal EOF");
+                    traces++;
+                }
+            }
+        }
+        Require(traces == 4662 && steps == 17730, "bounded history census");
+    }
+
     public static void Run()
     {
+        BoundedBatchHistoryRefinement();
         RecycledWaiterSlotPreservesRegistrationAge();
         RecycledSlotDoesNotStealOlderWriterAdmission();
         DirectTryWriteReportsTypedNonParkingOutcomes();
