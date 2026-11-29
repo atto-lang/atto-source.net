@@ -34,11 +34,11 @@ public static class IndexDeclarationsV1
     // Same lossless UTF-8 unit identity as Rust/Java/JS; no normalization.
     private static bool Unit(string s)
     {
-        if (!s.EndsWith(".atto", StringComparison.Ordinal) ||
+        if (string.IsNullOrEmpty(s) ||
             s.Any(c => char.IsControl(c) || c == ':' || c == '\\') ||
             s.Split('/').Any(p => p.Length == 0 || p is "." or ".."))
             return false;
-        try { return new UTF8Encoding(false, true).GetByteCount(s) <= 1024; }
+        try { _ = new UTF8Encoding(false, true).GetByteCount(s); return true; }
         catch (EncoderFallbackException) { return false; }
     }
     private static string Type(IrValueType type) => type switch
