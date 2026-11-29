@@ -54,6 +54,7 @@ with tempfile.TemporaryDirectory() as tmp:
         output = run("--index-facts-v1",src,bad)
         assert output.returncode != 0 and not output.stdout, bad
     for bad in [
+        b"fnc duplicate(int x, int x): int { return x; } fnc main(): int { return 0; }",
         b"fnc hidden(): int { return missing; } fnc main(): int { return 0; }",
         b"fnc main(): int { return true; }",
         b"fnc f(int x): int { return x; } fnc f(int y): int { return y; } fnc main(): int { return 0; }",
