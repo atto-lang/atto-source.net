@@ -185,6 +185,10 @@ public sealed class ActorContext
     public ActorArenaLifetimePin PinLifetime() =>
         _arena.AcquireLifetimePin(_turn);
 
+    // Trusted host transport adapter; the callback receives no new turn authority.
+    internal Task TrackExternalCompletion(Func<Task> start) =>
+        _arena.TrackExternalCompletion(_turn, start);
+
     public ActorScratchHandle AllocateScratch(int bytes, int alignment = 8) =>
         _arena.AllocateScratch(_turn, bytes, alignment);
 
@@ -464,6 +468,9 @@ public sealed class ActorRuntime : IDisposable
         internal ActorRef Reference { get; }
         internal Action DispatchAction { get; }
         internal int Scheduled;
+        // Lane that ran this actor's last turn (-1 none): a soft placement
+        // hint for the next dispatch, never an ownership claim.
+        internal int HomeLane = -1;
         // Readiness is a coalesced edge, never one callback per DATA record.
         // Buffered data stays in the separately bounded ActorIoEnvelope.
         // If a callback makes input progress, the dispatcher rearms one edge
@@ -481,7 +488,11 @@ public sealed class ActorRuntime : IDisposable
         internal TaskCompletionSource Terminated { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        private void Dispatch() => _owner.RunCell(this);
+        private void Dispatch()
+        {
+            HomeLane = ActorDispatchDomains.CurrentLane;
+            _owner.RunCell(this);
+        }
     }
 
     public ActorRuntime(ActorRuntimeOptions? options = null)
@@ -788,7 +799,8 @@ public sealed class ActorRuntime : IDisposable
 
     // Statically bound capability-provider dispatch. This is the existing
     // bounded mailbox admission, not a socket send or asynchronous offload.
-    internal void PostHostMessage(ActorRef actor) => Send(actor, ReadOnlySpan<byte>.Empty);
+    internal void PostHostMessage(ActorRef actor, ReadOnlySpan<byte> payload = default) =>
+        Send(actor, payload);
 
     public void Dispose()
     {
@@ -849,7 +861,7 @@ public sealed class ActorRuntime : IDisposable
         cell.Scheduled = 1;
         try
         {
-            if (_domains.TryDispatch(cell.Kind, cell.DispatchAction))
+            if (_domains.TryDispatch(cell.Kind, cell.DispatchAction, cell.HomeLane, out _))
                 return true;
         }
         catch

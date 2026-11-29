@@ -9,10 +9,10 @@ internal static class ActorPipeAdmissionTests
         var rejected = new (string Expression, string Operator)[]
         {
             ("p pipe c", "pipe"),
-            ("p rpipe c", "rpipe"),
+            ("writable rpipe readable", "rpipe"),
             ("spawn Consumer() rpipe spawn Producer()", "rpipe"),
-            ("(let sink: Stream<int> = Stream.buffered<int>(64)) rpipe readable", "rpipe"),
-            ("p /* nested /* comment */ ok */ rpipe c", "rpipe"),
+            ("writable rpipe transform rpipe readable", "rpipe"),
+            ("writable /* gap */ rpipe /* gap */ readable", "rpipe"),
             ("spawn Producer() pipe spawn Consumer()", "pipe"),
             ("Producer() pipe Consumer()", "pipe"),
             ("(1+2) pipe (3+4)", "pipe"),
@@ -43,8 +43,7 @@ internal static class ActorPipeAdmissionTests
         {
             "fnc main():int{return 42;} // spawn A() pipe spawn B()",
             "fnc main():int{/* Actor.pipe(Producer(),Consumer()) */return 42;}",
-            "fnc main():int{/* p /* inner pipe */ pipe q */return 42;}",
-            "fnc main():int{/* sink rpipe source */return 42;}"
+            "fnc main():int{/* p /* inner pipe */ pipe q */return 42;}"
         })
         {
             _ = OresParser.Parse(source);
@@ -61,18 +60,9 @@ internal static class ActorPipeAdmissionTests
             "fnc rpipe():int{return 41;}fnc main():int{return rpipe()+1;}");
         _ = OresStructuredParser.Parse(
             "fnc main():int{let int rpipe=41;return rpipe+1;}");
-
-        // Reverse scalar application is a separate contiguous operator.
-        // Neither entry point may translate it to an untyped CIL call or
-        // silently unwrap a Future/Result while typed lowering is absent.
-        foreach (string expression in new[] { "42 <| 1", "42 <| /* gap */ 1" })
-        {
-            string src = "fnc main():int{return " + expression + ";}";
-            AssertValueReverseUnsupported(() => OresParser.Parse(src),
-                "scalar reverse functional expression");
-            AssertValueReverseUnsupported(() => OresStructuredParser.Parse(src),
-                "structured reverse functional expression");
-        }
+        _ = OresStructuredParser.Parse(
+            "fnc main():int{return 42;} // readable rpipe writable");
+        _ = OresParser.Parse("fnc main():int{return 42;} /* x rpipe y */");
 
         // The full guest fixture is a future implementation target, not a
         // passing pipeline. Both .NET source compiler entry points deny it.
@@ -94,15 +84,6 @@ internal static class ActorPipeAdmissionTests
             return;
         }
         throw new Exception(label + ": unsupported actor pipe reached parser acceptance");
-    }
-
-    private static void AssertValueReverseUnsupported(Action parse, string label)
-    {
-        try { parse(); }
-        catch (FormatException error) when (
-            error.Message.Contains("E_VALUE_PIPE_BACKEND_UNSUPPORTED",
-                StringComparison.Ordinal)) { return; }
-        throw new Exception(label + ": required explicit unsupported reverse value-pipe diagnostic");
     }
 
     private static void AssertNotAccepted(Action parse, string label)

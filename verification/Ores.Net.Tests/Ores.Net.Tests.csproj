@@ -1,8 +1,20 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>Exe</OutputType>
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+    <!-- Only the ordinary CLR host suite seeds the private u64 counter.
+         The linked trimmed NativeAOT probe excludes that reflection test. -->
+    <DefineConstants>$(DefineConstants);ENSEMBLE_SEQUENCE_BOUNDARY_HOST_TEST</DefineConstants>
   </PropertyGroup>
   <ItemGroup>
+    <!-- Rust #477 exact-blob field-loan parity; reject-only in .NET until typed lowering. -->
+    <None Include="../../tests/fixtures/field-place-loan-parity-v1/**/*.atto"
+          Link="field-place-loan-parity-v1/%(RecursiveDir)%(Filename)%(Extension)"
+          CopyToOutputDirectory="PreserveNewest" />
+    <!-- Same exact Git blob as LLVM/Wasm/JS/HDL/conformance negative source. -->
+    <None Include="../../contracts/atto-ensemble-v1/canonical-unlowered-try-publish.atto"
+          Link="contracts/atto-ensemble-v1/canonical-unlowered-try-publish.atto"
+          CopyToOutputDirectory="PreserveNewest" />
     <None Include="../../contracts/v1/annotation-admission-v1.cases"
           Link="annotation-admission-v1.cases"
           CopyToOutputDirectory="PreserveNewest" />
@@ -67,10 +79,18 @@
           CopyToOutputDirectory="PreserveNewest" />
     <None Include="../../tests/fixtures/trap-three-backend-target.atto"
           Link="trap-three-backend-target.atto" CopyToOutputDirectory="PreserveNewest" />
+    <!-- Exact source-identical Atto Rust/Wasm ADT guard corpus. -->
+    <None Include="../../tests/fixtures/adt-guard-v1/**/*.atto"
+          Link="adt-guard-v1/%(RecursiveDir)%(Filename)%(Extension)"
+          CopyToOutputDirectory="PreserveNewest" />
     <!-- The nine canonical .atto guest fixtures are byte-identical with
          platform-conformance and the LLVM/Java parity branches. -->
     <None Include="../../tests/fixtures/caller-trap-parity/*.atto"
           Link="caller-trap-parity/%(Filename)%(Extension)"
+          CopyToOutputDirectory="PreserveNewest" />
+    <!-- Exact cross-backend .atto value/graph direction corpus. -->
+    <None Include="../../tests/fixtures/directional-parity/*.atto"
+          Link="directional-parity/%(Filename)%(Extension)"
           CopyToOutputDirectory="PreserveNewest" />
     <None Include="../../tests/fixtures/actor-pipe-two-stage.atto"
           Link="actor-pipe-two-stage.atto" CopyToOutputDirectory="PreserveNewest" />
