@@ -41,6 +41,8 @@ public unsafe sealed class ActorSlabHeap : IDisposable
     private const int Classes = 24;
     private const int BitmapBits = (HeaderBytes - 16) * 8; // same as the C++ header
     private const uint None = 0;
+    // Internal entry state, never included in the public Handle32 word.
+    private const uint HandleLive = 1u << 31;
     private const ulong MaxSpan = (ulong)uint.MaxValue * 8;
 
     private enum Kind : byte { Unused, Small, Large, LargeTail, Free, FreeTail, Meta }
@@ -427,7 +429,7 @@ public unsafe sealed class ActorSlabHeap : IDisposable
         var (next, gen) = Entry(slot);
         _freeSlotHead = next;
         if (next == None) _freeSlotTail = None;
-        WriteEntry(slot, word, gen);
+        WriteEntry(slot, word, gen | HandleLive);
         handle = (gen << (int)_slotBits) | (slot + 1);
         return SlabStatus.Ok;
     }
@@ -439,7 +441,8 @@ public unsafe sealed class ActorSlabHeap : IDisposable
         var slot1 = handle & ((1u << (int)_slotBits) - 1);
         if (_handleCapacity == 0 || slot1 == 0 || slot1 > _handleCapacity) return SlabStatus.InvalidRef;
         var (w, gen) = Entry(slot1 - 1);
-        if (gen == 0 || (handle >> (int)_slotBits) != gen || w == 0) return SlabStatus.StaleHandle;
+        if ((gen & HandleLive) == 0 || (handle >> (int)_slotBits) != (gen & ~HandleLive) || w == 0)
+            return SlabStatus.StaleHandle;
         word = w;
         return SlabStatus.Ok;
     }
@@ -451,7 +454,8 @@ public unsafe sealed class ActorSlabHeap : IDisposable
         s = Free(word);
         if (s != SlabStatus.Ok) return s;
         var slot = (handle & ((1u << (int)_slotBits) - 1)) - 1;
-        var (_, gen) = Entry(slot);
+        var (_, encodedGeneration) = Entry(slot);
+        var gen = encodedGeneration & ~HandleLive;
         if (gen == _maxGen)
         {
             WriteEntry(slot, None, 0); // quarantine: never wrap, never reuse
