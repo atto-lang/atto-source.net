@@ -341,8 +341,9 @@ internal static class ActorArenaTests
         // may reclaim until that last independent pin is settled.
         for (int iteration = 0; iteration < 8; ++iteration)
         {
-            using var racing = new ActorArena(409, iteration + 1);
-            var racingTurn = racing.BeginTurn(409, iteration + 1);
+            var incarnation = (ulong)iteration + 1;
+            using var racing = new ActorArena(409, incarnation);
+            var racingTurn = racing.BeginTurn(409, incarnation);
             var first = racing.AcquireExternalLease(racingTurn);
             var second = racing.AcquireExternalLease(racingTurn);
             var last = racing.AcquireExternalLease(racingTurn);
