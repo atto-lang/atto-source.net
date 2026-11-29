@@ -1397,7 +1397,7 @@ public static partial class OresParser
         private Expression ParseMul(int depth)
         {
             CheckDepth(depth);
-            Expression left = ParseUnary(depth + 1);
+            Expression left = ParseIdentityCast(depth + 1);
             while (Current.Text is "*" or "/")
             {
                 char op = Current.Text[0];
@@ -1407,10 +1407,27 @@ public static partial class OresParser
                     throw new FormatException(
                         "Checked integer division requires typed guest error lowering; unsupported in the i64 source subset");
                 _index++;
-                var rhs = ParseUnary(depth + 1);
+                var rhs = ParseIdentityCast(depth + 1);
                 left = new Binary(op, left, rhs);
             }
             return left;
+        }
+
+        // Checked identity erases only the exact signed-i64 type witness.
+        // Unsigned and closed tuple-pattern profiles retain their existing gates.
+        private Expression ParseIdentityCast(int depth)
+        {
+            var value = ParseUnary(depth);
+            while (Current.Text == "as")
+            {
+                int at = Current.Offset;
+                if (unsignedScalar || _patternScope is not null)
+                    throw new FormatException($"Checked scalar cast requires exact int identity in .NET i64 bootstrap at offset {at}");
+                _index++;
+                if (!Take("int"))
+                    throw new FormatException($"Checked scalar cast requires exact int identity in .NET i64 bootstrap at offset {at}");
+            }
+            return value;
         }
 
         private Expression ParseUnary(int depth)
