@@ -3,6 +3,17 @@ using Mono.Cecil.Cil;
 using Ores.Net.Compiler;
 using Ores.Net.Runtime;
 
+if (args.Length == 1 && args[0] == "--index-cfg-evidence")
+{
+    StaticFactsV0Tests.Run();
+    const string chain = "fnc increment(int input): int { return input + 1; }\nfnc twice(int input): int { return input + input; }\nfnc main(): int { return twice(increment(10)); }\n";
+    const string branch = "fnc main():int{if true{return 42;}else{return 7;}}";
+    Console.WriteLine("CFG_RECEIPT " + IndexCfgV1.Emit(chain, "src/scalar_chain.atto"));
+    Console.WriteLine("CFG_RECEIPT " + IndexCfgV1.Emit(branch, "src/branch.atto"));
+    Console.WriteLine("NET_CFG_EVIDENCE_FOCUSED_PASS");
+    return;
+}
+
 if (args.Length == 1 && args[0] == "--empty-local-products")
 {
     StructuredCfgLoweringTests.RunEmptyLocalProducts();

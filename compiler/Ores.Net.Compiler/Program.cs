@@ -4,6 +4,22 @@ using System.Globalization;
 using Ores.Net.Runtime;
 
 // Canonical compiler-checked declaration projection; no guest execution.
+if (args.Length > 0 && args[0] == "--index-cfg-v1")
+{
+    try
+    {
+        if (args.Length != 3 || Path.GetExtension(args[1]) != ".atto")
+            throw new ArgumentException("usage: oresnet --index-cfg-v1 SOURCE.atto LOGICAL_UNIT");
+        Console.WriteLine(IndexCfgV1.Emit(ReadBoundedSource(args[1], rejectBom: true), args[2]));
+        return 0;
+    }
+    catch (Exception ex) when (ex is FormatException or IOException or UnauthorizedAccessException or ArgumentException)
+    {
+        Console.Error.WriteLine("oresnet: " + ex.Message);
+        return 1;
+    }
+}
+
 if (args.Length > 0 && args[0] == "--index-facts-v1")
 {
     try
