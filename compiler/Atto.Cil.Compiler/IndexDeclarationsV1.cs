@@ -17,11 +17,11 @@ internal static class IndexDeclarationsV1
     // Same lossless UTF-8 unit identity as Rust/Java/JS; no normalization.
     private static bool LogicalUnit(string s)
     {
-        if (!s.EndsWith(".atto", StringComparison.Ordinal) ||
+        if (string.IsNullOrEmpty(s) ||
             s.Any(c => char.IsControl(c) || c == ':' || c == '\\') ||
             s.Split('/').Any(p => p.Length == 0 || p is "." or ".."))
             return false;
-        try { return new UTF8Encoding(false, true).GetByteCount(s) <= 1024; }
+        try { _ = new UTF8Encoding(false, true).GetByteCount(s); return true; }
         catch (EncoderFallbackException) { return false; }
     }
 
@@ -51,7 +51,7 @@ internal static class IndexDeclarationsV1
         if (args.Length != 3 || !args[1].EndsWith(".atto", StringComparison.Ordinal) ||
             !LogicalUnit(args[2]))
         {
-            Console.Error.WriteLine("usage: atto-cil --index-facts-v1 SOURCE.atto LOGICAL.atto");
+            Console.Error.WriteLine("usage: atto-cil --index-facts-v1 SOURCE.atto LOGICAL_UNIT");
             return 64;
         }
         try
