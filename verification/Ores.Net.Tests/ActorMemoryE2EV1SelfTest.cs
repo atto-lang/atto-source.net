@@ -66,8 +66,9 @@ internal static class ActorMemoryE2EV1SelfTest
         Require(actor.LiveAllocations == 0 && actor.UsedBytes == 0,
             "all guest payload memory reclaimed without CLR collection");
         actor.Dispose();
-        Require(actor.IsDisposed && actor.Allocate(8) == 0,
-            "disposed actor heap never admits another allocation");
+        Require(actor.IsDisposed, "actor disposed");
+        try { Require(actor.Allocate(8) == 0, "disposed actor heap never admits another allocation"); }
+        catch (ObjectDisposedException) { }
         Console.WriteLine("ACTOR_MEMORY_E2E_V1_HOST_ONLY=PASS");
         Console.WriteLine("ACTOR_MEMORY_E2E_V1_COMPILED_GUEST=NOT_EXECUTED");
     }
