@@ -56,7 +56,13 @@ internal static class CfgCilEmitter
     {
         ArgumentNullException.ThrowIfNull(module);
         ArgumentException.ThrowIfNullOrWhiteSpace(outputFile);
-        CilEmitter.EmitLibraryModuleCore(outputFile, module,
+        CilEmitter.PublishLibraryBytes(outputFile,BuildLibrary(module));
+    }
+
+    internal static byte[] BuildLibrary(VerifiedCfgModule module)
+    {
+        ArgumentNullException.ThrowIfNull(module);
+        return CilEmitter.BuildLibraryModuleCore(module,
             (graph, metadata, bodies, handles, guest) =>
                 WriteMethod(graph, metadata, bodies, handles, guest));
     }
@@ -132,6 +138,7 @@ internal static class CfgCilEmitter
             var il = new InstructionEncoder(code, flow);
             var labels = new Dictionary<string, LabelHandle>(StringComparer.Ordinal);
             MemberReferenceHandle cooperate = default;
+            MemberReferenceHandle deferredStdout = default;
             foreach (var block in blocks)
                 labels.Add(block.Name, il.DefineLabel());
 
@@ -191,6 +198,22 @@ internal static class CfgCilEmitter
                             break;
                         case CfgOpcode.ConstantBool:
                             il.LoadConstantI4(op.BoolConstant!.Value ? 1 : 0);
+                            break;
+                        case CfgOpcode.DeferredStdoutLiteral:
+                            if (deferredStdout.IsNil)
+                            {
+                                var runtime = metadata.AddAssemblyReference(metadata.GetOrAddString("Ores.Net.Runtime"),
+                                    new Version(1, 0, 0, 0), default, default, default, default);
+                                var owner = metadata.AddTypeReference(runtime, metadata.GetOrAddString("Ores.Net.Runtime"),
+                                    metadata.GetOrAddString("GuestDeferredStdout"));
+                                var stdoutSignature = new BlobBuilder();
+                                new BlobEncoder(stdoutSignature).MethodSignature().Parameters(1,
+                                    result => result.Type().Boolean(), parameters => parameters.AddParameter().Type().String());
+                                deferredStdout = metadata.AddMemberReference(owner, metadata.GetOrAddString("WriteLiteral"),
+                                    metadata.GetOrAddBlob(stdoutSignature));
+                            }
+                            il.LoadString(metadata.GetOrAddUserString(op.TextOperand!));
+                            il.Call(deferredStdout);
                             break;
                         case CfgOpcode.InlineCooperate:
                             if (cooperate.IsNil)
@@ -327,6 +350,8 @@ internal static class CfgCilEmitter
                         case CfgOpcode.CheckedSubtract:
                         case CfgOpcode.CheckedMultiply:
                         case CfgOpcode.CheckedDivide:
+                        case CfgOpcode.BitXorI64:
+                        case CfgOpcode.BitAndI64:
                         case CfgOpcode.EqualI64:
                         case CfgOpcode.NotEqualI64:
                         case CfgOpcode.LessThanI64:
@@ -352,7 +377,8 @@ internal static class CfgCilEmitter
                                 CfgOpcode.GreaterThanOrEqualI64 => ILOpCode.Clt,
                                 CfgOpcode.EqualBool => ILOpCode.Ceq,
                                 CfgOpcode.NotEqualBool => ILOpCode.Ceq,
-                                CfgOpcode.XorBool => ILOpCode.Xor,
+                                CfgOpcode.XorBool or CfgOpcode.BitXorI64 => ILOpCode.Xor,
+                                CfgOpcode.BitAndI64 => ILOpCode.And,
                                 _ => throw new FormatException("Unverified CFG opcode")
                             });
                             if (op.Opcode is CfgOpcode.NotEqualI64 or CfgOpcode.NotEqualBool or
