@@ -14,17 +14,17 @@ compiler=artifacts/compiler/linux-x64/oresnet
 printf '42\n' > "$scratch/expected"
 cat > "$scratch/capture.atto" <<'ATTO'
 fnc main():int{
-    const int v=40;
-    const int w=2;
+    const int v=8;
+    const int w=5;
     const a={:v,:w};
     const b=(:,v,w);
     const c=.{:v,:w};
     const Record<infer R> r=(:v,:w);
     const Record<R> s={v:v,w:w};
-    return a.v+b.w+c.v-c.v+r.w+s.v-42;
+    return a.v+b.w+c.v+r.w+s.v+s.v;
 }
 ATTO
-# 40+2+40-40+2+40-42 = 42.
+# Each of the five Record bindings contributes; 8+5+8+5+8+8 = 42.
 bash scripts/publish-linux.sh "$scratch/capture.atto" "$outroot/capture" --structured
 app="$outroot/capture/linux-x64/oreslang-app"
 for artifact in "$compiler" "$app"; do
@@ -39,18 +39,21 @@ done
 echo "RECORD_NATIVE_AOT_GUEST source_blob=$(git hash-object "$scratch/capture.atto")"
 sha256sum "$compiler" "$app"
 negative=0
-for body in \
-    'const r=(:,missing);return 0;' \
-    'const int v=42;const r={:v,v:1};return 0;' \
-    'val int v=42;const r=(:,v);return 0;' \
-    'const int v=42;const r=.{v:=42};return 0;'; do
+for case in \
+    'E_RECORD_CAPTURE|const r=(:,missing);return 0;' \
+    'E_DUPLICATE_FIELD|const int v=42;const r={:v,v:1};return 0;' \
+    'E_RECORD_CAPTURE|val int v=42;const r=(:,v);return 0;' \
+    'E_LITERAL_KIND|const int v=42;const r=.{v:=42};return 0;'; do
+    diagnostic=${case%%|*}
+    body=${case#*|}
     printf 'fnc main():int{%s}\n' "$body" > "$scratch/negative.atto"
     out="$scratch/negative-$negative.dll"
     status=0
     "$compiler" compile-structured "$scratch/negative.atto" --out "$out" \
         > "$scratch/stdout" 2> "$scratch/stderr" || status=$?
     [[ "$status" == 1 && ! -e "$out" && ! -L "$out" && ! -s "$scratch/stdout" && -s "$scratch/stderr" ]]
-    echo "RECORD_NATIVE_AOT_NO_ARTIFACT source_blob=$(git hash-object "$scratch/negative.atto")"
+    grep -Fq -- "$diagnostic" "$scratch/stderr"
+    echo "RECORD_NATIVE_AOT_NO_ARTIFACT source_blob=$(git hash-object "$scratch/negative.atto") diagnostic=$diagnostic"
     negative=$((negative+1))
 done
 [[ "$negative" == 4 ]]
