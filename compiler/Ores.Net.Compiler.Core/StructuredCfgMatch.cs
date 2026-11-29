@@ -50,14 +50,70 @@ public static partial class OresStructuredCfgLowering
                     if (arm.LiteralGroup is { } group)
                     {
                         if (group.Count == 0) throw new FormatException("Empty switch literal group");
-                        for (int i = 0; i < group.Count; i++)
+                        long lo = group.Min(), hi = group.Max();
+                        ulong span = unchecked((ulong)hi - (ulong)lo);
+                        if (subject.Type == IrValueType.I64 && group.Count >= 8 &&
+                            group.Count <= 64 && span < 128)
                         {
-                            int constant = Emit(block, CfgOpcode.ConstantI64, IrValueType.I64, value: group[i]);
-                            int equals = Emit(block, CfgOpcode.EqualI64, IrValueType.Bool,
-                                left: subject.ValueId, right: constant);
-                            Block miss = i + 1 == group.Count ? next! : NewBlock();
-                            block.Terminator = new CfgBranch(equals, selected.Name, [], miss.Name, []);
-                            block = miss;
+                            // Absolute residues are injective within the admitted signed
+                            // interval. All masks are compiler-owned constants; no guest
+                            // arrays, boxing, checked subtraction or dynamic code.
+                            ulong low = 0, high = 0;
+                            foreach (long label in group)
+                            {
+                                ulong residue = unchecked((ulong)label) & 127UL;
+                                ulong bit = 1UL << (int)(residue & 63UL);
+                                if (residue < 64UL) low |= bit;
+                                else high |= bit;
+                            }
+                            int Constant(Block b, long value) =>
+                                Emit(b, CfgOpcode.ConstantI64, IrValueType.I64, value: value);
+                            int Binary(Block b, CfgOpcode op, IrValueType type, int lhs, int rhs) =>
+                                Emit(b, op, type, left: lhs, right: rhs);
+                            void Branch(Block b, int condition, Block yes, Block no) =>
+                                b.Terminator = new CfgBranch(condition, yes.Name, [], no.Name, []);
+                            var upper = NewBlock();
+                            var word = NewBlock();
+                            var lowBlock = NewBlock();
+                            var highBlock = NewBlock();
+                            int lowerCheck = Binary(block, CfgOpcode.GreaterThanOrEqualI64,
+                                IrValueType.Bool, subject.ValueId, Constant(block, lo));
+                            Branch(block, lowerCheck, upper, next!);
+                            int upperCheck = Binary(upper, CfgOpcode.LessThanOrEqualI64,
+                                IrValueType.Bool, subject.ValueId, Constant(upper, hi));
+                            Branch(upper, upperCheck, word, next!);
+                            int selectBit = Binary(word, CfgOpcode.BitAndI64, IrValueType.I64,
+                                subject.ValueId, Constant(word, 64));
+                            int selectLow = Binary(word, CfgOpcode.EqualI64, IrValueType.Bool,
+                                selectBit, Constant(word, 0));
+                            Branch(word, selectLow, lowBlock, highBlock);
+                            void TestWord(Block b, ulong mask)
+                            {
+                                int distance = Binary(b, CfgOpcode.BitAndI64, IrValueType.I64,
+                                    subject.ValueId, Constant(b, 63));
+                                int shifted = Binary(b, CfgOpcode.ShiftRightLogicalI64, IrValueType.I64,
+                                    Constant(b, unchecked((long)mask)), distance);
+                                int bit = Binary(b, CfgOpcode.BitAndI64, IrValueType.I64,
+                                    shifted, Constant(b, 1));
+                                int hit = Binary(b, CfgOpcode.EqualI64, IrValueType.Bool,
+                                    bit, Constant(b, 1));
+                                Branch(b, hit, selected, next!);
+                            }
+                            TestWord(lowBlock, low);
+                            TestWord(highBlock, high);
+                            block = next!;
+                        }
+                        else
+                        {
+                            for (int i = 0; i < group.Count; i++)
+                            {
+                                int constant = Emit(block, CfgOpcode.ConstantI64, IrValueType.I64, value: group[i]);
+                                int equals = Emit(block, CfgOpcode.EqualI64, IrValueType.Bool,
+                                    left: subject.ValueId, right: constant);
+                                Block miss = i + 1 == group.Count ? next! : NewBlock();
+                                block.Terminator = new CfgBranch(equals, selected.Name, [], miss.Name, []);
+                                block = miss;
+                            }
                         }
                     }
                     else
