@@ -100,6 +100,15 @@ if (args.Length == 1 && args[0] == "--declared-state-intrinsics")
     return;
 }
 
+if (args.Length == 1 && args[0] == "--unsigned-ir")
+{
+    UnsignedIrCilTests.Run();
+    Console.WriteLine("UNSIGNED_IR_CIL_METADATA_PASS (not native guest execution)");
+    return;
+}
+
+SuiteLedger.Run("UnsignedIrCilTests.Run", () => UnsignedIrCilTests.Run());
+SuiteLedger.Run("ScalarIdentityCastBootstrapTests.Run", () => ScalarIdentityCastBootstrapTests.Run());
 SuiteLedger.Run("PinnedScalarCilArtifactSelfTest.Run", () => PinnedScalarCilArtifactSelfTest.Run());
 SuiteLedger.Run("CilArtifactPublicationSelfTest.Run", () => CilArtifactPublicationSelfTest.Run());
 SuiteLedger.Run("AttachedStructTargetTests.Run", () => AttachedStructTargetTests.Run());
