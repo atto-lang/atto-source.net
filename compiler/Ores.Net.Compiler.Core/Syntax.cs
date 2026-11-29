@@ -852,6 +852,7 @@ public static partial class OresParser
                 _i += 2;
                 return new Token("->", start);
             }
+            if (ch == '•') { _i++; return new Token("•", start); }
             // Preserve the explicit free-function header/body separator.
             if (ch == ':' && _i + 1 < text.Length && text[_i + 1] == ':')
             {
@@ -1230,13 +1231,41 @@ public static partial class OresParser
             if (Current.Text == "model")
                 throw new FormatException(
                     $"MODEL_LOWERING_UNSUPPORTED: .NET requires typed nominal ModelGraph lowering at offset {Current.Offset}");
-            Expect("fnc");
+            bool marked = Take("fnc") || Take("routine");
+            bool angleReturn = Take("<");
+            bool prefixReturn = angleReturn || Current.Text == "int";
+            if (prefixReturn)
+            {
+                Expect("int");
+                if (angleReturn) Expect(">");
+                bool separator = Take("•");
+                if (!separator && Current.Text == "<" && _index + 1 < tokens.Count &&
+                    tokens[_index + 1].Text == "-" &&
+                    Current.Offset + 1 == tokens[_index + 1].Offset)
+                {
+                    _index += 2;
+                    separator = true;
+                }
+                if (!angleReturn && !separator)
+                    throw new FormatException("E_RETURN_ANNOTATION: bare prefix requires contiguous <- or •");
+            }
+            else if (!marked)
+                throw new FormatException("Expected fnc/routine or scalar return prefix");
             Expect("main");
             Expect("(");
             Expect(")");
-            bool arrowReturn = !Take(":");
-            if (arrowReturn) Expect("->");
-            Expect("int");
+            bool arrowReturn = false;
+            if (prefixReturn)
+            {
+                if (Current.Text is ":" or "->")
+                    throw new FormatException($"E_RETURN_ANNOTATION: duplicate return type at offset {Current.Offset}");
+            }
+            else
+            {
+                arrowReturn = !Take(":");
+                if (arrowReturn) Expect("->");
+                Expect("int");
+            }
             bool braced = Take("{");
             bool explicitSeparator = false;
             if (!braced)
@@ -1374,6 +1403,8 @@ public static partial class OresParser
         private Expression ParseUnary(int depth)
         {
             CheckDepth(depth);
+            if (Current.Text == "spawn")
+                throw new FormatException($"E_SPAWN_OPTIONS_UNSUPPORTED: actor spawn requires typed initialization, resource admission and runtime lowering at offset {Current.Offset}");
             if (_patternScope is not null)
             {
                 if (_patternScope.TryGetValue(Current.Text,out int id))
