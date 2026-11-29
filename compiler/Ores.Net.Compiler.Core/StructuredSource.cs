@@ -2274,6 +2274,15 @@ public static partial class OresStructuredParser
             string open = wrapper == "struct" || (wrapper == "Record" && Current.Text == "{") ? "{" : "(";
             string close = open == "{" ? "}" : ")";
             Expect(open);
+            bool braceMarker = false;
+            if (wrapper == "Record" && open == "{" && Current.Text == ":" &&
+                index + 1 < tokens.Count && tokens[index + 1].Text is ("," or "}"))
+            {
+                Expect(":");
+                braceMarker = true;
+                if (Take(",") && Current.Text == close)
+                    throw Error("E_LITERAL_KIND: empty marked Record uses {:}");
+            }
             var plan = new ClosedAggregateSpreadPlan(wrapper == "struct"
                 ? ClosedAggregateKind.ExactStruct : ClosedAggregateKind.ReadonlyRecord);
             var values = new Dictionary<string, StructuredExpr>(StringComparer.Ordinal);
@@ -2285,7 +2294,7 @@ public static partial class OresStructuredParser
                 foreach (var entry in withBase.Values) values.Add(entry.Key, entry.Value);
             }
             int entries = 0;
-            if (Current.Text == close && !explicitWrapper && wrapper == "Record")
+            if (Current.Text == close && !explicitWrapper && wrapper == "Record" && !braceMarker)
                 throw Error("E_EMPTY_AGGREGATE: untyped empty braces are ambiguous");
             if (Current.Text == close && wrapper == "struct")
                 throw Error("E_EMPTY_AGGREGATE: empty Struct is not admitted in this scalar profile");
@@ -2312,11 +2321,13 @@ public static partial class OresStructuredParser
                     if (!Take(",") || Current.Text == close) break;
                     continue;
                 }
+                bool colonCapture = wrapper == "Record" && open == "{" && Take(":");
                 int offset = Current.Offset;
                 string field = wrapper == "Tuple"
                     ? values.Count.ToString(CultureInfo.InvariantCulture) : NamedAggregateIdentifier();
+                bool capture = colonCapture || (braceMarker && Current.Text is ("," or "}"));
                 bool pairEntry = false;
-                if (wrapper == "Record")
+                if (wrapper == "Record" && !capture)
                 {
                     if (!explicitWrapper && open == "(")
                     {
@@ -2332,7 +2343,18 @@ public static partial class OresStructuredParser
                 else if (wrapper == "struct") Expect(":");
                 if (!explicitFields.Add(field)) throw Error("E_DUPLICATE_FIELD: duplicate aggregate field");
                 overlap.Remove(field);
-                var expr = Expr(depth + 1);
+                StructuredExpr expr;
+                if (capture)
+                {
+                    var binding = Lookup(field, offset);
+                    if (binding.Kind != StructuredBindingKind.Const || !binding.ConstantValue.HasValue ||
+                        binding.Type is not (IrValueType.Bool or IrValueType.I64))
+                        throw Error("E_RECORD_CAPTURE: requires initialized constexpr scalar binding");
+                    long scalar = binding.ConstantValue.Value;
+                    expr = binding.Type == IrValueType.Bool
+                        ? new StructuredBool(offset, scalar != 0) : new StructuredInt(offset, scalar);
+                }
+                else expr = Expr(depth + 1);
                 if (expr.Type is not (IrValueType.Bool or IrValueType.I64))
                     throw Error("E_TYPE_INFER_AMBIGUOUS: only bool/int constant fields admitted");
                 long value;
@@ -2345,7 +2367,7 @@ public static partial class OresStructuredParser
                 if (values.Count > 64) throw Error("AGGREGATE_FIELD_BUDGET");
                 if (!Take(","))
                 {
-                    if (pairEntry && open == "{" && Current.NewlineBefore &&
+                    if (pairEntry && !braceMarker && open == "{" && Current.NewlineBefore &&
                         PortableUnicodeIdentifier.IsName(Current.Text)) continue;
                     break;
                 }

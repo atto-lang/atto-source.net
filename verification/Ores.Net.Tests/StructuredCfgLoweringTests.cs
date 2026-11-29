@@ -351,6 +351,37 @@ internal static class StructuredCfgLoweringTests
         Console.WriteLine("EMPTY_LOCAL_PRODUCT_CORECLR_PASS positives=10 negatives=15");
     }
 
+    public static void RunBraceColonRecords()
+    {
+        foreach (string body in new[] {
+            "const r={:};return 42;",
+            "const Record r={:};return 42;",
+            "const Record<infer R> r={:};const Record<R> s={};return 42;",
+            "const a=40;const b=2;const r={:,a,b};return r.a+r.b;",
+            "const a=40;const b=2;const r={:,:a,:b};return r.a+r.b;",
+            "const a=40;const b=2;const r={:,a,:b,};return r.a+r.b;",
+            "const a=40;const r={:,a,b:2};return r.a+r.b;",
+            "const a=-7;const r={:,a};return r.a+49;",
+            "const a=40;const b=2;const r={:a,:b};return r.a+r.b;",
+            "const a=42;const Record<infer R> r={:,a};const Record<R> s={a:42};return s.a;",
+            "const bool b=true;const a=42;const Record<infer R> r={:,b,a};const Record<R> s={b:false,a:42};return s.a;"
+        }) Check("fnc main():int{" + body + "}",42,"brace-colon Record: " + body, executeClr: true);
+        foreach (string body in new[] {
+            "const r={:,};return 0;",
+            "const r={:,42};return 0;",
+            "const r={:,missing};return 0;",
+            "const a=42;const r={:,a,:a};return 0;",
+            "const a=42;const b=2;const r={:a,b};return 0;",
+            "val a=42;const r={:,a};return 0;",
+            "const a=42;const r={:,a.value};return 0;",
+            "const a=42;const r={:,a=>1};return 0;",
+            "const Record<infer R> r={:};const Record<R> s={a:1};return 0;",
+            "const Tuple t={:};return 0;",
+            "const r={:,a};const a=42;return 0;"
+        }) Reject("fnc main():int{" + body + "}", "brace-colon boundary: " + body);
+        Console.WriteLine("BRACE_COLON_RECORD_CORECLR_PASS positives=11 negatives=11");
+    }
+
     public static void RunStoredPair()
     {
         foreach (string body in new[] {
@@ -922,6 +953,7 @@ internal static class StructuredCfgLoweringTests
         Console.WriteLine("RECORD_WITH_NEWLINE_CORECLR_PASS positives=8 negatives=13");
         RunStoredPair();
         RunEmptyLocalProducts();
+        RunBraceColonRecords();
         // Runtime-valued immutable rows snapshot scalars into private verified
         // SSA places: later mutation of the original local cannot change them.
         Check("fnc main():int{let int source=20;val row=infer struct{x:source,y:28};source=99;return row.x+row.y;}",
