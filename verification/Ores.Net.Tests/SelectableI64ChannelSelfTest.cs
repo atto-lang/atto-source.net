@@ -681,8 +681,63 @@ internal static class SelectableI64ChannelSelfTest
         }
     }
 
+    private static void RecycledWaiterSlotPreservesRegistrationAge()
+    {
+        var channel = new SelectableI64Channel(1, 4);
+        Require(channel.TryWrite(0), "fill channel");
+        var seen = new System.Collections.Generic.List<int>();
+        var discarded = channel.SubscribeWritable(_ => { });
+        var older = channel.SubscribeWritable(_ => seen.Add(1));
+        var middle = channel.SubscribeWritable(_ => seen.Add(2));
+        Require(discarded.Close(), "release first physical slot");
+        var newer = channel.SubscribeWritable(_ => seen.Add(3));
+        Require(channel.TryRead(out var seed) && seed == 0, "free capacity");
+        Require(seen.Count == 3 && seen[0] == 1 && seen[1] == 2 && seen[2] == 3,
+            "writer notification age survives slot reuse");
+        Require(older.Close() && middle.Close() && newer.Close(), "detach writers");
+
+        seen.Clear();
+        var cancelled = channel.SubscribeReadable(_ => { });
+        var first = channel.SubscribeReadable(_ => seen.Add(1));
+        Require(cancelled.Close(), "release reader slot");
+        var second = channel.SubscribeReadable(_ => seen.Add(2));
+        Require(channel.TryWrite(42), "publish readable value");
+        Require(seen.Count == 2 && seen[0] == 1 && seen[1] == 2,
+            "reader notification age survives slot reuse");
+        Require(first.Close() && second.Close(), "detach readers");
+        Require(channel.TryRead(out var got) && got == 42, "preserve payload");
+    }
+
+    private static void RecycledSlotDoesNotStealOlderWriterAdmission()
+    {
+        var channel = new SelectableI64Channel(1, 4);
+        Require(channel.TryWrite(0), "seed full channel");
+        var discarded = channel.SubscribeWritable(_ => { });
+        SelectableI64Channel.Subscription Bind(long value) =>
+            channel.SubscribeWritable(token =>
+            {
+                var batch = channel.CreateNotificationBatch();
+                if (channel.TryCommitWrite(token, value, out var result, batch))
+                {
+                    Require(result == SelectableI64Channel.WriteStatus.Written,
+                        "ready writer admitted");
+                    batch.Dispatch();
+                }
+            });
+        var older = Bind(11);
+        Require(discarded.Close(), "free earlier physical slot");
+        var newer = Bind(22);
+        Require(channel.TryRead(out var seed) && seed == 0, "release capacity");
+        Require(!older.Active && newer.Active, "older admitted before recycled slot");
+        Require(channel.TryRead(out var first) && first == 11, "older payload first");
+        Require(!newer.Active, "newer now admitted");
+        Require(channel.TryRead(out var second) && second == 22, "newer payload second");
+    }
+
     public static void Run()
     {
+        RecycledWaiterSlotPreservesRegistrationAge();
+        RecycledSlotDoesNotStealOlderWriterAdmission();
         DirectTryWriteReportsTypedNonParkingOutcomes();
         FirstReadyReadWinsWithoutConsumingLoser();
         LosingWriteNeverPublishes();
