@@ -1,80 +1,52 @@
-# Oreslang .NET — Windows Native AOT backend
+> **AI agent instructions (organization-wide):** Before working on code, issues, or pull requests, read and follow the [organization `AGENTS.md`](https://github.com/atto-lang/.github/blob/main/AGENTS.md), including its **merge-first stealth-development policy**. Honor any repository-local `AGENTS.md`, explicit holds, and GitHub-enforced rules.
 
-Independent **CIL compiler + .NET Native AOT runtime** for Oreslang. No LLVM, GraalVM, JIT, runtime CIL generation, or dynamic assembly loading is used by released binaries.
+# atto-source.net
 
-> **Status: bootstrap prototype, NOT the full Oreslang implementation.** Only a one-function checked signed-i64 arithmetic subset is implemented today. Native AOT compilation is required for distributed compiler and application artifacts.
+AttoLang compiler backend targeting .NET CIL and Native AOT on Windows and Linux.
 
-## Native AOT pipeline
+## Canonical AttoLang naming and specification
 
-```text
-Oreslang source (.ores)
-    -> frontend (lexer, parser, AST)
-    -> System.Reflection.Metadata CIL emission: OresGenerated.dll
-    -> compile-time static reference from Ores.Net.NativeHost
-    -> dotnet publish -c Release -r win-x64 (Native AOT)
-    -> standalone oreslang-app.exe
-```
+This is the canonical [atto-source.net](https://github.com/atto-lang/atto-source.net) home. Use `.atto` source, `atto-*` names, and `https://github.com/atto-lang/atto-source.net.git` for Git remotes. Historical naming is not part of current usage documentation.
 
-Unlike managed .NET publishing, the final executable is compiled ahead of time by the .NET toolchain and does not require an installed .NET runtime. Dynamic compilation and JIT fallback are **not** permitted. For Windows Native AOT install the .NET 10 SDK and Visual Studio C++ build tools / Desktop development with C++ workload.
+- **Normative contract:** [atto-spec](https://github.com/atto-lang/atto-spec), including the versioned ownership, borrowing, equality, lifetime, effects and module-constant contracts. New implementation work must use these specs, not old backend examples.
+- **Guest parity:** [atto-platform-conformance](https://github.com/atto-lang/atto-platform-conformance) and [atto-compilers-parity-testing](https://github.com/atto-lang/atto-compilers-parity-testing). Pin the exact source/tree and toolchain; distinguish passed, failed, unsupported and not-executed outcomes.
+- **Shared and target requirements:** [atto-common-source](https://github.com/atto-lang/atto-common-source) and [atto-target-profiles](https://github.com/atto-lang/atto-target-profiles). Parser-only acceptance and host-only tests do not prove guest execution.
 
-## Native build on Windows
+## Scope
 
-~~~powershell
-./scripts/publish-windows.ps1 -Source examples/hello.ores -Rid win-x64
-./artifacts/apps/win-x64/oreslang-app.exe
-# 14
-~~~
+This repository is the AttoLang ecosystem home for:
 
-This script **first publishes the compiler itself using Native AOT**, runs the native compiler to generate `OresGenerated.dll`, then publishes the statically linked application via Native AOT. The generated DLL is a build artifact, **not** dynamically loaded at runtime.
+- CIL lowering, Native AOT workflows, actor runtime integration, and platform contract tests.
+- Compatibility with the [canonical language specification](https://github.com/atto-lang/atto-spec) where applicable.
+- Evidence-based tests, benchmark results, and cross-backend conformance reporting.
 
-Manual version:
+## Architecture and compatibility
 
-~~~powershell
-dotnet publish compiler/Ores.Net.Compiler/Ores.Net.Compiler.csproj -c Release -r win-x64 -o artifacts/compiler/win-x64
-./artifacts/compiler/win-x64/oresnet.exe compile examples/hello.ores --out artifacts/generated/OresGenerated.dll
-$generated = (Resolve-Path artifacts/generated/OresGenerated.dll).Path
-dotnet publish host/Ores.Net.NativeHost/Ores.Net.NativeHost.csproj -c Release -r win-x64 -o artifacts/apps/win-x64 "-p:GeneratedAssembly=$generated"
-./artifacts/apps/win-x64/oreslang-app.exe
-~~~
+AttoLang is designed around actors, explicit ownership, and portable concurrency semantics. Backend-specific optimizations must not silently change the shared language contract. Runtime capabilities, target restrictions, and unsupported features should be documented explicitly.
 
-Windows ARM64 is a planned target: script accepts `-Rid win-arm64`, but CI coverage and compatible Windows ARM64 build infrastructure remain to be established.
+## Building and testing
 
-## Current language support
+Consult the checked-in source tree and CI workflows for verified commands and supported targets. Add target-specific build instructions and exact-head execution results as they become available; do not treat a passing host-unit test as proof of guest-language conformance.
 
-The compiler accepts exactly this shape with optional `define`/`pub` modifiers:
+## Project status
 
-~~~ores
-define pub fnc main() : int {
-    return 2 + 3 * 4;
-}
-~~~
+This README describes the repository's intended responsibilities. Feature support and release readiness must be established from implementation, tests, and CI evidence rather than this description alone.
 
-Features: decimal signed 64-bit literals (including `-9223372036854775808`), parentheses, unary plus/minus, signed addition/subtraction/multiplication and checked overflow. Source division is rejected until float result lowering exists: reference Oreslang `int / int` returns `float`, so emitting integer CIL division would silently change semantics. Explicit internal checked-i64 IR division remains a separate tested primitive. The supported syntax is a deliberate **subset** and not the definitive shared Oreslang grammar. No variables, actor syntax, imports, general functions, typechecker, borrow checker or async/await yet.
+## Related repositories
 
-### Component map
+- [AttoLang organization](https://github.com/atto-lang)
+- [Language specification](https://github.com/atto-lang/atto-spec)
+- [Platform conformance](https://github.com/atto-lang/atto-platform-conformance)
+- [Commercial infrastructure](https://github.com/atto-co)
 
-| Directory | Purpose |
-| --- | --- |
-| `compiler/Ores.Net.Compiler.Core` | Lexer/parser/AST and direct System.Reflection.Metadata CIL emission |
-| `compiler/Ores.Net.Compiler` | Native AOT-compiled CLI (`oresnet`) |
-| `host/Ores.Net.NativeHost` | Statically references generated CIL and Native AOT publishes it |
-| `runtime/Ores.Net.Runtime` | AOT-compatible runtime API, bounded byte mailbox prototype |
-| `verification/Ores.Net.Tests` | Parser/CIL metadata/mailbox tests (Mono.Cecil is test-only) |
-| `scripts/` | Windows-only Native AOT publish pipeline |
-| `docs/` | Backend contracts and implementation roadmap |
+## Repository ownership and contribution routing
 
-## Verification
+**Belongs here:** .NET/CIL backend, NativeAOT compilation, explicit dotnet host-library imports, actor arenas and lifecycle implementation, and .NET-specific compiler tests.
 
-~~~powershell
-dotnet run --project verification/Ores.Net.Tests/Ores.Net.Tests.csproj -c Release
-./scripts/publish-windows.ps1 -Source examples/hello.ores -Rid win-x64
-~~~
+**Belongs elsewhere:** Java/Graal host imports, LLVM lowering and portable language semantics belong in atto-source.java, atto-source.llvm and atto-spec respectively.
 
-Unit tests use a managed development-time test harness; this is **not part of the shipped compiler or application**. CI must publish both deliverables to native executables and execute the resulting Windows binary. The absence of a `.runtimeconfig.json` is a supplemental check; the successful Native AOT publish is the decisive proof. CI status must be checked before claiming working Windows artifacts.
+**Security and portability boundary:** Do not equate NativeAOT with zero GC: require ownership/capability checks, bounded actor-local heaps/stacks, deterministic reclamation and executed negative tests.
 
-**Runtime limitations:** This is a single-process actor mailbox prototype. .NET Native AOT still includes managed GC; it does **not** intrinsically provide per-actor heaps or a zero-GC runtime. Actor references now carry an internal random nonce in addition to ID/generation, preventing accidental local same-ID spoofing. These are **not authenticated distributed capabilities**, and managed Native AOT still does not provide per-actor private heaps. No in-process hot-code reload can rely on `Assembly.Load`; full code replacement requires process-generation rollout.
+AttoLang is the canonical project identity; use `.atto` and `atto-*` names in current documentation. Do not duplicate normative semantics from [atto-spec](https://github.com/atto-lang/atto-spec).
 
-See [architecture](docs/architecture.md), [roadmap](docs/roadmap.md), [CI recovery runbook](docs/ci-recovery.md), and [security and verification](verification/README.md). This repository's license remains unspecified and should be chosen by its maintainers.
-
-See [value-boundary audit and admission tests](docs/VALUE_BOUNDARIES.md) for
-aggregate, call, string, conditional and async feature limits.
+**Evidence gate:** record exact compiler/runtime head and tree, target/toolchain, nonzero executed steps, positive and negative guest results, and explicit passed/failed/unsupported/not-executed states. Host-only CI and `steps=[]` do not establish guest support. README scope is not a feature-completeness claim.

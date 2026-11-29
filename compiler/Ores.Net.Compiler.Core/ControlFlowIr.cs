@@ -1,7 +1,8 @@
 namespace Ores.Net.Compiler;
 
-// This CFG IR is deliberately separate from the current straight-line i64
-// code generator. It is verified but NOT executable or accepted by oresnet.
+// Experimental typed CFG/CIL path is exposed only through opt-in oresnet
+// check-structured / compile-structured. Production scalar CLI remains
+// independent; verified functions and call operands are never runtime JIT.
 public enum CfgOpcode
 {
     ConstantI64,
@@ -11,7 +12,65 @@ public enum CfgOpcode
     CheckedMultiply,
     CheckedDivide,
     EqualI64,
-    LessThanI64
+    LessThanI64,
+    Argument,
+    Call,
+    NotEqualI64,
+    GreaterThanI64,
+    LessThanOrEqualI64,
+    GreaterThanOrEqualI64,
+    EqualBool,
+    NotEqualBool,
+    XorBool,
+    // Two-word source Option<int>, selected from verified bool tag/i64
+    // payload and an eagerly evaluated i64 fallback. Not an opaque pointer.
+    OptionOrI64,
+    // Bounds proof for a fixed-size inline i64 array. Signed comparison
+    // only, no guest/native pointer operations. Returns exact Bool.
+    ArrayIndexValidI64,
+    // Verified Boolean negation, used by the closed Option<int>.is_none() query.
+    BoolNot,
+    // Closed Option<int> equality: tags (Bool) and active payloads (I64).
+    // All four operands must be verified SSA values in evaluation order.
+    OptionEqualI64,
+    // atto-spec bitwise-and-stream-operators-v1 i64 shifts. The distance must
+    // be 0..63; anything else raises the checked OverflowException before a
+    // shift instruction runs (CIL shifts by >= 64 are unspecified).
+    ShiftLeftI64,
+    ShiftRightLogicalI64,
+    ShiftRightArithmeticI64,
+    PackOptionI64,
+    ReadOptionI64Tag,
+    ReadOptionI64Payload,
+    TrapCall,
+    GuestErrorLiteral,
+    GuestErrorIsType,
+    GuestErrorHasMessage,
+    GuestErrorEqual,
+    GuestErrorNotEqual,
+    ResultOk,
+    ResultOkOption,
+    ResultErr,
+    ResultIsOk,
+    ResultIsErr,
+    ResultUnwrap,
+    ResultUnwrapOptionTag,
+    ResultUnwrapOptionPayload,
+    ResultUnwrapOr,
+    ResultUnwrapErr,
+    OptionUnwrap,
+    GuestTextLiteral,
+    GuestTextEqual,
+    GuestTextNotEqual,
+    ResultWiden,
+    ResultErrText,
+    ResultUnwrapTextErr,
+    CheckedRemainder,
+    CheckedModulo,
+    InlineCooperate,
+    BitXorI64,
+    BitAndI64,
+    DeferredStdoutLiteral
 }
 
 public readonly record struct CfgParameter(int Id, IrValueType Type);
@@ -19,10 +78,14 @@ public readonly record struct CfgParameter(int Id, IrValueType Type);
 public sealed record CfgInstruction(
     int ResultId, CfgOpcode Opcode, IrValueType Type,
     int? Left = null, int? Right = null,
-    long? I64Constant = null, bool? BoolConstant = null);
+    long? I64Constant = null, bool? BoolConstant = null,
+    string? Target = null, IReadOnlyList<int>? Arguments = null, string? TextOperand = null);
 
 public abstract record CfgTerminator;
 public sealed record CfgReturn(int ValueId) : CfgTerminator;
+public sealed record CfgReturnVoid : CfgTerminator;
+public enum CfgGuestEffect { Throw, Panic, Raise }
+public sealed record CfgSignal(int Error, CfgGuestEffect Effect) : CfgTerminator;
 public sealed record CfgJump(string Target, IReadOnlyList<int> Arguments) : CfgTerminator;
 public sealed record CfgBranch(
     int Condition,
@@ -31,23 +94,31 @@ public sealed record CfgBranch(
 
 public sealed record CfgBlock(
     string Name, IReadOnlyList<CfgParameter> Parameters,
-    IReadOnlyList<CfgInstruction> Instructions, CfgTerminator Terminator);
+    IReadOnlyList<CfgInstruction> Instructions, CfgTerminator Terminator,
+    // Optional guest arithmetic-overflow edge. This is verifier-visible and
+    // lowers only to a CLR OverflowException handler; host exception identity
+    // is never exposed to source.
+    string? OverflowTarget = null);
 
 public sealed record CfgFunction(
     string Name, IrValueType ResultType, string Entry,
-    IReadOnlyList<CfgBlock> Blocks);
+    IReadOnlyList<CfgBlock> Blocks,
+    IReadOnlyList<IrValueType>? Parameters = null);
 
 public sealed class VerifiedCfgFunction
 {
     internal VerifiedCfgFunction(string name, IrValueType resultType,
-        string entry, IReadOnlyList<CfgBlock> blocks)
+        string entry, IReadOnlyList<CfgBlock> blocks,
+        IReadOnlyList<IrValueType>? parameters = null)
     {
         Name = name;
         ResultType = resultType;
         Entry = entry;
         Blocks = blocks;
+        Parameters = parameters ?? Array.Empty<IrValueType>();
     }
 
+    public IReadOnlyList<IrValueType> Parameters { get; }
     public string Name { get; }
     public IrValueType ResultType { get; }
     public string Entry { get; }
@@ -59,23 +130,55 @@ public sealed class VerifiedCfgFunction
 /// Blocks can loop by passing typed block parameters on each control-flow edge;
 /// no unchecked phi instructions or implicit fallthrough are allowed.
 /// </summary>
+// Verified CFG module is admitted only after each source-defined helper has
+// independently verified SSA and all call targets have exact typed signatures.
+public sealed class VerifiedCfgModule
+{
+    internal VerifiedCfgModule(VerifiedCfgFunction main,
+        IReadOnlyList<VerifiedCfgFunction> helpers)
+    {
+        Main = main;
+        Helpers = helpers;
+    }
+    public VerifiedCfgFunction Main { get; }
+    public IReadOnlyList<VerifiedCfgFunction> Helpers { get; }
+}
+
+public sealed record CfgCallSignature(IrValueType ResultType,
+    IReadOnlyList<IrValueType> ParameterTypes);
+
 public static class OresCfgVerifier
 {
     public const int MaxBlocks = 128;
+    internal const int MaxMethodParameters = 16;
     public const int MaxValues = OresIrVerifier.MaxInstructions;
     // Edge payloads are not SSA definitions, so they need a separate global
     // bound before copying any untrusted list into the immutable proof.
     public const int MaxEdgeArguments = 2 * MaxValues;
+    // Bounds the inline immutable Array<int> SSA expansion and code size.
+    public const int MaxFixedArrayElements = 8;
 
     private readonly record struct Definition(int Block, int Instruction, IrValueType Type);
 
-    public static VerifiedCfgFunction Verify(CfgFunction function)
+    public static VerifiedCfgFunction Verify(CfgFunction function,
+        IReadOnlyDictionary<string, CfgCallSignature>? callees = null)
     {
         ArgumentNullException.ThrowIfNull(function);
-        if (!Identifier(function.Name) || function.ResultType != IrValueType.I64 ||
+        if (!FunctionIdentifier(function.Name) ||
+            !(IsValueType(function.ResultType) || function.ResultType is IrValueType.Void or IrValueType.OptionI64) ||
             !Identifier(function.Entry))
             throw new FormatException("Invalid CFG function signature");
 
+        var parameters = function.Parameters ?? Array.Empty<IrValueType>();
+        int methodParameterCount = parameters.Count;
+        if (methodParameterCount < 0 || methodParameterCount > MaxMethodParameters)
+            throw new FormatException("Invalid CFG method signature");
+        // Never enumerate an untrusted IReadOnlyList supplied to a verifier:
+        // its Count can be bounded while its iterator is infinite.
+        var frozenParameters = CopyIndexed(parameters, methodParameterCount);
+        for (int i = 0; i < frozenParameters.Count; i++)
+            if (!IsValueType(frozenParameters[i]))
+                throw new FormatException("Invalid CFG method signature");
         var sourceBlocks = function.Blocks ??
             throw new FormatException("Missing CFG blocks");
         int blockCount = sourceBlocks.Count;
@@ -87,6 +190,7 @@ public static class OresCfgVerifier
         var blocks = new CfgBlock[blockCount];
         long totalDefinitions = 0;
         long totalEdgeArguments = 0;
+        long totalTextLength = 0;
 
         IReadOnlyList<int> FreezeArguments(IReadOnlyList<int>? arguments)
         {
@@ -111,7 +215,7 @@ public static class OresCfgVerifier
                 throw new FormatException("Null CFG block");
             if (!Identifier(original.Name))
                 throw new FormatException("Invalid CFG block name");
-            var parameters = original.Parameters ??
+            var blockParameters = original.Parameters ??
                 throw new FormatException("Missing CFG block parameters");
             var instructions = original.Instructions ??
                 throw new FormatException("Missing CFG block instructions");
@@ -120,7 +224,7 @@ public static class OresCfgVerifier
             // Capture each caller-controlled Count exactly once. Re-reading
             // a mutable/adversarial Count after admission could bypass the
             // budget when allocating the snapshot.
-            int parameterCount = parameters.Count;
+            int parameterCount = blockParameters.Count;
             int instructionCount = instructions.Count;
             if (parameterCount < 0 || instructionCount < 0 ||
                 totalDefinitions + parameterCount + (long)instructionCount > MaxValues)
@@ -129,6 +233,8 @@ public static class OresCfgVerifier
             CfgTerminator frozenTerminator = terminator switch
             {
                 CfgReturn r => new CfgReturn(r.ValueId),
+                CfgReturnVoid => new CfgReturnVoid(),
+                CfgSignal signal => new CfgSignal(signal.Error, signal.Effect),
                 CfgJump j => new CfgJump(j.Target, FreezeArguments(j.Arguments)),
                 CfgBranch c => new CfgBranch(c.Condition, c.TrueTarget,
                     FreezeArguments(c.TrueArguments),
@@ -136,9 +242,19 @@ public static class OresCfgVerifier
                 _ => throw new FormatException("Unsupported CFG terminator")
             };
             blocks[i] = new CfgBlock(original.Name,
-                CopyIndexed(parameters, parameterCount),
-                CopyIndexed(instructions, instructionCount),
-                frozenTerminator);
+                CopyIndexed(blockParameters, parameterCount),
+                Array.AsReadOnly(CopyIndexed(instructions, instructionCount).Select(op =>
+                {
+                    if (op is null) throw new FormatException("Null CFG instruction");
+                    if (op.TextOperand is { } text &&
+                        (text.Length > 16_384 || (totalTextLength += text.Length) > 1_048_576))
+                        throw new FormatException("CFG guest text budget exceeded");
+                    return op with
+                    {
+                        Arguments = op.Arguments is null ? null : FreezeArguments(op.Arguments)
+                    };
+                }).ToArray()),
+                frozenTerminator, original.OverflowTarget);
         }
 
         var indexes = new Dictionary<string, int>(StringComparer.Ordinal);
@@ -163,7 +279,10 @@ public static class OresCfgVerifier
                 AddDefinition(op.ResultId, op.Type, blockIndex, instructionIndex);
             }
         }
-        if (definitions.Count == 0 || definitions.Count > MaxValues)
+        // An empty void helper has no SSA values: its sole terminator is
+        // the independently verified CfgReturnVoid, not a fabricated 0.
+        if ((definitions.Count == 0 && function.ResultType != IrValueType.Void) ||
+            definitions.Count > MaxValues)
             throw new FormatException("CFG SSA value budget exceeded");
         // Dense IDs prevent accidental giant lookup allocations during later
         // local-register assignment, and reject gaps and negative definitions.
@@ -179,12 +298,15 @@ public static class OresCfgVerifier
             predecessors[i] = new List<int>();
         }
 
+        int overflowRegionCount = 0;
         for (int i = 0; i < blocks.Length; i++)
         {
             var block = blocks[i];
             switch (block.Terminator)
             {
                 case CfgReturn: break;
+                case CfgReturnVoid: break;
+                case CfgSignal: break;
                 case CfgJump jump:
                     RegisterEdge(i, jump.Target, jump.Arguments);
                     break;
@@ -193,6 +315,45 @@ public static class OresCfgVerifier
                     RegisterEdge(i, branch.FalseTarget, branch.FalseArguments);
                     break;
                 default: throw new FormatException("Unsupported CFG terminator");
+            }
+
+            if (block.OverflowTarget is not null)
+            {
+                if (++overflowRegionCount > 1 ||
+                    block.Terminator is not CfgJump protectedExit ||
+                    !indexes.TryGetValue(block.OverflowTarget, out int handlerIndex) ||
+                    handlerIndex != i + 1 ||
+                    block.OverflowTarget == protectedExit.Target)
+                    throw new FormatException("Invalid CFG arithmetic-overflow region");
+
+                var handler = blocks[handlerIndex];
+                if (handler.Parameters.Count != 0 ||
+                    handler.OverflowTarget is not null ||
+                    handler.Instructions.Count != 1 ||
+                    handler.Instructions[0].Opcode != CfgOpcode.ConstantI64 ||
+                    handler.Terminator is not CfgJump handlerExit ||
+                    handlerExit.Target != protectedExit.Target ||
+                    handlerExit.Arguments.Count != 1 ||
+                    handlerExit.Arguments[0] != handler.Instructions[0].ResultId ||
+                    !indexes.TryGetValue(protectedExit.Target, out int joinIndex) ||
+                    blocks[joinIndex].Parameters.Count != 1 ||
+                    blocks[joinIndex].Parameters[0].Type != IrValueType.I64)
+                    throw new FormatException("Malformed CFG arithmetic-overflow handler");
+
+                if (!block.Instructions.Any(op =>
+                    op.Opcode is CfgOpcode.CheckedAdd or
+                        CfgOpcode.CheckedSubtract or
+                        CfgOpcode.CheckedMultiply or
+                        CfgOpcode.ShiftLeftI64 or
+                        CfgOpcode.ShiftRightLogicalI64 or
+                        CfgOpcode.ShiftRightArithmeticI64 or
+                        CfgOpcode.Call))
+                    throw new FormatException(
+                        "Arithmetic-overflow region has no fallible numeric operation");
+
+                // The CLR exception object is an internal transport detail and
+                // carries no SSA value into the guest handler.
+                RegisterEdge(i, block.OverflowTarget, Array.Empty<int>());
             }
         }
 
@@ -246,34 +407,270 @@ public static class OresCfgVerifier
             for (int opIndex = 0; opIndex < block.Instructions.Count; opIndex++)
             {
                 var op = block.Instructions[opIndex];
+                if (op.TextOperand is not null && op.Opcode is not
+                    (CfgOpcode.GuestErrorLiteral or CfgOpcode.GuestTextLiteral or CfgOpcode.GuestErrorIsType or CfgOpcode.GuestErrorHasMessage or CfgOpcode.DeferredStdoutLiteral))
+                    throw new FormatException("Unexpected text in CFG instruction");
                 switch (op.Opcode)
                 {
+                    case CfgOpcode.Argument:
+                        if (op.I64Constant is null || op.I64Constant < 0 ||
+                            op.I64Constant >= frozenParameters.Count ||
+                            op.Type != frozenParameters[(int)op.I64Constant.Value] ||
+                            op.BoolConstant is not null || op.Left is not null ||
+                            op.Right is not null || op.Target is not null ||
+                            op.Arguments is not null)
+                            throw new FormatException("Malformed CFG argument load");
+                        break;
+                    case CfgOpcode.Call:
+                    case CfgOpcode.TrapCall:
+                    {
+                        if (op.Type == IrValueType.Void)
+                            throw new FormatException("Void CFG call requires effect-only lowering");
+                        if (op.Target is null || op.Arguments is null ||
+                            op.I64Constant is not null || op.BoolConstant is not null ||
+                            op.Left is not null || op.Right is not null ||
+                            callees is null || !callees.TryGetValue(op.Target, out var callee) ||
+                            op.Arguments.Count != callee.ParameterTypes.Count ||
+                            op.Type != callee.ResultType || op.Opcode == CfgOpcode.TrapCall && !op.Type.HasError())
+                            throw new FormatException("Unverified CFG static call");
+                        for (int arg = 0; arg < op.Arguments.Count; arg++)
+                            Use(i, opIndex, op.Arguments[arg], callee.ParameterTypes[arg]);
+                        break;
+                    }
+                    case CfgOpcode.GuestErrorLiteral:
+                    case CfgOpcode.GuestTextLiteral:
+                        RequireType(op.Type, op.Opcode == CfgOpcode.GuestErrorLiteral
+                            ? IrValueType.GuestError : IrValueType.GuestText);
+                        CheckGuestOp(op, left: false);
+                        if (op.TextOperand is null || op.TextOperand.Length > 16_384)
+                            throw new FormatException("Invalid guest Error literal");
+                        break;
+                    case CfgOpcode.GuestErrorIsType:
+                    case CfgOpcode.GuestErrorHasMessage:
+                        RequireType(op.Type, IrValueType.Bool);
+                        CheckGuestOp(op);
+                        if (op.TextOperand is null || op.TextOperand.Length > 16_384 ||
+                            op.Opcode == CfgOpcode.GuestErrorIsType && op.TextOperand is not
+                                ("Error" or "ArithmeticOverflowError" or "DivisionByZeroError" or
+                                 "OptionUnwrapError" or "ResultUnwrapError"))
+                            throw new FormatException("Invalid guest Error comparison");
+                        Use(i, opIndex, op.Left!.Value, IrValueType.GuestError);
+                        break;
+                    case CfgOpcode.GuestErrorEqual:
+                    case CfgOpcode.GuestErrorNotEqual:
+                    case CfgOpcode.GuestTextEqual:
+                    case CfgOpcode.GuestTextNotEqual:
+                    {
+                        RequireType(op.Type, IrValueType.Bool);
+                        CheckGuestOp(op, right: true);
+                        var type = op.Opcode is CfgOpcode.GuestTextEqual or CfgOpcode.GuestTextNotEqual
+                            ? IrValueType.GuestText : IrValueType.GuestError;
+                        Use(i, opIndex, op.Left!.Value, type);
+                        Use(i, opIndex, op.Right!.Value, type);
+                        break;
+                    }
+                    case CfgOpcode.ResultOk:
+                        if (!op.Type.IsResult() || op.Type.Payload() != IrValueType.I64)
+                            throw new FormatException("Result scalar success requires a verified scalar Result layout");
+                        CheckGuestOp(op);
+                        Use(i, opIndex, op.Left!.Value, IrValueType.I64);
+                        break;
+                    case CfgOpcode.ResultOkOption:
+                    case CfgOpcode.OptionUnwrap:
+                        RequireType(op.Type, op.Opcode == CfgOpcode.ResultOkOption
+                            ? IrValueType.ResultOptionI64 : IrValueType.I64);
+                        CheckGuestOp(op, right: true);
+                        Use(i, opIndex, op.Left!.Value, IrValueType.Bool);
+                        Use(i, opIndex, op.Right!.Value, IrValueType.I64);
+                        break;
+                    case CfgOpcode.ResultErr:
+                        if (!op.Type.HasError()) throw new FormatException("Result cannot hold a guest Error");
+                        CheckGuestOp(op);
+                        Use(i, opIndex, op.Left!.Value, IrValueType.GuestError);
+                        break;
+                    case CfgOpcode.ResultErrText:
+                        if (!op.Type.HasTextError()) throw new FormatException("Result cannot hold an error string");
+                        CheckGuestOp(op);
+                        Use(i, opIndex, op.Left!.Value, IrValueType.GuestText);
+                        break;
+                    case CfgOpcode.ResultUnwrapTextErr:
+                        RequireType(op.Type, IrValueType.GuestText);
+                        CheckGuestOp(op);
+                        Use(i, opIndex, op.Left!.Value, IrValueType.ResultI64Text);
+                        break;
+                    case CfgOpcode.ResultWiden:
+                        RequireType(op.Type, IrValueType.ResultI64TextOrError);
+                        CheckGuestOp(op);
+                        Use(i, opIndex, op.Left!.Value, IrValueType.ResultI64Text);
+                        break;
+                    case CfgOpcode.CheckedRemainder:
+                    case CfgOpcode.CheckedModulo:
+                        RequireType(op.Type, IrValueType.I64);
+                        CheckGuestOp(op, right: true);
+                        Use(i, opIndex, op.Left!.Value, IrValueType.I64);
+                        Use(i, opIndex, op.Right!.Value, IrValueType.I64);
+                        break;
+                    case CfgOpcode.ResultIsOk:
+                    case CfgOpcode.ResultIsErr:
+                    case CfgOpcode.ResultUnwrapErr:
+                        RequireType(op.Type, op.Opcode == CfgOpcode.ResultUnwrapErr
+                            ? IrValueType.GuestError : IrValueType.Bool);
+                        CheckGuestOp(op);
+                        if (!definitions.TryGetValue(op.Left!.Value, out var source) || !source.Type.IsResult())
+                            throw new FormatException("Result projection requires a verified Result operand");
+                        if (op.Opcode == CfgOpcode.ResultUnwrapErr &&
+                            source.Type is not (IrValueType.ResultI64 or IrValueType.ResultOptionI64))
+                            throw new FormatException("Result error projection needs a proven Error layout");
+                        Use(i, opIndex, op.Left.Value, source.Type);
+                        break;
+                    case CfgOpcode.ResultUnwrap:
+                    case CfgOpcode.ResultUnwrapOr:
+                    case CfgOpcode.ResultUnwrapOptionTag:
+                    case CfgOpcode.ResultUnwrapOptionPayload:
+                        RequireType(op.Type, op.Opcode == CfgOpcode.ResultUnwrapOptionTag ? IrValueType.Bool : IrValueType.I64);
+                        CheckGuestOp(op, right: op.Opcode == CfgOpcode.ResultUnwrapOr);
+                        var requiredPayload = op.Opcode is CfgOpcode.ResultUnwrapOptionTag or CfgOpcode.ResultUnwrapOptionPayload
+                            ? IrValueType.OptionI64 : IrValueType.I64;
+                        if (!definitions.TryGetValue(op.Left!.Value, out var operand) || !operand.Type.IsResult() ||
+                            operand.Type.Payload() != requiredPayload)
+                            throw new FormatException("Result projection has the wrong success payload");
+                        Use(i, opIndex, op.Left.Value, operand.Type);
+                        if (op.Opcode == CfgOpcode.ResultUnwrapOr)
+                            Use(i, opIndex, op.Right!.Value, IrValueType.I64);
+                        break;
+                    case CfgOpcode.DeferredStdoutLiteral:
+                        RequireType(op.Type, IrValueType.Bool);
+                        CheckGuestOp(op, left: false);
+                        if (op.TextOperand is null || op.TextOperand.Length > 256 ||
+                            op.TextOperand.Any(ch => ch < ' ' || ch > '~'))
+                            throw new FormatException("Invalid deferred stdout literal");
+                        break;
+                    case CfgOpcode.InlineCooperate:
+                        RequireType(op.Type, IrValueType.Bool);
+                        if (op.Left is not null || op.Right is not null || op.I64Constant is not null ||
+                            op.BoolConstant is not null || op.Target is not null || op.Arguments is not null ||
+                            op.TextOperand is not null)
+                            throw new FormatException("Malformed CFG inline cooperation");
+                        break;
+                    case CfgOpcode.PackOptionI64:
+                        RequireType(op.Type, IrValueType.OptionI64);
+                        if (op.Left is not int tag || op.Right is not int payload ||
+                            op.I64Constant is not null || op.BoolConstant is not null ||
+                            op.Target is not null || op.Arguments is not null)
+                            throw new FormatException("Malformed CFG Option<int> result");
+                        Use(i, opIndex, tag, IrValueType.Bool);
+                        Use(i, opIndex, payload, IrValueType.I64);
+                        break;
+                    case CfgOpcode.ReadOptionI64Tag:
+                    case CfgOpcode.ReadOptionI64Payload:
+                        RequireType(op.Type, op.Opcode == CfgOpcode.ReadOptionI64Tag
+                            ? IrValueType.Bool : IrValueType.I64);
+                        if (op.Left is not int option || op.Right is not null ||
+                            op.I64Constant is not null || op.BoolConstant is not null ||
+                            op.Target is not null || op.Arguments is not null)
+                            throw new FormatException("Malformed CFG Option<int> result projection");
+                        Use(i, opIndex, option, IrValueType.OptionI64);
+                        break;
+                    case CfgOpcode.ArrayIndexValidI64:
+                    {
+                        RequireType(op.Type, IrValueType.Bool);
+                        if (op.Left is null || op.I64Constant is null ||
+                            op.I64Constant < 0 ||
+                            op.I64Constant > MaxFixedArrayElements ||
+                            op.Right is not null || op.BoolConstant is not null ||
+                            op.Target is not null || op.Arguments is not null)
+                            throw new FormatException("E_ARRAY_BOUNDS_IR: forged inline array length or index");
+                        Use(i, opIndex, op.Left.Value, IrValueType.I64);
+                        break;
+                    }
+                    case CfgOpcode.OptionEqualI64:
+                    {
+                        RequireType(op.Type, IrValueType.Bool);
+                        if (op.Left is null || op.Right is null ||
+                            op.Arguments is null || op.Arguments.Count != 2 ||
+                            op.I64Constant is not null || op.BoolConstant is not null ||
+                            op.Target is not null)
+                            throw new FormatException("Malformed CFG Option<int> equality");
+                        Use(i, opIndex, op.Left.Value, IrValueType.Bool);
+                        Use(i, opIndex, op.Right.Value, IrValueType.I64);
+                        Use(i, opIndex, op.Arguments[0], IrValueType.Bool);
+                        Use(i, opIndex, op.Arguments[1], IrValueType.I64);
+                        break;
+                    }
+                    case CfgOpcode.BoolNot:
+                    {
+                        RequireType(op.Type, IrValueType.Bool);
+                        if (op.Left is null || op.Right is not null ||
+                            op.Arguments is not null || op.Target is not null ||
+                            op.I64Constant is not null || op.BoolConstant is not null)
+                            throw new FormatException("Malformed CFG Boolean negation");
+                        Use(i, opIndex, op.Left.Value, IrValueType.Bool);
+                        break;
+                    }
+                    case CfgOpcode.OptionOrI64:
+                    {
+                        RequireType(op.Type, IrValueType.I64);
+                        if (op.Left is null || op.Right is null ||
+                            op.Arguments is null || op.Arguments.Count != 1 ||
+                            op.I64Constant is not null || op.BoolConstant is not null ||
+                            op.Target is not null)
+                            throw new FormatException("Malformed CFG Option<int> selection");
+                        Use(i, opIndex, op.Left.Value, IrValueType.Bool);
+                        Use(i, opIndex, op.Right.Value, IrValueType.I64);
+                        Use(i, opIndex, op.Arguments[0], IrValueType.I64);
+                        break;
+                    }
                     case CfgOpcode.ConstantI64:
                         RequireType(op.Type, IrValueType.I64);
                         if (op.I64Constant is null || op.BoolConstant is not null ||
-                            op.Left is not null || op.Right is not null)
+                            op.Left is not null || op.Right is not null ||
+                            op.Target is not null || op.Arguments is not null)
                             throw new FormatException("Malformed CFG i64 constant");
                         break;
                     case CfgOpcode.ConstantBool:
                         RequireType(op.Type, IrValueType.Bool);
                         if (op.BoolConstant is null || op.I64Constant is not null ||
-                            op.Left is not null || op.Right is not null)
+                            op.Left is not null || op.Right is not null ||
+                            op.Target is not null || op.Arguments is not null)
                             throw new FormatException("Malformed CFG bool constant");
                         break;
                     case CfgOpcode.CheckedAdd:
                     case CfgOpcode.CheckedSubtract:
                     case CfgOpcode.CheckedMultiply:
                     case CfgOpcode.CheckedDivide:
+                    case CfgOpcode.BitXorI64:
+                    case CfgOpcode.BitAndI64:
+                    case CfgOpcode.ShiftLeftI64:
+                    case CfgOpcode.ShiftRightLogicalI64:
+                    case CfgOpcode.ShiftRightArithmeticI64:
                     case CfgOpcode.EqualI64:
+                    case CfgOpcode.NotEqualI64:
                     case CfgOpcode.LessThanI64:
+                    case CfgOpcode.GreaterThanI64:
+                    case CfgOpcode.LessThanOrEqualI64:
+                    case CfgOpcode.GreaterThanOrEqualI64:
                         RequireType(op.Type,
-                            op.Opcode is CfgOpcode.EqualI64 or CfgOpcode.LessThanI64
+                            op.Opcode is CfgOpcode.EqualI64 or CfgOpcode.NotEqualI64 or
+                                CfgOpcode.LessThanI64 or CfgOpcode.GreaterThanI64 or
+                                CfgOpcode.LessThanOrEqualI64 or CfgOpcode.GreaterThanOrEqualI64
                                 ? IrValueType.Bool : IrValueType.I64);
                         if (op.Left is null || op.Right is null ||
-                            op.I64Constant is not null || op.BoolConstant is not null)
+                            op.I64Constant is not null || op.BoolConstant is not null ||
+                            op.Target is not null || op.Arguments is not null)
                             throw new FormatException("Malformed CFG binary operation");
                         Use(i, opIndex, op.Left.Value, IrValueType.I64);
                         Use(i, opIndex, op.Right.Value, IrValueType.I64);
+                        break;
+                    case CfgOpcode.EqualBool:
+                    case CfgOpcode.NotEqualBool:
+                    case CfgOpcode.XorBool:
+                        RequireType(op.Type, IrValueType.Bool);
+                        if (op.Left is null || op.Right is null ||
+                            op.I64Constant is not null || op.BoolConstant is not null ||
+                            op.Target is not null || op.Arguments is not null)
+                            throw new FormatException("Malformed CFG bool operation");
+                        Use(i, opIndex, op.Left.Value, IrValueType.Bool);
+                        Use(i, opIndex, op.Right.Value, IrValueType.Bool);
                         break;
                     default:
                         throw new FormatException("Unknown CFG opcode");
@@ -284,7 +681,17 @@ public static class OresCfgVerifier
             switch (block.Terminator)
             {
                 case CfgReturn returned:
+                    if (function.ResultType == IrValueType.Void)
+                        throw new FormatException("Void CFG method cannot return a value");
                     Use(i, termIndex, returned.ValueId, function.ResultType);
+                    break;
+                case CfgReturnVoid:
+                    if (function.ResultType != IrValueType.Void)
+                        throw new FormatException("Non-void CFG method requires explicit return value");
+                    break;
+                case CfgSignal signal:
+                    if (!Enum.IsDefined(signal.Effect)) throw new FormatException("Unknown guest control effect");
+                    Use(i, termIndex, signal.Error, IrValueType.GuestError);
                     break;
                 case CfgJump jump:
                     VerifyEdgeValues(i, termIndex, jump.Target, jump.Arguments);
@@ -298,11 +705,12 @@ public static class OresCfgVerifier
         }
 
         return new VerifiedCfgFunction(function.Name, function.ResultType,
-            function.Entry, Array.AsReadOnly(blocks));
+            function.Entry, Array.AsReadOnly(blocks), frozenParameters);
 
         void AddDefinition(int id, IrValueType type, int block, int instruction)
         {
-            if (id < 0 || type is not (IrValueType.I64 or IrValueType.Bool) ||
+            if (id < 0 || (!IsValueType(type) &&
+                           (type != IrValueType.OptionI64 || instruction < 0)) ||
                 !definitions.TryAdd(id, new Definition(block, instruction, type)))
                 throw new FormatException("Invalid or duplicate CFG SSA definition");
             if (definitions.Count > MaxValues)
@@ -340,6 +748,16 @@ public static class OresCfgVerifier
         }
     }
 
+    private static bool IsValueType(IrValueType type) =>
+        type is IrValueType.I64 or IrValueType.Bool or IrValueType.GuestError or IrValueType.GuestText || type.IsResult();
+
+    private static void CheckGuestOp(CfgInstruction op, bool left = true, bool right = false)
+    {
+        if (op.Left.HasValue != left || op.Right.HasValue != right || op.I64Constant is not null ||
+            op.BoolConstant is not null || op.Target is not null || op.Arguments is not null)
+            throw new FormatException("Malformed guest Result or Error instruction");
+    }
+
     // The caller's IReadOnlyList implementation is untrusted. Explicitly
     // indexed snapshots enforce the admitted Count bound even if its
     // IEnumerable enumerator yields infinitely many values. Never enumerate.
@@ -355,6 +773,10 @@ public static class OresCfgVerifier
     {
         if (actual != expected) throw new FormatException("CFG result type mismatch");
     }
+
+    // Callable names use the source scalar grammar; CFG labels stay ASCII.
+    private static bool FunctionIdentifier(string value) =>
+        !string.IsNullOrWhiteSpace(value) && value.Length <= 128 && PortableUnicodeIdentifier.IsName(value);
 
     private static bool Identifier(string value)
     {

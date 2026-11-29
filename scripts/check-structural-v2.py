@@ -114,13 +114,16 @@ def self_test(root):
         except Failure:
             continue
         raise Failure("tampering escaped v2 gate: " + str(index))
-    for raw in ('{"id":"x","id":"x"}', 'NaN', '[]', '{"x":Infinity}'):
+    malformed = ('{"id":"x","id":"x"}', 'NaN', '[]', '{"x":Infinity}',
+                 'null', 'true', 'false', '0', '1.5', '"manifest"', '[{}]')
+    require(decode(manifest.decode("utf-8")) == data, "valid manifest round-trip failed")
+    for raw in malformed:
         try:
             decode(raw)
         except Failure:
             continue
         raise Failure("malformed v2 JSON accepted: " + raw)
-    return len(mutations) + 4
+    return len(mutations) + len(malformed)
 
 def main():
     cli = argparse.ArgumentParser()
