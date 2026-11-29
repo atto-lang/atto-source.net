@@ -51,4 +51,4 @@ for bad in \
   negative=$((negative+1))
 done
 echo "SCALAR_SWITCH_NET_NATIVEAOT_PASS positive=$positive negative=$negative"
-test "$positive" = 3 && test "$negative" = 5
+test "$positive" = 6 && test "$negative" = 5
