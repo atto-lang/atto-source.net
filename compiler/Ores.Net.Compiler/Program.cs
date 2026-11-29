@@ -3,6 +3,25 @@ using System.Text;
 using System.Globalization;
 using Ores.Net.Runtime;
 
+// Separate exact-source evidence mode; no compilation output or runtime flags.
+if (args.Length > 0 && args[0] == "--index-facts-v1")
+{
+    try
+    {
+        if (args.Length != 3 || args[1].StartsWith("-", StringComparison.Ordinal) ||
+            Path.GetExtension(args[1]) != ".atto")
+            throw new FormatException("usage: oresnet --index-facts-v1 SOURCE.atto LOGICAL.atto");
+        var source = ReadBoundedSource(args[1], rejectBom: true);
+        Console.Write(StaticFactsV0Exporter.IndexFactsV1(source, args[2]));
+        return 0;
+    }
+    catch (Exception ex) when (ex is FormatException or IOException or UnauthorizedAccessException or ArgumentException)
+    {
+        Console.Error.WriteLine("oresnet: " + ex.Message);
+        return 1;
+    }
+}
+
 // Linkage is an explicit build choice, not an execution-profile switch.
 // The bounded module and frozen-package compiler paths produce a single
 // source-linked CIL assembly. NativeAOT linking is a separate host step.

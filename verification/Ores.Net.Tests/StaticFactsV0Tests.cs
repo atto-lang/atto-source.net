@@ -23,6 +23,28 @@ internal static class StaticFactsV0Tests
     public static void Run()
     {
         const string scalar = "fnc main():int{return 2+3*4;}";
+        var canonical = StaticFactsV0Exporter.IndexFactsV1(scalar, "src/main.atto");
+        var rows = canonical.Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(Root).ToArray();
+        Require(rows.Length == 2 && rows[0].GetProperty("schema").GetString() == "atto-index-facts-v1",
+            "canonical declaration stream");
+        Require(rows[0].GetProperty("source_sha256").GetString() ==
+            Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(scalar))).ToLowerInvariant(),
+            "canonical source byte digest");
+        Require(rows[1].GetProperty("id").GetString() == "main/0" &&
+            rows[1].GetProperty("ret").GetString() == "int" &&
+            rows[1].GetProperty("coverage").GetString() == "partial" &&
+            rows[1].GetProperty("line").GetInt32() == 0, "partial declaration only");
+        Require(canonical == StaticFactsV0Exporter.IndexFactsV1(scalar, "src/main.atto"),
+            "deterministic JSONL");
+        foreach (string invalid in new[] { "../x.atto", "/x.atto", "src//x.atto", "a:b.atto",
+            "src\\x.atto", "x.ores", "x\u0085.atto", "\ud800.atto", new string('é', 510) + ".atto" })
+            Reject(() => StaticFactsV0Exporter.IndexFactsV1(scalar, invalid), "invalid unit");
+        Require(StaticFactsV0Exporter.ValidIndexUnit("src/日本😀.atto"), "literal Unicode unit");
+        Require(StaticFactsV0Exporter.ValidIndexUnit(new string('a', 1019) + ".atto"), "exact byte boundary");
+        Reject(() => StaticFactsV0Exporter.IndexFactsV1("fnc main():int{return unbound;}", "x.atto"),
+            "invalid typed source");
+        Reject(() => StaticFactsV0Exporter.IndexFactsV1("fnc main():int{return 0;} fnc other():int{return 1;}", "x.atto"),
+            "hidden extra declaration");
         string first = StaticFactsV0Exporter.FromCompiledScalarSource(scalar);
         string second = StaticFactsV0Exporter.FromCompiledScalarSource(scalar);
         Require(first == second, "production scalar export deterministic");

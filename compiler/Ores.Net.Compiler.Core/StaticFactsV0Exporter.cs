@@ -61,6 +61,85 @@ public static class StaticFactsV0Exporter
         return WriteFacts(source, visitor.LoopIds);
     }
 
+    // Canonical partial AttoIndex declaration profile. Reuse the exact
+    // verified scalar compiler gate; the structured parser-only route is
+    // deliberately excluded. No reflection serializer or guest execution.
+    public static string IndexFactsV1(string source, string unit)
+    {
+        if (!ValidIndexUnit(unit)) throw new FormatException("Invalid index logical unit");
+        _ = FromCompiledScalarSource(source);
+        using var stream = new MemoryStream();
+        void Record(Action<Utf8JsonWriter> write)
+        {
+            using (var json = new Utf8JsonWriter(stream))
+            {
+                json.WriteStartObject();
+                write(json);
+                json.WriteEndObject();
+                json.Flush();
+            }
+            stream.WriteByte((byte)'\n');
+        }
+        Record(json =>
+        {
+            json.WriteString("kind", "unit");
+            json.WriteString("schema", "atto-index-facts-v1");
+            json.WriteString("unit", unit);
+            json.WriteString("source_sha256", Convert.ToHexString(SHA256.HashData(
+                Encoding.UTF8.GetBytes(source))).ToLowerInvariant());
+            json.WriteString("compiler", "atto-source.net");
+            json.WriteString("compiler_version", "net-verified-main-declaration-v1");
+            json.WriteNull("compiler_git_sha");
+            json.WriteString("outcome", "accepted");
+            json.WriteNull("diagnostic");
+            json.WriteString("precision", "none");
+            json.WriteNumber("lines", source.Count(c => c == '\n') +
+                (source.Length > 0 && source[^1] != '\n' ? 1 : 0));
+        });
+        Record(json =>
+        {
+            json.WriteString("kind", "function");
+            json.WriteString("id", "main/0");
+            json.WriteString("qname", "main");
+            json.WriteNumber("arity", 0);
+            json.WriteString("owner", "top");
+            json.WriteString("ret", "int");
+            json.WriteBoolean("suspends", false);
+            json.WriteNumber("line", 0);
+            json.WriteNumber("col", 0);
+            json.WriteNumber("end_line", 0);
+            json.WriteString("coverage", "partial");
+            json.WriteStartArray("gaps");
+            json.WriteStringValue("body-not-exported");
+            json.WriteStringValue("spans-not-exported");
+            json.WriteEndArray();
+            json.WriteNull("rejected");
+        });
+        return Encoding.UTF8.GetString(stream.ToArray());
+    }
+
+    public static bool ValidIndexUnit(string unit)
+    {
+        if (string.IsNullOrEmpty(unit) || !unit.EndsWith(".atto", StringComparison.Ordinal))
+            return false;
+        int bytes = 0;
+        for (int i = 0; i < unit.Length; i++)
+        {
+            int cp = unit[i];
+            if (char.IsHighSurrogate(unit[i]))
+            {
+                if (i + 1 >= unit.Length || !char.IsLowSurrogate(unit[i + 1])) return false;
+                cp = char.ConvertToUtf32(unit[i], unit[++i]);
+            }
+            else if (char.IsLowSurrogate(unit[i])) return false;
+            if (cp <= 0x1f || (cp >= 0x7f && cp <= 0x9f) || cp == 0x3a || cp == 0x5c)
+                return false;
+            bytes += cp < 0x80 ? 1 : cp < 0x800 ? 2 : cp < 0x10000 ? 3 : 4;
+            if (bytes > 1024) return false;
+        }
+        return unit.Split('/').All(p => p.Length != 0 && p != "." && p != "..");
+    }
+
     private static void ValidateSource(string source)
     {
         ArgumentNullException.ThrowIfNull(source);
