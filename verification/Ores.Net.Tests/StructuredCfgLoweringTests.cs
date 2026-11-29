@@ -382,6 +382,25 @@ internal static class StructuredCfgLoweringTests
         Console.WriteLine("BRACE_COLON_RECORD_CORECLR_PASS positives=11 negatives=11");
     }
 
+    public static void RunMarkedRecordCapture()
+    {
+        foreach (string body in new[] {
+            "const r=(:);return 42;",
+            "const a=40;const b=2;const r=(:,a,b);return r.a+r.b;",
+            "const a=40;const b=2;const r=(:a,:b);return r.a+r.b;",
+            "const a=40;const b=2;const r=.{:a,:b};return r.a+r.b;",
+            "const a=40;const b=2;const Record<infer R> r=(:a,:b);const Record<R> s={a:40,b:2};return s.a+s.b;"
+        }) Check("fnc main():int{"+body+"}",42,"marked Record capture: "+body,executeClr:true);
+        foreach (string body in new[] {
+            "const r=(:,);return 0;",
+            "const r=(:,missing);return 0;",
+            "val a=42;const r=(:,a);return 0;",
+            "const a=42;const r=(:a,:a);return 0;",
+            "const r=.{a:=42};return 0;"
+        }) Reject("fnc main():int{"+body+"}","marked Record boundary: "+body);
+        Console.WriteLine("MARKED_RECORD_CAPTURE_CORECLR_PASS positives=5 negatives=5");
+    }
+
     public static void RunStoredPair()
     {
         foreach (string body in new[] {
@@ -954,6 +973,7 @@ internal static class StructuredCfgLoweringTests
         RunStoredPair();
         RunEmptyLocalProducts();
         RunBraceColonRecords();
+        RunMarkedRecordCapture();
         // Runtime-valued immutable rows snapshot scalars into private verified
         // SSA places: later mutation of the original local cannot change them.
         Check("fnc main():int{let int source=20;val row=infer struct{x:source,y:28};source=99;return row.x+row.y;}",
