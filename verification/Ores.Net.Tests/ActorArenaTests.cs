@@ -416,6 +416,46 @@ internal static class ActorArenaTests
                 throw new Exception("sentinel did not release final lifetime pin");
         }
 
+        // Repeated full-arena admission failures must preserve all
+        // existing owners. One freed slot admits exactly one replacement.
+        using (var full = new ActorArena(411, 1))
+        {
+            var fullTurn = full.BeginTurn(411, 1);
+            var handles = new ActorArena.Handle[ActorArena.SlotCount];
+            for (int i = 0; i < handles.Length; ++i)
+            {
+                handles[i] = full.Allocate(fullTurn, 2);
+                full.Write(fullTurn, handles[i], new byte[] { (byte)i, 42 });
+            }
+            for (int attempt = 0; attempt < 3; ++attempt)
+            {
+                try
+                {
+                    full.Allocate(fullTurn, 2);
+                    throw new Exception("full arena admitted an extra slot");
+                }
+                catch (InvalidOperationException ex) when (ex.Message == "actor arena slot quota exhausted") { }
+                for (int i = 0; i < handles.Length; ++i)
+                    if (!full.Read(fullTurn, handles[i]).SequenceEqual(new byte[] { (byte)i, 42 }))
+                        throw new Exception("quota denial changed an existing owner");
+            }
+            var retiredHandle = handles[0];
+            full.Drop(fullTurn, retiredHandle);
+            handles[0] = full.Allocate(fullTurn, 2);
+            if (!full.Read(fullTurn, handles[0]).SequenceEqual(new byte[] { 0, 0 }))
+                throw new Exception("reused slot retained retired bytes");
+            ExpectFailure(() => full.Drop(fullTurn, retiredHandle));
+            full.Write(fullTurn, handles[0], new byte[] { 0, 42 });
+            ExpectFailure(() => full.Allocate(fullTurn, 2));
+            for (int i = 0; i < handles.Length; ++i)
+            {
+                if (!full.Read(fullTurn, handles[i]).SequenceEqual(new byte[] { (byte)i, 42 }))
+                    throw new Exception("replacement changed another slot");
+                full.Drop(fullTurn, handles[i]);
+            }
+            full.EndTurn(fullTurn);
+        }
+
         using var restarted = new ActorArena(101, 2);
         var tr = restarted.BeginTurn(101, 2);
         ExpectFailure(() => restarted.Read(tr, h));
