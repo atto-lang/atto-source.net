@@ -37,10 +37,12 @@ internal static class StaticFactsV0Tests
         Require(canonical == StaticFactsV0Exporter.IndexFactsV1(scalar, "src/main.atto"),
             "deterministic JSONL");
         foreach (string invalid in new[] { "../x.atto", "/x.atto", "src//x.atto", "a:b.atto",
-            "src\\x.atto", "x.ores", "x\u0085.atto", "\ud800.atto", new string('é', 510) + ".atto" })
+            "src\\x.atto", "", "src/.", "src/..", "x\u0085.atto", "\ud800.atto" })
             Reject(() => StaticFactsV0Exporter.IndexFactsV1(scalar, invalid), "invalid unit");
         Require(StaticFactsV0Exporter.ValidIndexUnit("src/日本😀.atto"), "literal Unicode unit");
-        Require(StaticFactsV0Exporter.ValidIndexUnit(new string('a', 1019) + ".atto"), "exact byte boundary");
+        Require(StaticFactsV0Exporter.ValidIndexUnit(new string('a', 4096)), "long logical identity");
+        foreach (string key in new[] { "x.ores", "src/no_suffix", "src/日本😀", new string('é', 510) + ".atto" })
+            Require(Root(StaticFactsV0Exporter.IndexFactsV1(scalar, key).Split('\n')[0]).GetProperty("unit").GetString() == key, "lossless logical unit");
         Reject(() => StaticFactsV0Exporter.IndexFactsV1("fnc main():int{return unbound;}", "x.atto"),
             "invalid typed source");
         Reject(() => StaticFactsV0Exporter.IndexFactsV1("fnc main():int{return 0;} fnc other():int{return 1;}", "x.atto"),
