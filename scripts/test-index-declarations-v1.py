@@ -46,7 +46,11 @@ with tempfile.TemporaryDirectory() as tmp:
     assert second.returncode == 0, second.stderr
     assert (root / "first.dll").read_bytes()[:2] == b"MZ"
     assert (root / "second.dll").read_bytes()[:2] == b"MZ"
-    for bad in ["../main.atto","/main.atto","src//main.atto","src/a:b.atto","a\\b.atto","main.ores"]:
+    for unit in ['src/é.atto','src/模块.atto','src/a b.atto','src/a"b.atto','é'*509+'.atto']:
+        result = run("--index-facts-v1",src,unit)
+        assert result.returncode == 0, (unit,result.stderr)
+        assert json.loads(result.stdout.splitlines()[0])["unit"] == unit
+    for bad in ["../main.atto","/main.atto","src//main.atto","src/a:b.atto","a\\b.atto","main.ores","a\u0085.atto","é"*510+".atto"]:
         output = run("--index-facts-v1",src,bad)
         assert output.returncode != 0 and not output.stdout, bad
     for bad in [
