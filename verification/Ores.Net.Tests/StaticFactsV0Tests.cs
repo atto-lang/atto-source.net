@@ -35,9 +35,9 @@ internal static class StaticFactsV0Tests
         Require(rows.Where(r=>r.GetProperty("kind").GetString()=="function")
             .All(r=>r.GetProperty("coverage").GetString()=="partial"), "no invented body facts");
         Require(facts == IndexDeclarationsV1.Emit(chain,"src/scalar_chain.atto"), "deterministic facts-v1");
-        foreach (var path in new[]{"src/é.atto","src/模块.atto","src/a b.atto","src/a\"b.atto",new string('é',509)+".atto"})
+        foreach (var path in new[]{"src/é.atto","src/模块.atto","src/a b.atto","src/a\"b.atto",new string('é',509)+".atto",new string('é',510)+".atto","src/no_suffix","main.ores","src/日本😀",new string('x',4096)})
             Require(Root(IndexDeclarationsV1.Emit(chain,path).Split('\n')[0]).GetProperty("unit").GetString()==path, "lossless logical identity");
-        foreach (var path in new[]{"../main.atto","/main.atto","a//main.atto","a:b.atto","a\\b.atto","main.ores","a\u0085.atto","a\uD800.atto",new string('é',510)+".atto"})
+        foreach (var path in new[]{"../main.atto","/main.atto","a//main.atto","a:b.atto","a\\b.atto","","src/.","src/..","a\u0085.atto","a\uD800.atto"})
             Reject(()=>IndexDeclarationsV1.Emit(chain,path),"invalid logical unit");
         foreach (var bad in new[]{"fnc main():int{return unbound;}","fnc main():int{return true;}",
             "fnc hidden():int{return missing;} fnc main():int{return 0;}",
