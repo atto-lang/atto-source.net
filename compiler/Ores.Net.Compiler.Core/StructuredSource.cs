@@ -3175,6 +3175,14 @@ public static partial class OresStructuredParser
                 Take(";");
                 return (new StructuredDoSyncTask(at, task), task.ExitsScope);
             }
+            if (Take("switch"))
+            {
+                if (guardFailureDepth != 0)
+                    throw Error("E_GUARD: switch inside failure arm requires verified callable-return analysis");
+                var switched = ReadScalarSwitch(depth + 1, explicitDo);
+                Take(";");
+                return (new StructuredDoMatch(at, switched), !switched.Completes);
+            }
             if (explicitDo && Current.Text == "match")
             {
                 if (guardFailureDepth != 0)
