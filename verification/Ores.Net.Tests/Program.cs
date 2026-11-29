@@ -100,6 +100,7 @@ if (args.Length == 1 && args[0] == "--declared-state-intrinsics")
     return;
 }
 
+SuiteLedger.Run("PinnedScalarCilArtifactSelfTest.Run", () => PinnedScalarCilArtifactSelfTest.Run());
 SuiteLedger.Run("AttachedStructTargetTests.Run", () => AttachedStructTargetTests.Run());
 SuiteLedger.Run("DisjointFieldPlaceAdmissionTests.Run", () => DisjointFieldPlaceAdmissionTests.Run()); // reject-only; never guest parity
 SuiteLedger.Run("ReadonlyShapeProjectionV1Tests.Run", () => ReadonlyShapeProjectionV1Tests.Run());
