@@ -22,7 +22,75 @@ internal static class StaticFactsV0Tests
 
     public static void Run()
     {
+        const string chain = "fnc increment(int input): int { return input + 1; }\nfnc twice(int input): int { return input + input; }\nfnc main(): int { return twice(increment(10)); }\n";
+        var facts = IndexDeclarationsV1.Emit(chain, "src/scalar_chain.atto");
+        var rows = facts.Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(Root).ToArray();
+        Require(rows.Length == 6, "facts-v1 inventory");
+        Require(rows[0].GetProperty("source_sha256").GetString() ==
+            "0f1e58f6498709a43f27e086211ab9cf9290ea8b01ec2c7678326669c1472ea6", "portable source digest");
+        Require(rows.Where(r=>r.GetProperty("kind").GetString()=="function")
+            .Select(r=>r.GetProperty("id").GetString()).SequenceEqual(new[]{"increment/1","twice/1","main/0"}), "portable function identities");
+        Require(rows.Where(r=>r.GetProperty("kind").GetString()=="binding")
+            .Select(r=>r.GetProperty("id").GetString()).SequenceEqual(new[]{"increment/1#input@0","twice/1#input@0"}), "portable parameter identities");
+        Require(rows.Where(r=>r.GetProperty("kind").GetString()=="function")
+            .All(r=>r.GetProperty("coverage").GetString()=="partial"), "no invented body facts");
+        Require(facts == IndexDeclarationsV1.Emit(chain,"src/scalar_chain.atto"), "deterministic facts-v1");
+        foreach (var path in new[]{"src/é.atto","src/模块.atto","src/a b.atto","src/a\"b.atto",new string('é',509)+".atto",new string('é',510)+".atto","src/no_suffix","main.ores","src/日本😀",new string('x',4096)})
+            Require(Root(IndexDeclarationsV1.Emit(chain,path).Split('\n')[0]).GetProperty("unit").GetString()==path, "lossless logical identity");
+        foreach (var path in new[]{"../main.atto","/main.atto","a//main.atto","a:b.atto","a\\b.atto","","src/.","src/..","a\u0085.atto","a\uD800.atto"})
+            Reject(()=>IndexDeclarationsV1.Emit(chain,path),"invalid logical unit");
+        foreach (var bad in new[]{"fnc main():int{return unbound;}","fnc main():int{return true;}",
+            "fnc hidden():int{return missing;} fnc main():int{return 0;}",
+            "use namespace example; fnc main():int{return 0;}",
+            "suspends fnc main():int{return 0;}"})
+            Reject(()=>IndexDeclarationsV1.Emit(bad,"main.atto"),"unsupported or invalid declaration profile");
+
+        var cfgText = IndexCfgV1.Emit(chain, "src/scalar_chain.atto");
+        var cfg = Root(cfgText);
+        Require(cfg.GetProperty("schema").GetString() == "atto-index-scalar-cfg-v1", "CFG schema");
+        Require(cfg.GetProperty("source_sha256").GetString() == "0f1e58f6498709a43f27e086211ab9cf9290ea8b01ec2c7678326669c1472ea6", "CFG source receipt");
+        var graph = cfg.GetProperty("functions").EnumerateArray().ToArray();
+        Require(graph.Select(g => g.GetProperty("name").GetString()).SequenceEqual(new[]{"increment","twice","main"}), "CFG method boundaries");
+        Require(graph[2].GetProperty("blocks").EnumerateArray().SelectMany(b => b.GetProperty("ops").EnumerateArray()).Count(o => o.GetProperty("op").GetString() == "Call") == 2, "actual typed call instructions");
+        Require(cfgText == IndexCfgV1.Emit(chain, "src/scalar_chain.atto"), "deterministic CFG receipt");
+        var branchCfg = Root(IndexCfgV1.Emit("fnc main():int{if true{return 42;}else{return 7;}}", "branch.atto"));
+        Require(branchCfg.GetProperty("functions")[0].GetProperty("blocks").EnumerateArray().Any(b => b.GetProperty("term").GetProperty("op").GetString() == "branch"), "actual CFG branch");
+        Reject(() => IndexCfgV1.Emit("fnc main():int{return true;}", "bad.atto"), "invalid CFG input");
+        Reject(() => IndexCfgV1.Emit(chain, "../bad.atto"), "invalid CFG logical path");
+
         const string scalar = "fnc main():int{return 2+3*4;}";
+        var canonical = StaticFactsV0Exporter.IndexFactsV1(scalar, "src/main.atto");
+        var mainRows = canonical.Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(Root).ToArray();
+        Require(mainRows.Length == 2 && mainRows[0].GetProperty("schema").GetString() == "atto-index-facts-v1",
+            "canonical declaration stream");
+        Require(mainRows[0].GetProperty("source_sha256").GetString() ==
+            Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(scalar))).ToLowerInvariant(),
+            "canonical source byte digest");
+        Require(mainRows[1].GetProperty("id").GetString() == "main/0" &&
+            mainRows[1].GetProperty("ret").GetString() == "int" &&
+            mainRows[1].GetProperty("coverage").GetString() == "partial" &&
+            mainRows[1].GetProperty("line").GetInt32() == 0, "partial declaration only");
+        Require(canonical == StaticFactsV0Exporter.IndexFactsV1(scalar, "src/main.atto"),
+            "deterministic JSONL");
+        foreach (string invalid in new[] { "../x.atto", "/x.atto", "src//x.atto", "a:b.atto",
+            "src\\x.atto", "", "src/.", "src/..", "x\u0085.atto", "\ud800.atto" })
+            Reject(() => StaticFactsV0Exporter.IndexFactsV1(scalar, invalid), "invalid unit");
+        Require(StaticFactsV0Exporter.ValidIndexUnit("src/日本😀.atto"), "literal Unicode unit");
+        Require(StaticFactsV0Exporter.ValidIndexUnit(new string('a', 4096)), "long logical identity");
+        foreach (string key in new[] { "x.ores", "src/no_suffix", "src/日本😀", new string('é', 510) + ".atto" })
+            Require(Root(StaticFactsV0Exporter.IndexFactsV1(scalar, key).Split('\n')[0]).GetProperty("unit").GetString() == key, "lossless logical unit");
+        Reject(() => StaticFactsV0Exporter.IndexFactsV1("fnc main():int{return unbound;}", "x.atto"),
+            "invalid typed source");
+        Reject(() => StaticFactsV0Exporter.IndexFactsV1("fnc main():int{return 0;} fnc other():int{return 1;}", "x.atto"),
+            "hidden extra declaration");
+        // Both checked entry points agree on the shared declaration profile.
+        var broadMain = IndexDeclarationsV1.Emit(scalar, "src/main.atto").Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(Root).ToArray();
+        Require(broadMain.Length == 2 && broadMain[1].GetRawText() == mainRows[1].GetRawText(),
+            "verified scalar and structured CFG declaration projection agree");
+        foreach (var key in new[] {"src/日本😀", "src/a b.atto", "main.ores"})
+            Require(Root(IndexDeclarationsV1.Emit(scalar,key).Split('\n')[0]).GetProperty("unit").GetString() ==
+                Root(StaticFactsV0Exporter.IndexFactsV1(scalar,key).Split('\n')[0]).GetProperty("unit").GetString(),
+                "shared logical unit identity");
         string first = StaticFactsV0Exporter.FromCompiledScalarSource(scalar);
         string second = StaticFactsV0Exporter.FromCompiledScalarSource(scalar);
         Require(first == second, "production scalar export deterministic");
