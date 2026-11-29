@@ -108,6 +108,43 @@ internal static class GuestCooperationBudgetSelfTest
         catch (InvalidOperationException) { insufficient = true; }
         Require(insufficient && weighted.RemainingFuel == 9,
             "failed charge is atomic");
+        var admitted = new GuestCooperationBudget(1025);
+        for (int i=0;i<4;i++)
+            Require(admitted.AdmitOperation(128)==GuestCooperationBudget.Admission.Poll,
+                "exact 512 dispatch");
+        Require(admitted.AdmitOperation(1)==GuestCooperationBudget.Admission.DispatchFull &&
+            admitted.RemainingFuel==513,"full dispatch must not debit");
+        admitted.BeginDispatch();
+        for (int i=0;i<4;i++)
+            Require(admitted.AdmitOperation(128)==GuestCooperationBudget.Admission.Poll,"second slice");
+        Require(admitted.AdmitOperation(1)==GuestCooperationBudget.Admission.DispatchFull,
+            "second slice cap");
+        admitted.BeginDispatch();
+        Require(admitted.AdmitOperation(1)==GuestCooperationBudget.Admission.Continue &&
+            admitted.RemainingFuel==0,"last unit");
+        bool empty=false;
+        try { admitted.AdmitOperation(1); } catch(InvalidOperationException) { empty=true; }
+        Require(empty,"lifetime exhaustion");
+
+        // Independently model 20,000 mixed weights and dispatch transitions.
+        var meter=new GuestCooperationBudget(10_000_000);
+        ulong total=0, dispatch=0; uint seed=0x12345678;
+        for(int i=0;i<20000;i++) {
+            seed=unchecked(seed*1664525u+1013904223u);
+            ulong weight=seed%128u+1u;
+            var actual=meter.AdmitOperation(weight);
+            if(dispatch+weight>512) {
+                Require(actual==GuestCooperationBudget.Admission.DispatchFull &&
+                    meter.RemainingFuel==10_000_000-total,"atomic dispatch denial");
+                meter.BeginDispatch(); dispatch=0;
+                actual=meter.AdmitOperation(weight);
+            }
+            var expected=(total+weight)/128!=total/128 ?
+                GuestCooperationBudget.Admission.Poll : GuestCooperationBudget.Admission.Continue;
+            Require(actual==expected,"persistent polling phase");
+            total+=weight; dispatch+=weight;
+            Require(meter.RemainingFuel==10_000_000-total,"fuel conservation");
+        }
         Console.WriteLine("PASS .NET guest cooperation budget: 128 ticks, persistent fuel (host-only)");
     }
 }
