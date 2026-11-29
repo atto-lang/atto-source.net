@@ -21,6 +21,8 @@ expect_42() {
   fi
   echo "ATTO_DIRECT_CIL_$label"_PASS exit=42
 }
+# Independent bounded lifetime model; does not replace guest execution.
+python3 scripts/check-point-placement-model.py
 dotnet build "$compiler" -c Release
 # Compiled guest parity for the bounded non-owning local Pointer<int> profile.
 # Each source fixture is compiled to CIL, then executed in CoreCLR AND
@@ -33,7 +35,8 @@ for fixture in \
   fixtures/cil/pointer-slot-rebind.atto \
   fixtures/cil/pointer-slot-empty.atto \
   fixtures/cil/pointer-slot-survivor.atto \
-  fixtures/cil/pointer-slot-budget-boundary.atto; do
+  fixtures/cil/pointer-slot-budget-boundary.atto \
+  fixtures/cil/pointer-placement-point.atto; do
   name="$(basename "$fixture" .atto)"
   rm -f "$guest"
   dotnet run --no-build -c Release --project "$compiler" -- "$fixture" "$guest"
@@ -46,7 +49,7 @@ for fixture in \
   test -x "$output/Atto.Cil.Guest.Host"
   expect_42 POINTER_NATIVEAOT_GUEST "$output/Atto.Cil.Guest.Host"
 done
-echo "ATTO_POINTER_LOCAL_CIL_NATIVEAOT_PASS guests=7"
+echo "ATTO_POINTER_LOCAL_CIL_NATIVEAOT_PASS guests=8"
 
 # All pointer-negative fixtures require a scoped E_POINTER_* failure and
 # an empty emitted-artifact directory. This is compiled-source rejection,
@@ -74,7 +77,7 @@ for fixture in fixtures/cil/negative/pointer-*.atto; do
   }
   pointer_reject_count=$((pointer_reject_count + 1))
 done
-test "$pointer_reject_count" -eq 34
+test "$pointer_reject_count" -eq 42
 echo "ATTO_POINTER_LOCAL_CIL_NEGATIVE_PASS rejected=$pointer_reject_count"
 
 # Additional fail-closed lexical and authority cases; comments are not tokens.

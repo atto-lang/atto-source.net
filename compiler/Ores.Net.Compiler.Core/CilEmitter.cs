@@ -367,18 +367,7 @@ public static class CilEmitter
         var peBytes = new BlobBuilder();
         pe.Serialize(peBytes);
 
-        var fullPath = Path.GetFullPath(outputFile);
-        Directory.CreateDirectory(Path.GetDirectoryName(fullPath)!);
-        var temporary = fullPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
-        try
-        {
-            File.WriteAllBytes(temporary, peBytes.ToArray());
-            File.Move(temporary, fullPath, overwrite: true);
-        }
-        finally
-        {
-            if (File.Exists(temporary)) File.Delete(temporary);
-        }
+        CilArtifactPublisher.Publish(outputFile, peBytes.ToArray());
     }
 
     // Experimental multi-method Native AOT assembly. MethodDef handles are
@@ -543,15 +532,7 @@ public static class CilEmitter
     internal static void PublishLibraryBytes(string outputFile,byte[] bytes)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(outputFile);
-        string full = Path.GetFullPath(outputFile);
-        Directory.CreateDirectory(Path.GetDirectoryName(full)!);
-        string temporary = full + "." + Guid.NewGuid().ToString("N") + ".tmp";
-        try
-        {
-            File.WriteAllBytes(temporary, bytes);
-            File.Move(temporary, full, overwrite: true);
-        }
-        finally { if (File.Exists(temporary)) File.Delete(temporary); }
+        CilArtifactPublisher.Publish(outputFile, bytes);
     }
 
     // This second gate cross-checks actual module member signatures after

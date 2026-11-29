@@ -3,7 +3,7 @@ pub fnc main(): int {
     let int total = 0;
     loop {
         do switch n over
-            case 0, 1:
+            case 0, 1, 7, 31, 63, 64, 95, 99:
                 total = total + 1;
             case n < 50:
                 total = total + 2;
