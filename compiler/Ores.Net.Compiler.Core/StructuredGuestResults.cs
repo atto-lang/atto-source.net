@@ -21,6 +21,8 @@ public sealed record StructuredPropagate(int At, StructuredExpr Operand, IrValue
     : StructuredExpr(At, PayloadType);
 public sealed record StructuredErrorTest(int At, StructuredExpr Error, string Name, bool IsType)
     : StructuredExpr(At, IrValueType.Bool);
+internal sealed record StructuredDeferredStdout(int At, string Text) : StructuredStmt(At);
+internal sealed record StructuredLexicalDefer(int At, IReadOnlyList<StructuredStmt> Cleanup) : StructuredStmt(At);
 public sealed record StructuredSignal(int At, StructuredExpr Error, CfgGuestEffect Effect)
     : StructuredStmt(At);
 
@@ -61,6 +63,8 @@ public static partial class OresStructuredParser
         private IrValueType? expectedExpressionType;
         private int trapOperandDepth;
         private int guardFailureDepth;
+        private int? lexicalDeferScope;
+        private int lexicalDeferExpansion;
 
         private StructuredFunction WrapTrappedCallable(StructuredFunction declaration, int at)
         {
@@ -102,6 +106,9 @@ public static partial class OresStructuredParser
             {
                 index += 2;
                 trapOperandDepth++;
+                int? previousDeferScope = lexicalDeferScope;
+                lexicalDeferScope = scopes.Count + 1;
+                lexicalDeferExpansion = 0;
                 try
                 {
                     var task = ReadInlineTask(depth + 1, imperative: false, writeBack: true);
@@ -111,7 +118,7 @@ public static partial class OresStructuredParser
                     return new StructuredSyncTaskValue(at,
                         task with { Body = body, Type = IrValueType.ResultI64 });
                 }
-                finally { trapOperandDepth--; }
+                finally { lexicalDeferScope = previousDeferScope; trapOperandDepth--; }
             }
             trapOperandDepth++;
             StructuredExpr operand;
@@ -122,9 +129,9 @@ public static partial class OresStructuredParser
 
         // Admit only source operations proven not to raise an ordinary
         // error, except the explicit throw that is converted to Err.
-        // This closed whitelist excludes checked arithmetic, calls,
-        // unwrap, suspension, loops, nested tasks and cleanup until their
-        // exceptional edges carry the current lexical environment.
+        // This pure whitelist excludes potentially throwing operations.
+        // Selected checked scalar RHS expressions use separate Err edges;
+        // calls, suspension, loops, nested tasks and cleanup remain closed.
         private static bool TrapInlinePure(StructuredExpr value) => value switch
         {
             StructuredInt or StructuredBool => true,
@@ -140,35 +147,125 @@ public static partial class OresStructuredParser
             _ => false
         };
 
-        private IReadOnlyList<StructuredStmt> TrapInlineStatements(IReadOnlyList<StructuredStmt> statements)
+        // A checked scalar RHS has no lexical writes of its own. Use the
+        // existing ordinary-error trap ABI on just that RHS, not the task.
+        // The surrounding SSA error edge retains all completed assignments.
+        private static bool TrapInlineCheckedI64(StructuredExpr value) =>
+            value.Type == IrValueType.I64 && (TrapInlinePure(value) || value switch
+            {
+                StructuredNegate neg => TrapInlineCheckedI64(neg.Value),
+                StructuredBinary binary when binary.Operator is
+                    (StructuredOperator.Add or StructuredOperator.Subtract or
+                     StructuredOperator.Multiply or StructuredOperator.Divide or
+                     StructuredOperator.Remainder or StructuredOperator.Modulo) =>
+                        TrapInlineCheckedI64(binary.Left) && TrapInlineCheckedI64(binary.Right),
+                StructuredOptionUnwrap { Option: StructuredRead read } =>
+                    read.Type == IrValueType.OptionI64,
+                _ => false
+            });
+
+        private int lexicalTrapRhsId;
+        private void TrapInlineCheckedAssignment(List<StructuredStmt> body,
+            StructuredExpr value, Func<StructuredExpr, StructuredStmt> install,
+            IReadOnlyList<StructuredLexicalDefer> cleanup)
         {
+            int at = value.Offset;
+            // This prefix is reserved by the source reader. IDs are unique
+            // within the compilation and not visible to guest source.
+            string name = TrappedBodyPrefix + "rhs_" + lexicalTrapRhsId++;
+            var read = new StructuredRead(at, name, IrValueType.ResultI64);
+            body.Add(new StructuredLet(at, name, IrValueType.ResultI64,
+                new StructuredTrap(at, value, IrValueType.ResultI64), StructuredBindingKind.Val));
+            body.Add(new StructuredIf(at,
+                new StructuredResultInspect(at, read, CfgOpcode.ResultIsErr, IrValueType.Bool),
+                ExitWithCleanup(read, cleanup), null));
+            // Only the Ok edge reaches installation. The error edge exits
+            // with the original typed Error payload, not a reconstructed one.
+            body.Add(install(new StructuredResultInspect(at, read,
+                CfgOpcode.ResultUnwrap, IrValueType.I64)));
+        }
+
+        private IReadOnlyList<StructuredStmt> ExitWithCleanup(StructuredExpr result,
+            IReadOnlyList<StructuredLexicalDefer> cleanup)
+        {
+            if (cleanup.Count == 0) return new StructuredStmt[] { new StructuredLocalExit(result.Offset, result) };
+            int at = result.Offset;
+            string name = TrappedBodyPrefix + "cleanup_" + lexicalTrapRhsId++;
+            // Snapshot return/error before any deferred mutation. The result
+            // itself is not recomputed after cleanup.
+            var exit = new List<StructuredStmt> {
+                new StructuredLet(at, name, IrValueType.ResultI64, result, StructuredBindingKind.Val)
+            };
+            // Reverse registration order, but preserve statement order inside
+            // each defer block. Bound the total cloned cleanup statements.
+            for (int i = cleanup.Count - 1; i >= 0; i--)
+            {
+                lexicalDeferExpansion += cleanup[i].Cleanup.Count;
+                if (lexicalDeferExpansion > MaxStatements)
+                    throw Error("E_LEXICAL_CLEANUP_UNSUPPORTED: cleanup expansion budget");
+                exit.AddRange(cleanup[i].Cleanup);
+            }
+            exit.Add(new StructuredLocalExit(at, new StructuredRead(at, name, IrValueType.ResultI64)));
+            return exit.AsReadOnly();
+        }
+
+        private IReadOnlyList<StructuredStmt> TrapInlineStatements(IReadOnlyList<StructuredStmt> statements,
+            IReadOnlyList<StructuredLexicalDefer>? inherited = null)
+        {
+            var cleanup = new List<StructuredLexicalDefer>(inherited ?? Array.Empty<StructuredLexicalDefer>());
             var body = new List<StructuredStmt>(statements.Count);
             foreach (var stmt in statements)
             {
                 switch (stmt)
                 {
+                    case StructuredLexicalDefer deferred:
+                        if (inherited is not null || cleanup.Count >= 8 ||
+                            deferred.Cleanup.Count == 0 || deferred.Cleanup.Count > 16 ||
+                            deferred.Cleanup.Any(statement => statement switch
+                            {
+                                StructuredSet set => !TrapInlinePure(set.Value),
+                                StructuredDeferredStdout => deferred.Cleanup.Count != 1,
+                                _ => true
+                            }))
+                            throw Error("E_LEXICAL_CLEANUP_UNSUPPORTED: only eight root scalar registrations with at most sixteen assignments each are admitted");
+                        cleanup.Add(deferred);
+                        break;
                     case StructuredLet declaration when TrapInlinePure(declaration.Initializer):
                     case StructuredSet assignment when TrapInlinePure(assignment.Value):
                         body.Add(stmt);
                         break;
+                    case StructuredLet declaration when TrapInlineCheckedI64(declaration.Initializer):
+                        TrapInlineCheckedAssignment(body, declaration.Initializer,
+                            value => declaration with { Initializer = value }, cleanup);
+                        break;
+                    case StructuredSet assignment when TrapInlineCheckedI64(assignment.Value):
+                        TrapInlineCheckedAssignment(body, assignment.Value,
+                            value => assignment with { Value = value }, cleanup);
+                        break;
                     case StructuredIf conditional when TrapInlinePure(conditional.Condition):
                         body.Add(conditional with {
-                            Then = TrapInlineStatements(conditional.Then),
-                            Else = conditional.Else is null ? null : TrapInlineStatements(conditional.Else)
+                            Then = TrapInlineStatements(conditional.Then, cleanup),
+                            Else = conditional.Else is null ? null : TrapInlineStatements(conditional.Else, cleanup)
                         });
                         break;
                     case StructuredLocalExit { Value: { } value } returned when
                         value.Type == IrValueType.I64 && TrapInlinePure(value):
-                        body.Add(new StructuredLocalExit(returned.Offset,
-                            new StructuredResult(returned.Offset, value, true, IrValueType.ResultI64)));
+                        body.AddRange(ExitWithCleanup(
+                            new StructuredResult(returned.Offset, value, true, IrValueType.ResultI64), cleanup));
+                        break;
+                    case StructuredLocalExit { Value: { } value } returned when TrapInlineCheckedI64(value):
+                        body.AddRange(ExitWithCleanup(
+                            new StructuredTrap(returned.Offset, value, IrValueType.ResultI64), cleanup));
                         break;
                     case StructuredSignal { Effect: CfgGuestEffect.Throw, Error: StructuredGuestError } signal:
-                        body.Add(new StructuredLocalExit(signal.Offset,
-                            new StructuredResult(signal.Offset, signal.Error, false, IrValueType.ResultI64)));
+                        body.AddRange(ExitWithCleanup(
+                            new StructuredResult(signal.Offset, signal.Error, false, IrValueType.ResultI64), cleanup));
                         break;
                     // Terminal effects remain terminal and never become Err.
                     case StructuredSignal { Effect: CfgGuestEffect.Panic or CfgGuestEffect.Raise,
                         Error: StructuredGuestError }:
+                        if (cleanup.Count != 0)
+                            throw Error("E_LEXICAL_CLEANUP_UNSUPPORTED: terminal effect cleanup needs a verified policy");
                         body.Add(stmt);
                         break;
                     default:
