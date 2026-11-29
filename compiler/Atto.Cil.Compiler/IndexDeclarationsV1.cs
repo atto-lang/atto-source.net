@@ -14,10 +14,16 @@ internal static class IndexDeclarationsV1
     private static bool Digit(char c) => c is >= '0' and <= '9';
     private static bool Identifier(string s) => s.Length is > 0 and <= 128 &&
         Letter(s[0]) && s.All(c => Letter(c) || Digit(c));
-    private static bool LogicalUnit(string s) => s.Length is >= 6 and <= 512 &&
-        s.EndsWith(".atto", StringComparison.Ordinal) &&
-        s.Split('/').All(p => p.Length > 0 && p is not ("." or "..") &&
-            p.All(c => Letter(c) || Digit(c) || c is '-' or '.'));
+    // Same lossless UTF-8 unit identity as Rust/Java/JS; no normalization.
+    private static bool LogicalUnit(string s)
+    {
+        if (!s.EndsWith(".atto", StringComparison.Ordinal) ||
+            s.Any(c => char.IsControl(c) || c == ':' || c == '\\') ||
+            s.Split('/').Any(p => p.Length == 0 || p is "." or ".."))
+            return false;
+        try { return new UTF8Encoding(false, true).GetByteCount(s) <= 1024; }
+        catch (EncoderFallbackException) { return false; }
+    }
 
     private static byte[] ReadSource(string path)
     {
