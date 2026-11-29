@@ -146,9 +146,10 @@ function verifyReference(evaluate){
     need(evaluate(d).value===String(n%2?y:x),"parallel edge assignment");
     loopCases++;
     if(n>0&&n%2===1&&x!==y){
-      d.functions[0].blocks[2].term.edge.args=[9,7,7];
-      // With one swap (or an odd number), checking the first output alone is insufficient.
+      // Observe the second output in both the control and mutant.
       d.functions[0].blocks[3].term.value=7;
+      need(evaluate(d).value===String(x),"second parallel edge result");
+      d.functions[0].blocks[2].term.edge.args=[9,7,7];
       need(evaluate(d).value!==String(x),"collapsed edge assignment undetected");mutationCases++;
     }
   }
