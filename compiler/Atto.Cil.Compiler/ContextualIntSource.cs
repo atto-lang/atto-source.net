@@ -6,6 +6,7 @@ namespace Atto.Cil.Compiler;
 internal static class ContextualIntSource
 {
     private const string Prefix = "_atto_ctx_v1_";
+    private const int MaxArguments = 8, MaxStoredSlots = 4, MaxVariants = 16;
     private static CompilerError Denied(string message) => new("E_CONTEXT_PROFILE", message);
     internal static List<string>? Lower(List<string> source)
     {
@@ -19,14 +20,14 @@ internal static class ContextualIntSource
         void Need(string t) { if (!Eat(t)) throw Denied("expected " + t + ", got " + Peek()); }
         bool IsName(string t) => t.Length > 0 && (char.IsAsciiLetter(t[0]) || t[0] == '_') &&
             t.All(c => char.IsAsciiLetterOrDigit(c) || c == '_') &&
-            t is not ("define" or "class" or "as" or "pub" or "static" or "fnc" or "main" or "int" or "bool" or "const" or "val" or "let" or "return" or "new" or "make" or "end" or "true" or "false" or "Pointer" or "stdio" or "process" or "actor" or "await" or "spawn" or "self" or "import" or "use" or "namespace");
+            t is not ("define" or "class" or "as" or "pub" or "static" or "fnc" or "main" or "int" or "bool" or "const" or "val" or "let" or "return" or "new" or "make" or "end" or "true" or "false" or "Pointer" or "stdio" or "process" or "actor" or "await" or "spawn" or "self" or "super" or "set" or "import" or "use" or "namespace");
         string Name() { string t = Peek(); if (!IsName(t)) throw Denied("invalid contextual name"); pos++; return t; }
         List<string> Parameters()
         {
             Need("("); List<string> result = [];
             if (!Eat(")"))
             {
-                do { Need("int"); result.Add(Name()); if (result.Count > 8) throw Denied("parameter limit"); } while (Eat(","));
+                do { Need("int"); result.Add(Name()); if (result.Count > MaxArguments) throw Denied("parameter limit"); } while (Eat(","));
                 Need(")");
             }
             return result;
@@ -35,7 +36,7 @@ internal static class ContextualIntSource
         string member = Name(); Need(":"); Need(":");
         var captures = Parameters(); var ordinary = Parameters();
         var parameters = captures.Concat(ordinary).ToList();
-        if (captures.Count is < 1 or > 4 || parameters.Count > 8 ||
+        if (member == owner || captures.Count < 1 || parameters.Count > MaxArguments ||
             parameters.Distinct(StringComparer.Ordinal).Count() != parameters.Count || parameters.Contains(owner))
             throw Denied("invalid integer context schema");
         if (!Eat("->")) Need(":"); Need("int"); Need("{"); Need("return");
@@ -82,7 +83,7 @@ internal static class ContextualIntSource
         string Variant(List<int> order) {
             string key=string.Join(",",order);
             if(variants.TryGetValue(key,out string? found))return found;
-            if(variants.Count>=16)throw Denied("named specialization budget");
+            if(variants.Count>=MaxVariants)throw Denied("named specialization budget");
             string target=Prefix+"order_"+variants.Count;
             variantTokens.AddRange(["fnc",target,"("]);
             int n=0;
@@ -141,7 +142,7 @@ internal static class ContextualIntSource
         {
             Need(owner); Need(":"); Need(":"); Need("(");
             bool named = pos + 1 < source.Count && IsName(Peek()) && source[pos + 1] == "=";
-            if (slots + captures.Count > 4) throw Denied("direct CIL local slot limit");
+            if (slots + captures.Count > MaxStoredSlots) throw Denied("direct CIL local slot limit");
             var saved = Enumerable.Repeat("", captures.Count).ToList();
             for (int k = 0; k < captures.Count; k++) {
                 if (k > 0) Need(",");
@@ -166,7 +167,7 @@ internal static class ContextualIntSource
                 if (target == owner || aliases.ContainsKey(target) || (!declaration && !locals.ContainsKey(target)))
                     throw Denied("set requires existing scalar let; contextual aliases immutable");
                 Need("="); var rhs = Plain(); Need(";");
-                if (slots >= 4) throw Denied("direct CIL local slot limit");
+                if (slots >= MaxStoredSlots) throw Denied("direct CIL local slot limit");
                 string local = Prefix + "slot_" + slots++;
                 output.AddRange(["val", local, "=", .. rhs, ";"]);
                 locals[target] = local;
