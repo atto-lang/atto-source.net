@@ -305,6 +305,37 @@ internal static class ActorArenaTests
             !factoryArena.PhysicallyDisposed || factoryArena.OutstandingExternalLeases != 0)
             throw new Exception("factory completion failed to release last lifetime pin");
 
+        // Independent incarnations of the same actor identity. A late old
+        // completion can settle only its own retired arena, never a new pin.
+        using var oldIncarnation = new ActorArena(408, 1);
+        var oldTurn = oldIncarnation.BeginTurn(408, 1);
+        var oldCompletion = new System.Threading.Tasks.TaskCompletionSource<int>(
+            System.Threading.Tasks.TaskCreationOptions.RunContinuationsAsynchronously);
+        var oldTracked = oldIncarnation.TrackExternalCompletion(oldTurn, oldCompletion.Task);
+        oldIncarnation.EndTurn(oldTurn);
+        oldIncarnation.Dispose();
+        if (!oldIncarnation.Retired || oldIncarnation.PhysicallyDisposed ||
+            oldIncarnation.OutstandingExternalLeases != 1)
+            throw new Exception("old incarnation must remain pinned");
+        using var newIncarnation = new ActorArena(408, 2);
+        var newTurn = newIncarnation.BeginTurn(408, 2);
+        var newCompletion = new System.Threading.Tasks.TaskCompletionSource<int>(
+            System.Threading.Tasks.TaskCreationOptions.RunContinuationsAsynchronously);
+        var newTracked = newIncarnation.TrackExternalCompletion(newTurn, newCompletion.Task);
+        newIncarnation.EndTurn(newTurn);
+        newIncarnation.Dispose();
+        oldCompletion.SetResult(7);
+        if (oldTracked.WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult() != 7 ||
+            !oldIncarnation.PhysicallyDisposed || oldIncarnation.OutstandingExternalLeases != 0)
+            throw new Exception("old incarnation did not settle independently");
+        if (!newIncarnation.Retired || newIncarnation.PhysicallyDisposed ||
+            newIncarnation.OutstandingExternalLeases != 1 || newTracked.IsCompleted)
+            throw new Exception("late old completion disturbed replacement lifetime pin");
+        newCompletion.SetResult(42);
+        if (newTracked.WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult() != 42 ||
+            !newIncarnation.PhysicallyDisposed || newIncarnation.OutstandingExternalLeases != 0)
+            throw new Exception("new incarnation did not settle its own lifetime pin");
+
         using var restarted = new ActorArena(101, 2);
         var tr = restarted.BeginTurn(101, 2);
         ExpectFailure(() => restarted.Read(tr, h));
