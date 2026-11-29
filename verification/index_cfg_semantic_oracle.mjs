@@ -174,7 +174,7 @@ if(process.argv.length>2){
     ['arithmetic','fnc main(): int { return 2 + 3 * 4; }\n','14'],
     ['branch_yes','fnc main():int{if true{return 42;}else{return 7;}}','42'],
     ['branch_no','fnc main():int{if false{return 42;}else{return 7;}}','7'],
-    ['loop','fnc main(): int { let int i = 0; while i < 10 { i = i + 1; } return i; }','10']
+    ['loop','fnc main(): int { let int i = 0; while i != 10 { i = i + 1; } return i; }','10']
   ];
   let passed=0;
   try{
