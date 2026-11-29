@@ -122,6 +122,9 @@ public static partial class OresParser
                     throw new FormatException($"EXPORT_BACKEND_UNSUPPORTED: only fnc main is lowered in .NET NativeAOT scalar compiler at offset {token.Offset}");
                 if (declaration.Scope != ExplicitExportScope.Public)
                     throw new FormatException($"EXPORT_PACKAGE_LINKER_UNSUPPORTED: package-only main needs module-scoped linkage at offset {token.Offset}");
+                // Keep the checked directive's position in the grammar. Only
+                // Reader's file-root production may consume this marker.
+                stripped.Add(token);
                 i = j;
                 continue;
             }
@@ -148,6 +151,9 @@ public static partial class OresParser
             // Original UTF-16 source must reject raw terminal controls in comments/literals.
             if (c == (char)0x001b || c == (char)0x007f)
                 throw new FormatException($"Source contains terminal control at offset {i}");
+            if (source[i] is '\u061c' or '\u200e' or '\u200f' or
+                >= '\u202a' and <= '\u202e' or >= '\u2066' and <= '\u2069')
+                throw new FormatException($"Source contains bidirectional Unicode control at offset {i}");
             if (char.IsHighSurrogate(c))
             {
                 if (i + 1 >= source.Length || !char.IsLowSurrogate(source[i + 1]))
@@ -846,6 +852,7 @@ public static partial class OresParser
                 _i += 2;
                 return new Token("->", start);
             }
+            if (ch == '•') { _i++; return new Token("•", start); }
             // Preserve the explicit free-function header/body separator.
             if (ch == ':' && _i + 1 < text.Length && text[_i + 1] == ':')
             {
@@ -1156,12 +1163,20 @@ public static partial class OresParser
 
         private void Expect(string value)
         {
+            if (Current.Text == "export" && value != "export")
+                throw new FormatException($"EXPORT_SCOPE: exports must be file-level at offset {Current.Offset}");
             if (!Take(value))
                 throw new FormatException($"Expected '{value}' at offset {Current.Offset}");
         }
 
+        private void SkipFileExports()
+        {
+            while (Take("export")) { }
+        }
+
         public Expression ParseProgram()
         {
+            SkipFileExports();
             if (Take("import"))
             {
                 Expect("dotnet");
@@ -1183,7 +1198,9 @@ public static partial class OresParser
                 _dotnetMathAlias = alias;
                 Expect(";");
             }
+            SkipFileExports();
             ParseMacroPrelude();
+            SkipFileExports();
             bool defined = false, exposed = false;
             while (Current.Text is "define" or "pub")
             {
@@ -1214,13 +1231,41 @@ public static partial class OresParser
             if (Current.Text == "model")
                 throw new FormatException(
                     $"MODEL_LOWERING_UNSUPPORTED: .NET requires typed nominal ModelGraph lowering at offset {Current.Offset}");
-            Expect("fnc");
+            bool marked = Take("fnc") || Take("routine");
+            bool angleReturn = Take("<");
+            bool prefixReturn = angleReturn || Current.Text == "int";
+            if (prefixReturn)
+            {
+                Expect("int");
+                if (angleReturn) Expect(">");
+                bool separator = Take("•");
+                if (!separator && Current.Text == "<" && _index + 1 < tokens.Count &&
+                    tokens[_index + 1].Text == "-" &&
+                    Current.Offset + 1 == tokens[_index + 1].Offset)
+                {
+                    _index += 2;
+                    separator = true;
+                }
+                if (!angleReturn && !separator)
+                    throw new FormatException("E_RETURN_ANNOTATION: bare prefix requires contiguous <- or •");
+            }
+            else if (!marked)
+                throw new FormatException("Expected fnc/routine or scalar return prefix");
             Expect("main");
             Expect("(");
             Expect(")");
-            bool arrowReturn = !Take(":");
-            if (arrowReturn) Expect("->");
-            Expect("int");
+            bool arrowReturn = false;
+            if (prefixReturn)
+            {
+                if (Current.Text is ":" or "->")
+                    throw new FormatException($"E_RETURN_ANNOTATION: duplicate return type at offset {Current.Offset}");
+            }
+            else
+            {
+                arrowReturn = !Take(":");
+                if (arrowReturn) Expect("->");
+                Expect("int");
+            }
             bool braced = Take("{");
             bool explicitSeparator = false;
             if (!braced)
@@ -1269,6 +1314,7 @@ public static partial class OresParser
                 if (Current.Text == ";")
                     throw new FormatException("E_SYNTAX: comma body requires ',' not ';'");
                 Expect("end");
+                SkipFileExports();
                 if (Current.Text.Length != 0)
                     throw new FormatException($"Unexpected token at offset {Current.Offset}");
                 return last;
@@ -1285,6 +1331,7 @@ public static partial class OresParser
                 throw new FormatException("E_LANGUAGE_VERSION: v2 comma body requires '::'");
             Expect(";");
             Expect(braced ? "}" : "end");
+            SkipFileExports();
             if (Current.Text.Length != 0)
                 throw new FormatException($"Unexpected token at offset {Current.Offset}");
             return expression;
@@ -1356,6 +1403,8 @@ public static partial class OresParser
         private Expression ParseUnary(int depth)
         {
             CheckDepth(depth);
+            if (Current.Text == "spawn")
+                throw new FormatException($"E_SPAWN_OPTIONS_UNSUPPORTED: actor spawn requires typed initialization, resource admission and runtime lowering at offset {Current.Offset}");
             if (_patternScope is not null)
             {
                 if (_patternScope.TryGetValue(Current.Text,out int id))

@@ -6,7 +6,26 @@ using Ores.Net.Compiler;
 
 internal static class StructuredCfgLoweringTests
 {
-    private static void Check(string source, long expected, string label)
+    public static void RunUnicodeIdentifierNegation()
+    {
+        const string source = "pub fnc main(): int { val int Φ = 10; val int φ = 20; val int 数量 = 30; val int 𠮷 = 40; if ¬false && ¬¬true then return Φ + φ + 数量 + 𠮷; else return 0; fi }";
+        Check(source, 100, "Unicode names and negation");
+        Check(source.Replace("¬", "!", StringComparison.Ordinal), 100, "ASCII negation alias");
+        CheckModule("fnc 合計(int Φ, int φ, int 数量, int 𠮷): int { return Φ + φ + 数量 + 𠮷; } pub fnc main(): int { return 合計(10,20,30,40); }", 100, "Unicode callable and parameter names");
+        foreach (var invalid in new[] {
+            "pub fnc main(): int { return 未定義; }",
+            "pub fnc main(): int { if ¬1 then return 1; else return 0; fi }",
+            "pub fnc main(): int { val int ρ = 1; val int ρ = 2; return ρ; }",
+            "pub fnc main(): int { return 42; } // \u202e"
+        })
+        {
+            try { _ = OresStructuredCfgLowering.Lower(invalid); }
+            catch (FormatException) { continue; }
+            throw new Exception("Expected Unicode source rejection: " + Convert.ToHexString(Encoding.UTF8.GetBytes(invalid)));
+        }
+    }
+
+    private static void Check(string source, long expected, string label, bool executeClr = false)
     {
         var graph = OresStructuredCfgLowering.Lower(source);
         if (CfgReferenceEvaluator.Evaluate(graph) != expected)
@@ -25,6 +44,23 @@ internal static class StructuredCfgLoweringTests
                 .Methods.Single(m => m.Name == "Run");
             if (CfgCilTestInterpreter.Evaluate(entry) != expected)
                 throw new Exception("Structured CIL mismatch: " + label);
+            if (executeClr)
+            {
+                // This is a test-only bridge. Load the actual emitted DLL,
+                // not a host reconstruction of the guest calculation.
+                var context = new System.Runtime.Loader.AssemblyLoadContext("record-guest", isCollectible: true);
+                try
+                {
+                    using var bytes = new MemoryStream(File.ReadAllBytes(output));
+                    var guest = context.LoadFromStream(bytes);
+                    var method = guest.GetType("Oreslang.Generated.OresProgram", throwOnError: true)!
+                        .GetMethod("Run", System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static)
+                        ?? throw new Exception("Generated CLR guest entry not found");
+                    if (Convert.ToInt64(method.Invoke(null, null), System.Globalization.CultureInfo.InvariantCulture) != expected)
+                        throw new Exception("Structured CoreCLR guest mismatch: " + label);
+                }
+                finally { context.Unload(); }
+            }
             string second = Path.Combine(folder, "OresGenerated.second.dll");
             CilEmitter.EmitLibrary(graph, second);
             if (!File.ReadAllBytes(output).AsSpan().SequenceEqual(
@@ -281,8 +317,241 @@ internal static class StructuredCfgLoweringTests
             42, "unselected explicit arm does not overflow");
     }
 
+    public static void RunEmptyLocalProducts()
+    {
+        foreach (string body in new[] {
+            "const t=();return 42;",
+            "const x=(42);return x;",
+            "const Tuple t=(42,);return t[0];",
+            "const Tuple t=(42);return t[0];",
+            "const Tuple<infer T> t=(1);const Tuple<T> u=(42,);return u[0];",
+            "const Tuple t=();const Record r=();const Record s={};return 42;",
+            "const Record<infer R> r=();const Record<R> s={};return 42;",
+            "const Tuple<infer T> t=();const Tuple<T> u=();return 42;",
+            "const Record r=();const s={...r,a:42};return s.a;",
+            "const Record r=();const s=r with {a:42};return s.a;"
+        }) Check("fnc main():int{" + body + "}",42,"empty product: " + body, executeClr: true);
+        foreach (string body in new[] {
+            "const Record<infer R> r=();const Tuple<R> t=();return 0;",
+            "const Tuple<infer T> t=();const Record<T> r=();return 0;",
+            "const Record<infer R> r={a:1};const Record<R> s=();return 0;",
+            "const Record<infer R> r=();const Record<R> s={a:1};return 0;",
+            "const Tuple<infer T> t=(1,2);const Tuple<T> u=();return 0;",
+            "const Tuple<infer T> t=(1,2);const Tuple<T> u=(42);return 0;",
+            "const t=();const r={...t,a:42};return r.a;",
+            "const t=();return t[0];",
+            "const x=(42);return x[0];",
+            "const Record r=();return r.a;",
+            "const Record r=();return r[0];",
+            "const t=();return t.a;",
+            "const r={};return 0;",
+            "const struct s={};return 0;",
+            "const t=();const Record r=t;return 0;"
+        }) Reject("fnc main():int{" + body + "}", "empty product boundary: " + body);
+        Console.WriteLine("EMPTY_LOCAL_PRODUCT_CORECLR_PASS positives=10 negatives=15");
+    }
+
+    public static void RunBraceColonRecords()
+    {
+        foreach (string body in new[] {
+            "const r={:};return 42;",
+            "const Record r={:};return 42;",
+            "const Record<infer R> r={:};const Record<R> s={};return 42;",
+            "const a=40;const b=2;const r={:,a,b};return r.a+r.b;",
+            "const a=40;const b=2;const r={:,:a,:b};return r.a+r.b;",
+            "const a=40;const b=2;const r={:,a,:b,};return r.a+r.b;",
+            "const a=40;const r={:,a,b:2};return r.a+r.b;",
+            "const a=-7;const r={:,a};return r.a+49;",
+            "const a=40;const b=2;const r={:a,:b};return r.a+r.b;",
+            "const a=42;const Record<infer R> r={:,a};const Record<R> s={a:42};return s.a;",
+            "const bool b=true;const a=42;const Record<infer R> r={:,b,a};const Record<R> s={b:false,a:42};return s.a;"
+        }) Check("fnc main():int{" + body + "}",42,"brace-colon Record: " + body, executeClr: true);
+        foreach (string body in new[] {
+            "const r={:,};return 0;",
+            "const r={:,42};return 0;",
+            "const r={:,missing};return 0;",
+            "const a=42;const r={:,a,:a};return 0;",
+            "const a=42;const b=2;const r={:a,b};return 0;",
+            "val a=42;const r={:,a};return 0;",
+            "const a=42;const r={:,a.value};return 0;",
+            "const a=42;const r={:,a=>1};return 0;",
+            "const Record<infer R> r={:};const Record<R> s={a:1};return 0;",
+            "const Tuple t={:};return 0;",
+            "const r={:,a};const a=42;return 0;"
+        }) Reject("fnc main():int{" + body + "}", "brace-colon boundary: " + body);
+        Console.WriteLine("BRACE_COLON_RECORD_CORECLR_PASS positives=11 negatives=11");
+    }
+
+    public static void RunStoredPair()
+    {
+        foreach (string body in new[] {
+            "const x:=42;const Pair<int> p=x;return p.value;",
+            "const x=x:=42;const Pair<int> p=x;return p.value;",
+            "const x=Pair.of(\"x\",42);const Pair<int> p=x;return p.value;",
+            "const x=\"x\" :=42;return x.value;",
+            "const int y=7;const x=y:=42;return x.value+y-7;",
+            "const x:=40;const y:=x.value+2;return y.value;"
+        }) Check("fnc main():int{" + body + "}",42,"stored Pair: " + body, executeClr: true);
+        foreach (string body in new[] {
+            "const x:=1;const x:=2;return 0;",
+            "const x:=x;return 0;",
+            "const x=x:=x;return 0;",
+            "const x:=true;return 0;",
+            "val int y=42;const x:=y;return 0;",
+            "const int x=42;const Pair<int> p=x;return 0;",
+            "const x={value:42};const Pair<int> p=x;return 0;",
+            "const x:=42;return x;",
+            "const x:=42;x.value=7;return x.value;",
+            "const x:=42;const r={...x};return 0;",
+            "const x:=42;const r=x with {a:1};return 0;",
+            "const x=Pair.of(7,42);return 0;",
+            "const x:=42;const x=Pair.of(\"x\",42);return 0;"
+        }) Reject("fnc main():int{" + body + "}", "stored Pair boundary: " + body);
+        Console.WriteLine("STORED_PAIR_CORECLR_PASS positives=6 negatives=13");
+    }
+
     public static void Run()
     {
+        Check("pub fnc <int> main() { return 42; }", 42, "angle entry", executeClr:true);
+        Check("fnc <int> twice(int x) { return x*2; } pub fnc main():int { return twice(21); }",
+            42, "angle helper", executeClr:true);
+        Check("fnc <bool> below(int x) { return x < 42; } pub fnc main():int { if below(41) { return 42; } else { return 0; } }",
+            42, "angle bool and comparison", executeClr:true);
+        foreach (var bad in new[] {
+            "fnc <> main() { return 42; }",
+            "fnc <int main() { return 42; }",
+            "fnc <int,string> main() { return 42; }",
+            "fnc <Missing> main() { return 42; }",
+            "fnc <int> main(): int { return 42; }",
+            "fnc <int> main() -> int { return 42; }",
+            "fnc <int> main() {}",
+            "fnc <bool> main() { return true; }"
+        })
+        {
+            try { _ = OresStructuredCfgLowering.Lower(bad); }
+            catch (FormatException) { continue; }
+            throw new Exception("Invalid angle return was admitted: " + bad);
+        }
+        // The checked scalar path evaluates and emits real CIL; no non-Copy
+        // ownership or NativeAOT claim is implied by these CoreCLR targets.
+        foreach (var body in new[]{
+            "let b=21; let a <- b; return a+b;",
+            "let b=21; let int a <- b; return a+b;",
+            "let a=0; let b=21; set a <- b; return a+b;",
+            "let a=0; set a <- 42; return a;",
+            "let a=0; set a <- 21+21; return a;",
+            "let flag <- true; if flag {return 42;} else {return 0;}"})
+            Check("fnc main():int{"+body+"}",42,"scalar binding transfer "+body,executeClr:true);
+        foreach (var body in new[]{
+            "const a <- 42; return a;",
+            "int a <- 42; return a;",
+            "val a <- 42; return a;",
+            "let a=0; set! a <- 42; return a;",
+            "let a=0; a <- 42; return a;",
+            "let a=42; set a <- a; return a;",
+            "set missing <- 42; return 0;",
+            "const a=0; set a <- 42; return a;",
+            "let a=0; set a <- true; return a;",
+            "let a < - 42; return a;",
+            "let a • 42; return a;",
+            "let Option<int> a <- Some(42); return 0;"})
+        {
+            try { _ = OresStructuredCfgLowering.Lower("fnc main():int{"+body+"}"); }
+            catch (FormatException) { continue; }
+            throw new Exception("Expected scalar binding transfer rejection: "+body);
+        }
+
+        foreach (var body in new[]{
+            "let int x=40; set x++; set ++x; return x;",
+            "let int x=44; set x--; set --x; return x;",
+            "let int x=20; set x+=2; set x-=1; set x*=2; return x;",
+            "let int x=40; set x=x+2; return x;",
+            "let int x=0; while x<42 { set x++; } return x;"})
+            Check("fnc main():int{"+body+"}",42,"explicit update "+body);
+        foreach (var body in new[]{
+            "val int x=40; set x++; return x;",
+            "set missing++; return 42;",
+            "let bool x=true; set x++; return 42;",
+            "let int x=40; set x+ =2; return x;",
+            "let int x=40; set ++x++; return x;"})
+            Reject("fnc main():int{"+body+"}","explicit update "+body);
+        CheckOverflow("fnc main():int{let int x=9223372036854775807;set x++;return x;}",
+            "explicit counter overflow");
+        Check("fnc main():int{let int x=40;set! (x=x+2);return x;}",42,"wrapped local explicit update");
+        Check("fnc main():int{let int x=40;set! (x=x+1);set! x=x+1;return x;}",42,"wrapped and unwrapped update");
+        RejectWithDiagnostic("fnc main():int{val int x=40;set! (x=x+2);return x;}",
+            "E_IMMUTABLE_REBIND","wrapped fixed binding");
+        foreach (var body in new[]{
+            "let int x=40; return set!(x=42);",
+            "let int x=40; set!(42); return x;",
+            "let int x=40; set!(x==42); return x;",
+            "let int x=40; other!(x=42); return x;",
+            "let int x=40; set !(x=42); return x;",
+            "let int x=40; set! (x.field=42); return x;"})
+            RejectWithDiagnostic("fnc main():int{"+body+"}","NET_STRUCTURED_MACRO_EXPANDER_REQUIRED","macro boundary "+body);
+        Reject("fnc main():int{let int x=40;set!(x=42,43);return x;}","wrapped update cannot expand arguments");
+        Console.WriteLine("EXPLICIT_SCALAR_UPDATE_CFG_CIL_PASS positives=7 negatives=13 overflow=1");
+        foreach (var body in new[]{
+            "let x=32;for let i=0;i<10;set i++{set x++;}return x;",
+            "let x=32;for (let i=10;i>0;set --i){set x++;}return x;",
+            "let x=32;for let i=0;i<10;set i+=2{set x+=2;}return x;",
+            "let x=0;for (set x=40;x<42;set x++){}return x;",
+            "let n=0;for let i=0;i<10;set i++{if i==2{continue;}if i==5{break;}set n+=10;}return n+2;",
+            "let x=42;for let i=9223372036854775807;i<0;set i++{set x=0;}return x;",
+            "let x=42;for let i=9223372036854775807;i>0;set i++{break;}return x;",
+            "let x=30;for let i=0;i<3;set i++{for let j=0;j<4;set j++{set x++;}}return x;",
+            "let x=40;for let i=0;i<2;set i++{set x++;continue;}return x;"})
+            Check("fnc main():int{"+body+"}",42,"regular for "+body);
+        foreach (var body in new[]{
+            "for let i=0;i<10;i++{}return 42;",
+            "for let i=0;i<10;let i++{}return 42;",
+            "for let i=0;true;set missing++{}return 42;",
+            "for let i=0;i;set i++{}return 42;",
+            "for let i=0;i<1;set i++{}return i;",
+            "val int i=0;for (;i<1;set i++){}return 42;",
+            "for let i=0;i<1;set i+ =1{}return 42;"})
+            Reject("fnc main():int{"+body+"}","regular for "+body);
+        CheckOverflow("fnc main():int{for let i=9223372036854775807;i>0;set i++{}return 42;}",
+            "regular for checked update overflow");
+        Console.WriteLine("EXPLICIT_REGULAR_FOR_CFG_CIL_PASS positives=9 negatives=7 overflow=1");
+
+
+        Check("fnc main():int{return match 42 over on _ as int z -> z end;}", 42, "typed scalar alias");
+        Check("fnc main():int{return match 42 over on 41 as z when z==42 -> 0, on _ as const z -> z end;}", 42, "guard fallback scalar alias");
+        Check("fnc main():int{let n=20;let r=0;do match n over on _ as rebind int z -> {z=z+2;r=z;} end return n+r;}", 42, "rebind alias does not write back subject");
+        CheckModule("fnc bump(rebind int n):int{n=n+2;return n;} fnc main():int{let n=20;return bump(n)+n;}", 42, "rebind formal does not write back caller");
+        CheckModule("fnc bump(rebind n:int):int{n=n+2;return n;} fnc main():int{let n=20;return bump(n)+n;}", 42, "name-first rebind formal");
+        RejectWithDiagnostic("fnc main():int{do match 42 over on _ as int z -> {z=0;} end return 0;}", "E_IMMUTABLE_REBIND", "fixed alias");
+        RejectWithDiagnostic("fnc main():int{return match 42 over on _ as bool z -> 0 end;}", "MATCH_ALIAS_TYPE", "wrong alias type");
+        RejectWithDiagnostic("fnc main():int{return match 42 over on _ as rebind rebind int z -> z end;}", "MATCH_ALIAS_MODIFIER", "duplicate marker");
+        RejectWithDiagnostic("fnc main():int{return match 42 over on _ as mut z -> 0 end;}", "MATCH_ALIAS_MUT_UNSUPPORTED", "scalar referent mutation");
+        RejectWithDiagnostic("fnc bump(int n):int{n=n+2;return n;} fnc main():int{return bump(40);}", "E_IMMUTABLE_REBIND", "fixed formal");
+        Check("denote type Count = int; fnc main():int{let Count x=20;let Count x=40;set x+=2;return x;}",
+            42, "denoted shadow storage identity with explicit update");
+        Check("denote type Count = int; denote type Total = Count; fnc main():Total{val Count a=42;return a;}",
+            42, "denoted scalar CIL identity");
+        CheckModule("denote type Count = int; denote type Total = Count; fnc id(Count n):Total{return n;} pub fnc main():Total{val Count a=42;return id(a);}",
+            42, "denoted helper ABI");
+        CheckModule("denote type Flag = bool; fnc id(Flag b):Flag{return b;} pub fnc main():int{if id(true) then return 42; else return 0; fi}",
+            42, "denoted bool helper ABI");
+        Check("denote type First = Second; denote type Second = Third; denote type Third = int; fnc main():First{val Second a=42;return a;}",
+            42, "forward scalar denotation identity");
+        CheckModule("denote type Flag = Later; denote type Later = bool; fnc id(Flag b):Flag{return b;} pub fnc main():int{if id(true) then return 42; else return 0; fi}",
+            42, "forward bool helper ABI");
+        foreach (var (source, diagnostic) in new[] {
+            ("denote type A = B; denote type B = A; fnc main():int{return 42;}", "E_DENOTE_CYCLE"),
+            ("denote type A = B; denote type B = C; denote type C = B; fnc main():int{return 42;}", "E_DENOTE_CYCLE"),
+            ("denote type Count = int; fnc main():int{val Count a=true;return a;}", "Local initializer has wrong type"),
+            ("denote type Count = Count; fnc main():int{return 42;}", "E_DENOTE_CYCLE"),
+            ("denote type Count = Missing; fnc main():int{return 42;}", "E_DENOTE_UNKNOWN"),
+            ("denote type Count = 5 | 6 | 7; fnc main():int{return 42;}", "E_DENOTE_RHS_UNSUPPORTED"),
+            ("denote type Count = 5; fnc main():int{return 42;}", "E_DENOTE_RHS_UNSUPPORTED"),
+            ("denote type Count = int /* union */ | bool; fnc main():int{return 42;}", "E_DENOTE_RHS_UNSUPPORTED"),
+            ("denote type Count = int; denote type Count = bool; fnc main():int{return 42;}", "E_DENOTE_NAME"),
+            ("denote pub type Count = int; fnc main():int{return 42;}", "E_DENOTE_VISIBILITY_UNSUPPORTED"),
+            ("denote type Count = int; fnc main():int{struct Count{int a;}return 42;}", "Duplicate local value type"),
+            ("denote type Count = int; fnc main():Count?{return 42;}", "E_DENOTE_RHS_UNSUPPORTED")
+        }) RejectWithDiagnostic(source, diagnostic, "denotation rejection");
         NegatedDoIfAotControlFlow();
         Check("""
             fnc main(): int {
@@ -418,8 +687,7 @@ internal static class StructuredCfgLoweringTests
             }
             """;
         Check(sum, 45, "two loop-carried SSA values sum 0..9");
-        // A type-first scalar is compile-time const. Runtime helper values
-        // remain legal as non-rebindable val, not as constant-folded calls.
+        // Type-first and explicit const can capture runtime scalar values.
         foreach (var (source, label) in new[] {
             ("fnc main():int{int x=7;return x;}", "type-first scalar literal"),
             ("fnc main():int{const x=7;return x;}", "inferred const literal"),
@@ -440,8 +708,23 @@ internal static class StructuredCfgLoweringTests
             "fnc inc(int p):int{return p+1;}fnc main():int{const int x=inc(6);return x;}",
             "fnc inc(int p):int{return p+1;}fnc main():int{const x:int=inc(6);return x;}"
         })
-            RejectWithDiagnostic(source, "E_NON_CONST_INITIALIZER",
-                "runtime helper cannot initialize implicit/explicit const");
+            Check(source, 7, "runtime helper initializes implicit/explicit const");
+        Check("fnc inc(int p):int{return p+1;}fnc main():int{const x as int=inc(41);return x;}",
+            42, "name-first runtime const through typed CFG/CIL");
+        Check("fnc main():int{let int x=40;const int y=x;x=0;return y+2;}",
+            42, "runtime const snapshots before later assignment");
+        Check("fnc main():int{const mut x as int=42;return x;}", 42,
+            "const mut normalizes to fixed val in CIL");
+        Check("fnc main():int{let int z=10;let z:int=z+10;let z as int=z+22;return z;}",
+            42, "root let shadow initializer resolves the previous lexical binding");
+        Check("fnc main():int{let bool z=false;let int z=42;return z;}",
+            42, "scalar let shadow may change type");
+        Check("fnc main():int{let int z=20;const int saved=z;let int z=22;return saved+z;}",
+            42, "old scalar snapshot survives fresh lexical storage");
+        Reject("fnc main():int{const int z=1;let int z=42;return z;}",
+            "fixed binding collision remains rejected");
+        Reject("fnc main():int{let int z=1;const int z=42;return z;}",
+            "mixed fixed binding collision remains rejected");
         RejectWithDiagnostic("fnc main():int{int x=7;x=8;return x;}",
             "E_IMMUTABLE_REBIND", "type-first constant cannot rebind");
         RejectWithDiagnostic("fnc main():int{const int x=7;x=8;return x;}",
@@ -592,6 +875,85 @@ internal static class StructuredCfgLoweringTests
         Reject("fnc main():int{const struct<infer S> s={a:1};const Record<S> r=(a=1);return 0;}", "aggregate kind mismatch");
         Reject("fnc main():int{const Tuple<infer T> t=(1,true);const r=infer record{...t,x:1};return r.x;}", "tuple cannot spread as record");
         Reject("fnc main():int{const Record r=(a=1);const Record<R> r2=(a=2);return 0;}", "anonymous record does not bind type");
+        // Mixed Record construction uses the real checked CFG and emitted CIL.
+        foreach (string literal in new[] {"{foo:=40,bar:2}", "(foo:=40,bar=2)", "(foo:40,bar:=2)", "{foo=40,bar:=2,}"})
+        {
+            Check("fnc main():int{const Record r=" + literal + ";return r.foo+r.bar;}", 42, "mixed explicit Record " + literal, executeClr: true);
+            if (literal.StartsWith("{", StringComparison.Ordinal))
+                Check("fnc main():int{const r=" + literal + ";return r.foo+r.bar;}", 42, "mixed inferred Record " + literal, executeClr: true);
+        }
+        Check("fnc main():int{const r=(foo:40,bar:2);return r.foo+r.bar;}",42,"inferred colon Record",executeClr:true);
+        Check("fnc main():int{const Record r=(foo:=40,bar:=2);return r.foo+r.bar;}",42,"typed Pair fields Record",executeClr:true);
+        Check("fnc main():int{const x=();const Record r=();const Record s={};return 42;}",42,"typed empty Records and empty Tuple",executeClr:true);
+        Check("fnc main():int{const r={foo:40};const Record<T> v=infer {...r,bar:2};const Record<T> w=(bar:2,foo=40);return w.foo+v.bar;}",42,"inferred extended lexical Record shape", executeClr: true);
+        Check("fnc main():int{const r={foo:true};const v={...r,foo:=42};return v.foo;}",42,"explicit spread override changes type", executeClr: true);
+        Check("fnc main():int{const r={foo:40};const s={foo:1};const v={...r,...s,foo:42};return v.foo;}",42,"explicitly resolved spread overlap", executeClr: true);
+        Check("fnc main():int{const r={foo:40};const v={...r,foo:42};return v.foo+r.foo-40;}",42,"spread leaves original unchanged", executeClr: true);
+        foreach (string body in new[] {
+            "const r={foo:=1,foo:2};return 0;",
+            "const r={};return 0;",
+            "const r=(foo=1);return 0;",
+            "const r=(foo:1,bar:=2);return 0;",
+            "const r=(foo:1,bar=2);return 0;",
+            "const r=(foo:=1,bar:=2);return 0;",
+            "const r=(foo:=1);return 0;",
+            "const r={foo : = 1};return 0;",
+            "const r={foo:=1 bar:=2};return 0;",
+            "const r={foo:1};const s={foo:2};const v={...r,...s};return 0;",
+            "const r={foo:1};const v={foo:2,...r};return 0;",
+            "const Record<T> v=infer {...v,foo:1};return 0;",
+            "const int T=1;const Record<T> v=infer {foo:1};return 0;",
+            "const Record<T> v={foo:1};return 0;",
+            "const Record<infer T> r={foo:1};const Record<T> v=infer {foo:true};return 0;",
+            "const struct s={foo:=1};return 0;",
+            "const r={foo:1};return r;",
+            "val int x=1;val r=record{foo:x};const v={...r};return 0;"
+        }) Reject("fnc main():int{" + body + "}", "mixed Record safety: " + body);
+        Console.WriteLine("MIXED_RECORD_CORECLR_PASS positives=13 negatives=18");
+        Check("fnc main():int{const Tuple t=(20,22);const (a,b) as r=t;return a+r[1];}",42,"scalar tuple capture",executeClr:true);
+        Check("fnc main():int{const s={a:20,b:22,c:9};const {a,b} as r=s;return a+r.b+r.c-9;}",42,"Record capture retains unselected fields",executeClr:true);
+        Check("fnc main():int{const Tuple t=(20,22);const (a,b) as Record r=t;return r.a+b;}",42,"explicit Tuple to Record capture",executeClr:true);
+        Check("fnc main():int{const x=();const () as r=x;const Record e={};const {} as s=e;return 42;}",42,"empty aggregate capture",executeClr:true);
+        foreach (string body in new[] {
+            "const Tuple t=(1,2);const (a) as r=t;return 0;",
+            "const Tuple t=(1,2);const (a,a) as r=t;return 0;",
+            "const Tuple t=(1,2);const (a,b) as a=t;return 0;",
+            "const Tuple t=(1,2);const {a,b} as r=t;return 0;",
+            "const s={a:1};const {b} as r=s;return 0;",
+            "const Tuple t=(1,2);const (a,b) as Array r=t;return 0;",
+            "const Tuple t=(1,2);const (a,let b) as r=t;return 0;",
+            "const Tuple t=(1,2);const [a,b] as r=t;return 0;",
+            "const Tuple t=(1,2);const (a,b) as r=t;a=3;return a;"
+        }) Reject("fnc main():int{"+body+"}", "scalar destructure safety: "+body);
+        foreach (string body in new[] {
+            "const r={foo:=40\nbar:=2};return r.foo+r.bar;",
+            "const r={foo:=40\nbar=2};return r.foo+r.bar;",
+            "const r={foo:=40\r\nbar:2};return r.foo+r.bar;",
+            "const r={foo:=40 // comment\nbar:=2};return r.foo+r.bar;",
+            "const r={foo:40};const v=r with {bar:2};return v.foo+v.bar;",
+            "const r={foo:true};const v=r with {foo:=42};return v.foo;",
+            "const r={foo:40};const v=r with {foo:42};return v.foo+r.foo-40;",
+            "const r={foo:40};const v=r with {bar:=1\nbaz:=1};return v.foo+v.bar+v.baz;"
+        }) Check("fnc main():int{" + body + "}",42,"Record with/newline: " + body, executeClr: true);
+        foreach (string body in new[] {
+            "const r={foo:=1 bar:=2};return 0;",
+            "const r={foo:=1 /* comment\n */ bar:=2};return 0;",
+            "const r={foo:1\nbar:=2};return 0;",
+            "const r={foo=1\nbar:=2};return 0;",
+            "const r=(foo:=1\nbar=2);return 0;",
+            "const r={foo:=1\nfoo:2};return 0;",
+            "const r={foo:1};const v=r with {foo:2,foo:=3};return 0;",
+            "const v=missing with {foo:1};return 0;",
+            "const int r=1;const v=r with {foo:1};return 0;",
+            "const Tuple r=(1,2);const v=r with {foo:1};return 0;",
+            "const struct r={foo:1};const v=r with {foo:2};return 0;",
+            "val int x=1;val r=record{foo:x};const v=r with {foo:2};return 0;",
+            "const r={foo:1};return r with {foo:2};"
+        }) Reject("fnc main():int{" + body + "}", "Record with/newline boundary: " + body);
+        Console.WriteLine("RECORD_WITH_NEWLINE_CORECLR_PASS positives=8 negatives=13");
+        RunStoredPair();
+        RunEmptyLocalProducts();
+        RunBraceColonRecords();
         // Runtime-valued immutable rows snapshot scalars into private verified
         // SSA places: later mutation of the original local cannot change them.
         Check("fnc main():int{let int source=20;val row=infer struct{x:source,y:28};source=99;return row.x+row.y;}",
@@ -636,8 +998,8 @@ internal static class StructuredCfgLoweringTests
             42, "type-first int with checked identity cast");
         Check("fnc plus(int n):int{return n+1;}fnc main():int{val int x=plus(41);return x;}",
             42, "val runtime helper result (type-first int is const)");
-        RejectWithDiagnostic("fnc plus(int n):int{return n+1;}fnc main():int{int x=plus(41);return x;}",
-            "E_NON_CONST_INITIALIZER", "type-first int cannot hold a runtime helper result");
+        Check("fnc plus(int n):int{return n+1;}fnc main():int{int x=plus(41);return x;}",
+            42, "type-first int eagerly evaluates runtime helper");
         Reject("fnc main():int{int x=7;x=8;return x;}",
             "type-first int binding is immutable by default");
         Reject("fnc main():int{int x=true;return 0;}",
@@ -999,10 +1361,10 @@ internal static class StructuredCfgLoweringTests
             42, "val snapshots current mutable binding value");
         Check("fnc main():int{val int x=40;val int y=x;return y+2;}",
             42, "val accepts runtime single-assignment source value");
-        Reject("fnc main():int{let int x=40;const int y=x;return y+2;}",
-            "const must not snapshot runtime mutable local");
-        Reject("fnc main():int{val int x=40;int y=x;return y+2;}",
-            "implicit const must not copy runtime val as constexpr");
+        Check("fnc main():int{let int x=40;const int y=x;return y+2;}",
+            42, "const snapshots runtime mutable scalar local");
+        Check("fnc main():int{val int x=40;int y=x;return y+2;}",
+            42, "implicit const snapshots runtime val");
         Reject("fnc main():int{const int x=9223372036854775807+1;return x;}",
             "const overflow is rejected before CIL");
 

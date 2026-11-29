@@ -68,7 +68,9 @@ public enum CfgOpcode
     CheckedRemainder,
     CheckedModulo,
     InlineCooperate,
-    BitXorI64
+    BitXorI64,
+    BitAndI64,
+    DeferredStdoutLiteral
 }
 
 public readonly record struct CfgParameter(int Id, IrValueType Type);
@@ -162,7 +164,7 @@ public static class OresCfgVerifier
         IReadOnlyDictionary<string, CfgCallSignature>? callees = null)
     {
         ArgumentNullException.ThrowIfNull(function);
-        if (!Identifier(function.Name) ||
+        if (!FunctionIdentifier(function.Name) ||
             !(IsValueType(function.ResultType) || function.ResultType is IrValueType.Void or IrValueType.OptionI64) ||
             !Identifier(function.Entry))
             throw new FormatException("Invalid CFG function signature");
@@ -406,7 +408,7 @@ public static class OresCfgVerifier
             {
                 var op = block.Instructions[opIndex];
                 if (op.TextOperand is not null && op.Opcode is not
-                    (CfgOpcode.GuestErrorLiteral or CfgOpcode.GuestTextLiteral or CfgOpcode.GuestErrorIsType or CfgOpcode.GuestErrorHasMessage))
+                    (CfgOpcode.GuestErrorLiteral or CfgOpcode.GuestTextLiteral or CfgOpcode.GuestErrorIsType or CfgOpcode.GuestErrorHasMessage or CfgOpcode.DeferredStdoutLiteral))
                     throw new FormatException("Unexpected text in CFG instruction");
                 switch (op.Opcode)
                 {
@@ -536,6 +538,13 @@ public static class OresCfgVerifier
                         if (op.Opcode == CfgOpcode.ResultUnwrapOr)
                             Use(i, opIndex, op.Right!.Value, IrValueType.I64);
                         break;
+                    case CfgOpcode.DeferredStdoutLiteral:
+                        RequireType(op.Type, IrValueType.Bool);
+                        CheckGuestOp(op, left: false);
+                        if (op.TextOperand is null || op.TextOperand.Length > 256 ||
+                            op.TextOperand.Any(ch => ch < ' ' || ch > '~'))
+                            throw new FormatException("Invalid deferred stdout literal");
+                        break;
                     case CfgOpcode.InlineCooperate:
                         RequireType(op.Type, IrValueType.Bool);
                         if (op.Left is not null || op.Right is not null || op.I64Constant is not null ||
@@ -630,6 +639,7 @@ public static class OresCfgVerifier
                     case CfgOpcode.CheckedMultiply:
                     case CfgOpcode.CheckedDivide:
                     case CfgOpcode.BitXorI64:
+                    case CfgOpcode.BitAndI64:
                     case CfgOpcode.ShiftLeftI64:
                     case CfgOpcode.ShiftRightLogicalI64:
                     case CfgOpcode.ShiftRightArithmeticI64:
@@ -763,6 +773,10 @@ public static class OresCfgVerifier
     {
         if (actual != expected) throw new FormatException("CFG result type mismatch");
     }
+
+    // Callable names use the source scalar grammar; CFG labels stay ASCII.
+    private static bool FunctionIdentifier(string value) =>
+        !string.IsNullOrWhiteSpace(value) && value.Length <= 128 && PortableUnicodeIdentifier.IsName(value);
 
     private static bool Identifier(string value)
     {

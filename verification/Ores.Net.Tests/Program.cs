@@ -3,6 +3,59 @@ using Mono.Cecil.Cil;
 using Ores.Net.Compiler;
 using Ores.Net.Runtime;
 
+if (args.Length == 1 && args[0] == "--empty-local-products")
+{
+    StructuredCfgLoweringTests.RunEmptyLocalProducts();
+    return;
+}
+
+if (args.Length == 1 && args[0] == "--stored-pair")
+{
+    StructuredCfgLoweringTests.RunStoredPair();
+    return;
+}
+
+if (args.Length == 1 && args[0] == "--grouped-spawn-admission")
+{
+    foreach (string expression in new[] {
+        "spawn Worker()", "spawn Worker() with {}",
+        "spawn Worker() with { schedule { max_parallelism = 2; } }",
+        "spawn Worker() with { resources { heap_size = 1024; } }",
+        "spawn Worker() with { init { seed = 42; } }",
+        "spawn Worker() /* trivia */ with { init {} }"
+    })
+    {
+        string source = "fnc main():int{return " + expression + ";}";
+        // Grouped options currently encounter the existing lexical with guard
+        // before expression parsing. Preserve that guard and its exact location.
+        bool grouped = expression.Contains("with {", StringComparison.Ordinal);
+        string diagnostic = grouped ? "WITH_BACKEND_UNSUPPORTED" : "E_SPAWN_OPTIONS_UNSUPPORTED";
+        int at = grouped ? source.IndexOf('{', source.IndexOf("with {", StringComparison.Ordinal))
+            : source.IndexOf("spawn", StringComparison.Ordinal);
+        string offset = $"offset {at}";
+        foreach (Action parse in new Action[] {
+            () => OresParser.Parse(source), () => OresStructuredParser.Parse(source)
+        })
+        {
+            try { parse(); }
+            catch (FormatException error) when (error.Message.Contains(diagnostic, StringComparison.Ordinal)
+                    && error.Message.Contains(offset, StringComparison.Ordinal)) { continue; }
+            throw new Exception("grouped spawn was not rejected: " + source);
+        }
+    }
+    _ = OresParser.Parse("fnc main():int{return 42;} // spawn Worker() with {}");
+    _ = OresStructuredParser.Parse("fnc main():int{return 42;} // spawn Worker() with {}");
+    Console.WriteLine("NET_GROUPED_SPAWN_ADMISSION_PASS 12 denials, 2 scalar controls");
+    return;
+}
+
+if (args.Length == 1 && args[0] == "--unicode-identifiers")
+{
+    StructuredCfgLoweringTests.RunUnicodeIdentifierNegation();
+    Console.WriteLine("UNICODE_STRUCTURED_CFG_CIL_PASS");
+    return;
+}
+
 if (args.Length == 1 && args[0] == "--aggregate-factories")
 {
     HeapContainerSourceBoundaryTests.Run();
@@ -39,15 +92,24 @@ if (args.Length == 1 && args[0] == "--attached-struct-target")
     return;
 }
 
-AttachedStructTargetTests.Run();
-DisjointFieldPlaceAdmissionTests.Run(); // reject-only; never guest parity
-ReadonlyShapeProjectionV1Tests.Run();
-NativeSourceIdentityV1SelfTest.Run();
-ActorTypedReplySlotsSelfTest.Run(); // NativeAOT-safe host ledger, NOT guest request() lowering
-DeclaredActorReceiveSyntaxTests.Run();
-AttoCallableLanguageVersionTests.Run();
-MtdReceiverAdmissionTests.Run();
-ActorForwardNamespaceAdmissionTests.Run();
+// Focused state-alias diagnostics, not general guest/AOT certification.
+if (args.Length == 1 && args[0] == "--declared-state-intrinsics")
+{
+    DeclaredActorCounterV2Tests.Run();
+    Console.WriteLine("NET_DECLARED_STATE_INTRINSICS_FOCUSED_PASS; NOT_GENERAL_GUEST_OR_NATIVEAOT_CERTIFICATION");
+    return;
+}
+
+SuiteLedger.Run("AttachedStructTargetTests.Run", () => AttachedStructTargetTests.Run());
+SuiteLedger.Run("DisjointFieldPlaceAdmissionTests.Run", () => DisjointFieldPlaceAdmissionTests.Run()); // reject-only; never guest parity
+SuiteLedger.Run("ReadonlyShapeProjectionV1Tests.Run", () => ReadonlyShapeProjectionV1Tests.Run());
+SuiteLedger.Run("NativeSourceIdentityV1SelfTest.Run", () => NativeSourceIdentityV1SelfTest.Run());
+SuiteLedger.Run("ActorTypedReplySlotsSelfTest.Run", () => ActorTypedReplySlotsSelfTest.Run()); // NativeAOT-safe host ledger, NOT guest request() lowering
+SuiteLedger.Run("ActorSlabHeapSelfTest.Run", () => ActorSlabHeapSelfTest.Run()); // 32-bit actor slab heap; golden shared with LLVM and rs/wasm
+SuiteLedger.Run("DeclaredActorReceiveSyntaxTests.Run", () => DeclaredActorReceiveSyntaxTests.Run());
+SuiteLedger.Run("AttoCallableLanguageVersionTests.Run", () => AttoCallableLanguageVersionTests.Run());
+SuiteLedger.Run("MtdReceiverAdmissionTests.Run", () => MtdReceiverAdmissionTests.Run());
+SuiteLedger.Run("ActorForwardNamespaceAdmissionTests.Run", () => ActorForwardNamespaceAdmissionTests.Run());
 
 static void Require(bool value, string why)
 {
@@ -129,7 +191,7 @@ RejectDiagnostic(() => OresParser.Parse("pub fnc main(): int { return ); }"),
 Require(OresParser.Parse("pub fnc main(): int { return 40 + 2; }") is Binary,
     "scalar arithmetic remains accepted");
 
-StaticSelectAdmissionTests.Run();
+SuiteLedger.Run("StaticSelectAdmissionTests.Run", () => StaticSelectAdmissionTests.Run());
 
 // Guarded mutable sharing is not implemented in either .NET bootstrap parser.
 // Enforce the dedicated lexer-owned error and the original source offset.
@@ -677,18 +739,18 @@ Require(OresParser.Parse(
     "fnc main():int{return 1;} /* enum Color /* enum Mode */ end */") is Literal,
     "nested block-comment enum words must not trigger overload admission");
 
-ClosedAggregateSpreadPlanTests.Run(); // closed inferred struct/record spread plans
-PortableScalarV1Tests.Run();
-NativeScalarZeroTests.Run(); // 5 pinned .ores zero assertions: typed IR + emitted CIL, not NativeAOT
-ScalarMacroParityTests.Run(); // stage-0 define macro parity (Java #2049 / LLVM #1026)
-DotnetHostImportTests.Run(); // compiled System.Math.Abs(i64) CIL metadata and fail-closed imports
-VmIsolateHostTests.Run();
-VmIsolateHostHardeningTests.Run();
-OptionResultTrapAdmissionTests.Run();
-OptionI64CompilerTests.Run(); // opt-in typed Option<int> source -> verified CFG -> CIL
-CoreTypeRegistryTests.Run(); // canonical type identity, allocation, drop, Send and parser admission
-FixedArrayOptionCompilerTests.Run(); // immutable Array<int>.get -> tagged Option<int> verified CIL
-SafeCollectionSourceAdmissionTests.Run(); // indexed collection access remains fail-closed
+SuiteLedger.Run("ClosedAggregateSpreadPlanTests.Run", () => ClosedAggregateSpreadPlanTests.Run()); // closed inferred struct/record spread plans
+SuiteLedger.Run("PortableScalarV1Tests.Run", () => PortableScalarV1Tests.Run());
+SuiteLedger.Run("NativeScalarZeroTests.Run", () => NativeScalarZeroTests.Run()); // 5 pinned .ores zero assertions: typed IR + emitted CIL, not NativeAOT
+SuiteLedger.Run("ScalarMacroParityTests.Run", () => ScalarMacroParityTests.Run()); // stage-0 define macro parity (Java #2049 / LLVM #1026)
+SuiteLedger.Run("DotnetHostImportTests.Run", () => DotnetHostImportTests.Run()); // compiled System.Math.Abs(i64) CIL metadata and fail-closed imports
+SuiteLedger.Run("VmIsolateHostTests.Run", () => VmIsolateHostTests.Run());
+SuiteLedger.Run("VmIsolateHostHardeningTests.Run", () => VmIsolateHostHardeningTests.Run());
+SuiteLedger.Run("OptionResultTrapAdmissionTests.Run", () => OptionResultTrapAdmissionTests.Run());
+SuiteLedger.Run("OptionI64CompilerTests.Run", () => OptionI64CompilerTests.Run()); // opt-in typed Option<int> source -> verified CFG -> CIL
+SuiteLedger.Run("CoreTypeRegistryTests.Run", () => CoreTypeRegistryTests.Run()); // canonical type identity, allocation, drop, Send and parser admission
+SuiteLedger.Run("FixedArrayOptionCompilerTests.Run", () => FixedArrayOptionCompilerTests.Run()); // immutable Array<int>.get -> tagged Option<int> verified CIL
+SuiteLedger.Run("SafeCollectionSourceAdmissionTests.Run", () => SafeCollectionSourceAdmissionTests.Run()); // indexed collection access remains fail-closed
 // Shared TCP-pool capabilities are not guest-lowered by either .NET frontend.
 // Deny in both the shipping scalar CLI path and the structured CFG path;
 // a host-only HTTP/1.1 socket provider is not an actor-shared pool.
@@ -730,23 +792,23 @@ Require(OresParser.Parse(
     "fnc main():int{return 42;} // define model Fake as Op() end") is Literal,
     "model text in line comments remains inert");
 
-CriticalSuspendsBoundaryTests.Run(); // compiler-owned scalar admission, not runtime critical support
-AttoSemanticNegativeGateTests.Run(); // canonical .atto negatives + IR/CIL positive controls (not NativeAOT)
-AsyncOnlyIoPolicyTests.Run();
-CapabilityIoLifecycleV1SelfTest.Run();
-StdEnvHostSnapshotV1SelfTest.Run(); // host-only, no std/env guest link
-ActorStateSchemaAdmissionTests.Run();
-ActorStateLayoutIntegrationTests.Run();
-ActorGeneratedCounterTests.Run();
-VmActorStateCellsTests.Run(); // compiled but never executed before 2026-11-20
-VmActorHeapModelTests.Run(); // atto-spec ch. 27 actor heap model for OresVmHost actors
-ShiftOperatorTests.Run(); // atto-spec bitwise-and-stream-operators-v1 shifts on the real CLR
-DeclaredActorCounterV2Tests.Run();
-CounterMainV2Tests.Run();
-SourceByteBudgetTests.Run();
-ExecutionGraphV1Tests.Run();
-OwnedF32RegionV1Tests.Run();
-OwnedF32GraphV1Tests.Run();
+SuiteLedger.Run("CriticalSuspendsBoundaryTests.Run", () => CriticalSuspendsBoundaryTests.Run()); // compiler-owned scalar admission, not runtime critical support
+SuiteLedger.Run("AttoSemanticNegativeGateTests.Run", () => AttoSemanticNegativeGateTests.Run()); // canonical .atto negatives + IR/CIL positive controls (not NativeAOT)
+SuiteLedger.Run("AsyncOnlyIoPolicyTests.Run", () => AsyncOnlyIoPolicyTests.Run());
+SuiteLedger.Run("CapabilityIoLifecycleV1SelfTest.Run", () => CapabilityIoLifecycleV1SelfTest.Run());
+SuiteLedger.Run("StdEnvHostSnapshotV1SelfTest.Run", () => StdEnvHostSnapshotV1SelfTest.Run()); // host-only, no std/env guest link
+SuiteLedger.Run("ActorStateSchemaAdmissionTests.Run", () => ActorStateSchemaAdmissionTests.Run());
+SuiteLedger.Run("ActorStateLayoutIntegrationTests.Run", () => ActorStateLayoutIntegrationTests.Run());
+SuiteLedger.Run("ActorGeneratedCounterTests.Run", () => ActorGeneratedCounterTests.Run());
+SuiteLedger.Run("VmActorStateCellsTests.Run", () => VmActorStateCellsTests.Run()); // compiled but never executed before 2026-11-20
+SuiteLedger.Run("VmActorHeapModelTests.Run", () => VmActorHeapModelTests.Run()); // atto-spec ch. 27 actor heap model for OresVmHost actors
+SuiteLedger.Run("ShiftOperatorTests.Run", () => ShiftOperatorTests.Run()); // atto-spec bitwise-and-stream-operators-v1 shifts on the real CLR
+SuiteLedger.Run("DeclaredActorCounterV2Tests.Run", () => DeclaredActorCounterV2Tests.Run());
+SuiteLedger.Run("CounterMainV2Tests.Run", () => CounterMainV2Tests.Run());
+SuiteLedger.Run("SourceByteBudgetTests.Run", () => SourceByteBudgetTests.Run());
+SuiteLedger.Run("ExecutionGraphV1Tests.Run", () => ExecutionGraphV1Tests.Run());
+SuiteLedger.Run("OwnedF32RegionV1Tests.Run", () => OwnedF32RegionV1Tests.Run());
+SuiteLedger.Run("OwnedF32GraphV1Tests.Run", () => OwnedF32GraphV1Tests.Run());
 
 // The scalar bootstrap must reserve each execution-domain/nb form and
 // reject it before emitting a misleading CIL host fallback.
@@ -767,25 +829,25 @@ foreach (var forbidden in new[] {
 Require(OresParser.Parse("fnc main():int{return 42;} // nb gpu { cpu {} }") is Literal,
     "commented execution keywords must not be admitted as code");
 
-ActorPipelineSelectorTests.Run(); // v1 selector-only contract
-ElmCompositionAdmissionTests.Run();
-HeapContainerSourceBoundaryTests.Run(); // actual scalar compiler fail-closed heap/container checks
-StructuralPatternAdmissionTests.Run();
-QuotedTemplateSourceTests.Run(); // real source lexers and single-quote import graph
-AdtSourceAdmissionTests.Run();
-AdtGuardParityAdmissionTests.Run(); // 24 exact canonical fixtures, not an unsupported-source parity pass
-NumericSeparatorParityTests.Run();
-ExplicitExportSyntaxTests.Run();
-CrossBackendCheckedI64ParityTests.Run();
-Signed64CandidateParityTests.Run(); // ten source-identical i64 candidates 40-49: typed IR + emitted CIL, not NativeAOT
-StrictSigned64ArithmeticSelfTest.Run(); // host reference semantics vs shared Java contract vectors
-StrictSigned64GuestRemTests.Run(); // Integer.rem/mod/pow verified IR + runtime MemberRef CIL, not NativeAOT
-ActorHierarchyMlAdmissionTests.Run();
-AsyncInteropFailClosedTests.Run();
-EtsPgFailClosedTests.Run();
+SuiteLedger.Run("ActorPipelineSelectorTests.Run", () => ActorPipelineSelectorTests.Run()); // v1 selector-only contract
+SuiteLedger.Run("ElmCompositionAdmissionTests.Run", () => ElmCompositionAdmissionTests.Run());
+SuiteLedger.Run("HeapContainerSourceBoundaryTests.Run", () => HeapContainerSourceBoundaryTests.Run()); // actual scalar compiler fail-closed heap/container checks
+SuiteLedger.Run("StructuralPatternAdmissionTests.Run", () => StructuralPatternAdmissionTests.Run());
+SuiteLedger.Run("QuotedTemplateSourceTests.Run", () => QuotedTemplateSourceTests.Run()); // real source lexers and single-quote import graph
+SuiteLedger.Run("AdtSourceAdmissionTests.Run", () => AdtSourceAdmissionTests.Run());
+SuiteLedger.Run("AdtGuardParityAdmissionTests.Run", () => AdtGuardParityAdmissionTests.Run()); // 24 exact canonical fixtures, not an unsupported-source parity pass
+SuiteLedger.Run("NumericSeparatorParityTests.Run", () => NumericSeparatorParityTests.Run());
+SuiteLedger.Run("ExplicitExportSyntaxTests.Run", () => ExplicitExportSyntaxTests.Run());
+SuiteLedger.Run("CrossBackendCheckedI64ParityTests.Run", () => CrossBackendCheckedI64ParityTests.Run());
+SuiteLedger.Run("Signed64CandidateParityTests.Run", () => Signed64CandidateParityTests.Run()); // ten source-identical i64 candidates 40-49: typed IR + emitted CIL, not NativeAOT
+SuiteLedger.Run("StrictSigned64ArithmeticSelfTest.Run", () => StrictSigned64ArithmeticSelfTest.Run()); // host reference semantics vs shared Java contract vectors
+SuiteLedger.Run("StrictSigned64GuestRemTests.Run", () => StrictSigned64GuestRemTests.Run()); // Integer.rem/mod/pow verified IR + runtime MemberRef CIL, not NativeAOT
+SuiteLedger.Run("ActorHierarchyMlAdmissionTests.Run", () => ActorHierarchyMlAdmissionTests.Run());
+SuiteLedger.Run("AsyncInteropFailClosedTests.Run", () => AsyncInteropFailClosedTests.Run());
+SuiteLedger.Run("EtsPgFailClosedTests.Run", () => EtsPgFailClosedTests.Run());
 await HostTaskObservationTests.Run();
 await AsyncSourceSliceTests.Run();
-TaskI64SourceTests.Run();
+SuiteLedger.Run("TaskI64SourceTests.Run", () => TaskI64SourceTests.Run());
 await RootTaskI64Tests.Run();
 
 // Source actor syntax must fail at a semantic actor boundary, never as an
@@ -896,54 +958,54 @@ foreach (var source in new[] {
         "unsupported host-only TCP slab or guest pooling source");
 }
 
-FrozenTcpSlabSelfTest.Run(); // host-only immutable shared-buffer parity
-TcpPoolLeaseLedgerSelfTest.Run(); // trusted TCP lease authority, no socket I/O
+SuiteLedger.Run("FrozenTcpSlabSelfTest.Run", () => FrozenTcpSlabSelfTest.Run()); // host-only immutable shared-buffer parity
+SuiteLedger.Run("TcpPoolLeaseLedgerSelfTest.Run", () => TcpPoolLeaseLedgerSelfTest.Run()); // trusted TCP lease authority, no socket I/O
 await TcpPoolPhysicalCloseLoopbackSelfTest.RunAsync(); // host-only real TCP close fence
-ActorIoEnvelopeSelfTest.Run();
-ActorRefNoWireSelfTest.Run();
-ActorMailboxBoundsSelfTest.Run();
-ActorMailboxAtomicBatchSelfTest.Run(); // HOST-only single-mailbox turn transaction, not source actor CIL
-SelectContinuationFenceSelfTest.Run();
-ActorMailboxRestartAtomicitySelfTest.Run();
-ActorFinalizationV1SelfTest.Run();
-ActorMailboxAuthorizationPrioritySelfTest.Run();
-ActorMailboxPrivateDataSelfTest.Run();
-ActorArenaSelfTest.Run();
-StateRegionLoanProvenanceSelfTest.Run();
-ActorIsolationAccessV1SelfTest.Run();
-ActorShardColumnsSelfTest.Run();
-SelectArbiterSelfTest.Run();
-SelectableI64ChannelSelfTest.Run();
-BoundedDemandI64PortSelfTest.Run(); // host scalar adapter; NOT source Flow<T> or Native AOT guest proof
-SelectableI64FutureSelfTest.Run();
-ActorDispatchDomainsSelfTest.Run();
-ActorDispatchAffinitySelfTest.Run();
-ActorRuntimeSelfTest.Run();
-GuestCooperationBudgetSelfTest.Run(); // host-only fuel seam, no source lowering
-ActorRuntimeGracefulDrainSelfTest.Run(); // HOST only; not guest pipe lowering
-SupervisorDataFenceParitySelfTest.Run(); // HOST only; stop-vs-send and sibling parity
-ActorPubSubSelfTest.Run();
-ActorPubSubTurnAuthorityTests.Run();
-ActorPubSubByteQuotaTests.Run();
-ActorPubSubSourceAdmissionTests.Run();
-ActorPipeAdmissionTests.Run(); // compiler gate only; no executable actor guest yet
-DirectionalValuePipeStructuredTests.Run(); // real typed scalar CFG/CIL, not Native AOT actor graph
-ActorPipeSourcePlanV1SelfTest.Run(); // checked scalar CIL oracle, not actor delivery
-ActorEmitPipeContractV3SelfTest.Run(); // compiled-type contract ONLY, no source-emitted actor guest
-NativeTraceContinuationV1SelfTest.Run(); // host-owned W3C scopes; not guest CIL instrumentation
-NativeTraceInstrumentationV1SelfTest.Run(); // NativeAOT host AOT/JIT dispatch; no compiler or OTLP claim
-UniversalHotLoadV1SelfTest.Run();
-ActorFrameStackSelfTest.Run(); // host-only actor logical frames; not guest/AOT evidence
-ActorGuestFrameGateSelfTest.Run(); // terminal compiled-guest frame seam, host-only
-ActorScalarFrameAbiSelfTest.Run(); // verified CFG layout/native spill boundary, not guest execution
-BatchedCheckpointV1SelfTest.Run(); // host contract only; no compiled guest safepoints yet
-CfgActorScalarBoundaryPlanSelfTest.Run(); // compiler-only verified CFG liveness; NOT guest CIL
-ActorCompiledCfgFrameSelfTest.Run(); // real .atto CFG on actor-native guest frames, interpreter only
-ProjectRootSourceTests.Run(); // host-only resolver, not linked .NET source imports
-ActorNativeArenaSelfTest.Run();
-ActorNativeAggregateStoreTests.Run(); // unmanaged per-actor aggregate values, not compiler guest parity
-NativeAggregateLayoutVerifierTests.Run(); // immutable checked HIR layout and native ABI tag matching
-NativeInvertedF64LayoutPlanV1Tests.Run(); // host-only checked F64 inverted geometry, NOT guest CIL
+SuiteLedger.Run("ActorIoEnvelopeSelfTest.Run", () => ActorIoEnvelopeSelfTest.Run());
+SuiteLedger.Run("ActorRefNoWireSelfTest.Run", () => ActorRefNoWireSelfTest.Run());
+SuiteLedger.Run("ActorMailboxBoundsSelfTest.Run", () => ActorMailboxBoundsSelfTest.Run());
+SuiteLedger.Run("ActorMailboxAtomicBatchSelfTest.Run", () => ActorMailboxAtomicBatchSelfTest.Run()); // HOST-only single-mailbox turn transaction, not source actor CIL
+SuiteLedger.Run("SelectContinuationFenceSelfTest.Run", () => SelectContinuationFenceSelfTest.Run());
+SuiteLedger.Run("ActorMailboxRestartAtomicitySelfTest.Run", () => ActorMailboxRestartAtomicitySelfTest.Run());
+SuiteLedger.Run("ActorFinalizationV1SelfTest.Run", () => ActorFinalizationV1SelfTest.Run());
+SuiteLedger.Run("ActorMailboxAuthorizationPrioritySelfTest.Run", () => ActorMailboxAuthorizationPrioritySelfTest.Run());
+SuiteLedger.Run("ActorMailboxPrivateDataSelfTest.Run", () => ActorMailboxPrivateDataSelfTest.Run());
+SuiteLedger.Run("ActorArenaSelfTest.Run", () => ActorArenaSelfTest.Run());
+SuiteLedger.Run("StateRegionLoanProvenanceSelfTest.Run", () => StateRegionLoanProvenanceSelfTest.Run());
+SuiteLedger.Run("ActorIsolationAccessV1SelfTest.Run", () => ActorIsolationAccessV1SelfTest.Run());
+SuiteLedger.Run("ActorShardColumnsSelfTest.Run", () => ActorShardColumnsSelfTest.Run());
+SuiteLedger.Run("SelectArbiterSelfTest.Run", () => SelectArbiterSelfTest.Run());
+SuiteLedger.Run("SelectableI64ChannelSelfTest.Run", () => SelectableI64ChannelSelfTest.Run());
+SuiteLedger.Run("BoundedDemandI64PortSelfTest.Run", () => BoundedDemandI64PortSelfTest.Run()); // host scalar adapter; NOT source Flow<T> or Native AOT guest proof
+SuiteLedger.Run("SelectableI64FutureSelfTest.Run", () => SelectableI64FutureSelfTest.Run());
+SuiteLedger.Run("ActorDispatchDomainsSelfTest.Run", () => ActorDispatchDomainsSelfTest.Run());
+SuiteLedger.Run("ActorDispatchAffinitySelfTest.Run", () => ActorDispatchAffinitySelfTest.Run());
+SuiteLedger.Run("ActorRuntimeSelfTest.Run", () => ActorRuntimeSelfTest.Run());
+SuiteLedger.Run("GuestCooperationBudgetSelfTest.Run", () => GuestCooperationBudgetSelfTest.Run()); // host-only fuel seam, no source lowering
+SuiteLedger.Run("ActorRuntimeGracefulDrainSelfTest.Run", () => ActorRuntimeGracefulDrainSelfTest.Run()); // HOST only; not guest pipe lowering
+SuiteLedger.Run("SupervisorDataFenceParitySelfTest.Run", () => SupervisorDataFenceParitySelfTest.Run()); // HOST only; stop-vs-send and sibling parity
+SuiteLedger.Run("ActorPubSubSelfTest.Run", () => ActorPubSubSelfTest.Run());
+SuiteLedger.Run("ActorPubSubTurnAuthorityTests.Run", () => ActorPubSubTurnAuthorityTests.Run());
+SuiteLedger.Run("ActorPubSubByteQuotaTests.Run", () => ActorPubSubByteQuotaTests.Run());
+SuiteLedger.Run("ActorPubSubSourceAdmissionTests.Run", () => ActorPubSubSourceAdmissionTests.Run());
+SuiteLedger.Run("ActorPipeAdmissionTests.Run", () => ActorPipeAdmissionTests.Run()); // compiler gate only; no executable actor guest yet
+SuiteLedger.Run("DirectionalValuePipeStructuredTests.Run", () => DirectionalValuePipeStructuredTests.Run()); // real typed scalar CFG/CIL, not Native AOT actor graph
+SuiteLedger.Run("ActorPipeSourcePlanV1SelfTest.Run", () => ActorPipeSourcePlanV1SelfTest.Run()); // checked scalar CIL oracle, not actor delivery
+SuiteLedger.Run("ActorEmitPipeContractV3SelfTest.Run", () => ActorEmitPipeContractV3SelfTest.Run()); // compiled-type contract ONLY, no source-emitted actor guest
+SuiteLedger.Run("NativeTraceContinuationV1SelfTest.Run", () => NativeTraceContinuationV1SelfTest.Run()); // host-owned W3C scopes; not guest CIL instrumentation
+SuiteLedger.Run("NativeTraceInstrumentationV1SelfTest.Run", () => NativeTraceInstrumentationV1SelfTest.Run()); // NativeAOT host AOT/JIT dispatch; no compiler or OTLP claim
+SuiteLedger.Run("UniversalHotLoadV1SelfTest.Run", () => UniversalHotLoadV1SelfTest.Run());
+SuiteLedger.Run("ActorFrameStackSelfTest.Run", () => ActorFrameStackSelfTest.Run()); // host-only actor logical frames; not guest/AOT evidence
+SuiteLedger.Run("ActorGuestFrameGateSelfTest.Run", () => ActorGuestFrameGateSelfTest.Run()); // terminal compiled-guest frame seam, host-only
+SuiteLedger.Run("ActorScalarFrameAbiSelfTest.Run", () => ActorScalarFrameAbiSelfTest.Run()); // verified CFG layout/native spill boundary, not guest execution
+SuiteLedger.Run("BatchedCheckpointV1SelfTest.Run", () => BatchedCheckpointV1SelfTest.Run()); // host contract only; no compiled guest safepoints yet
+SuiteLedger.Run("CfgActorScalarBoundaryPlanSelfTest.Run", () => CfgActorScalarBoundaryPlanSelfTest.Run()); // compiler-only verified CFG liveness; NOT guest CIL
+SuiteLedger.Run("ActorCompiledCfgFrameSelfTest.Run", () => ActorCompiledCfgFrameSelfTest.Run()); // real .atto CFG on actor-native guest frames, interpreter only
+SuiteLedger.Run("ProjectRootSourceTests.Run", () => ProjectRootSourceTests.Run()); // host-only resolver, not linked .NET source imports
+SuiteLedger.Run("ActorNativeArenaSelfTest.Run", () => ActorNativeArenaSelfTest.Run());
+SuiteLedger.Run("ActorNativeAggregateStoreTests.Run", () => ActorNativeAggregateStoreTests.Run()); // unmanaged per-actor aggregate values, not compiler guest parity
+SuiteLedger.Run("NativeAggregateLayoutVerifierTests.Run", () => NativeAggregateLayoutVerifierTests.Run()); // immutable checked HIR layout and native ABI tag matching
+SuiteLedger.Run("NativeInvertedF64LayoutPlanV1Tests.Run", () => NativeInvertedF64LayoutPlanV1Tests.Run()); // host-only checked F64 inverted geometry, NOT guest CIL
 
 // Import parity is deliberately not claimed for the .NET scalar compiler.
 // Each form must fail at lexical admission with a specific import diagnostic,
@@ -1583,16 +1645,16 @@ Require(await RuntimeHost.ExecuteAsync(() => throw new OverflowException()) == 7
 Require(await RuntimeHost.ExecuteAsync(() => throw new DivideByZeroException()) == 70,
     "divide zero error returned");
 
-ActorCooperationMeterTests.Run(); // host-only, not compiled guest preemption
-ManagedSourceEmitterTests.Run();
-SourceI64Conformance.Run();
-HpcFinanceRiskHostParityTests.Run(); // host oracle + source rejection, not .NET f64 guest parity
-SharedScalarParityConformance.Run();
-AttoXpScalarParityTests.Run(); // pinned .atto scalar IR + CIL evaluator only
-CfgVerifierTests.Run();
-CfgCilStressTests.Run();
-NominalReceiverMethodSlotTests.Run();
-SupervisorStopLedgerSelfTest.Run();
+SuiteLedger.Run("ActorCooperationMeterTests.Run", () => ActorCooperationMeterTests.Run()); // host-only, not compiled guest preemption
+SuiteLedger.Run("ManagedSourceEmitterTests.Run", () => ManagedSourceEmitterTests.Run());
+SuiteLedger.Run("SourceI64Conformance.Run", () => SourceI64Conformance.Run());
+SuiteLedger.Run("HpcFinanceRiskHostParityTests.Run", () => HpcFinanceRiskHostParityTests.Run()); // host oracle + source rejection, not .NET f64 guest parity
+SuiteLedger.Run("SharedScalarParityConformance.Run", () => SharedScalarParityConformance.Run());
+SuiteLedger.Run("AttoXpScalarParityTests.Run", () => AttoXpScalarParityTests.Run()); // pinned .atto scalar IR + CIL evaluator only
+SuiteLedger.Run("CfgVerifierTests.Run", () => CfgVerifierTests.Run());
+SuiteLedger.Run("CfgCilStressTests.Run", () => CfgCilStressTests.Run());
+SuiteLedger.Run("NominalReceiverMethodSlotTests.Run", () => NominalReceiverMethodSlotTests.Run());
+SuiteLedger.Run("SupervisorStopLedgerSelfTest.Run", () => SupervisorStopLedgerSelfTest.Run());
 // The canonical Atto telemetry syntax is not an ordinary CIL call.
 // Both public frontends must reject it *specifically* until exception-safe
 // compiler lowering and NativeAOT runtime attachment are actually present.
@@ -1609,15 +1671,48 @@ foreach (string source in new[] {
 Require(OresStructuredParser.Parse(
     "fnc main():int{/* using telemetry.span() as span {} */return 42;}").Body.Count == 1,
     "commented telemetry syntax cannot affect NativeAOT admission");
-StructuredSourceTests.Run();
-ActorDeclarationAstSelfTest.Run(); // parsed-only typed actor declarations; not executable actor lowering
-StructuredCfgLoweringTests.Run();
-AttoEqualityNativeAotCandidateTests.Run();
-StructuredStaticAbiTests.Run();
-NominalEnumV1GuestTests.Run(); // verified .atto enum source -> real CFG/CIL; native execution separately
-NominalEnumFunctionV2GuestTests.Run(); // source-nominal arg/result -> actual private MethodDef call
-ExplicitReturnFlowTests.Run(); // nonvoid explicit + void fallthrough CIL proof
-StaticFactsV0Tests.Run();
-ValueBoundaryTests.Run();
+SuiteLedger.Run("StructuredSourceTests.Run", () => StructuredSourceTests.Run());
+SuiteLedger.Run("ActorDeclarationAstSelfTest.Run", () => ActorDeclarationAstSelfTest.Run()); // parsed-only typed actor declarations; not executable actor lowering
+SuiteLedger.Run("StructuredCfgLoweringTests.Run", () => StructuredCfgLoweringTests.Run());
+SuiteLedger.Run("AttoEqualityNativeAotCandidateTests.Run", () => AttoEqualityNativeAotCandidateTests.Run());
+SuiteLedger.Run("StructuredStaticAbiTests.Run", () => StructuredStaticAbiTests.Run());
+SuiteLedger.Run("NominalEnumV1GuestTests.Run", () => NominalEnumV1GuestTests.Run()); // verified .atto enum source -> real CFG/CIL; native execution separately
+SuiteLedger.Run("NominalEnumFunctionV2GuestTests.Run", () => NominalEnumFunctionV2GuestTests.Run()); // source-nominal arg/result -> actual private MethodDef call
+SuiteLedger.Run("ExplicitReturnFlowTests.Run", () => ExplicitReturnFlowTests.Run()); // nonvoid explicit + void fallthrough CIL proof
+SuiteLedger.Run("StaticFactsV0Tests.Run", () => StaticFactsV0Tests.Run());
+SuiteLedger.Run("ValueBoundaryTests.Run", () => ValueBoundaryTests.Run());
+SuiteLedger.Finish();
 Console.WriteLine("Oreslang .NET bootstrap, CFG verifier, CIL stress and structured source tests passed");
 
+
+/// <summary>
+/// Runs each top-level suite and records a failure instead of aborting, so
+/// one broken suite cannot hide regressions in every suite after it. Inline
+/// checks between suites still fail fast. <see cref="Finish"/> prints the
+/// ledger and exits nonzero when any suite failed.
+/// </summary>
+static class SuiteLedger
+{
+    private static readonly List<(string Name, Exception Error)> Failures = new();
+    private static int ran;
+
+    public static void Run(string name, Action suite)
+    {
+        ran++;
+        try { suite(); }
+        catch (Exception error)
+        {
+            Failures.Add((name, error));
+            Console.Error.WriteLine($"SUITE_FAILED {name}: {error.GetType().Name}: {error.Message}");
+        }
+    }
+
+    public static void Finish()
+    {
+        Console.WriteLine($"SUITE_LEDGER ran={ran} failed={Failures.Count}");
+        if (Failures.Count == 0) return;
+        foreach ((string name, Exception error) in Failures)
+            Console.Error.WriteLine($"  FAILED {name}: {error.Message.Split('\n')[0]}");
+        Environment.Exit(1);
+    }
+}
