@@ -63,11 +63,18 @@ function runModel(){
   require(Object.values(witnesses).every(n=>n>0),'undetected mutant');
   // Binding-level facts cannot be used as a proof that a particular write
   // reaches a read. The same graph can represent a different final value.
-  const left=[{op:'let',name:'x',reads:[]},{op:'set',name:'x',reads:[]}];
-  const right=[{op:'let',name:'x',reads:[]},{op:'set',name:'x',reads:[]}];
+  const left=[{op:'let',name:'x',reads:[],literal:0},{op:'set',name:'x',reads:[],literal:1}];
+  const right=[{op:'let',name:'x',reads:[],literal:0},{op:'set',name:'x',reads:[],literal:2}];
+  function evalLiterals(stmts){
+    const values=new Map();
+    for(const s of stmts){
+      require(s.reads.length===0&&Number.isSafeInteger(s.literal),'literal witness domain');
+      values.set(s.name,s.literal);
+    }
+    return values.get('x');
+  }
   require(JSON.stringify(project(left,['x']))===JSON.stringify(project(right,['x'])),'same relation shape');
-  const value1=1,value2=2;
-  require(value1!==value2,'literal-only value difference');
+  require(evalLiterals(left)===1&&evalLiterals(right)===2,'different actual final value');
   return {worlds,accepted,denied,witnesses,scope:'bounded binding-level relation; not SSA'};
 }
 console.log(JSON.stringify(runModel()));
