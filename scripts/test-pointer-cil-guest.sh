@@ -21,6 +21,8 @@ expect_42() {
   fi
   echo "ATTO_DIRECT_CIL_$label"_PASS exit=42
 }
+# Independent bounded lifetime model; does not replace guest execution.
+python3 scripts/check-point-placement-model.py
 dotnet build "$compiler" -c Release
 # Compiled guest parity for the bounded non-owning local Pointer<int> profile.
 # Each source fixture is compiled to CIL, then executed in CoreCLR AND
