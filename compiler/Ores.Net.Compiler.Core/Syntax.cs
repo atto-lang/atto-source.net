@@ -1441,8 +1441,8 @@ public static partial class OresParser
                     Expect(")");
                     return inner;
                 }
-                string raw = Current.Text;
-                string digits = raw.Replace("_", "", StringComparison.Ordinal);
+                string unsignedRaw = Current.Text;
+                string digits = unsignedRaw.Replace("_", "", StringComparison.Ordinal);
                 if (digits.Length == 0 || digits.Any(ch => ch is < '0' or > '9') ||
                     (digits.Length > 1 && digits[0] == '0') ||
                     !ulong.TryParse(digits, NumberStyles.None, CultureInfo.InvariantCulture, out ulong value))
