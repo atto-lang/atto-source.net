@@ -1296,6 +1296,14 @@ pub async routine main(): void {
             "tuple return");
         RejectTupleV2("fnc main():int{return call(...pair);}",
             "explicit tuple spread");
+        // Preserve the exact semantic boundary for optional slots, rather than
+        // merely accepting an incidental syntax failure from a smaller grammar.
+        foreach (string prefix in new[] { "tuple ", "", "structural " })
+            RejectTupleV2("fnc main(" + prefix + "(int, int, string?) value):int{return 1;}",
+                "optional slot tuple ABI unavailable");
+        Require(OresStructuredParser.Parse("// fnc fake((int, int, string?) value):int{return 0;}\nfnc main():int{return 42;}").Body.Count == 1,
+            "tuple-v2 admission ignores line-comment decoys");
+
 
         foreach (var operation in new[] { "ref", "unref", "deref", "deref mut", "raw" })
         {
