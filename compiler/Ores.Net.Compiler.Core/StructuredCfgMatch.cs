@@ -13,7 +13,8 @@ public static partial class OresStructuredCfgLowering
         }
 
         private (Block? Join, int Value) LowerMatch(StructuredMatch match, Block block,
-            Dictionary<string, Binding> variables)
+            Dictionary<string, Binding> variables,
+            Action<Block, Dictionary<string, Binding>, int?>? enclosingExit = null)
         {
             Binding subject;
             int tag;
@@ -38,12 +39,29 @@ public static partial class OresStructuredCfgLowering
             MatchTags remaining = MatchTags.Any;
             foreach (var arm in match.Arms)
             {
-                bool testsPattern = arm.Literal is not null || (arm.Tags & remaining) != remaining;
+                bool testsPattern = arm.LiteralGroup is not null || arm.Literal is not null || (arm.Tags & remaining) != remaining;
                 Block? next = testsPattern || arm.Guard is not null ? NewBlock() : null;
                 Block selected = block;
                 if (testsPattern)
                 {
                     selected = NewBlock();
+                    // Every literal shares the one selected body; each test
+                    // uses the saved SSA subject and only the last miss exits.
+                    if (arm.LiteralGroup is { } group)
+                    {
+                        if (group.Count == 0) throw new FormatException("Empty switch literal group");
+                        for (int i = 0; i < group.Count; i++)
+                        {
+                            int constant = Emit(block, CfgOpcode.ConstantI64, IrValueType.I64, value: group[i]);
+                            int equals = Emit(block, CfgOpcode.EqualI64, IrValueType.Bool,
+                                left: subject.ValueId, right: constant);
+                            Block miss = i + 1 == group.Count ? next! : NewBlock();
+                            block.Terminator = new CfgBranch(equals, selected.Name, [], miss.Name, []);
+                            block = miss;
+                        }
+                    }
+                    else
+                    {
                     int condition = tag;
                     if (arm.Literal is long literal)
                     {
@@ -53,6 +71,7 @@ public static partial class OresStructuredCfgLowering
                     bool inverted = arm.Tags == MatchTags.Negative;
                     block.Terminator = new CfgBranch(condition, inverted ? next!.Name : selected.Name, [],
                         inverted ? selected.Name : next!.Name, []);
+                    }
                 }
 
                 var environment = new Dictionary<string, Binding>(variables, StringComparer.Ordinal);
@@ -75,7 +94,8 @@ public static partial class OresStructuredCfgLowering
                 }
                 else
                 {
-                    var end = EmitStatements(arm.Body!, selected, environment, continuation.Finish);
+                    var end = EmitStatements(arm.Body!, selected, environment,
+                        match.IsSwitch ? enclosingExit : continuation.Finish);
                     if (end is not null) continuation.Finish(end, environment, null);
                 }
 
