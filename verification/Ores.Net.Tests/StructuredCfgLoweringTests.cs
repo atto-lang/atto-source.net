@@ -6,7 +6,7 @@ using Ores.Net.Compiler;
 
 internal static class StructuredCfgLoweringTests
 {
-    public static void RunUnicodeIdentifierNegation()
+    public static void RunPatternMembership()
     {
         // Exercise production structured CFG + emitted CIL, not a host matcher.
         foreach (var (patternSource, label) in new[] {
@@ -25,7 +25,7 @@ internal static class StructuredCfgLoweringTests
             ("fnc main():int{return match 2 over in [1,2] when false -> 0, in [1,2] -> 42, on _ -> 0 end;}", "membership guard fallback"),
             ("fnc main():int{return match 7 over is in [bool,int] -> 42 end;}", "static type-list coverage"),
             ("fnc main():int{return match true over is in [int,bool] -> 42 end;}", "static bool type-list coverage")
-        }) Check(patternSource, 42, label);
+        }) Check(patternSource, 42, label, executeClr:true);
         foreach (var invalid in new[] {
             "type X = Y; type Y = X; fnc main():int{return 42;}",
             "type X = int; type Y = X | Int; fnc main():int{return 42;}",
@@ -53,6 +53,11 @@ internal static class StructuredCfgLoweringTests
             throw new Exception("Membership accepted invalid source: " + invalid);
         }
 
+        Console.WriteLine("PATTERN_MEMBERSHIP_CORECLR_PASS positives=15 negatives=19");
+    }
+
+    public static void RunUnicodeIdentifierNegation()
+    {
         const string source = "pub fnc main(): int { val int Φ = 10; val int φ = 20; val int 数量 = 30; val int 𠮷 = 40; if ¬false && ¬¬true then return Φ + φ + 数量 + 𠮷; else return 0; fi }";
         Check(source, 100, "Unicode names and negation");
         Check(source.Replace("¬", "!", StringComparison.Ordinal), 100, "ASCII negation alias");
@@ -476,6 +481,7 @@ internal static class StructuredCfgLoweringTests
 
     public static void Run()
     {
+        RunPatternMembership();
         Check("pub fnc <int> main() { return 42; }", 42, "angle entry", executeClr:true);
         Check("fnc <int> twice(int x) { return x*2; } pub fnc main():int { return twice(21); }",
             42, "angle helper", executeClr:true);
