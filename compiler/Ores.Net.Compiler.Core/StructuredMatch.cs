@@ -6,9 +6,9 @@ namespace Ores.Net.Compiler;
 internal enum MatchTags { Negative = 1, Positive = 2, Any = Negative | Positive }
 
 internal sealed record StructuredMatchArm(MatchTags Tags, long? Literal, string? Binding, IrValueType? BindingType,
-    StructuredExpr? Guard, IReadOnlyList<StructuredStmt>? Body, StructuredExpr? Value, bool WholeAlias = false);
+    StructuredExpr? Guard, IReadOnlyList<StructuredStmt>? Body, StructuredExpr? Value, bool WholeAlias = false, IReadOnlyList<long>? LiteralGroup = null);
 internal sealed record StructuredMatch(StructuredExpr Subject, IReadOnlyList<StructuredMatchArm> Arms,
-    IrValueType Type, bool Completes);
+    IrValueType Type, bool Completes, bool IsSwitch = false);
 internal sealed record StructuredDoMatch(int At, StructuredMatch Match) : StructuredStmt(At);
 internal sealed record StructuredMatchValue(int At, StructuredMatch Match) : StructuredExpr(At, Match.Type);
 
@@ -161,6 +161,114 @@ public static partial class OresStructuredParser
                 if (uncovered != 0)
                     throw Error("MATCH_NON_EXHAUSTIVE: cover all tags with unguarded arms or add 'on _'");
                 return new StructuredMatch(subject, arms.AsReadOnly(), result!.Value, completes);
+            }
+            finally { expectedExpressionType = context; }
+        }
+
+        // Scalar imperative switch: no new guest container, no local return scope.
+        private StructuredMatch ReadScalarSwitch(int depth, bool explicitDo)
+        {
+            Budget(depth);
+            var context = expectedExpressionType;
+            expectedExpressionType = null;
+            try
+            {
+                var subject = Expr(depth + 1);
+                Require(subject, IrValueType.I64, "E_SWITCH_SUBJECT: scalar switch requires int");
+                Expect("over");
+                bool braced = Take("{");
+                if (!braced && !explicitDo)
+                    throw Error("E_SWITCH_SYNTAX: imperative switch requires do or braces");
+                string end = braced ? "}" : "end";
+                var arms = new List<StructuredMatchArm>();
+                var seen = new HashSet<long>();
+                bool fallback = false, completes = false;
+                while (Current.Text != end)
+                {
+                    if (Current.Text.Length == 0 || Current.Text is "}" or "end")
+                        throw Error("E_SWITCH_SYNTAX: mismatched switch delimiter");
+                    if (fallback) throw Error("E_SWITCH_DEFAULT: default must be final");
+                    if (++statements > MaxStatements || arms.Count >= 256)
+                        throw Error("E_SWITCH_LIMIT: too many switch arms");
+                    IReadOnlyList<long>? group = null;
+                    StructuredExpr? guard = null;
+                    MatchTags tags;
+                    if (Take("default"))
+                    {
+                        fallback = true;
+                        tags = MatchTags.Any;
+                    }
+                    else
+                    {
+                        Expect("case");
+                        int start = index + (Current.Text == "-" ? 1 : 0);
+                        bool literal = start + 1 < tokens.Count && tokens[start].Text.Length != 0 &&
+                            Digit(tokens[start].Text[0]) && tokens[start + 1].Text is ":" or ",";
+                        if (literal)
+                        {
+                            var labels = new List<long>();
+                            do
+                            {
+                                if (labels.Count >= 64 || seen.Count >= 256)
+                                    throw Error("E_SWITCH_LIMIT: too many integer labels");
+                                long value = ReadMatchLiteral() ?? throw Error("E_SWITCH_LABEL: expected integer literal");
+                                if (!seen.Add(value)) throw Error("E_SWITCH_LABEL: duplicate integer label");
+                                labels.Add(value);
+                            } while (Take(","));
+                            group = labels.AsReadOnly();
+                            tags = 0;
+                        }
+                        else
+                        {
+                            guard = Expr(depth + 1);
+                            static bool Scalar(StructuredExpr value) => value is StructuredInt or StructuredRead ||
+                                value is StructuredNegate { Value: StructuredInt };
+                            if (guard is not StructuredBinary comparison ||
+                                comparison.Operator is not (StructuredOperator.EqualI64 or StructuredOperator.NotEqualI64 or
+                                    StructuredOperator.LessThanI64 or StructuredOperator.LessThanOrEqualI64 or
+                                    StructuredOperator.GreaterThanI64 or StructuredOperator.GreaterThanOrEqualI64) ||
+                                !Scalar(comparison.Left) || !Scalar(comparison.Right))
+                                throw Error("E_SWITCH_PREDICATE: expected scalar integer comparison");
+                            Require(guard, IrValueType.Bool, "E_SWITCH_PREDICATE: expected bool");
+                            tags = MatchTags.Any;
+                        }
+                    }
+                    Expect(":");
+                    scopes.Add(new Dictionary<string, LocalBinding>(StringComparer.Ordinal));
+                    localTypeScopes.Add(new HashSet<string>(StringComparer.Ordinal));
+                    aggregateScopes.Add(new Dictionary<string, StaticAggregate>(StringComparer.Ordinal));
+                    namedAggregateScopes.Add(new Dictionary<string, NamedAggregateType>(StringComparer.Ordinal));
+                    try
+                    {
+                        var body = new List<StructuredStmt>();
+                        bool terminal = false;
+                        while (Current.Text != end && Current.Text is not ("case" or "default"))
+                        {
+                            if (Current.Text.Length == 0 || Current.Text is "}" or "end")
+                                throw Error("E_SWITCH_SYNTAX: mismatched switch delimiter");
+                            if (terminal) throw Error("E_SWITCH_RETURN: unreachable statement");
+                            if (++statements > MaxStatements) throw Error("E_SWITCH_LIMIT: statement budget exceeded");
+                            var (statement, returns) = Statement(depth + 1);
+                            body.Add(statement);
+                            terminal = returns;
+                        }
+                        if (body.Count == 0) throw Error("E_SWITCH_SYNTAX: empty arm");
+                        completes |= !terminal;
+                        arms.Add(new StructuredMatchArm(tags, null, null, null, guard,
+                            body.AsReadOnly(), null, LiteralGroup: group));
+                    }
+                    finally
+                    {
+                        scopes.RemoveAt(scopes.Count - 1);
+                        localTypeScopes.RemoveAt(localTypeScopes.Count - 1);
+                        aggregateScopes.RemoveAt(aggregateScopes.Count - 1);
+                        namedAggregateScopes.RemoveAt(namedAggregateScopes.Count - 1);
+                    }
+                }
+                Expect(end);
+                if (!fallback || seen.Count == 0)
+                    throw Error("E_SWITCH_DEFAULT: requires integer case and final default");
+                return new StructuredMatch(subject, arms.AsReadOnly(), IrValueType.Void, completes, IsSwitch: true);
             }
             finally { expectedExpressionType = context; }
         }
