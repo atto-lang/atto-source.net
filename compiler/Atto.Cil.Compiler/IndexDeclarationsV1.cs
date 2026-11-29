@@ -65,7 +65,9 @@ internal static class IndexDeclarationsV1
             var functions = new Parser(text).ParseIndexDeclarations();
             new CIL(functions, allowStdio: false).Check();
             foreach (var f in functions)
-                if (!Identifier(f.Name) || f.Args.Any(a => !Identifier(a)) ||
+                if (!Identifier(f.Name) || f.Args.Count > 1024 ||
+                    f.Args.Distinct(StringComparer.Ordinal).Count() != f.Args.Count ||
+                    f.Args.Any(a => !Identifier(a)) ||
                     f.CompilerGenerated || f.Placement is not null || f.MutableWrite is not null ||
                     f.MutableScalar || f.ReturnType != CheckedType.Int)
                     throw new CompilerError("E_INDEX_PROFILE", "unsupported declaration metadata");
