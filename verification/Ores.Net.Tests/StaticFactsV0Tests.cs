@@ -23,6 +23,31 @@ internal static class StaticFactsV0Tests
     public static void Run()
     {
         const string chain = "fnc increment(int input): int { return input + 1; }\nfnc twice(int input): int { return input + input; }\nfnc main(): int { return twice(increment(10)); }\n";
+        var ssa = SsaEvidenceV1.Emit(chain, "src/日本😀.atto");
+        var ssaRoot = Root(ssa);
+        Require(ssaRoot.GetProperty("schema").GetString()=="atto-ssa-evidence-v1", "SSA schema");
+        Require(ssaRoot.GetProperty("source_sha256").GetString()==
+            "0f1e58f6498709a43f27e086211ab9cf9290ea8b01ec2c7678326669c1472ea6", "SSA source digest");
+        Require(ssaRoot.GetProperty("unit").GetString()=="src/日本😀.atto" && ssa.Contains("日本😀"), "literal UTF8 unit");
+        var methods = ssaRoot.GetProperty("functions").EnumerateArray().ToArray();
+        Require(methods.Select(m=>m.GetProperty("id").GetString()).SequenceEqual(new[]{"increment/1","twice/1","main/0"}), "SSA declaration inventory");
+        Require(methods[0].GetProperty("blocks")[0].GetProperty("ops").EnumerateArray().Any(o=>
+            o.GetProperty("op").GetString()=="checked_add"), "checked arithmetic retained");
+        var calls = methods[2].GetProperty("blocks").EnumerateArray().SelectMany(b=>b.GetProperty("ops").EnumerateArray())
+            .Where(o=>o.GetProperty("op").GetString()=="call").ToArray();
+        Require(calls.Length==2 && calls[0].GetProperty("callee").GetString()=="increment/1" &&
+            calls[1].GetProperty("callee").GetString()=="twice/1" &&
+            calls[1].GetProperty("args")[0].GetString()==calls[0].GetProperty("id").GetString(), "nested call def-use");
+        Require(ssa==SsaEvidenceV1.Emit(chain,"src/日本😀.atto"), "deterministic SSA");
+        const string loopSsa = "fnc main():int{let bool go=true;let int i=0;while go {go=false;i=i+1;}return i;}";
+        var loopBlocks = Root(SsaEvidenceV1.Emit(loopSsa,"main.atto")).GetProperty("functions")[0].GetProperty("blocks");
+        Require(loopBlocks.GetArrayLength()>1, "loop CFG blocks");
+        Require(loopBlocks.EnumerateArray().SelectMany(b=>b.GetProperty("phis").EnumerateArray())
+            .Any(p=>p.GetProperty("inputs").GetArrayLength()>=2), "loop-carried phi inputs");
+        foreach (string bad in new[]{"fnc main():int{return missing;}","fnc main():int{return 1/2;}"})
+            Reject(()=>SsaEvidenceV1.Emit(bad,"main.atto"), "unsupported SSA source");
+        foreach (string bad in new[]{"../main.atto","main.ores","a//main.atto","a\uD800.atto"})
+            Reject(()=>SsaEvidenceV1.Emit(chain,bad), "unsupported SSA logical unit");
         var facts = IndexDeclarationsV1.Emit(chain, "src/scalar_chain.atto");
         var rows = facts.Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(Root).ToArray();
         Require(rows.Length == 6, "facts-v1 inventory");
