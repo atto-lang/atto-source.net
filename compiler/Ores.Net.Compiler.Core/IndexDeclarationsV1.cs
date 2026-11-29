@@ -90,7 +90,7 @@ public static class IndexDeclarationsV1
         var seen = new HashSet<string>(StringComparer.Ordinal);
         void Function(string name, IrValueType result, IReadOnlyList<StructuredParameter> parameters)
         {
-            if (!Name(name) || !seen.Add(name) || parameters.Any(p => !Name(p.Name)) ||
+            if (parameters.Count > 1024 || !Name(name) || !seen.Add(name) || parameters.Any(p => !Name(p.Name)) ||
                 parameters.Select(p => p.Name).Distinct(StringComparer.Ordinal).Count() != parameters.Count)
                 throw new FormatException("Invalid declaration identity");
             string id = name + "/" + parameters.Count.ToString(System.Globalization.CultureInfo.InvariantCulture);
