@@ -1,11 +1,9 @@
-using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using Ores.Net.Compiler;
 
 internal static class PinnedScalarCilArtifactSelfTest
 {
     private static string Hash(byte[] bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));
-    [ModuleInitializer]
     internal static void Run()
     {
         string root = Path.Combine(Path.GetTempPath(), "atto-cil-admit-" + Guid.NewGuid().ToString("N"));
