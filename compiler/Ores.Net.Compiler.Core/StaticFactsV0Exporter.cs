@@ -120,9 +120,8 @@ public static class StaticFactsV0Exporter
 
     public static bool ValidIndexUnit(string unit)
     {
-        if (string.IsNullOrEmpty(unit) || !unit.EndsWith(".atto", StringComparison.Ordinal))
+        if (string.IsNullOrEmpty(unit))
             return false;
-        int bytes = 0;
         for (int i = 0; i < unit.Length; i++)
         {
             int cp = unit[i];
@@ -134,8 +133,6 @@ public static class StaticFactsV0Exporter
             else if (char.IsLowSurrogate(unit[i])) return false;
             if (cp <= 0x1f || (cp >= 0x7f && cp <= 0x9f) || cp == 0x3a || cp == 0x5c)
                 return false;
-            bytes += cp < 0x80 ? 1 : cp < 0x800 ? 2 : cp < 0x10000 ? 3 : 4;
-            if (bytes > 1024) return false;
         }
         return unit.Split('/').All(p => p.Length != 0 && p != "." && p != "..");
     }
