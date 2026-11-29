@@ -380,6 +380,42 @@ internal static class ActorArenaTests
                 throw new Exception("last racing pin did not reclaim arena exactly once");
         }
 
+        // Duplicate disposal of the SAME lease from two callback carriers
+        // must consume exactly one pin. Independent sentinel must survive.
+        for (int iteration = 0; iteration < 8; ++iteration)
+        {
+            var incarnation = (ulong)iteration + 1;
+            using var duplicateRace = new ActorArena(410, incarnation);
+            var turn = duplicateRace.BeginTurn(410, incarnation);
+            var shared = duplicateRace.AcquireExternalLease(turn);
+            var sentinel = duplicateRace.AcquireExternalLease(turn);
+            duplicateRace.EndTurn(turn);
+            duplicateRace.Dispose();
+            using var gate = new System.Threading.ManualResetEventSlim(false);
+            var releaseA = System.Threading.Tasks.Task.Run(() =>
+            {
+                if (!gate.Wait(TimeSpan.FromSeconds(5)))
+                    throw new Exception("duplicate release A barrier timed out");
+                shared.Dispose();
+            });
+            var releaseB = System.Threading.Tasks.Task.Run(() =>
+            {
+                if (!gate.Wait(TimeSpan.FromSeconds(5)))
+                    throw new Exception("duplicate release B barrier timed out");
+                shared.Dispose();
+            });
+            gate.Set();
+            System.Threading.Tasks.Task.WhenAll(releaseA, releaseB)
+                .WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult();
+            if (duplicateRace.PhysicallyDisposed ||
+                duplicateRace.OutstandingExternalLeases != 1)
+                throw new Exception("concurrent duplicate disposal consumed sentinel pin");
+            sentinel.Dispose();
+            if (!duplicateRace.PhysicallyDisposed ||
+                duplicateRace.OutstandingExternalLeases != 0)
+                throw new Exception("sentinel did not release final lifetime pin");
+        }
+
         using var restarted = new ActorArena(101, 2);
         var tr = restarted.BeginTurn(101, 2);
         ExpectFailure(() => restarted.Read(tr, h));
