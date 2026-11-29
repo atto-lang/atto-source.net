@@ -4,14 +4,16 @@ using System.Globalization;
 using Ores.Net.Runtime;
 
 // Canonical compiler-checked declaration projection; no guest execution.
-if (args.Length > 0 && args[0] == "--index-facts-v1")
+if (args.Length > 0 && (args[0] == "--index-facts-v1" || args[0] == "--ssa-evidence-v1"))
 {
     try
     {
         if (args.Length != 3 || args[1].StartsWith("-", StringComparison.Ordinal) ||
             Path.GetExtension(args[1]) != ".atto")
-            throw new FormatException("usage: oresnet --index-facts-v1 SOURCE.atto LOGICAL_UNIT");
-        string facts = IndexDeclarationsV1.Emit(ReadBoundedSource(args[1], rejectBom: true), args[2]);
+            throw new FormatException("usage: oresnet " + args[0] + " SOURCE.atto LOGICAL_UNIT");
+        string sourceText = ReadBoundedSource(args[1], rejectBom: true);
+        string facts = args[0] == "--ssa-evidence-v1"
+            ? SsaEvidenceV1.Emit(sourceText,args[2]) : IndexDeclarationsV1.Emit(sourceText,args[2]);
         Console.Write(facts);
         return 0;
     }
