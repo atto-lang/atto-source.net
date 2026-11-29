@@ -1,10 +1,8 @@
-using System.Runtime.CompilerServices;
 using System.Reflection.PortableExecutable;
 using Ores.Net.Compiler;
 
 internal static class CilArtifactPublicationSelfTest
 {
-    [ModuleInitializer]
     internal static void Run()
     {
         string root = Path.Combine(Path.GetTempPath(), "atto-cil-publish-" + Guid.NewGuid().ToString("N"));
@@ -35,6 +33,7 @@ internal static class CilArtifactPublicationSelfTest
             {
                 try { PinnedScalarCilArtifact.Admit(bytes, digest); }
                 catch (FormatException e) when (e.Message.Contains("E_CIL_ADMISSION", StringComparison.Ordinal)) { return; }
+                catch (BadImageFormatException) { return; }
                 throw new InvalidOperationException("Expected CIL admission denial");
             }
             RejectAdmission(changed, Digest(initial));

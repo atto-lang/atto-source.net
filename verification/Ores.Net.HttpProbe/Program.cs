@@ -23,7 +23,7 @@ static async Task Until(Func<bool> condition, Func<string>? describe = null)
 using var actors = new ActorRuntime(new ActorRuntimeOptions
 {
     MaxActors = 32, ActorPersistentBytes = 4096, ActorScratchBytes = 1024,
-    NativeBudgetBytes = 1024 * 1024,
+    NativeBudgetBytes = 1024 * 1024, ActorMaxLifetimePins = 1,
     Dispatcher = new ActorDispatcherOptions
     { PrivateWorkers = 1, SharedWorkers = 1, UntrustedWorkers = 1, QueueCapacityPerDomain = 32 }
 });
@@ -97,6 +97,13 @@ ActorHttpEndpoint Resolve(string method, string path) => new(
             Require(BadHeader(() => exchange.SetResponseHeader(context, "X-Extra-Header", "no")),
                 "header count bounded");
         }
+        if (path == "/pin-quota")
+        {
+            using var occupied = context.PinLifetime();
+            Require(Denied(() => exchange.Respond(context, 200, "text/plain", "not-admitted")),
+                "pin quota rejects before response commitment");
+            exchange.SetResponseHeader(context, "X-Pin-Retry", "admitted");
+        }
         exchange.Respond(context, 200, "text/plain", response);
         if (path == "/metadata")
             Require(Denied(() => exchange.SetResponseHeader(context, "X-Probe-0", "late")),
@@ -113,6 +120,21 @@ ActorHttpEndpoint Resolve(string method, string path) => new(
             ? Resume : null
     };
 
+// Kestrel HTTP does not imply an actor-owned, generation-fenced WebSocket
+// guest transport. Unsupported options must be denied before a port is bound.
+foreach (var (upgrade, live) in new[] { (true, false), (false, true), (true, true) })
+{
+    try
+    {
+        await using var unexpected = await ActorHttpServer.StartAsync(
+            actors, Resolve, new ActorHttpServerOptions
+            { EnableWebSocketUpgrade = upgrade, EnableLiveViewUpdates = live });
+        throw new Exception("Unsupported WebSocket/LiveView transport was admitted");
+    }
+    catch (NotSupportedException ex) when (
+        ex.Message.Contains("WebSocket/LiveView actor guest transport",
+            StringComparison.Ordinal)) { }
+}
 await using var server = await ActorHttpServer.StartAsync(actors, Resolve,
     new ActorHttpServerOptions { MaxRequests = 16, MaxBodyBytes = 1024, MaxResponseBytes = 1024, RequestTimeout = TimeSpan.FromSeconds(2) });
 using var client = new HttpClient { BaseAddress = server.Address, Timeout = TimeSpan.FromSeconds(6) };
@@ -127,6 +149,11 @@ Require(Denied(() => retained!.SetResponseHeader(retainedContext!, "X-Stale-Turn
     "retained turn cannot edit headers");
 Interlocked.Increment(ref denials);
 Require(await client.GetStringAsync("/duplicate") == "shared", "duplicate response rejected");
+using (var retry = await client.GetAsync("/pin-quota"))
+    Require(await retry.Content.ReadAsStringAsync() == "shared" &&
+        retry.Headers.GetValues("X-Pin-Retry").Single() == "admitted",
+        "quota denial preserves exchange and retry succeeds");
+Console.WriteLine("ATTO_NET_HTTP_PIN_QUOTA_RETRY_PASS");
 Require(await client.GetStringAsync("/resume") == "shared", "response precedes continuation");
 using (var metadata = await client.GetAsync("/metadata"))
     Require(metadata.IsSuccessStatusCode &&
