@@ -531,6 +531,20 @@ internal static class StructuredCfgLoweringTests
             throw new Exception("Expected scalar binding transfer rejection: "+body);
         }
 
+        // Arrow self-transfer must compare the resolved storage identity,
+        // not the spelling which is replaced by a fresh name on shadowing.
+        foreach (var body in new[]{
+            "let a=21; let a <- a; return a+a;",
+            "let a=0; let a <- 21; let b=21; set a <- b; return a+b;",
+            "let a=21; let b <- a; let a <- 0; set a <- b; return a+b;"})
+            Check("fnc main():int{"+body+"}",42,"scalar arrow shadow "+body,executeClr:true);
+        foreach (var body in new[]{
+            "let a=21; let a <- a; set a <- a; return a;",
+            "let a=0; let a=1; let a=42; set a <- a; return a;",
+            "let a=false; let a <- true; set a <- a; return 42;"})
+            RejectWithDiagnostic("fnc main():int{"+body+"}",
+                "E_OWNERSHIP: cannot transfer a binding into itself", "shadow self-transfer "+body);
+
         foreach (var body in new[]{
             "let int x=40; set x++; set ++x; return x;",
             "let int x=44; set x--; set --x; return x;",
