@@ -57,6 +57,28 @@ internal static class StaticFactsV0Tests
         Require(args[1].GetProperty("reads").EnumerateArray().Select(x => x.GetString()).SequenceEqual(new[]{"relay/2#x@0","relay/2#y@0"}), "ordered unique reads");
         Require(bodyRows.Count(r => r.GetProperty("kind").GetString() == "ref" && r.GetProperty("fn").GetString() == "relay/2") == 4, "read multiplicity");
         Require(bodyRows.Any(r => r.GetProperty("kind").GetString() == "flow" && r.GetProperty("fn").GetString() == "relay/2" && r.GetProperty("rel").GetString() == "RETURNED_FROM"), "return lineage");
+        // Complete independent local-binding/write/lineage inventory, not
+        // merely presence of some edge. A self update is a read then a write.
+        const string localSource = "fnc main():int{let int x=10;val int y=x+2;x=y+x;return x;}";
+        var localRows = IndexDeclarationsV1.Emit(localSource, "local").Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(Root).ToArray();
+        var locals = localRows.Where(r => r.GetProperty("kind").GetString()=="binding").ToArray();
+        Require(locals.Length==2 && locals[0].GetProperty("id").GetString()=="main/0#x@0" &&
+            locals[0].GetProperty("mutable").GetBoolean() && locals[1].GetProperty("id").GetString()=="main/0#y@0" &&
+            !locals[1].GetProperty("mutable").GetBoolean(), "exact local types and mutability");
+        var refs=localRows.Where(r=>r.GetProperty("kind").GetString()=="ref")
+            .Select(r=>r.GetProperty("binding").GetString()+":"+r.GetProperty("access").GetString()).OrderBy(s=>s,StringComparer.Ordinal);
+        Require(refs.SequenceEqual(new[]{"main/0#x@0:read","main/0#x@0:read","main/0#x@0:read","main/0#x@0:write","main/0#x@0:write","main/0#y@0:read","main/0#y@0:write"}),"local read and write multiplicity");
+        var flows=localRows.Where(r=>r.GetProperty("kind").GetString()=="flow")
+            .Select(r=>r.GetProperty("dst").GetString()+"|"+r.GetProperty("src").GetString()+"|"+r.GetProperty("rel").GetString()).OrderBy(s=>s,StringComparer.Ordinal);
+        Require(flows.SequenceEqual(new[]{
+            "main/0#return|main/0#x@0|COPIED_FROM",
+            "main/0#x@0|main/0#x@0|DERIVED_FROM",
+            "main/0#x@0|main/0#y@0|DERIVED_FROM",
+            "main/0#y@0|main/0#x@0|DERIVED_FROM"
+        }),"exact assignment lineage");
+        const string unsupportedLocal = "fnc main():int{let int x=10;if true{x=x+1;}return x;}";
+        var partial=IndexDeclarationsV1.Emit(unsupportedLocal,"local").Split('\n',StringSplitOptions.RemoveEmptyEntries).Select(Root).ToArray();
+        Require(partial.Length==2 && partial[1].GetProperty("gaps").EnumerateArray().Any(g=>g.GetString()=="body-not-exported"),"unsupported branch discards all local prefix");
         var cfgText = IndexCfgV1.Emit(chain, "src/scalar_chain.atto");
         var cfg = Root(cfgText);
         Require(cfg.GetProperty("schema").GetString() == "atto-index-scalar-cfg-v1", "CFG schema");
