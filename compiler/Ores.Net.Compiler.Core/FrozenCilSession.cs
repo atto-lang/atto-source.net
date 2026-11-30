@@ -16,7 +16,13 @@ public sealed class FrozenCilSession
     private sealed record Pin(string Name,string Version,string Digest);
     private sealed record Entry(string Consumer,Pin[] Pins,byte[] Cil);
     private Entry? previous;
-    public sealed record Build(byte[] Cil,bool Reused);
+    private readonly OresStructuredParser.FrozenScalarSession frontend=new();
+    public sealed record Build(byte[] Cil,bool Reused) {
+        // Zero on an exact CIL hit; otherwise counts of provider parse work.
+        // Consumer parsing and full current CFG verification still run on misses.
+        public int ReparsedProviders {get;init;}
+        public int ReusedProviders {get;init;}
+    }
     public Build Compile(string consumer,IReadOnlyList<FrozenImportSnapshot> packages,bool cold=false)
     {
         lock(gate) {
@@ -28,14 +34,13 @@ public sealed class FrozenCilSession
                 .Select(x=>new Pin(x.Name,x.Version,x.LockDigest)).ToArray();
             if(!cold&&previous is {} entry&&entry.Consumer==consumer&&entry.Pins.SequenceEqual(pins))
                 return new((byte[])entry.Cil.Clone(),true);
-            // Fresh ordinary compiler, full CFG and linkage verification, no
-            // implicit fallback or acceptance of caller-supplied artifact.
-            var module=OresStructuredParser.CompileFrozenScalar(consumer,current);
-            var bytes=CilEmitter.BuildLibrary(module);
-            if(bytes.Length>4*1024*1024)
-                throw new FormatException("E_CACHE_OUTPUT: CIL artifact exceeds budget");
-            previous=new(consumer,pins,bytes);
-            return new((byte[])bytes.Clone(),false);
+            // Reuse only private compiler-produced provider parse results.
+            // Full current CFG/linkage verification and CIL emission still run.
+            var result=frontend.CompileCil(consumer,current,cold);
+            previous=new(consumer,pins,result.Cil);
+            return new((byte[])result.Cil.Clone(),false) {
+                ReparsedProviders=result.Reparsed,ReusedProviders=result.Reused
+            };
         }
     }
 }
