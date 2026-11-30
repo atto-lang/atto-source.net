@@ -42,6 +42,18 @@ public sealed unsafe class ControlPlaneArena32 : IDisposable
     private uint _freeHead, _freeTail;
     private bool _closed;
 
+    public static long RequiredNativeBytes(int capacity)
+    {
+        if (capacity <= 0 || capacity > SlotMask)
+            throw new ArgumentOutOfRangeException(nameof(capacity));
+        return checked((long)capacity * RecordBytes + (((long)capacity * sizeof(Slot) + 7) & ~7L));
+    }
+
+    public long ReservedBytes
+    {
+        get { lock (_gate) return _closed ? 0 : RequiredNativeBytes(_capacity); }
+    }
+
     public ControlPlaneArena32(int capacity)
     {
         if (capacity <= 0 || capacity > SlotMask)
@@ -185,6 +197,24 @@ public sealed unsafe class ControlPlaneArena32 : IDisposable
         }
     }
 
+    // Concurrent actor carrier completions can publish out of order.
+    // A monotone native i64 summary prevents an older completion from
+    // overwriting a newer count; the caller owns the atomic increment.
+    public void WriteMaxI64(ulong handle, int field, long value)
+    {
+        lock (_gate)
+        {
+            int slot = Validate(handle);
+            if (field != 8 || value < 0)
+                throw new ArgumentOutOfRangeException(nameof(field),
+                    "monotone control completion count requires field 8 and nonnegative value");
+            var bytes = new Span<byte>(_records + slot * RecordBytes + field, 8);
+            long current = BinaryPrimitives.ReadInt64LittleEndian(bytes);
+            if (value > current)
+                BinaryPrimitives.WriteInt64LittleEndian(bytes, value);
+        }
+    }
+
     public long ReadI64(ulong handle, int field)
     {
         lock (_gate)
@@ -193,6 +223,34 @@ public sealed unsafe class ControlPlaneArena32 : IDisposable
             if (field != 0 && field != 8)
                 throw new ArgumentOutOfRangeException(nameof(field), "typed i64 fields are 0 and 8");
             return BinaryPrimitives.ReadInt64LittleEndian(new ReadOnlySpan<byte>(_records + slot * RecordBytes + field, 8));
+        }
+    }
+
+    /// <summary>
+    /// Coherent native little-endian 128-bit scalar. The two limbs are
+    /// written/read under one arena gate, independent of machine register
+    /// width. Typed compiler lowering must not mix I64 and I128 field access.
+    /// The out parameters are caller-owned stack/value storage, not a CLR array.
+    /// </summary>
+    public void WriteI128(ulong handle, long low, long high)
+    {
+        lock (_gate)
+        {
+            int slot = Validate(handle);
+            var bytes = new Span<byte>(_records + slot * RecordBytes, 16);
+            BinaryPrimitives.WriteInt64LittleEndian(bytes.Slice(0, 8), low);
+            BinaryPrimitives.WriteInt64LittleEndian(bytes.Slice(8, 8), high);
+        }
+    }
+
+    public void ReadI128(ulong handle, out long low, out long high)
+    {
+        lock (_gate)
+        {
+            int slot = Validate(handle);
+            var bytes = new ReadOnlySpan<byte>(_records + slot * RecordBytes, 16);
+            low = BinaryPrimitives.ReadInt64LittleEndian(bytes.Slice(0, 8));
+            high = BinaryPrimitives.ReadInt64LittleEndian(bytes.Slice(8, 8));
         }
     }
 
