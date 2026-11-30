@@ -90,6 +90,19 @@ jobs:
           jq -e '.observedOutput == "42" and .compiledGuestExecutions == 1 and
             .negativeCompilerRejections == 1 and .crossBackendParityCertified == false' \
             artifacts/atto-scalar/evidence/receipt.json
+      - name: Compile and execute shared virtual-device admission guest
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git hash-object --no-filters contracts/atto-parity-v1/vrtl_admission.atto)" = "87cbbdcabc55fb25ffda29c54519769fd7f0a339"
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          cp contracts/atto-parity-v1/vrtl_admission.atto "$work/main.atto"
+          printf '\npub fnc main(): int { return vrtl_fixture(); }\n' >> "$work/main.atto"
+          bash scripts/publish-linux.sh "$work/main.atto" artifacts/vrtl-admission
+          test -x artifacts/vrtl-admission/linux-x64/oreslang-app
+          test "$(timeout 10 artifacts/vrtl-admission/linux-x64/oreslang-app)" = "42"
+          echo "VRTL_GUEST_EXECUTED backend=net result=42"
       - name: Retain actual guest receipt and compiler diagnostic
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
