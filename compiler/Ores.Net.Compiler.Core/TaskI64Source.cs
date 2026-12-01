@@ -247,7 +247,7 @@ public static class TaskI64Source
         return magnitude * scale;
     }
 
-    internal static List<string> Tokenize(string source)
+    internal static List<string> Tokenize(string source, bool iteratorSyntax = false)
     {
         ArgumentNullException.ThrowIfNull(source);
         // Reuse scalar validation (including malformed UTF-16 and byte bounds)
@@ -285,7 +285,7 @@ public static class TaskI64Source
             }
             int start = i++;
             if (i < source.Length && ((c == '|' && source[i] == '>') ||
-                (c is '<' or '>' && source[i] == c)))
+                (c is '<' or '>' && source[i] == c) || (iteratorSyntax && c == '&' && source[i] == '&')))
             {
                 i++;
                 tokens.Add(source[start..i]);
@@ -296,7 +296,7 @@ public static class TaskI64Source
             {
                 while (i < source.Length && IdentifierPart(source[i])) i++;
             }
-            else if (!"(){}:;=<>.,+-*^".Contains(c))
+            else if (!"(){}:;=<>.,+-*^".Contains(c) && !(iteratorSyntax && c == '!'))
                 throw new FormatException($"Unsupported Task-i64 source character at offset {start}");
             if (i - start > 128) throw new FormatException("Task-i64 token exceeds 128 characters");
             tokens.Add(source[start..i]);

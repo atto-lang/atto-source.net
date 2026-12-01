@@ -2,10 +2,13 @@ using Ores.Net.Runtime;
 
 internal static class RootTaskI64Tests
 {
+    private static void Require(bool condition, string reason)
+    {
+        if (!condition) throw new Exception("Root Task-i64: " + reason);
+    }
+
     internal static async Task Run()
     {
-        static void Require(bool condition, string reason)
-        { if (!condition) throw new Exception("Root Task-i64: " + reason); }
         var receipt = await RootTaskI64.RunAsync(() => 42).WaitAsync(TimeSpan.FromSeconds(10));
         Require(receipt.Value == 42 && receipt.ProducerExecutions == 1 &&
             receipt.ObserverDistinct && receipt.ProducerBodyRetired, "root result/lifecycle");
@@ -295,6 +298,7 @@ internal static class RootTaskI64Tests
             "a cancelled sibling timer hid the receiver failure"); }
         Require(brokenReceiver.IsFaulted, "receiver failure did not retire the owned timer");
 
+        await CheckAsyncIterator();
         var userFailure = new OperationCanceledException("user failure");
         var failedOwner = RootTaskI64.Start(() => throw userFailure);
         Task<long> failedView = failedOwner.Observe().AwaitAsync();
@@ -306,4 +310,105 @@ internal static class RootTaskI64Tests
         try { await failedRoot; } catch (OperationCanceledException) { }
         Require(failedRoot.IsFaulted, "root scope reclassified cancellation-named fault");
     }
+
+    private static async Task CheckAsyncIterator()
+    {
+        int producerSteps = 0;
+        var run = RootTaskI64.RunIteratorAsync((int pc, long[] slots, out ulong operand) =>
+        {
+            operand = 0;
+            switch (pc)
+            {
+                case 0:
+                    // Starting a consumer and cooperating must not start its producer.
+                    Require(producerSteps == 0, "generator started before demand");
+                    return RootTaskI64.StepCooperate;
+                case 1:
+                    Require(producerSteps == 0, "cooperation prefetched an iterator");
+                    operand = 1;
+                    return RootTaskI64.StepNextIterator;
+                case RootTaskI64.ChannelSenderPcBase:
+                    producerSteps++;
+                    slots[0] = long.MinValue;
+                    return RootTaskI64.StepYieldIterator;
+                case 2:
+                    Require(slots[1] == long.MinValue && slots[2] == 0,
+                        "yield lost the value or set the end bit");
+                    return RootTaskI64.StepCooperate;
+                case 3:
+                    Require(producerSteps == 1, "producer ran past yield without another demand");
+                    operand = 3;
+                    return RootTaskI64.StepNextIterator;
+                case RootTaskI64.ChannelSenderPcBase + 1:
+                    producerSteps++;
+                    return RootTaskI64.StepSleep;
+                case RootTaskI64.ChannelSenderPcBase + 2:
+                    producerSteps++;
+                    slots[0] = 42;
+                    return RootTaskI64.StepYieldIterator;
+                case 4:
+                    Require(producerSteps == 3 && slots[3] == 42 && slots[4] == 0,
+                        "timer resumption did not publish the second value");
+                    return RootTaskI64.StepCloseIterator;
+                case 5:
+                    return RootTaskI64.StepCloseIterator;
+                case 6:
+                    operand = 5;
+                    return RootTaskI64.StepNextIterator;
+                case 7:
+                    operand = 7;
+                    return RootTaskI64.StepNextIterator;
+                case 8:
+                    Require(slots[6] == 1 && slots[8] == 1 && producerSteps == 3,
+                        "closed iterator did not stay terminal or reentered its producer");
+                    slots[0] = slots[3];
+                    return RootTaskI64.StepComplete;
+                default:
+                    throw new InvalidOperationException("unexpected iterator dispatch");
+            }
+        });
+        var receipt = await run.WaitAsync(TimeSpan.FromSeconds(5));
+        Require(receipt is { Value: 42, DemandParks: 2, YieldParks: 2, TimerParks: 1,
+            ConsumerCooperations: 2, BothFramesRetired: true }, "incorrect iterator lifecycle receipt");
+
+        var unopened = await RootTaskI64.RunIteratorAsync((int pc, long[] slots, out ulong operand) =>
+        {
+            operand = pc == 1 ? 1UL : 0;
+            if (pc == 0) return RootTaskI64.StepCloseIterator;
+            if (pc == 1) return RootTaskI64.StepNextIterator;
+            Require(pc == 2 && slots[2] == 1, "close-before-first-pull executed the producer");
+            slots[0] = 42;
+            return RootTaskI64.StepComplete;
+        }).WaitAsync(TimeSpan.FromSeconds(5));
+        Require(unopened is { Value: 42, DemandParks: 0, YieldParks: 0, BothFramesRetired: true },
+            "unopened iterator leaked a frame");
+
+        var failure = new OverflowException("producer fault after timer");
+        var faulted = RootTaskI64.RunIteratorAsync((int pc, long[] slots, out ulong operand) =>
+        {
+            operand = pc == 0 ? 1UL : 0;
+            return pc switch
+            {
+                0 => RootTaskI64.StepNextIterator,
+                RootTaskI64.ChannelSenderPcBase => RootTaskI64.StepSleep,
+                RootTaskI64.ChannelSenderPcBase + 1 => throw failure,
+                _ => throw new InvalidOperationException("resumed a consumer after failed demand")
+            };
+        });
+        try { await faulted.WaitAsync(TimeSpan.FromSeconds(5)); }
+        catch (OverflowException error) { Require(ReferenceEquals(error, failure), "wrong iterator failure"); }
+        Require(faulted.IsFaulted, "failed iterator did not retire both frames");
+
+        var userCancel = new OperationCanceledException("user fault");
+        var cancelled = RootTaskI64.RunIteratorAsync((int pc, long[] slots, out ulong operand) =>
+        {
+            operand = 1;
+            if (pc == 0) return RootTaskI64.StepNextIterator;
+            throw userCancel;
+        });
+        try { await cancelled.WaitAsync(TimeSpan.FromSeconds(5)); }
+        catch (OperationCanceledException error) { Require(ReferenceEquals(error, userCancel), "wrong user fault"); }
+        Require(cancelled.IsFaulted && !cancelled.IsCanceled, "user error reclassified as iterator cancellation");
+    }
+
 }

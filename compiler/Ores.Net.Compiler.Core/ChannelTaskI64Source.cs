@@ -3,14 +3,16 @@ using Ores.Net.Runtime;
 
 namespace Ores.Net.Compiler;
 
+internal readonly record struct TaskI64FrameStep(int Kind, ulong Operand = 0,
+    Expression? Value = null, int Slot = 0, IteratorReturn? Return = null);
+
 public sealed class VerifiedChannelTaskI64Program
 {
-    internal readonly record struct Step(int Kind, ulong Operand = 0, Expression? Value = null);
     internal int Capacity { get; }
-    internal IReadOnlyList<Step> Receiver { get; }
-    internal IReadOnlyList<Step> Sender { get; }
+    internal IReadOnlyList<TaskI64FrameStep> Receiver { get; }
+    internal IReadOnlyList<TaskI64FrameStep> Sender { get; }
 
-    internal VerifiedChannelTaskI64Program(int capacity, List<Step> receiver, List<Step> sender)
+    internal VerifiedChannelTaskI64Program(int capacity, List<TaskI64FrameStep> receiver, List<TaskI64FrameStep> sender)
     {
         Capacity = capacity;
         Receiver = Array.AsReadOnly(receiver.ToArray());
@@ -64,8 +66,8 @@ public static class ChannelTaskI64Source
             return expression;
         }
         static Dictionary<string, int> NewSlots() => new(StringComparer.Ordinal);
-        void Append(List<VerifiedChannelTaskI64Program.Step> frame,
-            VerifiedChannelTaskI64Program.Step step)
+        void Append(List<TaskI64FrameStep> frame,
+            TaskI64FrameStep step)
         {
             if (frame.Count >= RootTaskI64.MaxSuspensionSteps +
                 (step.Kind == RootTaskI64.StepComplete ? 1 : 0))
@@ -90,7 +92,7 @@ public static class ChannelTaskI64Source
         if (producerName == channel) throw Error("task and channel need distinct bindings");
         Expect("="); Expect("task"); Expect("<"); Expect("int"); Expect(">"); Expect("{");
 
-        var sender = new List<VerifiedChannelTaskI64Program.Step>();
+        var sender = new List<TaskI64FrameStep>();
         var senderSlots = NewSlots();
         int writes = 0;
         while (Current() is not ("return" or "^"))
@@ -121,7 +123,7 @@ public static class ChannelTaskI64Source
         Append(sender, new(RootTaskI64.StepComplete, Value: Scalar(senderSlots)));
         Expect("}"); Expect(";");
 
-        var receiver = new List<VerifiedChannelTaskI64Program.Step>();
+        var receiver = new List<TaskI64FrameStep>();
         var receiverSlots = NewSlots();
         ulong BindReceiver(string name)
         {

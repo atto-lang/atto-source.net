@@ -3,7 +3,12 @@ using System.Globalization;
 
 try
 {
-#if CHANNEL_TASK_I64
+#if ASYNC_ITERATOR_I64
+    var iterator = await RootTaskI64.RunIteratorAsync(Oreslang.Generated.OresProgram.RunAsyncIteratorI64Step);
+    await Console.Out.WriteLineAsync(iterator.Value.ToString(CultureInfo.InvariantCulture));
+    await Console.Error.WriteLineAsync(
+        $"ITERATOR_I64_RECEIPT; demand_parks={iterator.DemandParks}; yield_parks={iterator.YieldParks}; timer_parks={iterator.TimerParks}; consumer_cooperations={iterator.ConsumerCooperations}; both_frames_retired={iterator.BothFramesRetired}");
+#elif CHANNEL_TASK_I64
     var channel = await RootTaskI64.RunChannelAsync(Oreslang.Generated.OresProgram.RunChannelTaskI64Step);
     if (!channel.BothFramesRetired)
         throw new InvalidOperationException("Channel producer and consumer did not retire");
@@ -42,3 +47,10 @@ catch (OverflowException)
     await Console.Error.WriteLineAsync("Task-i64 producer FAILED: OverflowException");
     return 70;
 }
+#if ASYNC_ITERATOR_I64
+catch (InvalidOperationException error)
+{
+    await Console.Error.WriteLineAsync($"Async iterator FAILED: {error.Message}");
+    return 70;
+}
+#endif

@@ -10,6 +10,7 @@ public sealed record Binary(char Operator, Expression Left, Expression Right) : 
 // Source-only closed scalar projection. Each root has one ordered evaluation;
 // -1 denotes discard and has no binding in the body. No aggregate escapes.
 internal sealed record ScalarPatternSlot(int Id) : Expression;
+internal sealed record IteratorValueSlot(int Id) : Expression;
 internal sealed record ScalarPatternApply(IReadOnlyList<Expression> Roots,
     IReadOnlyList<int> Slots, Expression Body) : Expression;
 // Eager closed i64 projection, not an owned aggregate or host tuple.
@@ -90,9 +91,10 @@ public static partial class OresParser
         return new Reader(tokens, policy ?? DotnetHostImportPolicy.DenyAll, source, languageVersion).ParseProgram();
     }
 
-    internal static Expression ParseFrameScalar(string source, Dictionary<string, int> frame) =>
+    internal static Expression ParseFrameScalar(string source, Dictionary<string, int> frame,
+        bool iteratorValues = false) =>
         new Reader(Tokenize(source), DotnetHostImportPolicy.DenyAll, source, null)
-            .ParseFrameScalar(frame);
+            .ParseFrameScalar(frame, iteratorValues);
 
     /// Parse file-root exports using the shared explicit-export grammar.
     /// The NativeAOT scalar entrypoint currently implements only fnc main;
@@ -909,6 +911,7 @@ public static partial class OresParser
         private int _index;
         private int _macroExpansions;
         private Dictionary<string,int>? _patternScope;
+        private bool _iteratorValues;
         private int _nextPatternSlot;
         private int _patternCount;
         private Dictionary<int,int>? _parenEnds;
@@ -1179,9 +1182,10 @@ public static partial class OresParser
             while (Take("export")) { }
         }
 
-        public Expression ParseFrameScalar(Dictionary<string, int> frame)
+        public Expression ParseFrameScalar(Dictionary<string, int> frame, bool iteratorValues)
         {
             _patternScope = frame;
+            _iteratorValues = iteratorValues;
             var result = ParseAdd(0);
             if (Current.Text.Length != 0)
                 throw new FormatException($"Invalid channel frame scalar at offset {Current.Offset}");
@@ -1470,7 +1474,7 @@ public static partial class OresParser
                 if (_patternScope.TryGetValue(Current.Text,out int id))
                 {
                     _index++;
-                    return new ScalarPatternSlot(id);
+                    return _iteratorValues ? new IteratorValueSlot(id) : new ScalarPatternSlot(id);
                 }
                 // Pure scalar arithmetic only: no calls, casts, host access,
                 // capture, or implicit evaluation of unknown names.

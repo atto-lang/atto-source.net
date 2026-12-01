@@ -97,6 +97,24 @@ internal static class TaskI64SourceTests
             throw new Exception("Unchecked channel program was admitted");
         }
 
+        string iteratorSource = File.ReadAllText("examples/async-iterator-i64.atto");
+        var iterator = AsyncIteratorI64Source.Check(iteratorSource);
+        _ = AsyncIteratorI64Source.Check(File.ReadAllText("examples/async-iterator-i64-exhaustion.atto"));
+        foreach (var invalid in new[]
+        {
+            iteratorSource.Replace("yield first;", "yield* first;", StringComparison.Ordinal),
+            iteratorSource.Replace("yield first;", "yield captured;", StringComparison.Ordinal),
+            iteratorSource.Replace("await stream.next()", "await foreign.next()", StringComparison.Ordinal),
+            iteratorSource.Replace("await stream.next()", "stream.next()", StringComparison.Ordinal),
+            iteratorSource.Replace("first.value.unwrap()", "first.value", StringComparison.Ordinal),
+            iteratorSource.Replace("pub suspends fnc", "pub fnc", StringComparison.Ordinal)
+        })
+        {
+            try { _ = AsyncIteratorI64Source.Check(invalid); }
+            catch (FormatException) { continue; }
+            throw new Exception("Unverified iterator program was admitted");
+        }
+
         var dir = Path.Combine(Path.GetTempPath(), "ores-task-ir-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(dir);
         try
@@ -150,6 +168,17 @@ internal static class TaskI64SourceTests
                 !channelStep.Body.Instructions.Any(i => i.OpCode.Code == Mono.Cecil.Cil.Code.Ldelem_I8) ||
                 !channelStep.Body.Instructions.Any(i => i.OpCode.Code == Mono.Cecil.Cil.Code.Add_Ovf))
                 throw new Exception("Channel Task-i64 did not emit persisted reads and checked arithmetic");
+
+            string iteratorPath = Path.Combine(dir, "iterator.dll");
+            CilEmitter.EmitAsyncIteratorI64Library(iterator, iteratorPath);
+            using var iteratorAssembly = AssemblyDefinition.ReadAssembly(iteratorPath);
+            var iteratorStep = iteratorAssembly.MainModule.Types.Single(t => t.Name == "OresProgram").Methods.Single();
+            if (iteratorStep.Name != "RunAsyncIteratorI64Step" ||
+                !iteratorStep.Body.Instructions.Any(i => i.OpCode.Code == Mono.Cecil.Cil.Code.Throw) ||
+                !iteratorStep.Body.Instructions.Any(i => i.OpCode.Code == Mono.Cecil.Cil.Code.Add_Ovf) ||
+                !iteratorStep.Body.Instructions.Any(i =>
+                    i.OpCode.Code == Mono.Cecil.Cil.Code.Ldc_I8 && (long)i.Operand == 1_000_000L))
+                throw new Exception("Iterator CIL lost checked unwrap, arithmetic or the timer operand");
         }
         finally { Directory.Delete(dir, recursive: true); }
 

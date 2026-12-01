@@ -24,14 +24,13 @@ public static partial class RootTaskI64
     // This scope owns the only reference to the channel. Channel mutation,
     // callbacks, and wait transitions run on the serial root pump. The
     // callback publishes readiness and leaves commit to another queue turn.
-    internal sealed class ChannelPair(ChannelProgram program, int capacity)
+    internal sealed class ChannelPair(int capacity)
     {
         internal readonly SelectableI64Channel? Pipe =
             capacity == 0 ? null : new SelectableI64Channel(capacity, 1);
         internal RendezvousOffer? Offered;
         internal bool RendezvousClosed;
         internal int RendezvousTransfers;
-        internal readonly ChannelProgram Program = program;
         internal Owner Sender = null!;
         internal bool SenderRetired;
         internal long SenderValue;
@@ -44,16 +43,13 @@ public static partial class RootTaskI64
         internal int JoinParks;
     }
 
-    internal sealed class ChannelFrame(ChannelPair pair, bool sending)
+    internal sealed class ChannelFrame(ChannelPair pair, ChannelProgram program, bool sending)
+        : PairFrame(program, sending)
     {
         internal readonly ChannelPair Pair = pair;
-        internal readonly bool Sending = sending;
-        internal readonly long[] Slots = new long[MaxSuspensionSteps + 1];
+        internal bool Sending => Producer;
         internal ChannelWait? Pending;
         internal bool RendezvousRevoked;
-
-        internal int Invoke(int pc, out ulong operand) =>
-            Pair.Program(pc + (Sending ? ChannelSenderPcBase : 0), Slots, out operand);
     }
 
     internal sealed class ChannelWait(Owner owner, int kind, int slot)
@@ -303,26 +299,11 @@ public static partial class RootTaskI64
         int capacity = program(-1, [], out _);
         if (capacity is < 0 or > MaxChannelCapacity)
             throw new InvalidOperationException("Invalid compiled channel capacity");
-        var pair = new ChannelPair(program, capacity);
-        var receiver = new Owner(null, null, null, new ChannelFrame(pair, false));
-        var sender = new Owner(null, null, null, new ChannelFrame(pair, true));
+        var pair = new ChannelPair(capacity);
+        var receiver = new Owner(null, null, null, new ChannelFrame(pair, program, false));
+        var sender = new Owner(null, null, null, new ChannelFrame(pair, program, true));
         pair.Sender = sender;
-        lock (Gate)
-        {
-            if (active > Capacity - 2)
-                throw new InvalidOperationException("Root Task-i64 admission quota exhausted");
-            EnqueueLocked(receiver);
-            EnqueueLocked(sender);
-            active += 2;
-            try { EnsurePumpLocked(); }
-            catch
-            {
-                Queue[(head + --count) % Capacity] = null;
-                Queue[(head + --count) % Capacity] = null;
-                active -= 2;
-                throw;
-            }
-        }
+        AdmitPair(receiver, sender, startProducer: true);
 
         await Task.WhenAll(receiver.PhysicalDone, sender.PhysicalDone).ConfigureAwait(false);
         // The second fault can be a consequence of closing the channel.

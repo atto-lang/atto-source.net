@@ -20,6 +20,10 @@ channel_source="$root/examples/task-i64-channel.atto"
 [[ ! -L "$channel_source" && "$(git hash-object --no-filters "$channel_source")" == "5b41e19833748fb880fc1efa38c1d15988ed9618" ]]
 rendezvous_source="$root/examples/task-i64-rendezvous.atto"
 [[ ! -L "$rendezvous_source" && "$(git hash-object --no-filters "$rendezvous_source")" == "0364f80b630f17d9ca5759c1454429db366fb824" ]]
+iterator_source="$root/examples/async-iterator-i64.atto"
+[[ ! -L "$iterator_source" && "$(git hash-object --no-filters "$iterator_source")" == "64bd9e0c76a2ac279fe4554a8a68809f22bbb7fa" ]]
+exhaustion_source="$root/examples/async-iterator-i64-exhaustion.atto"
+[[ ! -L "$exhaustion_source" && "$(git hash-object --no-filters "$exhaustion_source")" == "62b750d2c76f67ae9ec11ac6b98cf1def57d8aa7" ]]
 work="$(mktemp -d)"
 trap 'rm -rf -- "$work"' EXIT
 # Require successful process termination, not merely expected stdout before a failure.
@@ -87,7 +91,7 @@ dotnet publish "$project" -c Release -r linux-x64 --self-contained true -p:Publi
 compiler="$work/compiler/oresnet"
 bash verification/assert-linux-native-release.sh "$compiler"
 compiler_sha="$(sha256sum "$compiler" | cut -d' ' -f1)"
-for name in taskfuture-int future-int taskfuture-cooperate-int task-i64-timer task-i64-channel task-i64-rendezvous; do
+for name in taskfuture-int future-int taskfuture-cooperate-int task-i64-timer task-i64-channel task-i64-rendezvous async-iterator-i64 async-iterator-i64-exhaustion; do
   out="$work/$name"; mkdir "$out"
   source="$fixture_dir/$name.atto"
   action=task-i64
@@ -95,19 +99,22 @@ for name in taskfuture-int future-int taskfuture-cooperate-int task-i64-timer ta
     task-i64-timer) source="$timed_source";;
     task-i64-channel) source="$channel_source"; action=channel-task-i64;;
     task-i64-rendezvous) source="$rendezvous_source"; action=channel-task-i64;;
+    async-iterator-i64) source="$iterator_source"; action=async-iterator-i64;;
+    async-iterator-i64-exhaustion) source="$exhaustion_source"; action=async-iterator-i64;;
   esac
   fixture_sha="$(sha256sum "$source" | cut -d' ' -f1)"
   "$compiler" "check-$action" "$source"
   "$compiler" "compile-$action" "$source" --out "$out/OresGenerated.dll"
   [[ -s "$out/OresGenerated.dll" && ! -L "$out/OresGenerated.dll" ]]
-  scheduled=false; timed=false; channel=false; handoffs=0; timers=0
+  scheduled=false; timed=false; channel=false; iterator=false; handoffs=0; timers=0
   case "$name" in
     taskfuture-cooperate-int) scheduled=true; handoffs=3;;
     task-i64-timer) timed=true; handoffs=1; timers=2;;
     task-i64-channel|task-i64-rendezvous) channel=true;;
+    async-iterator-i64|async-iterator-i64-exhaustion) iterator=true;;
   esac
-  dotnet clean "$host" -p:ScheduledTaskI64="$scheduled" -p:TimedTaskI64="$timed" -p:ChannelTaskI64="$channel" -c Release -r linux-x64 "-p:GeneratedAssembly=$out/OresGenerated.dll"
-  dotnet publish "$host" -p:ScheduledTaskI64="$scheduled" -p:TimedTaskI64="$timed" -p:ChannelTaskI64="$channel" -c Release -r linux-x64 --self-contained true -p:PublishAot=true "-p:GeneratedAssembly=$out/OresGenerated.dll" -o "$out/app" -warnaserror
+  dotnet clean "$host" -p:ScheduledTaskI64="$scheduled" -p:TimedTaskI64="$timed" -p:ChannelTaskI64="$channel" -p:AsyncIteratorI64="$iterator" -c Release -r linux-x64 "-p:GeneratedAssembly=$out/OresGenerated.dll"
+  dotnet publish "$host" -p:ScheduledTaskI64="$scheduled" -p:TimedTaskI64="$timed" -p:ChannelTaskI64="$channel" -p:AsyncIteratorI64="$iterator" -c Release -r linux-x64 --self-contained true -p:PublishAot=true "-p:GeneratedAssembly=$out/OresGenerated.dll" -o "$out/app" -warnaserror
   app="$out/app/oreslang-task-i64"
   bash verification/assert-linux-native-release.sh "$app"
   if [[ "$channel" == true ]]; then
@@ -120,6 +127,18 @@ for name in taskfuture-int future-int taskfuture-cooperate-int task-i64-timer ta
       task-i64-rendezvous)
         printf '%s\n' 'CHANNEL_I64_RECEIPT; read_parks=1; write_parks=1; join_parks=1; timer_parks=1; both_frames_retired=True'
         printf '%s\n' 'CHANNEL_I64_RENDEZVOUS_TRANSFERS=2'
+        ;;
+    esac | cmp -s - "$out/guest.err"
+    cat "$out/guest.err"
+  elif [[ "$iterator" == true ]]; then
+    timeout 15s "$app" >"$out/guest.out" 2>"$out/guest.err"
+    printf '42\n' | cmp -s - "$out/guest.out"
+    case "$name" in
+      async-iterator-i64)
+        printf '%s\n' 'ITERATOR_I64_RECEIPT; demand_parks=2; yield_parks=2; timer_parks=1; consumer_cooperations=1; both_frames_retired=True'
+        ;;
+      async-iterator-i64-exhaustion)
+        printf '%s\n' 'ITERATOR_I64_RECEIPT; demand_parks=3; yield_parks=2; timer_parks=0; consumer_cooperations=0; both_frames_retired=True'
         ;;
     esac | cmp -s - "$out/guest.err"
     cat "$out/guest.err"
@@ -147,5 +166,13 @@ for name in reject-double-await reject-const-taskfuture taskfuture-string; do
   done
   printf 'CLOSED_TASK_NATIVEAOT_REJECT|head=%s|case=%s|no_artifact=yes\n' "$EXPECTED_HEAD" "$name"
 done
+out="$work/reject-iterator-foreign-pull"
+mkdir "$out"
+sed 's/await stream.next()/await foreign.next()/' "$iterator_source" >"$out/input.atto"
+status=0
+timeout 30s "$compiler" compile-async-iterator-i64 "$out/input.atto" --out "$out/OresGenerated.dll" >"$out/compile.log" 2>&1 || status=$?
+[[ "$status" == 1 && ! -e "$out/OresGenerated.dll" && ! -L "$out/OresGenerated.dll" ]]
+grep -Fq "expected 'stream'" "$out/compile.log"
+printf 'CLOSED_TASK_NATIVEAOT_REJECT|head=%s|case=reject-iterator-foreign-pull|no_artifact=yes\n' "$EXPECTED_HEAD"
 [[ "$(sha256sum "$compiler" | cut -d' ' -f1)" == "$compiler_sha" ]]
 [[ -z "$(git status --porcelain --untracked-files=no)" ]]

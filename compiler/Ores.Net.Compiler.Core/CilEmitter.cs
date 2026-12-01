@@ -61,24 +61,63 @@ public static class CilEmitter
     public static void EmitChannelTaskI64Library(VerifiedChannelTaskI64Program plan, string outputFile)
     {
         ArgumentNullException.ThrowIfNull(plan);
+        EmitPairedTaskI64(plan.Receiver, plan.Sender, "RunChannelTaskI64Step",
+            outputFile, plan.Capacity);
+    }
+
+    public static void EmitAsyncIteratorI64Library(VerifiedAsyncIteratorI64Program plan, string outputFile)
+    {
+        ArgumentNullException.ThrowIfNull(plan);
+        EmitPairedTaskI64(plan.Consumer, plan.Producer, "RunAsyncIteratorI64Step",
+            outputFile, capacity: null);
+    }
+
+    private static void EmitPairedTaskI64(IReadOnlyList<TaskI64FrameStep> consumer,
+        IReadOnlyList<TaskI64FrameStep> producer, string entry, string outputFile, int? capacity)
+    {
         ArgumentException.ThrowIfNullOrWhiteSpace(outputFile);
-        EmitLibraryCore(outputFile, (_, bodies) =>
+        EmitLibraryCore(outputFile, (metadata, bodies) =>
         {
             var code = new BlobBuilder();
             var il = new InstructionEncoder(code, new ControlFlowBuilder());
             int stack = 3;
-            var first = il.DefineLabel();
+            MemberReferenceHandle absent = default;
+            UserStringHandle absentMessage = default;
+            if (!capacity.HasValue)
+            {
+                var exception = metadata.AddTypeReference(MetadataTokens.AssemblyReferenceHandle(1),
+                    metadata.GetOrAddString("System"), metadata.GetOrAddString("InvalidOperationException"));
+                var signature = new BlobBuilder();
+                new BlobEncoder(signature).MethodSignature(isInstanceMethod: true).Parameters(1,
+                    ret => ret.Void(), parameters => parameters.AddParameter().Type().String());
+                absent = metadata.AddMemberReference(exception, metadata.GetOrAddString(".ctor"),
+                    metadata.GetOrAddBlob(signature));
+                absentMessage = metadata.GetOrAddUserString("Cannot unwrap an exhausted async iterator");
+            }
+
             il.LoadArgument(2);
             il.LoadConstantI8(0);
             il.OpCode(ILOpCode.Stind_i8);
-            il.LoadArgument(0);
-            il.LoadConstantI4(-1);
-            il.Branch(ILOpCode.Bne_un, first);
-            il.LoadConstantI4(plan.Capacity);
-            il.OpCode(ILOpCode.Ret);
-            il.MarkLabel(first);
+            if (capacity is { } channelCapacity)
+            {
+                var first = il.DefineLabel();
+                il.LoadArgument(0);
+                il.LoadConstantI4(-1);
+                il.Branch(ILOpCode.Bne_un, first);
+                il.LoadConstantI4(channelCapacity);
+                il.OpCode(ILOpCode.Ret);
+                il.MarkLabel(first);
+            }
 
-            void EmitFrame(IReadOnlyList<VerifiedChannelTaskI64Program.Step> steps, int pcBase)
+            void Store(Expression value, int slot)
+            {
+                il.LoadArgument(1);
+                il.LoadConstantI4(slot);
+                stack = Math.Max(stack, Write(value, il, frameSlots: true, absent, absentMessage) + 2);
+                il.OpCode(ILOpCode.Stelem_i8);
+            }
+
+            void EmitFrame(IReadOnlyList<TaskI64FrameStep> steps, int pcBase)
             {
                 for (int index = 0; index < steps.Count; index++)
                 {
@@ -87,12 +126,25 @@ public static class CilEmitter
                     il.LoadArgument(0);
                     il.LoadConstantI4(pcBase + index);
                     il.Branch(ILOpCode.Bne_un, next);
-                    if (step.Value is { } value)
+                    if (step.Value is { } value) Store(value, step.Slot);
+                    if (step.Return is { } answer)
                     {
-                        il.LoadArgument(1);
-                        il.LoadConstantI4(0);
-                        stack = Math.Max(stack, Write(value, il, frameSlots: true) + 2);
-                        il.OpCode(ILOpCode.Stelem_i8);
+                        if (answer.Otherwise is null) Store(answer.Then, 0);
+                        else
+                        {
+                            var otherwise = il.DefineLabel();
+                            var ready = il.DefineLabel();
+                            foreach (var check in answer.Checks)
+                            {
+                                LoadFrameSlot(il, check.Slot);
+                                il.Branch(check.Done ? ILOpCode.Brfalse : ILOpCode.Brtrue, otherwise);
+                            }
+                            Store(answer.Then, 0);
+                            il.Branch(ILOpCode.Br, ready);
+                            il.MarkLabel(otherwise);
+                            Store(answer.Otherwise, 0);
+                            il.MarkLabel(ready);
+                        }
                     }
                     if (step.Operand != 0)
                     {
@@ -106,12 +158,12 @@ public static class CilEmitter
                 }
             }
 
-            EmitFrame(plan.Receiver, 0);
-            EmitFrame(plan.Sender, RootTaskI64.ChannelSenderPcBase);
+            EmitFrame(consumer, 0);
+            EmitFrame(producer, RootTaskI64.ChannelSenderPcBase);
             il.LoadConstantI4(-1);
             il.OpCode(ILOpCode.Ret);
             return (bodies.AddMethodBody(il, maxStack: stack), code, null);
-        }, "RunChannelTaskI64Step", taskStep: true, timedTaskStep: true, channelTaskStep: true);
+        }, entry, taskStep: true, timedTaskStep: true, channelTaskStep: true);
     }
 
     private static void EmitVerifiedLibrary(VerifiedIrFunction program, string outputFile,
@@ -759,7 +811,15 @@ public static class CilEmitter
     // A flat expression such as a+b+c+... may create thousands of AST nodes,
     // even with shallow source nesting. Traversal MUST NOT recurse on the CLR
     // call stack. Emit exact postorder CIL and track its evaluation stack.
-    private static int Write(Expression root, InstructionEncoder il, bool frameSlots = false)
+    private static void LoadFrameSlot(InstructionEncoder il, int slot)
+    {
+        il.LoadArgument(1);
+        il.LoadConstantI4(slot);
+        il.OpCode(ILOpCode.Ldelem_i8);
+    }
+
+    private static int Write(Expression root, InstructionEncoder il, bool frameSlots = false,
+        MemberReferenceHandle exhaustedIterator = default, UserStringHandle exhaustedMessage = default)
     {
         var pending = new Stack<Pending>();
         pending.Push(new Pending(root, false));
@@ -807,12 +867,26 @@ public static class CilEmitter
                         break;
                     case ScalarPatternSlot frame when frameSlots &&
                         frame.Id is > 0 and <= RootTaskI64.MaxSuspensionSteps:
-                        il.LoadArgument(1);
-                        il.LoadConstantI4(frame.Id);
-                        il.OpCode(ILOpCode.Ldelem_i8);
+                        LoadFrameSlot(il, frame.Id);
                         maximum = Math.Max(maximum, evaluationDepth + 2);
                         evaluationDepth++;
                         break;
+                    case IteratorValueSlot frame when !exhaustedIterator.IsNil &&
+                        frame.Id is > 0 and < RootTaskI64.MaxSuspensionSteps:
+                    {
+                        var present = il.DefineLabel();
+                        LoadFrameSlot(il, frame.Id + 1);
+                        il.Branch(ILOpCode.Brfalse, present);
+                        il.LoadString(exhaustedMessage);
+                        il.OpCode(ILOpCode.Newobj);
+                        il.Token(exhaustedIterator);
+                        il.OpCode(ILOpCode.Throw);
+                        il.MarkLabel(present);
+                        LoadFrameSlot(il, frame.Id);
+                        maximum = Math.Max(maximum, evaluationDepth + 2);
+                        evaluationDepth++;
+                        break;
+                    }
                     case Unary { Operator: '+' } unary:
                         pending.Push(new Pending(unary.Value, false));
                         break;

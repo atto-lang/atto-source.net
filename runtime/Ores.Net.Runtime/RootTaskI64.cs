@@ -32,7 +32,9 @@ public static partial class RootTaskI64
         private Func<long>? producer;
         private ScheduledProducer? scheduled;
         private TimedScheduledProducer? timed;
-        internal ChannelFrame? Channel { get; }
+        private readonly PairFrame? frame;
+        internal ChannelFrame? Channel => frame as ChannelFrame;
+        internal IteratorFrame? Iterator => frame as IteratorFrame;
         private long slot;
         private int pc, cooperativeHandoffs, timerHandoffs;
         private bool claimed, cancelled;
@@ -44,12 +46,12 @@ public static partial class RootTaskI64
             new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         internal Owner(Func<long>? producer, ScheduledProducer? scheduled, TimedScheduledProducer? timed,
-            ChannelFrame? channel = null)
+            PairFrame? frame = null)
         {
             this.producer = producer;
             this.scheduled = scheduled;
             this.timed = timed;
-            Channel = channel;
+            this.frame = frame;
         }
         public Task PhysicalDone => retired.Task;
         public int ProducerExecutions => Volatile.Read(ref executions);
@@ -98,13 +100,13 @@ public static partial class RootTaskI64
             try
             {
                 if (first) Interlocked.Increment(ref executions);
-                if (scheduled is null && timed is null && Channel is null)
+                if (scheduled is null && timed is null && frame is null)
                 {
                     result.TrySetResult(producer!());
                     return StepComplete;
                 }
-                int step = Channel is not null
-                    ? Channel.Invoke(pc, out nanoseconds)
+                int step = frame is not null
+                    ? frame.Invoke(pc, out nanoseconds)
                     : timed is not null ? timed(pc, ref slot, out nanoseconds) : scheduled!(pc, ref slot);
                 switch (step)
                 {
@@ -112,15 +114,19 @@ public static partial class RootTaskI64
                         pc++;
                         Interlocked.Increment(ref cooperativeHandoffs);
                         return StepCooperate;
-                    case StepSleep when (timed is not null || Channel is not null) && pc < MaxSuspensionSteps:
+                    case StepSleep when (timed is not null || frame is not null) && pc < MaxSuspensionSteps:
                         pc++;
                         return StepSleep;
                     case StepReadChannel or StepWriteChannel or StepJoinChannelProducer
                         when Channel is not null && pc < MaxSuspensionSteps:
                         pc++;
                         return step;
+                    case StepYieldIterator or StepNextIterator or StepCloseIterator or StepStoreIteratorLocal
+                        when frame is IteratorFrame && pc < MaxSuspensionSteps:
+                        pc++;
+                        return step;
                     case StepComplete:
-                        result.TrySetResult(Channel is not null ? Channel.Slots[0] : slot);
+                        result.TrySetResult(frame is not null ? frame.Slots[0] : slot);
                         return StepComplete;
                     default:
                         throw new InvalidOperationException("Invalid compiled Task-i64 transition");
@@ -150,7 +156,7 @@ public static partial class RootTaskI64
                 scheduled = null;
                 timed = null;
                 slot = 0;
-                if (Channel is not null) Array.Clear(Channel.Slots);
+                if (frame is not null) Array.Clear(frame.Slots);
             }
             retired.TrySetResult();
         }
@@ -223,6 +229,35 @@ public static partial class RootTaskI64
         }
     }
 
+    internal abstract class PairFrame(ChannelProgram program, bool producer)
+    {
+        internal readonly bool Producer = producer;
+        internal readonly long[] Slots = new long[MaxSuspensionSteps + 1];
+
+        internal int Invoke(int pc, out ulong operand) =>
+            program(pc + (Producer ? ChannelSenderPcBase : 0), Slots, out operand);
+    }
+
+    private static void AdmitPair(Owner consumer, Owner producer, bool startProducer)
+    {
+        lock (Gate)
+        {
+            if (active > Capacity - 2)
+                throw new InvalidOperationException("Root Task-i64 admission quota exhausted");
+            EnqueueLocked(consumer);
+            if (startProducer) EnqueueLocked(producer);
+            active += 2;
+            try { EnsurePumpLocked(); }
+            catch
+            {
+                if (startProducer) Queue[(head + --count) % Capacity] = null;
+                Queue[(head + --count) % Capacity] = null;
+                active -= 2;
+                throw;
+            }
+        }
+    }
+
     private static void EnqueueLocked(Owner owner)
     {
         Queue[(head + count) % Capacity] = owner;
@@ -262,6 +297,7 @@ public static partial class RootTaskI64
                 owner = DequeueLocked();
             }
             if (owner.Channel is not null) RunChannelTurn(owner);
+            else if (owner.Iterator is not null) RunIteratorTurn(owner);
             else RunScalarTurn(owner);
 
             // Bounded batches release the underlying CLR carrier to its pool.
@@ -376,9 +412,9 @@ public static partial class RootTaskI64
                 while (count != 0)
                 {
                     Owner rejected = DequeueLocked();
-                    active--;
                     rejected.Fail(error);
-                    rejected.Retire();
+                    if (rejected.Iterator is not null) RetireIteratorTurn(rejected);
+                    else Retire(rejected);
                 }
             }
         }
