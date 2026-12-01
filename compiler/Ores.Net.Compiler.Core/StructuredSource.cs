@@ -4593,8 +4593,11 @@ public static partial class OresStructuredParser
                 if (list) Expect("]");
             }
             var value = Expr(depth + 1);
-            if (value.Type is not (IrValueType.I64 or IrValueType.Bool) ||
-                value.Type != activeReturnType)
+            bool option = value.Type == IrValueType.OptionI64;
+            if (option && (explicitSelector || activeReturnType != IrValueType.I64))
+                throw Error("E_CONDITIONAL_OPTION_RETURN_TYPE");
+            if (!option && (value.Type is not (IrValueType.I64 or IrValueType.Bool) ||
+                value.Type != activeReturnType))
                 throw Error("E_CONDITIONAL_RETURN_TYPE");
             if (selectors.Any(s => s.Type != value.Type))
                 throw Error("E_CONDITIONAL_SELECTOR_TYPE");
@@ -4605,7 +4608,9 @@ public static partial class OresStructuredParser
             string place = "$atto_conditional_return_" + conditionalReturnPlaces++;
             var read = new StructuredRead(at, place, value.Type);
             StructuredExpr approval;
-            if (!explicitSelector)
+            if (option)
+                approval = new StructuredOptionPresent(at, read);
+            else if (!explicitSelector)
                 approval = value.Type == IrValueType.Bool ? read :
                     CheckedBinary(at, StructuredOperator.NotEqualI64, read,
                         new StructuredInt(at, 0), IrValueType.Bool);
@@ -4633,8 +4638,11 @@ public static partial class OresStructuredParser
                 }
                 approval = Membership(0, ordered.Length);
             }
+            // Only the true tag edge may project the payload. Some(0)
+            // returns zero; None never reaches the checked unwrap.
+            StructuredExpr returned = option ? new StructuredOptionUnwrap(at, read) : read;
             var gated = new StructuredIf(at, approval,
-                new StructuredStmt[] { new StructuredReturn(at, read) }, null);
+                new StructuredStmt[] { new StructuredReturn(at, returned) }, null);
             return (new StructuredIf(at, new StructuredBool(at, true),
                 new StructuredStmt[] { new StructuredLet(at, place, value.Type, value, StructuredBindingKind.Val), gated },
                 null), false);
