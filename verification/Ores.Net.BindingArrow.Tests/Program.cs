@@ -8,7 +8,10 @@ string[] positive = {
     "let a=0; let b=21; set a <- b; return a+b;",
     "let a=0; set a <- 42; return a;",
     "let a=0; set a <- 21+21; return a;",
-    "let flag <- true; return if flag then 42 else 0 fi;"
+    "let flag <- true; return if flag then 42 else 0 fi;",
+    "let a=21; let a <- a; return a+a;",
+    "let a=0; let a <- 21; let b=21; set a <- b; return a+b;",
+    "let a=21; let b <- a; let a <- 0; set a <- b; return a+b;"
 };
 string[] negative = {
     "const a <- 42; return a;", "int a <- 42; return a;",
@@ -44,4 +47,20 @@ foreach (string body in negative)
     catch (FormatException) { Console.WriteLine("ARROW_REJECT_PASS " + body); continue; }
     throw new Exception("Unexpected arrow admission: " + body);
 }
-Console.WriteLine("NET_ARROW_FOCUSED_PASS 6 emitted CLR guests, 12 rejections; full runtime suite separate");
+// Identity-sensitive negatives must reach the ownership check, not merely a parser error.
+string[] shadowSelfTransfers = {
+    "let a=21; let a <- a; set a <- a; return a;",
+    "let a=0; let a=1; let a=42; set a <- a; return a;",
+    "let a=false; let a <- true; set a <- a; return 42;"
+};
+foreach (string body in shadowSelfTransfers)
+{
+    try { _ = OresStructuredCfgLowering.Lower("fnc main():int{" + body + "}"); }
+    catch (FormatException e) when (e.Message.Contains("E_OWNERSHIP: cannot transfer a binding into itself", StringComparison.Ordinal))
+    {
+        Console.WriteLine("ARROW_SHADOW_SELF_REJECT_PASS " + body);
+        continue;
+    }
+    throw new Exception("Unexpected shadow self-transfer admission: " + body);
+}
+Console.WriteLine($"NET_ARROW_FOCUSED_PASS {positive.Length} emitted CLR guests, {negative.Length + shadowSelfTransfers.Length} rejections; full runtime suite separate");
