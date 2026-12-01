@@ -1,11 +1,16 @@
 #!/usr/bin/env bash
 set -euo pipefail
-fixture=contracts/atto-parity-v1/vrtl_dsp.atto
-test "$(git hash-object --no-filters "$fixture")" = "db4f9b451b28dfe5bfb3383febd05d37999dc0db"
+profile="${1:-canonical}"
+case "$profile" in
+  canonical) fixture=contracts/atto-parity-v1/vrtl_dsp_const_set.atto; blob=82383c52ee509a95df805c33d498d3dc2f4b6a7c ;;
+  historical) fixture=contracts/atto-parity-v1/vrtl_dsp.atto; blob=db4f9b451b28dfe5bfb3383febd05d37999dc0db ;;
+  *) echo "Unknown DSP profile" >&2; exit 1 ;;
+esac
+test "$(git hash-object --no-filters "$fixture")" = "$blob"
 work="$(mktemp -d)"
 trap 'rm -rf -- "$work"' EXIT
 run_guest() {
-  local name="$1" rc=0 out="artifacts/vrtl-dsp-$1"
+  local name="$1" rc=0 out="artifacts/vrtl-dsp-$profile-$1"
   bash scripts/publish-linux.sh "$work/$name.atto" "$out"
   local app="$out/linux-x64/oreslang-app"
   test -x "$app"
@@ -16,7 +21,7 @@ run_guest() {
   cmp "$work/stdout" "$work/expected"
   test ! -s "$work/stderr"
   sha256sum "$app"
-  echo "VRTL_NET_DSP name=$name result=42"
+  echo "VRTL_NET_DSP profile=$profile name=$name result=42"
 }
 cat "$fixture" > "$work/fixture.atto"
 printf '\npub fnc main(): int { return vrtl_dsp_fixture(); }\n' >> "$work/fixture.atto"
@@ -41,4 +46,4 @@ done
 printf 'return 42; }\n' >> "$work/matrix.atto"
 test "$cases" = 103
 run_guest matrix
-echo "VRTL_NET_DSP fixture_checks=12 matrix_cases=$cases failures=0"
+echo "VRTL_NET_DSP profile=$profile fixture_checks=12 matrix_cases=$cases failures=0"
