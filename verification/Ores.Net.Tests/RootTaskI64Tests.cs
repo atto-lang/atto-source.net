@@ -86,6 +86,8 @@ internal static class RootTaskI64Tests
         VerifySchedulerPolicy("1", "fifo", "A0,B,A1,C");
         VerifySchedulerPolicy("2", "round-robin", "A0,B,C,A1");
         VerifySchedulerPolicy("0", "fifo", "A0,B,A1,C");
+        VerifySchedulerPolicy("3", "work-stealing", "A0,B,A1,C");
+        Require(RootTaskI64.StolenTurnCount == 0, "caller mode claimed work from another carrier");
     }
 
     private static void VerifySchedulerPolicy(string requested, string effective, string expected)
@@ -109,6 +111,78 @@ internal static class RootTaskI64Tests
         });
         Require(string.Join(",", turns) == expected,
             $"scheduler {effective} selected {string.Join(",", turns)}");
+    }
+
+    internal static async Task VerifyWorkStealing()
+    {
+        Require(RootTaskI64.ConfigureScheduler("3") == "work-stealing" && RootTaskI64.CarrierCount == 2,
+            "work stealing proof requires two dedicated carrier queues");
+        var limit = TimeSpan.FromSeconds(10);
+        using var firstEntered = new ManualResetEventSlim();
+        using var secondEntered = new ManualResetEventSlim();
+        using var firstRelease = new ManualResetEventSlim();
+        using var secondRelease = new ManualResetEventSlim();
+        int onlyAvailableCarrier = 0;
+        var first = RootTaskI64.Start(() =>
+        {
+            onlyAvailableCarrier = Environment.CurrentManagedThreadId;
+            firstEntered.Set();
+            if (!firstRelease.Wait(limit)) throw new TimeoutException();
+            return 1;
+        });
+        RootTaskI64.Owner? second = null;
+        try
+        {
+            Require(firstEntered.Wait(limit), "first carrier never entered");
+            second = RootTaskI64.Start(() =>
+            {
+                secondEntered.Set();
+                if (!secondRelease.Wait(limit)) throw new TimeoutException();
+                return 2;
+            });
+            Require(secondEntered.Wait(limit), "second carrier never entered");
+            long before = RootTaskI64.StolenTurnCount;
+            var channel = RootTaskI64.RunChannelAsync((int pc, long[] slots, out ulong operand) =>
+            {
+                operand = 0;
+                if (pc == -1) return 0;
+                Require(Environment.CurrentManagedThreadId == onlyAvailableCarrier,
+                    "channel frame ran on the occupied carrier");
+                switch (pc)
+                {
+                    case 0: operand = 1; return RootTaskI64.StepReadChannel;
+                    case 1: slots[0] = slots[1]; return RootTaskI64.StepComplete;
+                    case RootTaskI64.ChannelSenderPcBase: slots[0] = 42; return RootTaskI64.StepWriteChannel;
+                    case RootTaskI64.ChannelSenderPcBase + 1: return RootTaskI64.StepComplete;
+                    default: throw new InvalidOperationException("unexpected channel turn");
+                }
+            });
+            var timer = RootTaskI64.RunTimedScheduledAsync((int pc, ref long slot, out ulong delay) =>
+            {
+                Require(Environment.CurrentManagedThreadId == onlyAvailableCarrier,
+                    "timer frame ran on the occupied carrier");
+                delay = 5_000_000;
+                if (pc == 0) { slot = 42; return RootTaskI64.StepSleep; }
+                Require(pc == 1, "unexpected timer turn");
+                return RootTaskI64.StepComplete;
+            });
+            // Both scopes were admitted while both carriers were held. Their
+            // group slots place them on opposite queues. Release just one.
+            firstRelease.Set();
+            var received = await channel.WaitAsync(limit);
+            var timed = await timer.WaitAsync(limit);
+            Require(received.Value == 42 && received.RendezvousTransfers == 1 && received.BothFramesRetired &&
+                timed.Value == 42 && timed.TimerHandoffs == 1 && timed.ProducerBodyRetired &&
+                RootTaskI64.StolenTurnCount > before,
+                "foreign ready work made no progress before the occupied carrier was released");
+        }
+        finally
+        {
+            firstRelease.Set();
+            secondRelease.Set();
+            await first.PhysicalDone.WaitAsync(limit);
+            if (second is not null) await second.PhysicalDone.WaitAsync(limit);
+        }
     }
 
     private static async Task VerifyPairClaimAndIndependentTimer()

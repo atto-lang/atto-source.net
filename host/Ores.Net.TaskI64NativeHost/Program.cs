@@ -121,6 +121,8 @@ try
         Console.Error.WriteLine($"ROOT_I64_CALLER; carriers=1; spawned={RootTaskI64.SpawnedCarrierCount}");
     if (effectiveScheduler is not null)
         Console.Error.WriteLine($"ROOT_I64_SCHEDULER={effectiveScheduler}");
+    if (effectiveScheduler == "work-stealing")
+        Console.Error.WriteLine($"ROOT_I64_STOLEN_TURNS={RootTaskI64.StolenTurnCount}");
     return 0;
 }
 catch (OverflowException)

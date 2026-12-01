@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Diagnostics;
 
 namespace Ores.Net.Runtime;
@@ -21,27 +20,29 @@ public static partial class RootTaskI64
 
     private readonly record struct SleepReservation(Owner Owner, long Deadline);
     private static readonly object Gate = new();
-    private static readonly Owner?[] Queue = new Owner[Capacity];
+    private static readonly ReadyLane SharedReady = new();
     private static readonly SleepReservation[] Sleeping = new SleepReservation[Capacity];
     private static readonly Carrier[] Carriers = new Carrier[MaxCarriers];
-    private static int head, count, active, sleepingCount;
+    private static int count, active, sleepingCount;
     private static int startedCarriers;
     private static bool timerKeeper;
-    private enum ReadyPolicy { Fifo, RoundRobin }
+    private enum ReadyPolicy { Fifo, RoundRobin, WorkStealing }
     private static ReadyPolicy readyPolicy;
     private static readonly byte[] ReadyGroupUsers = new byte[Capacity];
     private static int readyCursor = Capacity - 1;
     private static Carrier? callerCarrier;
     [ThreadStatic] private static Carrier? currentCaller;
 
-    private sealed class Carrier
+    private sealed class Carrier(int index = 0)
     {
         // At most one wake is needed to make a parked carrier recheck Gate.
-        // The token is sticky across publication racing entry into TryTake.
-        internal readonly BlockingCollection<byte> Wake = new(1);
+        // The signal is sticky across publication racing entry into WaitOne.
+        internal readonly AutoResetEvent Wake = new(false);
         internal bool Parked;
         internal bool Driving;
         internal CallerUdpPoller? UdpPoller;
+        internal readonly int Index = index;
+        internal int LocalClaims, NextVictim = (index + 1) % MaxCarriers;
     }
 
     private static class Configuration
@@ -69,6 +70,7 @@ public static partial class RootTaskI64
         {
             "0" or "auto" or "1" or "fifo" => ReadyPolicy.Fifo,
             "2" or "round-robin" => ReadyPolicy.RoundRobin,
+            "3" or "work-stealing" => ReadyPolicy.WorkStealing,
             _ => throw new ArgumentException($"Unsupported .NET root scheduler mode: {requested}")
         };
         lock (Gate)
@@ -78,7 +80,12 @@ public static partial class RootTaskI64
             readyPolicy = selected;
             readyCursor = Capacity - 1;
         }
-        return selected == ReadyPolicy.Fifo ? "fifo" : "round-robin";
+        return selected switch
+        {
+            ReadyPolicy.RoundRobin => "round-robin",
+            ReadyPolicy.WorkStealing => "work-stealing",
+            _ => "fifo"
+        };
     }
 
     /// <summary>
@@ -374,7 +381,10 @@ public static partial class RootTaskI64
 
     private static void EnqueueLocked(Owner owner)
     {
-        Queue[(head + count) % Capacity] = owner;
+        // Siblings with a common claim share their home ring for its entire
+        // lifetime. A stolen turn does not move or re-order their queued work.
+        ReadyLane lane = workerReady is { } lanes ? lanes[owner.ReadyGroup % lanes.Length] : SharedReady;
+        lane.Append(owner);
         count++;
         WakeIdleCarriersLocked();
     }
@@ -384,49 +394,21 @@ public static partial class RootTaskI64
         if (callerCarrier is { Parked: true } caller)
         {
             if (caller.UdpPoller is { } io) io.SignalLocked();
-            else caller.Wake.TryAdd(0);
+            else caller.Wake.Set();
         }
         for (int i = 0; i < startedCarriers; i++)
-            if (Carriers[i].Parked) Carriers[i].Wake.TryAdd(0);
+            if (Carriers[i].Parked) Carriers[i].Wake.Set();
     }
 
-    private static Owner? ClaimReadyLocked()
+    private static Owner? ClaimReadyLocked(Carrier carrier)
     {
-        int selectedOffset = -1;
-        int selectedGroup = -1, selectedDistance = Capacity;
-        for (int offset = 0; offset < count; offset++)
-        {
-            int index = (head + offset) % Capacity;
-            Owner owner = Queue[index]!;
-            if (owner.DispatchClaim.DispatchClaimed) continue;
-            int group = owner.ReadyGroup;
-            // Visit every eligible slot before returning to the current one.
-            // Equal slots retain their order in the ready ring.
-            int distance = (group - readyCursor + Capacity - 1) % Capacity;
-            if (distance < selectedDistance)
-            {
-                selectedOffset = offset;
-                selectedGroup = group;
-                selectedDistance = distance;
-            }
-            if (readyPolicy == ReadyPolicy.Fifo) break;
-        }
-        if (selectedOffset < 0) return null;
-        Owner selected = Queue[(head + selectedOffset) % Capacity]!;
+        Owner? selected = workerReady is { } lanes
+            ? ClaimWorkerReadyLocked(lanes, carrier)
+            : SharedReady.Take(readyPolicy == ReadyPolicy.RoundRobin ? readyCursor : -1);
+        if (selected is null) return null;
         selected.DispatchClaim.DispatchClaimed = true;
-        readyCursor = selectedGroup;
-        if (selectedOffset == 0)
-        {
-            Queue[head] = null;
-            head = (head + 1) % Capacity;
-            count--;
-        }
-        else
-        {
-            for (int following = selectedOffset + 1; following < count; following++)
-                Queue[(head + following - 1) % Capacity] = Queue[(head + following) % Capacity];
-            Queue[(head + --count) % Capacity] = null;
-        }
+        readyCursor = selected.ReadyGroup;
+        count--;
         return selected;
     }
 
@@ -438,9 +420,16 @@ public static partial class RootTaskI64
                 throw new InvalidOperationException("Root admission belongs to the caller thread");
             return;
         }
-        while (startedCarriers < CarrierCount)
+        int target = CarrierCount;
+        if (readyPolicy == ReadyPolicy.WorkStealing && workerReady is null)
         {
-            var carrier = new Carrier();
+            var lanes = new ReadyLane[target];
+            for (int i = 0; i < target; i++) lanes[i] = new ReadyLane();
+            workerReady = lanes;
+        }
+        while (startedCarriers < target)
+        {
+            var carrier = new Carrier(startedCarriers);
             var thread = new Thread(() => RunCarrier(carrier))
             {
                 IsBackground = true,
@@ -468,7 +457,7 @@ public static partial class RootTaskI64
                 if (callerDriven && active == 0) return;
                 long now = sleepingCount == 0 ? 0 : Stopwatch.GetTimestamp();
                 long nextDeadline = PublishDueLocked(now);
-                owner = ClaimReadyLocked();
+                owner = ClaimReadyLocked(carrier);
                 if (owner is null)
                 {
                     carrier.Parked = true;
@@ -488,7 +477,7 @@ public static partial class RootTaskI64
             if (owner is null)
             {
                 if (carrier.UdpPoller is { } io) io.Poll(idleMilliseconds);
-                else carrier.Wake.TryTake(out _, idleMilliseconds);
+                else carrier.Wake.WaitOne(idleMilliseconds);
                 continue;
             }
 

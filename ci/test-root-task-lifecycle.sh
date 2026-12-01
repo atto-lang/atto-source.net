@@ -39,3 +39,9 @@ ATTO_ROOT_CARRIERS=10 "${runner[@]}" --single-threaded >"$work/stdout" 2>"$work/
 }
 [[ "$(cat "$work/stdout")" == ROOT_TASK_CALLER_HOST_PASS && ! -s "$work/stderr" ]]
 printf 'ROOT_TASK_CALLER_HOST_PASS %s\n' "$profile"
+ATTO_ROOT_CARRIERS=2 "${runner[@]}" --work-stealing >"$work/stdout" 2>"$work/stderr" || {
+  cat "$work/stdout" "$work/stderr" >&2
+  exit 1
+}
+[[ "$(cat "$work/stdout")" == ROOT_TASK_STEAL_HOST_PASS && ! -s "$work/stderr" ]]
+printf 'ROOT_TASK_STEAL_HOST_PASS %s\n' "$profile"

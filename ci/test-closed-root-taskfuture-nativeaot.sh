@@ -186,6 +186,15 @@ for name in taskfuture-int future-int taskfuture-cooperate-int task-i64-timer ta
       cmp -s "$out/guest.out" "$out/parallel.out"
       { cat "$out/guest.err"; printf '%s\n' 'CHANNEL_I64_PARALLEL_ROOTS=2'; } | cmp -s - "$out/parallel.err"
       tail -n 1 "$out/parallel.err"
+      ATTO_ROOT_CARRIERS=2 timeout 15s "$app" --scheduler-mode=3 --prove-parallel >"$out/steal.out" 2>"$out/steal.err"
+      cmp -s "$out/guest.out" "$out/steal.out"
+      { cat "$out/parallel.err"; printf '%s\n' 'ROOT_I64_SCHEDULER=work-stealing'; } | cmp -s - <(head -n -1 "$out/steal.err")
+      grep -Eq '^ROOT_I64_STOLEN_TURNS=[0-9]+$' "$out/steal.err"
+      ATTO_ROOT_CARRIERS=10 timeout 15s "$app" --single-threaded --scheduler-mode=3 >"$out/steal-caller.out" 2>"$out/steal-caller.err"
+      cmp -s "$out/guest.out" "$out/steal-caller.out"
+      grep -Fxq 'ROOT_I64_CALLER; carriers=1; spawned=0' "$out/steal-caller.err"
+      grep -Fxq 'ROOT_I64_STOLEN_TURNS=0' "$out/steal-caller.err"
+      printf '%s\n' 'ROOT_I64_WORK_STEALING_GUEST_PASS'
     fi
   elif [[ "$iterator" == true ]]; then
     timeout 15s "$app" >"$out/guest.out" 2>"$out/guest.err"
