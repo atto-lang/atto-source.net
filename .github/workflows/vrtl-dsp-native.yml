@@ -1,0 +1,37 @@
+name: Exact Atto DSP Native AOT guest
+on:
+  pull_request:
+    paths:
+      - 'contracts/atto-parity-v1/vrtl_dsp.atto'
+      - 'scripts/test_vrtl_dsp_native.sh'
+      - '.github/workflows/vrtl-dsp-native.yml'
+permissions:
+  contents: read
+jobs:
+  guest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify exact head and canonical fixture
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git write-tree)" = "$(git rev-parse 'HEAD^{tree}')"
+          test "$(git hash-object --no-filters contracts/atto-parity-v1/vrtl_dsp.atto)" = "db4f9b451b28dfe5bfb3383febd05d37999dc0db"
+          git rev-parse HEAD HEAD^{tree}
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
+        with:
+          dotnet-version: '10.0.x'
+      - name: Install Native AOT build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang zlib1g-dev binutils
+          dotnet --version
+      - name: Compile and execute original DSP and signed quotient matrix
+        run: bash scripts/test_vrtl_dsp_native.sh
