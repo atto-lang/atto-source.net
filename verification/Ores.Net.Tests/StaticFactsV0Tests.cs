@@ -25,7 +25,8 @@ internal static class StaticFactsV0Tests
         const string chain = "fnc increment(int input): int { return input + 1; }\nfnc twice(int input): int { return input + input; }\nfnc main(): int { return twice(increment(10)); }\n";
         var facts = IndexDeclarationsV1.Emit(chain, "src/scalar_chain.atto");
         var rows = facts.Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(Root).ToArray();
-        Require(rows.Length == 6, "facts-v1 inventory");
+        Require(rows.Count(r => r.GetProperty("kind").GetString() is "unit" or "function" or "binding") == 6, "facts-v1 declaration inventory");
+        Require(rows.Where(r => r.TryGetProperty("fn", out var fn) && fn.GetString() == "main/0").All(r => r.GetProperty("kind").GetString() == "binding"), "nested call body all-or-nothing");
         Require(rows[0].GetProperty("source_sha256").GetString() ==
             "0f1e58f6498709a43f27e086211ab9cf9290ea8b01ec2c7678326669c1472ea6", "portable source digest");
         Require(rows.Where(r=>r.GetProperty("kind").GetString()=="function")
@@ -45,6 +46,17 @@ internal static class StaticFactsV0Tests
             "suspends fnc main():int{return 0;}"})
             Reject(()=>IndexDeclarationsV1.Emit(bad,"main.atto"),"unsupported or invalid declaration profile");
 
+        const string bodySource = "fnc subtract(int a, int b): int { return a - b; }\nfnc relay(int x, int y): int { return subtract(y, x + y + x); }\nfnc main(): int { return relay(3, 8); }\n";
+        var bodyRows = IndexDeclarationsV1.Emit(bodySource, "body.atto").Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(Root).ToArray();
+        Require(bodyRows.Count(r => r.GetProperty("kind").GetString() is "ref" or "call" or "flow") == 15, "body inventory");
+        var call = bodyRows.Single(r => r.GetProperty("kind").GetString() == "call" && r.GetProperty("fn").GetString() == "relay/2");
+        Require(call.GetProperty("callee").GetString() == "subtract/2" && call.GetProperty("certainty").GetString() == "EXACT", "checked call target");
+        var args = call.GetProperty("args");
+        Require(args[0].GetProperty("direct").GetBoolean() && !args[1].GetProperty("direct").GetBoolean(), "direct versus derived argument");
+        Require(args[0].GetProperty("reads").EnumerateArray().Select(x => x.GetString()).SequenceEqual(new[]{"relay/2#y@0"}), "direct argument identity");
+        Require(args[1].GetProperty("reads").EnumerateArray().Select(x => x.GetString()).SequenceEqual(new[]{"relay/2#x@0","relay/2#y@0"}), "ordered unique reads");
+        Require(bodyRows.Count(r => r.GetProperty("kind").GetString() == "ref" && r.GetProperty("fn").GetString() == "relay/2") == 4, "read multiplicity");
+        Require(bodyRows.Any(r => r.GetProperty("kind").GetString() == "flow" && r.GetProperty("fn").GetString() == "relay/2" && r.GetProperty("rel").GetString() == "RETURNED_FROM"), "return lineage");
         var cfgText = IndexCfgV1.Emit(chain, "src/scalar_chain.atto");
         var cfg = Root(cfgText);
         Require(cfg.GetProperty("schema").GetString() == "atto-index-scalar-cfg-v1", "CFG schema");
@@ -57,6 +69,12 @@ internal static class StaticFactsV0Tests
         Require(branchCfg.GetProperty("functions")[0].GetProperty("blocks").EnumerateArray().Any(b => b.GetProperty("term").GetProperty("op").GetString() == "branch"), "actual CFG branch");
         Reject(() => IndexCfgV1.Emit("fnc main():int{return true;}", "bad.atto"), "invalid CFG input");
         Reject(() => IndexCfgV1.Emit(chain, "../bad.atto"), "invalid CFG logical path");
+        foreach (var path in new[]{"main.atto","src/日本😀.atto",new string('x',1019)+".atto",new string('é',509)+"a.atto"})
+            Require(Root(IndexCfgV1.Emit(chain,path)).GetProperty("unit").GetString()==path, "bounded lossless CFG unit identity");
+        foreach (var path in new[]{"main.ores","src/no_suffix","main.ATTO",new string('x',1020)+".atto",
+            new string('é',510)+".atto","src/\uD800.atto","src/\u0085.atto","src//main.atto"})
+            Reject(()=>IndexCfgV1.Emit(chain,path),"invalid CFG unit profile");
+
 
         const string scalar = "fnc main():int{return 2+3*4;}";
         var canonical = StaticFactsV0Exporter.IndexFactsV1(scalar, "src/main.atto");
