@@ -24,6 +24,8 @@ channel_futures_source="$root/examples/task-i64-channel-futures.atto"
 [[ ! -L "$channel_futures_source" && "$(git hash-object --no-filters "$channel_futures_source")" == "5dbe349f3a4636d372bec6885935a27b607250d5" ]]
 select_source="$root/examples/task-i64-select.atto"
 [[ ! -L "$select_source" && "$(git hash-object --no-filters "$select_source")" == "c60aa90aafc748650993d303550fff606c3cd7df" ]]
+critical_source="$root/examples/task-i64-critical.atto"
+[[ ! -L "$critical_source" && "$(git hash-object --no-filters "$critical_source")" == "b343c1f0697316c5b70d0cdfd73f5c2bd6284150" ]]
 iterator_source="$root/examples/async-iterator-i64.atto"
 [[ ! -L "$iterator_source" && "$(git hash-object --no-filters "$iterator_source")" == "64bd9e0c76a2ac279fe4554a8a68809f22bbb7fa" ]]
 exhaustion_source="$root/examples/async-iterator-i64-exhaustion.atto"
@@ -97,7 +99,7 @@ dotnet publish "$project" -c Release -r linux-x64 --self-contained true -p:Publi
 compiler="$work/compiler/oresnet"
 bash verification/assert-linux-native-release.sh "$compiler"
 compiler_sha="$(sha256sum "$compiler" | cut -d' ' -f1)"
-for name in taskfuture-int future-int taskfuture-cooperate-int task-i64-timer task-i64-channel task-i64-rendezvous task-i64-channel-futures task-i64-select async-iterator-i64 async-iterator-i64-exhaustion task-i64-udp; do
+for name in taskfuture-int future-int taskfuture-cooperate-int task-i64-timer task-i64-channel task-i64-rendezvous task-i64-channel-futures task-i64-select async-iterator-i64 async-iterator-i64-exhaustion task-i64-udp task-i64-critical; do
   out="$work/$name"; mkdir "$out"
   source="$fixture_dir/$name.atto"
   action=task-i64
@@ -110,25 +112,49 @@ for name in taskfuture-int future-int taskfuture-cooperate-int task-i64-timer ta
     async-iterator-i64) source="$iterator_source"; action=async-iterator-i64;;
     async-iterator-i64-exhaustion) source="$exhaustion_source"; action=async-iterator-i64;;
     task-i64-udp) source="$udp_source"; action=udp-task-i64;;
+    task-i64-critical) source="$critical_source"; action=critical-task-i64;;
   esac
   fixture_sha="$(sha256sum "$source" | cut -d' ' -f1)"
   "$compiler" "check-$action" "$source"
   "$compiler" "compile-$action" "$source" --out "$out/OresGenerated.dll"
   [[ -s "$out/OresGenerated.dll" && ! -L "$out/OresGenerated.dll" ]]
-  scheduled=false; timed=false; channel=false; iterator=false; udp=false; handoffs=0; timers=0
+  scheduled=false; timed=false; channel=false; iterator=false; udp=false; critical=false; handoffs=0; timers=0
   case "$name" in
     taskfuture-cooperate-int) scheduled=true; handoffs=3;;
     task-i64-timer) timed=true; handoffs=1; timers=2;;
     task-i64-channel|task-i64-rendezvous|task-i64-channel-futures|task-i64-select) channel=true;;
     async-iterator-i64|async-iterator-i64-exhaustion) iterator=true;;
     task-i64-udp) udp=true;;
+    task-i64-critical) critical=true;;
   esac
-  dotnet clean "$host" -p:ScheduledTaskI64="$scheduled" -p:TimedTaskI64="$timed" -p:ChannelTaskI64="$channel" -p:AsyncIteratorI64="$iterator" -p:UdpTaskI64="$udp" -c Release -r linux-x64 "-p:GeneratedAssembly=$out/OresGenerated.dll"
-  dotnet publish "$host" -p:ScheduledTaskI64="$scheduled" -p:TimedTaskI64="$timed" -p:ChannelTaskI64="$channel" -p:AsyncIteratorI64="$iterator" -p:UdpTaskI64="$udp" -c Release -r linux-x64 --self-contained true -p:PublishAot=true "-p:GeneratedAssembly=$out/OresGenerated.dll" -o "$out/app" -warnaserror
+  dotnet clean "$host" -p:ScheduledTaskI64="$scheduled" -p:TimedTaskI64="$timed" -p:ChannelTaskI64="$channel" -p:AsyncIteratorI64="$iterator" -p:UdpTaskI64="$udp" -p:CriticalTaskI64="$critical" -c Release -r linux-x64 "-p:GeneratedAssembly=$out/OresGenerated.dll"
+  dotnet publish "$host" -p:ScheduledTaskI64="$scheduled" -p:TimedTaskI64="$timed" -p:ChannelTaskI64="$channel" -p:AsyncIteratorI64="$iterator" -p:UdpTaskI64="$udp" -p:CriticalTaskI64="$critical" -c Release -r linux-x64 --self-contained true -p:PublishAot=true "-p:GeneratedAssembly=$out/OresGenerated.dll" -o "$out/app" -warnaserror
   app="$out/app/oreslang-task-i64"
   bash verification/assert-linux-native-release.sh "$app"
   if [[ "$udp" == true ]]; then
     python3 ci/test-udp-task-i64-loopback.py "$app" --include-timeout
+  elif [[ "$critical" == true ]]; then
+    ATTO_ROOT_CARRIERS=1 timeout 15s "$app" >"$out/single.out" 2>"$out/single.err"
+    ATTO_ROOT_CARRIERS=2 timeout 15s "$app" --prove-contended >"$out/contended.out" 2>"$out/contended.err"
+    ATTO_ROOT_CARRIERS=2 timeout 15s "$app" --prove-cancelled >"$out/cancelled.out" 2>"$out/cancelled.err"
+    printf '42\n' | cmp -s - "$out/single.out"
+    cmp -s "$out/single.out" "$out/contended.out"
+    [[ ! -s "$out/cancelled.out" ]]
+    printf '%s\n' 'CRITICAL_I64_RECEIPT; lock_parks=0; claims=2; releases=2; timer_parks=1; both_frames_retired=True' | cmp -s - "$out/single.err"
+    printf '%s\n' 'CRITICAL_I64_RECEIPT; lock_parks=1; claims=2; releases=2; timer_parks=1; both_frames_retired=True' | cmp -s - "$out/contended.err"
+    printf '%s\n' 'CRITICAL_I64_CANCELLED_WHILE_HELD' | cmp -s - "$out/cancelled.err"
+    cat "$out/single.err" "$out/contended.err" "$out/cancelled.err"
+    fault="$out/fault"
+    mkdir "$fault"
+    sed -e 's/item + 2/9223372036854775807 + item/' -e 's/sum + 2/9223372036854775807 + sum/' "$source" >"$fault/input.atto"
+    "$compiler" compile-critical-task-i64 "$fault/input.atto" --out "$fault/OresGenerated.dll"
+    dotnet clean "$host" -p:CriticalTaskI64=true -c Release -r linux-x64 "-p:GeneratedAssembly=$fault/OresGenerated.dll"
+    dotnet publish "$host" -p:CriticalTaskI64=true -c Release -r linux-x64 --self-contained true -p:PublishAot=true "-p:GeneratedAssembly=$fault/OresGenerated.dll" -o "$fault/app" -warnaserror
+    bash verification/assert-linux-native-release.sh "$fault/app/oreslang-task-i64"
+    ATTO_ROOT_CARRIERS=2 timeout 15s "$fault/app/oreslang-task-i64" --prove-faulted >"$fault/guest.out" 2>"$fault/guest.err"
+    [[ ! -s "$fault/guest.out" ]]
+    printf '%s\n' 'CRITICAL_I64_FAULT_REVOKED_WAITER' | cmp -s - "$fault/guest.err"
+    cat "$fault/guest.err"
   elif [[ "$channel" == true ]]; then
     timeout 15s "$app" >"$out/guest.out" 2>"$out/guest.err"
     printf '42\n' | cmp -s - "$out/guest.out"
@@ -212,5 +238,25 @@ timeout 30s "$compiler" compile-udp-task-i64 "$out/input.atto" --out "$out/OresG
 [[ "$status" == 1 && ! -e "$out/OresGenerated.dll" && ! -L "$out/OresGenerated.dll" ]]
 grep -Fq 'Unsupported Task-i64 source character' "$out/compile.log"
 printf 'CLOSED_TASK_NATIVEAOT_REJECT|head=%s|case=reject-udp-nonloopback|no_artifact=yes\n' "$EXPECTED_HEAD"
+for name in suspend cooperate nested foreign escape; do
+  out="$work/reject-critical-$name"
+  mkdir "$out"
+  case "$name" in
+    suspend) replacement='await sleep(1ms);'; diagnostic=E_GUARD_SUSPEND;;
+    cooperate) replacement='rt cooperate;'; diagnostic=E_GUARD_SUSPEND;;
+    nested) replacement='critical gate {}'; diagnostic=E_GUARD_REENTRANT;;
+    foreign) replacement='item = item + 2;'; diagnostic=E_LOCK_DOMAIN;;
+    escape) replacement='item = gate;'; diagnostic=E_GUARD_ESCAPE;;
+  esac
+  sed "s/item = item + 2;/$replacement/" "$critical_source" >"$out/input.atto"
+  if [[ "$name" == foreign ]]; then
+    sed -i 's/critical gate/critical foreign/g' "$out/input.atto"
+  fi
+  status=0
+  timeout 30s "$compiler" compile-critical-task-i64 "$out/input.atto" --out "$out/OresGenerated.dll" >"$out/compile.log" 2>&1 || status=$?
+  [[ "$status" == 1 && ! -e "$out/OresGenerated.dll" && ! -L "$out/OresGenerated.dll" ]]
+  grep -Fq "$diagnostic" "$out/compile.log"
+  printf 'CLOSED_TASK_NATIVEAOT_REJECT|head=%s|case=reject-critical-%s|no_artifact=yes\n' "$EXPECTED_HEAD" "$name"
+done
 [[ "$(sha256sum "$compiler" | cut -d' ' -f1)" == "$compiler_sha" ]]
 [[ -z "$(git status --porcelain --untracked-files=no)" ]]

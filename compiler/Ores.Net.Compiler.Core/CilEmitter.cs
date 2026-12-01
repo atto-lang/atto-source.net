@@ -78,6 +78,12 @@ public static class CilEmitter
         EmitPairedTaskI64(plan.Reader, plan.Child, "RunUdpTaskI64Step", outputFile, capacity: null);
     }
 
+    public static void EmitCriticalTaskI64Library(VerifiedCriticalTaskI64Program plan, string outputFile)
+    {
+        ArgumentNullException.ThrowIfNull(plan);
+        EmitPairedTaskI64(plan.Root, plan.Child, "RunCriticalTaskI64Step", outputFile, capacity: null);
+    }
+
     private static void EmitPairedTaskI64(IReadOnlyList<TaskI64FrameStep> consumer,
         IReadOnlyList<TaskI64FrameStep> producer, string entry, string outputFile, int? capacity)
     {
@@ -132,6 +138,8 @@ public static class CilEmitter
                     il.LoadArgument(0);
                     il.LoadConstantI4(pcBase + index);
                     il.Branch(ILOpCode.Bne_un, next);
+                    if (step.GuardStores is { } stores)
+                        foreach (var store in stores) Store(store.Value, store.Slot);
                     if (step.Value is { } value) Store(value, step.Slot);
                     if (step.Select is { } select)
                     {

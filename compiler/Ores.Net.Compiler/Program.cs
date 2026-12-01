@@ -176,6 +176,8 @@ bool validIteratorCheck = args.Length == 2 && args[0] == "check-async-iterator-i
 bool validIteratorCompile = args.Length == 4 && args[0] == "compile-async-iterator-i64" && args[2] == "--out";
 bool validChannelTaskCheck = args.Length == 2 && args[0] == "check-channel-task-i64";
 bool validChannelTaskCompile = args.Length == 4 && args[0] == "compile-channel-task-i64" && args[2] == "--out";
+bool validCriticalTaskCheck = args.Length == 2 && args[0] == "check-critical-task-i64";
+bool validCriticalTaskCompile = args.Length == 4 && args[0] == "compile-critical-task-i64" && args[2] == "--out";
 bool validTaskCheck = args.Length == 2 && args[0] == "check-task-i64";
 bool validTaskCompile = args.Length == 4 && args[0] == "compile-task-i64" && args[2] == "--out";
 // Nominal enums are a separate opt-in guest compiler slice. Normal
@@ -205,12 +207,14 @@ if ((deferredStdoutGranted && (mathI64Granted || explicitLanguageVersion.HasValu
         (!validCheck && !validCompile) || !string.Equals(Path.GetExtension(args[1]), ".atto", StringComparison.OrdinalIgnoreCase))) ||
     (mathI64Granted && !validCheck && !validCompile) ||
     (!validScalarClassCompile && !validOwnedUnwind && !validCheck && !validAsyncRun && !validEnumCheck && !validEnumCompile && !validDeclaredReceiveSyntax && !validCompile && !validStructuredCheck && !validStructuredCompile &&
-     !validStaticFacts && !validTaskCheck && !validTaskCompile && !validChannelTaskCheck && !validChannelTaskCompile && !validIteratorCheck && !validIteratorCompile && !validUdpCheck && !validUdpCompile && !validActorPipePlan && !validDurableCounter && !validEmitActorSource && !validEmitHttpActors && !validExternalReceive && !validCounterMain && !validEmitSource && !moduleCommand))
+     !validStaticFacts && !validTaskCheck && !validTaskCompile && !validChannelTaskCheck && !validChannelTaskCompile &&
+     !validCriticalTaskCheck && !validCriticalTaskCompile && !validIteratorCheck && !validIteratorCompile && !validUdpCheck && !validUdpCompile && !validActorPipePlan && !validDurableCounter && !validEmitActorSource && !validEmitHttpActors && !validExternalReceive && !validCounterMain && !validEmitSource && !moduleCommand))
 {
     Console.Error.WriteLine("       oresnet compile-class-scalar-v1 input.atto --out path/OresGenerated.dll");
     Console.Error.WriteLine("       oresnet emit-http-actors-csharp input.atto --out path/HttpActors.g.cs");
     Console.Error.WriteLine("       oresnet check-udp-task-i64 input.atto | oresnet compile-udp-task-i64 input.atto --out path/OresGenerated.dll");
     Console.Error.WriteLine("       oresnet check-async-iterator-i64 input.atto | oresnet compile-async-iterator-i64 input.atto --out path/OresGenerated.dll");
+    Console.Error.WriteLine("       oresnet check-critical-task-i64 input.atto | oresnet compile-critical-task-i64 input.atto --out path/OresGenerated.dll");
     Console.Error.WriteLine("usage: oresnet check-channel-task-i64 FILE.atto | oresnet compile-channel-task-i64 FILE.atto --out path/OresGenerated.dll | oresnet check-enum-v1 FILE.atto | oresnet compile-enum-v1 FILE.atto --out path/OresGenerated.dll | oresnet check input.atto|input.ores | oresnet run-async input.ores | oresnet compile input.atto|input.ores --out path/OresGenerated.dll | oresnet check-task-i64 input.ores | oresnet compile-task-i64 input.ores --out path/OresGenerated.dll | oresnet check-structured input.atto|input.ores | oresnet compile-structured input.atto|input.ores --out path/OresGenerated.dll | oresnet emit-csharp input.atto|input.ores --out path/OresProgram.cs | oresnet emit-fsharp input.atto|input.ores --out path/OresProgram.fs | oresnet static-facts input.atto|input.ores | oresnet static-facts-structured input.atto|input.ores | oresnet plan-actor-pipe input.atto (typed plan only, not executable actors) | oresnet emit-actor-csharp Counter.atto --out path/Actor_Counter.g.cs | oresnet emit-external-counter-csharp ROOT --out path/DeclaredActor_Counter.g.cs | oresnet emit-counter-main-csharp ROOT --out path/GeneratedCounterMainV2.g.cs | oresnet check-declared-receive-syntax receive.atto (syntax only, NOT guest execution)");
     return 2;
 }
@@ -369,6 +373,19 @@ try
             Console.WriteLine("Emitted closed channel Task-i64 CIL; pass ChannelTaskI64=true to the TaskI64 native host");
         }
         else Console.WriteLine("Closed channel Task-i64 frame and channel flow verified: OK");
+        return 0;
+    }
+    if (validCriticalTaskCheck || validCriticalTaskCompile)
+    {
+        var program = CriticalTaskI64Source.Check(source);
+        if (validCriticalTaskCompile)
+        {
+            if (!string.Equals(Path.GetFileName(args[3]), "OresGenerated.dll", StringComparison.OrdinalIgnoreCase))
+                throw new ArgumentException("Generated assembly must be named OresGenerated.dll");
+            CilEmitter.EmitCriticalTaskI64Library(program, args[3]);
+            Console.WriteLine("Emitted critical Task-i64 CIL; pass CriticalTaskI64=true to the TaskI64 native host");
+        }
+        else Console.WriteLine("Closed critical Task-i64 gate and guarded effects verified: OK");
         return 0;
     }
     if (validTaskCheck || validTaskCompile)

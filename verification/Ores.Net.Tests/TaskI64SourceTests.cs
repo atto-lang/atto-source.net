@@ -78,6 +78,25 @@ internal static class TaskI64SourceTests
         }
 
         string channelSource = File.ReadAllText("examples/task-i64-channel.atto");
+        string criticalSource = File.ReadAllText("examples/task-i64-critical.atto");
+        _ = CriticalTaskI64Source.Check(criticalSource);
+        _ = CriticalTaskI64Source.Check(criticalSource.Replace(
+            "item = item + 2;\n    }\n    return item;",
+            "return item + 2;\n    }", StringComparison.Ordinal));
+        foreach (var (bad, diagnostic) in new[]
+        {
+            (criticalSource.Replace("critical gate", "critical foreign", StringComparison.Ordinal), "E_LOCK_DOMAIN"),
+            (criticalSource.Replace("item = item + 2;", "await sleep(1ms);", StringComparison.Ordinal), "E_GUARD_SUSPEND"),
+            (criticalSource.Replace("item = item + 2;", "rt cooperate;", StringComparison.Ordinal), "E_GUARD_SUSPEND"),
+            (criticalSource.Replace("item = item + 2;", "critical gate {}", StringComparison.Ordinal), "E_GUARD_REENTRANT"),
+            (criticalSource.Replace("item = item + 2;", "item = gate;", StringComparison.Ordinal), "E_GUARD_ESCAPE"),
+            (criticalSource.Replace("pub suspends fnc", "pub fnc", StringComparison.Ordinal), "E_AWAIT_EFFECT"),
+        })
+        {
+            try { _ = CriticalTaskI64Source.Check(bad); }
+            catch (FormatException error) when (error.Message.Contains(diagnostic, StringComparison.Ordinal)) { continue; }
+            throw new Exception("Unchecked critical program or missing diagnostic: " + diagnostic);
+        }
         var channel = ChannelTaskI64Source.Check(channelSource);
         string rendezvousSource = File.ReadAllText("examples/task-i64-rendezvous.atto");
         _ = ChannelTaskI64Source.Check(rendezvousSource);

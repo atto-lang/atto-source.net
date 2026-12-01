@@ -5,7 +5,7 @@ namespace Ores.Net.Compiler;
 
 internal readonly record struct TaskI64FrameStep(int Kind, ulong Operand = 0,
     Expression? Value = null, int Slot = 0, IteratorReturn? Return = null,
-    ChannelSelectProjection? Select = null);
+    ChannelSelectProjection? Select = null, IReadOnlyList<CriticalStore>? GuardStores = null);
 
 internal sealed record ChannelSelectProjection(Expression? Read, Expression? Write, Expression? Default);
 

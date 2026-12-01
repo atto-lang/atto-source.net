@@ -61,6 +61,7 @@ public static partial class RootTaskI64
         internal ChannelFrame? Channel => frame as ChannelFrame;
         internal IteratorFrame? Iterator => frame as IteratorFrame;
         internal UdpFrame? Udp => frame as UdpFrame;
+        internal CriticalFrame? Critical => frame as CriticalFrame;
         private long slot;
         private int pc, cooperativeHandoffs, timerHandoffs;
         private bool claimed, cancelled;
@@ -159,6 +160,10 @@ public static partial class RootTaskI64
                         return step;
                     case StepBindUdp or StepReceiveUdp or StepSendUdp or StepCloseUdp or StepJoinUdp
                         when frame is UdpFrame && pc < MaxSuspensionSteps:
+                        pc++;
+                        return step;
+                    case StepEnterCritical or StepLeaveCritical or StepStoreCriticalLocal or StepJoinCritical
+                        when frame is CriticalFrame && pc < MaxSuspensionSteps:
                         pc++;
                         return step;
                     case StepComplete:
@@ -266,14 +271,14 @@ public static partial class RootTaskI64
             program(pc + (Producer ? ChannelSenderPcBase : 0), Slots, out operand);
     }
 
-    private static void AdmitPair(Owner consumer, Owner producer, bool startProducer)
+    private static void AdmitPair(Owner consumer, Owner producer, bool startProducer, bool serialize = true)
     {
         lock (Gate)
         {
             if (active > Capacity - 2)
                 throw new InvalidOperationException("Root Task-i64 admission quota exhausted");
             EnsureCarriersLocked();
-            producer.DispatchLeader = consumer;
+            if (serialize) producer.DispatchLeader = consumer;
             EnqueueLocked(consumer);
             if (startProducer) EnqueueLocked(producer);
             active += 2;
@@ -376,6 +381,7 @@ public static partial class RootTaskI64
                 if (owner.Channel is not null) RunChannelTurn(owner);
                 else if (owner.Iterator is not null) RunIteratorTurn(owner);
                 else if (owner.Udp is not null) RunUdpTurn(owner);
+                else if (owner.Critical is not null) RunCriticalTurn(owner);
                 else RunScalarTurn(owner);
             }
             finally
@@ -432,7 +438,7 @@ public static partial class RootTaskI64
         {
             // The same admission credit covers ready, executing and sleeping
             // owners, so parking or publishing a due entry cannot fill its table.
-            if (owner.Udp?.Pair.Token.IsCancellationRequested == true)
+            if (owner.Udp?.Pair.Token.IsCancellationRequested == true || owner.Critical?.Scope.Stopped == true)
             {
                 EnqueueLocked(owner);
                 return;

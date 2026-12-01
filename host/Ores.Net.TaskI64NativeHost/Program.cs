@@ -29,6 +29,22 @@ try
     await Console.Out.WriteLineAsync(iterator.Value.ToString(CultureInfo.InvariantCulture));
     await Console.Error.WriteLineAsync(
         $"ITERATOR_I64_RECEIPT; demand_parks={iterator.DemandParks}; yield_parks={iterator.YieldParks}; timer_parks={iterator.TimerParks}; consumer_cooperations={iterator.ConsumerCooperations}; both_frames_retired={iterator.BothFramesRetired}");
+#elif CRITICAL_TASK_I64
+    RootTaskI64.ChannelProgram compiled = Oreslang.Generated.OresProgram.RunCriticalTaskI64Step;
+    if (args is ["--prove-cancelled"] or ["--prove-faulted"])
+    {
+        bool cancel = args[0] == "--prove-cancelled";
+        _ = await VerifyCriticalContention(compiled, cancel, fault: !cancel);
+        await Console.Error.WriteLineAsync(cancel
+            ? "CRITICAL_I64_CANCELLED_WHILE_HELD" : "CRITICAL_I64_FAULT_REVOKED_WAITER");
+        return 0;
+    }
+    var critical = args is ["--prove-contended"]
+        ? (await VerifyCriticalContention(compiled, cancel: false))!
+        : await RootTaskI64.RunCritical(compiled).Completion;
+    await Console.Out.WriteLineAsync(critical.Value.ToString(CultureInfo.InvariantCulture));
+    await Console.Error.WriteLineAsync(
+        $"CRITICAL_I64_RECEIPT; lock_parks={critical.LockParks}; claims={critical.Claims}; releases={critical.Releases}; timer_parks={critical.TimerParks}; both_frames_retired={critical.BothFramesRetired}");
 #elif CHANNEL_TASK_I64
     bool proveParallel = args.Length == 1 && args[0] == "--prove-parallel";
     var channel = proveParallel
@@ -143,5 +159,92 @@ static async Task<RootTaskI64.ChannelReceipt> VerifyParallelChannels(RootTaskI64
     if (result != second || !second.BothFramesRetired)
         throw new InvalidOperationException("Concurrent CIL scopes did not retire with identical receipts");
     return result;
+}
+#endif
+
+#if CRITICAL_TASK_I64
+static async Task<RootTaskI64.CriticalReceipt?> VerifyCriticalContention(
+    RootTaskI64.ChannelProgram guest, bool cancel, bool fault = false)
+{
+    if (RootTaskI64.CarrierCount != 2)
+        throw new InvalidOperationException("Critical proof requires two dedicated carriers");
+
+    var timeout = TimeSpan.FromSeconds(5);
+    using var releaseFirst = new BlockingCollection<byte>(1);
+    using var stop = new CancellationTokenSource();
+    var firstBody = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    int holderThread = 0, bodies = 0, released = 0;
+    int[] bodyPc = [-1, -1];
+    var execution = RootTaskI64.RunCritical((int pc, long[] slots, out ulong operand) =>
+    {
+        int frame = pc >= RootTaskI64.ChannelSenderPcBase ? 1 : 0;
+        if (bodyPc[frame] == pc)
+        {
+            bodyPc[frame] = -1;
+            if (Thread.CurrentThread.IsThreadPoolThread)
+                throw new InvalidOperationException("Guard ran on the CLR thread pool");
+            if (Interlocked.Increment(ref bodies) == 1)
+            {
+                Volatile.Write(ref holderThread, Environment.CurrentManagedThreadId);
+                firstBody.SetResult();
+                if (!releaseFirst.TryTake(out _, timeout))
+                    throw new TimeoutException("Held guard was never released");
+            }
+            else if (Volatile.Read(ref released) == 0)
+            {
+                throw new InvalidOperationException("Two compiled guards entered concurrently");
+            }
+        }
+        int step = guest(pc, slots, out operand);
+        if (step == RootTaskI64.StepEnterCritical) bodyPc[frame] = pc + 1;
+        return step;
+    }, stop.Token);
+    bool ExpectedFailure(Exception error) =>
+        (cancel && stop.IsCancellationRequested && error is OperationCanceledException && execution.Completion.IsCanceled) ||
+        (fault && error is OverflowException && execution.Completion.IsFaulted);
+    try
+    {
+        if (!await execution.FirstWait.WaitAsync(timeout))
+            throw new InvalidOperationException("The contended guard did not park its frame");
+        await firstBody.Task.WaitAsync(timeout);
+        var probe = await RootTaskI64.RunTimedScheduledAsync((int pc, ref long slot, out ulong delay) =>
+        {
+            if (Thread.CurrentThread.IsThreadPoolThread ||
+                Environment.CurrentManagedThreadId == Volatile.Read(ref holderThread))
+                throw new InvalidOperationException("Independent timer did not use the idle carrier");
+            delay = 1_000_000;
+            slot = 42;
+            return pc == 0 ? RootTaskI64.StepSleep : RootTaskI64.StepComplete;
+        }).WaitAsync(timeout);
+        if (probe.TimerHandoffs != 1 || Volatile.Read(ref bodies) != 1)
+            throw new InvalidOperationException("Held guard stalled the waiter carrier or leaked its grant");
+        if (cancel)
+        {
+            stop.Cancel();
+            if (execution.Completion.IsCompleted)
+                throw new InvalidOperationException("Cancellation retired an active guard");
+        }
+    }
+    finally
+    {
+        Volatile.Write(ref released, 1);
+        releaseFirst.TryAdd(0);
+        try { await execution.Completion.WaitAsync(timeout); }
+        catch (Exception error) when (ExpectedFailure(error)) { }
+    }
+    try
+    {
+        var receipt = await execution.Completion;
+        if (cancel || fault || receipt is not { LockParks: 1, Claims: 2, Releases: 2, BothFramesRetired: true } ||
+            Volatile.Read(ref bodies) != 2)
+            throw new InvalidOperationException("Guard handoff did not claim and retire exactly once");
+        return receipt;
+    }
+    catch (Exception error) when (ExpectedFailure(error))
+    {
+        if (Volatile.Read(ref bodies) != 1)
+            throw new InvalidOperationException("The revoked waiter ran its guard body");
+        return null;
+    }
 }
 #endif
