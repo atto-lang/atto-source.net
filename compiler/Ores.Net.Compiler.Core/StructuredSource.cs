@@ -241,6 +241,7 @@ public static partial class OresStructuredParser
             {
                 if (token.Text == "guard") return true;
                 if (guardOnly) continue;
+                if (token.Text is "^?" or "return?" or "^?=" or "return?=") return true;
                 if (token.Text is "/" or "Option" or "Some" or "None" or "Result" or "trap" or "trap!" or "throw" or "throw!" or
                     "panic" or "panic!" or "raise" or "raise!" or "match" or "if" or "ifnot" or "unless" ||
                     (previous == "sync" && token.Text == "task") ||
@@ -990,6 +991,7 @@ public static partial class OresStructuredParser
             recentTokens.Enqueue(word);
         }
         private bool insideBooleanLiteralPack;
+        private bool insideConditionalSelector;
         private bool previousWasConst;
         private bool sawTupleDeclaration;
         private bool sawPatternDeclaration;
@@ -1098,7 +1100,18 @@ public static partial class OresStructuredParser
                 patternBracketDepth--;
                 patternBracket = true;
             }
-            if (!patternBracket && !booleanPackBracket && !(allowStaticTupleProjection && sawTupleDeclaration))
+            bool conditionalBracket = false;
+            if (ch == '[' && !insideConditionalSelector && previousToken is ("^?=" or "return?="))
+            {
+                insideConditionalSelector = true;
+                conditionalBracket = true;
+            }
+            else if (ch == ']' && insideConditionalSelector)
+            {
+                insideConditionalSelector = false;
+                conditionalBracket = true;
+            }
+            if (!conditionalBracket && !patternBracket && !booleanPackBracket && !(allowStaticTupleProjection && sawTupleDeclaration))
                 SafeCollectionSourceAdmission.RejectUnverifiedBracket(ch, offset);
             // Injection changes ownership and lifetime authority. The scalar
             // CIL bootstrap cannot treat an annotation as harmless metadata.
@@ -1150,6 +1163,11 @@ public static partial class OresStructuredParser
             {
                 index = PortableUnicodeIdentifier.End(source, index);
                 string word = source[offset..index];
+                if (word == "return" && index < source.Length && source[index] == '?')
+                {
+                    index++;
+                    if (index < source.Length && source[index] == '=') index++;
+                }
                 // Check complete keyword suffix before any effect token is consumed.
                 if ((word is "trap" or "throw" or "raise" or "panic" or "copy" or "take" or "move" or
                     "borrow" or "share" or "pin" or "drop" or "pipe" or "rpipe" or "stop" or "expand") &&
@@ -1234,7 +1252,9 @@ public static partial class OresStructuredParser
             {
                 // The reader admits single caret only in return position.
                 // Longest contiguous caret operator first; trivia cannot synthesize ^^=.
-                index += index + 2 < source.Length && source[index + 1] == '^' && source[index + 2] == '=' ? 3 :
+                if (index + 1 < source.Length && source[index + 1] == '?')
+                    index += index + 2 < source.Length && source[index + 2] == '=' ? 3 : 2;
+                else index += index + 2 < source.Length && source[index + 1] == '^' && source[index + 2] == '=' ? 3 :
                     index + 1 < source.Length && source[index + 1] == '^' ? 2 : 1;
             }
             else if (ch == '!' && index + 2 < source.Length &&
@@ -1287,7 +1307,7 @@ public static partial class OresStructuredParser
             // fail-closed macro and ownership admission gates.
             else if (ch is '!' or '¬') index++;
             else if (ch is '⧖' or '∂') index++;
-            else if (patternBracket || booleanPackBracket || "()+-*/{}:;=<>.,?~&".IndexOf(ch) >= 0 ||
+            else if (conditionalBracket || patternBracket || booleanPackBracket || "()+-*/{}:;=<>.,?~&".IndexOf(ch) >= 0 ||
                 (ch == '|' && (precededByString || ownedUnwind || scalarAliasLexicalCandidate)) ||
                 (allowStaticTupleProjection && sawTupleDeclaration && ch is ('[' or ']')) ||
                 (moduleMode && "[]/>!|&".IndexOf(ch) >= 0)) index++;
@@ -2624,10 +2644,66 @@ public static partial class OresStructuredParser
             return (new StructuredAggregateRuntimeLet(at, Array.AsReadOnly(writes.ToArray())), false);
         }
 
+        // Closed scalar profile: only literal operands; arbitrary expressions
+        // require a once-evaluated typed temporary and tagged approval needs
+        // checked ownership lowering. Keep both branches statically checked.
+        private (IrValueType Type, long Value) ConditionalLiteral()
+        {
+            if (Take("true")) return (IrValueType.Bool, 1);
+            if (Take("false")) return (IrValueType.Bool, 0);
+            bool negative = Take("-");
+            string raw = Current.Text;
+            if (raw.Length == 0 || !Digit(raw[0]))
+                throw Error("conditional return requires a closed scalar literal");
+            index++;
+            string digits = raw.Replace("_", "", StringComparison.Ordinal);
+            if (negative && digits == "9223372036854775808") return (IrValueType.I64, long.MinValue);
+            if (!long.TryParse(digits, NumberStyles.None, CultureInfo.InvariantCulture, out long value))
+                throw Error("conditional return invalid i64 literal");
+            return (IrValueType.I64, negative ? -value : value);
+        }
+
+        private (StructuredStmt Statement, bool Returns) ConditionalReturn(int at)
+        {
+            if (localReturn is not null || inlineTaskDepth != 0)
+                throw Error("conditional return in local result scope requires checked return-target lowering");
+            bool explicitSelector = Current.Text.EndsWith("=", StringComparison.Ordinal);
+            index++;
+            var selectors = new List<(IrValueType Type, long Value)>();
+            if (explicitSelector)
+            {
+                bool list = Take("[");
+                do
+                {
+                    var selector = ConditionalLiteral();
+                    if (selectors.Count >= 64 || selectors.Contains(selector))
+                        throw Error("conditional return duplicate selector or selector limit");
+                    if (selectors.Count != 0 && selectors[0].Type != selector.Type)
+                        throw Error("conditional return mixed selectors require union lowering");
+                    selectors.Add(selector);
+                } while (list && Take(","));
+                if (list) Expect("]");
+            }
+            var operand = ConditionalLiteral();
+            Expect(";");
+            if (operand.Type != activeReturnType)
+                throw Error("conditional return operand type does not match function return");
+            if (explicitSelector && selectors[0].Type != operand.Type)
+                throw Error("conditional return selector type mismatch");
+            bool approved = explicitSelector ? selectors.Contains(operand) : operand.Value != 0;
+            StructuredExpr value = operand.Type == IrValueType.Bool
+                ? new StructuredBool(at, operand.Value != 0)
+                : new StructuredInt(at, operand.Value);
+            return (new StructuredIf(at, new StructuredBool(at, approved),
+                new StructuredStmt[] { new StructuredReturn(at, value) }, null), false);
+        }
+
         private (StructuredStmt Statement, bool Returns) Statement(int depth, bool outerElse = false, bool keywordArm = false)
         {
             Budget(depth);
             int at = Current.Offset;
+            if (Current.Text is "^?" or "return?" or "^?=" or "return?=")
+                return ConditionalReturn(at);
             if (StartsLocalPair()) return LocalPair(depth, at);
             if (Current.Text == "const" && index + 1 < tokens.Count &&
                 tokens[index + 1].Text is ("(" or "{"))
