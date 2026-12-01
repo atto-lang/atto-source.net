@@ -3,7 +3,27 @@ using System.Globalization;
 
 try
 {
-#if ASYNC_ITERATOR_I64
+#if UDP_TASK_I64
+    if (args.Length != 2 || args[0] != "--peer-port" ||
+        !int.TryParse(args[1], NumberStyles.None, CultureInfo.InvariantCulture, out int peerPort) ||
+        peerPort is < 1 or > 65535)
+        throw new ArgumentException("Expected --peer-port with one authorized IPv4 loopback port");
+    using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+    var udp = RootTaskI64.RunUdp(Oreslang.Generated.OresProgram.RunUdpTaskI64Step, peerPort, deadline.Token);
+    RootTaskI64.UdpReceipt receipt;
+    try
+    {
+        await Console.Out.WriteLineAsync($"UDP_BOUND={await udp.BoundPort}");
+        await Console.Out.WriteLineAsync($"UDP_CHILD_RETIRED={await udp.ChildDone}");
+    }
+    finally
+    {
+        receipt = await udp.Completion;
+    }
+    await Console.Out.WriteLineAsync(receipt.Value.ToString(CultureInfo.InvariantCulture));
+    await Console.Error.WriteLineAsync(
+        $"UDP_I64_RECEIPT read_parks={receipt.ReadParks} io_wakes={receipt.IoWakes} timer_parks={receipt.TimerParks} both_frames_retired={receipt.BothFramesRetired} socket_closed={receipt.SocketClosed}");
+#elif ASYNC_ITERATOR_I64
     var iterator = await RootTaskI64.RunIteratorAsync(Oreslang.Generated.OresProgram.RunAsyncIteratorI64Step);
     await Console.Out.WriteLineAsync(iterator.Value.ToString(CultureInfo.InvariantCulture));
     await Console.Error.WriteLineAsync(
@@ -51,6 +71,15 @@ catch (OverflowException)
 catch (InvalidOperationException error)
 {
     await Console.Error.WriteLineAsync($"Async iterator FAILED: {error.Message}");
+    return 70;
+}
+#endif
+#if UDP_TASK_I64
+catch (Exception error) when (error is ArgumentException or UnauthorizedAccessException or
+    IOException or InvalidDataException or OperationCanceledException or System.Net.Sockets.SocketException)
+{
+    string code = error is OperationCanceledException ? nameof(OperationCanceledException) : error.GetType().Name;
+    await Console.Error.WriteLineAsync($"UDP Task-i64 FAILED {code}");
     return 70;
 }
 #endif

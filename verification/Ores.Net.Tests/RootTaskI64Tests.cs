@@ -1,3 +1,5 @@
+using System.Net;
+using System.Net.Sockets;
 using Ores.Net.Runtime;
 
 internal static class RootTaskI64Tests
@@ -299,6 +301,7 @@ internal static class RootTaskI64Tests
         Require(brokenReceiver.IsFaulted, "receiver failure did not retire the owned timer");
 
         await CheckAsyncIterator();
+        await CheckUdpRetirement();
         var userFailure = new OperationCanceledException("user failure");
         var failedOwner = RootTaskI64.Start(() => throw userFailure);
         Task<long> failedView = failedOwner.Observe().AwaitAsync();
@@ -409,6 +412,78 @@ internal static class RootTaskI64Tests
         try { await cancelled.WaitAsync(TimeSpan.FromSeconds(5)); }
         catch (OperationCanceledException error) { Require(ReferenceEquals(error, userCancel), "wrong user fault"); }
         Require(cancelled.IsFaulted && !cancelled.IsCanceled, "user error reclassified as iterator cancellation");
+    }
+
+
+    private static async Task CheckUdpRetirement()
+    {
+        using var peer = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
+        peer.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+        int peerPort = ((IPEndPoint)peer.LocalEndPoint!).Port;
+        static void RequireRebind(int port)
+        {
+            using var replacement = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
+            replacement.Bind(new IPEndPoint(IPAddress.Loopback, port));
+        }
+
+        // A child fault must cancel the outstanding socket receive and
+        // retire the descriptor before publishing root completion.
+        var original = new InvalidOperationException("UDP child fault after sleep");
+        var faulted = RootTaskI64.RunUdp((int pc, long[] _, out ulong operand) =>
+        {
+            operand = pc == 1 ? 4UL : 0;
+            return pc switch
+            {
+                0 => RootTaskI64.StepBindUdp,
+                1 => RootTaskI64.StepReceiveUdp,
+                RootTaskI64.ChannelSenderPcBase => RootTaskI64.StepSleep,
+                RootTaskI64.ChannelSenderPcBase + 1 => throw original,
+                _ => throw new Exception("CIL resumed after its UDP child faulted")
+            };
+        }, peerPort, CancellationToken.None);
+        int port = await faulted.BoundPort.WaitAsync(TimeSpan.FromSeconds(5));
+        try { await faulted.Completion.WaitAsync(TimeSpan.FromSeconds(5)); }
+        catch (InvalidOperationException error) { Require(ReferenceEquals(error, original), "UDP changed the child fault"); }
+        Require(faulted.Completion.IsFaulted && faulted.ChildDone.IsFaulted, "UDP did not report its failed child");
+        _ = faulted.ChildDone.Exception;
+        RequireRebind(port);
+
+        // After a real round trip the root awaits a long-lived child. Host
+        // cancellation must wake the timer and release both admission slots.
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+        var joining = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var pending = RootTaskI64.RunUdp((int pc, long[] _, out ulong operand) =>
+        {
+            operand = pc == RootTaskI64.ChannelSenderPcBase ? 60_000_000_000UL : 4;
+            switch (pc)
+            {
+                case 0: return RootTaskI64.StepBindUdp;
+                case 1: return RootTaskI64.StepReceiveUdp;
+                case 2: return RootTaskI64.StepSendUdp;
+                case 3: return RootTaskI64.StepCloseUdp;
+                case 4:
+                    joining.TrySetResult();
+                    return RootTaskI64.StepJoinUdp;
+                case RootTaskI64.ChannelSenderPcBase: return RootTaskI64.StepSleep;
+                default: throw new Exception("cancelled UDP scope reentered CIL");
+            }
+        }, peerPort, stop.Token);
+        port = await pending.BoundPort.WaitAsync(TimeSpan.FromSeconds(5));
+        var endpoint = new IPEndPoint(IPAddress.Loopback, port);
+        await peer.SendToAsync(new byte[] { 19 }, SocketFlags.None, endpoint, stop.Token);
+        var bytes = new byte[8];
+        var echo = await peer.ReceiveFromAsync(bytes.AsMemory(), SocketFlags.None, endpoint, stop.Token);
+        Require(echo.ReceivedBytes == 1 && bytes[0] == 19 && echo.RemoteEndPoint.Equals(endpoint),
+            "host cancellation test did not perform a UDP round trip");
+        await joining.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Require(!pending.ChildDone.IsCompleted, "long timer settled before cancellation");
+        stop.Cancel();
+        try { await pending.Completion.WaitAsync(TimeSpan.FromSeconds(5)); }
+        catch (OperationCanceledException) { }
+        Require(pending.Completion.IsFaulted && pending.ChildDone.IsFaulted,
+            "host cancellation did not settle the pending UDP join");
+        _ = pending.ChildDone.Exception;
+        RequireRebind(port);
     }
 
 }

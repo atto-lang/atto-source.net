@@ -170,6 +170,8 @@ bool validDeclaredReceiveSyntax = args.Length == 2 &&
 // FFI pins and hot swap, plus transitive native/PInvoke allocation closure.
 bool validCompile = args.Length == 4 && args[0] == "compile" && args[2] == "--out";
 bool validScalarClassCompile = args.Length == 4 && args[0] == "compile-class-scalar-v1" && args[2] == "--out";
+bool validUdpCheck = args.Length == 2 && args[0] == "check-udp-task-i64";
+bool validUdpCompile = args.Length == 4 && args[0] == "compile-udp-task-i64" && args[2] == "--out";
 bool validIteratorCheck = args.Length == 2 && args[0] == "check-async-iterator-i64";
 bool validIteratorCompile = args.Length == 4 && args[0] == "compile-async-iterator-i64" && args[2] == "--out";
 bool validChannelTaskCheck = args.Length == 2 && args[0] == "check-channel-task-i64";
@@ -203,10 +205,11 @@ if ((deferredStdoutGranted && (mathI64Granted || explicitLanguageVersion.HasValu
         (!validCheck && !validCompile) || !string.Equals(Path.GetExtension(args[1]), ".atto", StringComparison.OrdinalIgnoreCase))) ||
     (mathI64Granted && !validCheck && !validCompile) ||
     (!validScalarClassCompile && !validOwnedUnwind && !validCheck && !validAsyncRun && !validEnumCheck && !validEnumCompile && !validDeclaredReceiveSyntax && !validCompile && !validStructuredCheck && !validStructuredCompile &&
-     !validStaticFacts && !validTaskCheck && !validTaskCompile && !validChannelTaskCheck && !validChannelTaskCompile && !validIteratorCheck && !validIteratorCompile && !validActorPipePlan && !validDurableCounter && !validEmitActorSource && !validEmitHttpActors && !validExternalReceive && !validCounterMain && !validEmitSource && !moduleCommand))
+     !validStaticFacts && !validTaskCheck && !validTaskCompile && !validChannelTaskCheck && !validChannelTaskCompile && !validIteratorCheck && !validIteratorCompile && !validUdpCheck && !validUdpCompile && !validActorPipePlan && !validDurableCounter && !validEmitActorSource && !validEmitHttpActors && !validExternalReceive && !validCounterMain && !validEmitSource && !moduleCommand))
 {
     Console.Error.WriteLine("       oresnet compile-class-scalar-v1 input.atto --out path/OresGenerated.dll");
     Console.Error.WriteLine("       oresnet emit-http-actors-csharp input.atto --out path/HttpActors.g.cs");
+    Console.Error.WriteLine("       oresnet check-udp-task-i64 input.atto | oresnet compile-udp-task-i64 input.atto --out path/OresGenerated.dll");
     Console.Error.WriteLine("       oresnet check-async-iterator-i64 input.atto | oresnet compile-async-iterator-i64 input.atto --out path/OresGenerated.dll");
     Console.Error.WriteLine("usage: oresnet check-channel-task-i64 FILE.atto | oresnet compile-channel-task-i64 FILE.atto --out path/OresGenerated.dll | oresnet check-enum-v1 FILE.atto | oresnet compile-enum-v1 FILE.atto --out path/OresGenerated.dll | oresnet check input.atto|input.ores | oresnet run-async input.ores | oresnet compile input.atto|input.ores --out path/OresGenerated.dll | oresnet check-task-i64 input.ores | oresnet compile-task-i64 input.ores --out path/OresGenerated.dll | oresnet check-structured input.atto|input.ores | oresnet compile-structured input.atto|input.ores --out path/OresGenerated.dll | oresnet emit-csharp input.atto|input.ores --out path/OresProgram.cs | oresnet emit-fsharp input.atto|input.ores --out path/OresProgram.fs | oresnet static-facts input.atto|input.ores | oresnet static-facts-structured input.atto|input.ores | oresnet plan-actor-pipe input.atto (typed plan only, not executable actors) | oresnet emit-actor-csharp Counter.atto --out path/Actor_Counter.g.cs | oresnet emit-external-counter-csharp ROOT --out path/DeclaredActor_Counter.g.cs | oresnet emit-counter-main-csharp ROOT --out path/GeneratedCounterMainV2.g.cs | oresnet check-declared-receive-syntax receive.atto (syntax only, NOT guest execution)");
     return 2;
@@ -327,6 +330,19 @@ try
         if (Path.GetExtension(args[1]) != ".atto" || Path.GetExtension(args[3]) != ".cs")
             throw new ArgumentException("usage: oresnet emit-http-actors-csharp input.atto --out path/HttpActors.g.cs");
         WriteAtomicSource(args[3], OresParser.EmitHttpActorHandlers(source));
+        return 0;
+    }
+    if (validUdpCheck || validUdpCompile)
+    {
+        var program = UdpTaskI64Source.Check(source);
+        if (validUdpCompile)
+        {
+            if (!string.Equals(Path.GetFileName(args[3]), "OresGenerated.dll", StringComparison.OrdinalIgnoreCase))
+                throw new ArgumentException("Generated assembly must be named OresGenerated.dll");
+            CilEmitter.EmitUdpTaskI64Library(program, args[3]);
+            Console.WriteLine("Emitted UDP Task-i64 CIL; pass UdpTaskI64=true to the TaskI64 native host");
+        }
+        else Console.WriteLine("Closed UDP Task-i64 socket and child verified: OK");
         return 0;
     }
     if (validIteratorCheck || validIteratorCompile)

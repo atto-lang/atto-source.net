@@ -35,6 +35,7 @@ public static partial class RootTaskI64
         private readonly PairFrame? frame;
         internal ChannelFrame? Channel => frame as ChannelFrame;
         internal IteratorFrame? Iterator => frame as IteratorFrame;
+        internal UdpFrame? Udp => frame as UdpFrame;
         private long slot;
         private int pc, cooperativeHandoffs, timerHandoffs;
         private bool claimed, cancelled;
@@ -123,6 +124,10 @@ public static partial class RootTaskI64
                         return step;
                     case StepYieldIterator or StepNextIterator or StepCloseIterator or StepStoreIteratorLocal
                         when frame is IteratorFrame && pc < MaxSuspensionSteps:
+                        pc++;
+                        return step;
+                    case StepBindUdp or StepReceiveUdp or StepSendUdp or StepCloseUdp or StepJoinUdp
+                        when frame is UdpFrame && pc < MaxSuspensionSteps:
                         pc++;
                         return step;
                     case StepComplete:
@@ -298,6 +303,7 @@ public static partial class RootTaskI64
             }
             if (owner.Channel is not null) RunChannelTurn(owner);
             else if (owner.Iterator is not null) RunIteratorTurn(owner);
+            else if (owner.Udp is not null) RunUdpTurn(owner);
             else RunScalarTurn(owner);
 
             // Bounded batches release the underlying CLR carrier to its pool.
@@ -354,6 +360,11 @@ public static partial class RootTaskI64
         {
             // The same admission credit covers ready, executing and sleeping
             // owners, so parking or publishing a due entry cannot fill its table.
+            if (owner.Udp?.Pair.Token.IsCancellationRequested == true)
+            {
+                EnqueueLocked(owner);
+                return;
+            }
             timer ??= new Timer(static _ => WakeTimers(), null, Timeout.Infinite, Timeout.Infinite);
             Sleeping[sleepingCount++] = new SleepReservation(owner, deadline);
             try { ArmTimerLocked(); }
@@ -403,35 +414,48 @@ public static partial class RootTaskI64
             Array.Clear(Sleeping, live, sleepingCount - live);
             sleepingCount = live;
             ArmTimerLocked();
-            if (count == 0) return;
-            // The timer callback can publish readiness. Only a scheduler
-            // dispatch can call a guest continuation.
-            try { EnsurePumpLocked(); }
-            catch (Exception error)
+            EnsureWakePumpLocked();
+        }
+    }
+
+    // External completions only publish work. If the carrier rejects a pump,
+    // fail the admitted turns and retire their scopes without entering CIL.
+    private static void EnsureWakePumpLocked()
+    {
+        if (count == 0) return;
+        try { EnsurePumpLocked(); }
+        catch (Exception error)
+        {
+            while (count != 0)
             {
-                while (count != 0)
-                {
-                    Owner rejected = DequeueLocked();
-                    rejected.Fail(error);
-                    if (rejected.Iterator is not null) RetireIteratorTurn(rejected);
-                    else Retire(rejected);
-                }
+                Owner rejected = DequeueLocked();
+                rejected.Fail(error);
+                if (rejected.Iterator is not null) RetireIteratorTurn(rejected);
+                else if (rejected.Udp is not null) RetireUdpTurn(rejected);
+                else if (rejected.Channel is not null) RetireChannel(rejected);
+                else Retire(rejected);
             }
         }
+    }
+
+    private static bool RemoveSleepLocked(Owner owner)
+    {
+        int index = 0;
+        while (index < sleepingCount && !ReferenceEquals(Sleeping[index].Owner, owner))
+            index++;
+        if (index == sleepingCount) return false;
+        Array.Copy(Sleeping, index + 1, Sleeping, index, sleepingCount - index - 1);
+        Sleeping[--sleepingCount] = default;
+        ArmTimerLocked();
+        return true;
     }
 
     private static bool CancelSleep(Owner owner)
     {
         lock (Gate)
         {
-            int index = 0;
-            while (index < sleepingCount && !ReferenceEquals(Sleeping[index].Owner, owner))
-                index++;
-            if (index == sleepingCount) return false;
-            Array.Copy(Sleeping, index + 1, Sleeping, index, sleepingCount - index - 1);
-            Sleeping[--sleepingCount] = default;
+            if (!RemoveSleepLocked(owner)) return false;
             active--;
-            ArmTimerLocked();
         }
 
         // Once removed, expiry has no authority to enqueue this frame.

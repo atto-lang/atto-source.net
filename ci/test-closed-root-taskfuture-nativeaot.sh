@@ -24,6 +24,8 @@ iterator_source="$root/examples/async-iterator-i64.atto"
 [[ ! -L "$iterator_source" && "$(git hash-object --no-filters "$iterator_source")" == "64bd9e0c76a2ac279fe4554a8a68809f22bbb7fa" ]]
 exhaustion_source="$root/examples/async-iterator-i64-exhaustion.atto"
 [[ ! -L "$exhaustion_source" && "$(git hash-object --no-filters "$exhaustion_source")" == "62b750d2c76f67ae9ec11ac6b98cf1def57d8aa7" ]]
+udp_source="$root/examples/task-i64-udp.atto"
+[[ ! -L "$udp_source" && "$(git hash-object --no-filters "$udp_source")" == "e1626fee5db585f4627ab9be21dd956b5fd5b67c" ]]
 work="$(mktemp -d)"
 trap 'rm -rf -- "$work"' EXIT
 # Require successful process termination, not merely expected stdout before a failure.
@@ -91,7 +93,7 @@ dotnet publish "$project" -c Release -r linux-x64 --self-contained true -p:Publi
 compiler="$work/compiler/oresnet"
 bash verification/assert-linux-native-release.sh "$compiler"
 compiler_sha="$(sha256sum "$compiler" | cut -d' ' -f1)"
-for name in taskfuture-int future-int taskfuture-cooperate-int task-i64-timer task-i64-channel task-i64-rendezvous async-iterator-i64 async-iterator-i64-exhaustion; do
+for name in taskfuture-int future-int taskfuture-cooperate-int task-i64-timer task-i64-channel task-i64-rendezvous async-iterator-i64 async-iterator-i64-exhaustion task-i64-udp; do
   out="$work/$name"; mkdir "$out"
   source="$fixture_dir/$name.atto"
   action=task-i64
@@ -101,23 +103,27 @@ for name in taskfuture-int future-int taskfuture-cooperate-int task-i64-timer ta
     task-i64-rendezvous) source="$rendezvous_source"; action=channel-task-i64;;
     async-iterator-i64) source="$iterator_source"; action=async-iterator-i64;;
     async-iterator-i64-exhaustion) source="$exhaustion_source"; action=async-iterator-i64;;
+    task-i64-udp) source="$udp_source"; action=udp-task-i64;;
   esac
   fixture_sha="$(sha256sum "$source" | cut -d' ' -f1)"
   "$compiler" "check-$action" "$source"
   "$compiler" "compile-$action" "$source" --out "$out/OresGenerated.dll"
   [[ -s "$out/OresGenerated.dll" && ! -L "$out/OresGenerated.dll" ]]
-  scheduled=false; timed=false; channel=false; iterator=false; handoffs=0; timers=0
+  scheduled=false; timed=false; channel=false; iterator=false; udp=false; handoffs=0; timers=0
   case "$name" in
     taskfuture-cooperate-int) scheduled=true; handoffs=3;;
     task-i64-timer) timed=true; handoffs=1; timers=2;;
     task-i64-channel|task-i64-rendezvous) channel=true;;
     async-iterator-i64|async-iterator-i64-exhaustion) iterator=true;;
+    task-i64-udp) udp=true;;
   esac
-  dotnet clean "$host" -p:ScheduledTaskI64="$scheduled" -p:TimedTaskI64="$timed" -p:ChannelTaskI64="$channel" -p:AsyncIteratorI64="$iterator" -c Release -r linux-x64 "-p:GeneratedAssembly=$out/OresGenerated.dll"
-  dotnet publish "$host" -p:ScheduledTaskI64="$scheduled" -p:TimedTaskI64="$timed" -p:ChannelTaskI64="$channel" -p:AsyncIteratorI64="$iterator" -c Release -r linux-x64 --self-contained true -p:PublishAot=true "-p:GeneratedAssembly=$out/OresGenerated.dll" -o "$out/app" -warnaserror
+  dotnet clean "$host" -p:ScheduledTaskI64="$scheduled" -p:TimedTaskI64="$timed" -p:ChannelTaskI64="$channel" -p:AsyncIteratorI64="$iterator" -p:UdpTaskI64="$udp" -c Release -r linux-x64 "-p:GeneratedAssembly=$out/OresGenerated.dll"
+  dotnet publish "$host" -p:ScheduledTaskI64="$scheduled" -p:TimedTaskI64="$timed" -p:ChannelTaskI64="$channel" -p:AsyncIteratorI64="$iterator" -p:UdpTaskI64="$udp" -c Release -r linux-x64 --self-contained true -p:PublishAot=true "-p:GeneratedAssembly=$out/OresGenerated.dll" -o "$out/app" -warnaserror
   app="$out/app/oreslang-task-i64"
   bash verification/assert-linux-native-release.sh "$app"
-  if [[ "$channel" == true ]]; then
+  if [[ "$udp" == true ]]; then
+    python3 ci/test-udp-task-i64-loopback.py "$app" --include-timeout
+  elif [[ "$channel" == true ]]; then
     timeout 15s "$app" >"$out/guest.out" 2>"$out/guest.err"
     printf '42\n' | cmp -s - "$out/guest.out"
     case "$name" in
@@ -174,5 +180,13 @@ timeout 30s "$compiler" compile-async-iterator-i64 "$out/input.atto" --out "$out
 [[ "$status" == 1 && ! -e "$out/OresGenerated.dll" && ! -L "$out/OresGenerated.dll" ]]
 grep -Fq "expected 'stream'" "$out/compile.log"
 printf 'CLOSED_TASK_NATIVEAOT_REJECT|head=%s|case=reject-iterator-foreign-pull|no_artifact=yes\n' "$EXPECTED_HEAD"
+out="$work/reject-udp-nonloopback"
+mkdir "$out"
+sed 's/127\.0\.0\.1/192.0.2.1/' "$udp_source" >"$out/input.atto"
+status=0
+timeout 30s "$compiler" compile-udp-task-i64 "$out/input.atto" --out "$out/OresGenerated.dll" >"$out/compile.log" 2>&1 || status=$?
+[[ "$status" == 1 && ! -e "$out/OresGenerated.dll" && ! -L "$out/OresGenerated.dll" ]]
+grep -Fq 'Unsupported Task-i64 source character' "$out/compile.log"
+printf 'CLOSED_TASK_NATIVEAOT_REJECT|head=%s|case=reject-udp-nonloopback|no_artifact=yes\n' "$EXPECTED_HEAD"
 [[ "$(sha256sum "$compiler" | cut -d' ' -f1)" == "$compiler_sha" ]]
 [[ -z "$(git status --porcelain --untracked-files=no)" ]]

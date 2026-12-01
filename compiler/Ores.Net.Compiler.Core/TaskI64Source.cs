@@ -247,7 +247,7 @@ public static class TaskI64Source
         return magnitude * scale;
     }
 
-    internal static List<string> Tokenize(string source, bool iteratorSyntax = false)
+    internal static List<string> Tokenize(string source, bool iteratorSyntax = false, bool udpSyntax = false)
     {
         ArgumentNullException.ThrowIfNull(source);
         // Reuse scalar validation (including malformed UTF-16 and byte bounds)
@@ -288,6 +288,14 @@ public static class TaskI64Source
                 (c is '<' or '>' && source[i] == c) || (iteratorSyntax && c == '&' && source[i] == '&')))
             {
                 i++;
+                tokens.Add(source[start..i]);
+                if (tokens.Count > 100_000) throw new FormatException("Task-i64 token budget exceeded");
+                continue;
+            }
+            if (udpSyntax && c == '"' &&
+                source.AsSpan(start).StartsWith("\"127.0.0.1\"", StringComparison.Ordinal))
+            {
+                i = start + "\"127.0.0.1\"".Length;
                 tokens.Add(source[start..i]);
                 if (tokens.Count > 100_000) throw new FormatException("Task-i64 token budget exceeded");
                 continue;

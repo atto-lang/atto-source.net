@@ -72,6 +72,12 @@ public static class CilEmitter
             outputFile, capacity: null);
     }
 
+    public static void EmitUdpTaskI64Library(VerifiedUdpTaskI64Program plan, string outputFile)
+    {
+        ArgumentNullException.ThrowIfNull(plan);
+        EmitPairedTaskI64(plan.Reader, plan.Child, "RunUdpTaskI64Step", outputFile, capacity: null);
+    }
+
     private static void EmitPairedTaskI64(IReadOnlyList<TaskI64FrameStep> consumer,
         IReadOnlyList<TaskI64FrameStep> producer, string entry, string outputFile, int? capacity)
     {
@@ -83,7 +89,7 @@ public static class CilEmitter
             int stack = 3;
             MemberReferenceHandle absent = default;
             UserStringHandle absentMessage = default;
-            if (!capacity.HasValue)
+            if (consumer.Any(step => step.Return is not null))
             {
                 var exception = metadata.AddTypeReference(MetadataTokens.AssemblyReferenceHandle(1),
                     metadata.GetOrAddString("System"), metadata.GetOrAddString("InvalidOperationException"));

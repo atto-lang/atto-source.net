@@ -115,6 +115,24 @@ internal static class TaskI64SourceTests
             throw new Exception("Unverified iterator program was admitted");
         }
 
+        string udpSource = File.ReadAllText("examples/task-i64-udp.atto");
+        var udp = UdpTaskI64Source.Check(udpSource);
+        foreach (var invalid in new[]
+        {
+            udpSource.Replace("127.0.0.1", "127.0.0.2", StringComparison.Ordinal),
+            udpSource.Replace("0);", "4321);", StringComparison.Ordinal),
+            udpSource.Replace("recv_from(4)", "recv_from(65508)", StringComparison.Ordinal),
+            udpSource.Replace("await socket.recv_from", "socket.recv_from", StringComparison.Ordinal),
+            udpSource.Replace("packet.source_port()", "12", StringComparison.Ordinal),
+            udpSource.Replace("return 38;", "return socket;", StringComparison.Ordinal),
+            udpSource.Replace("await socket.close();", "", StringComparison.Ordinal)
+        })
+        {
+            try { _ = UdpTaskI64Source.Check(invalid); }
+            catch (FormatException) { continue; }
+            throw new Exception("Unverified UDP Task-i64 program was admitted");
+        }
+
         var dir = Path.Combine(Path.GetTempPath(), "ores-task-ir-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(dir);
         try
@@ -179,6 +197,17 @@ internal static class TaskI64SourceTests
                 !iteratorStep.Body.Instructions.Any(i =>
                     i.OpCode.Code == Mono.Cecil.Cil.Code.Ldc_I8 && (long)i.Operand == 1_000_000L))
                 throw new Exception("Iterator CIL lost checked unwrap, arithmetic or the timer operand");
+
+            string udpPath = Path.Combine(dir, "udp.dll");
+            CilEmitter.EmitUdpTaskI64Library(udp, udpPath);
+            using var udpAssembly = AssemblyDefinition.ReadAssembly(udpPath);
+            var udpStep = udpAssembly.MainModule.Types.Single(t => t.Name == "OresProgram").Methods.Single();
+            if (udpStep.Name != "RunUdpTaskI64Step" ||
+                udpStep.Body.Instructions.Any(i => i.OpCode.Code == Mono.Cecil.Cil.Code.Call) ||
+                !udpStep.Body.Instructions.Any(i => i.OpCode.Code == Mono.Cecil.Cil.Code.Add_Ovf) ||
+                !udpStep.Body.Instructions.Any(i =>
+                    i.OpCode.Code == Mono.Cecil.Cil.Code.Ldc_I8 && (long)i.Operand == 5_000_000L))
+                throw new Exception("UDP CIL lost checked arithmetic or the scheduler-owned timer operand");
         }
         finally { Directory.Delete(dir, recursive: true); }
 
