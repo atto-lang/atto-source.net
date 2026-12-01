@@ -8,6 +8,18 @@ set -Eeuo pipefail
 }
 root="$(cd "$(dirname "$0")/.." && pwd -P)"
 cd "$root"
+# Match the Linux exact-input gate; no unrelated source may satisfy the denial.
+for fixture in division-by-zero division-overflow overflow; do
+  case "$fixture" in
+    division-by-zero) expected_blob=75b50969cad9f954aa103b530c095832d3b1b97d ;;
+    division-overflow) expected_blob=ce0bed589b5981c0855d9d88237245261aa28a2b ;;
+    overflow) expected_blob=b5ebfd6d354182ce9f9da568ebb2ab787db9366e ;;
+  esac
+  [[ "$(git hash-object --no-filters "examples/$fixture.ores")" == "$expected_blob" ]] || {
+    echo "Arithmetic fixture drift: $fixture" >&2
+    exit 1
+  }
+done
 compiler=artifacts/compiler/osx-arm64/oresnet
 [[ -x "$compiler" && ! -L "$compiler" ]] || {
   echo 'Publish the real NativeAOT compiler before arithmetic negatives' >&2
@@ -24,7 +36,7 @@ for name in division-by-zero division-overflow; do
   else
     code=$?
   fi
-  [[ $code -eq 1 && "$diagnostic" == *"float result lowering"* && ! -e "$denied" && ! -L "$denied" ]] || {
+  [[ $code -eq 1 && "$diagnostic" == *"Checked integer division requires typed guest error lowering; unsupported in the i64 source subset"* && ! -e "$denied" && ! -L "$denied" ]] || {
     echo "$name did not fail closed: code=$code diagnostic=$diagnostic" >&2
     exit 1
   }
