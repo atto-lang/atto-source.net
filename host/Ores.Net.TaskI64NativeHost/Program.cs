@@ -6,7 +6,7 @@ string? effectiveScheduler;
 try { effectiveScheduler = ConfigureScheduler(ref args); }
 catch (ArgumentException error)
 {
-    Console.Error.WriteLine(error.Message);
+    await Console.Error.WriteLineAsync(error.Message);
     return 64;
 }
 
@@ -118,11 +118,11 @@ try
 #endif
 #endif
     if (callerDriven)
-        Console.Error.WriteLine($"ROOT_I64_CALLER; carriers=1; spawned={RootTaskI64.SpawnedCarrierCount}");
+        await Console.Error.WriteLineAsync($"ROOT_I64_CALLER; carriers=1; spawned={RootTaskI64.SpawnedCarrierCount}");
     if (effectiveScheduler is not null)
-        Console.Error.WriteLine($"ROOT_I64_SCHEDULER={effectiveScheduler}");
+        await Console.Error.WriteLineAsync($"ROOT_I64_SCHEDULER={effectiveScheduler}");
     if (effectiveScheduler == "work-stealing")
-        Console.Error.WriteLine($"ROOT_I64_STOLEN_TURNS={RootTaskI64.StolenTurnCount}");
+        await Console.Error.WriteLineAsync($"ROOT_I64_STOLEN_TURNS={RootTaskI64.StolenTurnCount}");
     return 0;
 }
 catch (OverflowException)

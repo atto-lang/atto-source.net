@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 
 namespace Ores.Net.Runtime;
@@ -36,8 +37,8 @@ public static partial class RootTaskI64
     private sealed class Carrier(int index = 0)
     {
         // At most one wake is needed to make a parked carrier recheck Gate.
-        // The signal is sticky across publication racing entry into WaitOne.
-        internal readonly AutoResetEvent Wake = new(false);
+        // The token is sticky across publication racing entry into TryTake.
+        internal readonly BlockingCollection<byte> Wake = new(1);
         internal bool Parked;
         internal bool Driving;
         internal CallerUdpPoller? UdpPoller;
@@ -394,10 +395,10 @@ public static partial class RootTaskI64
         if (callerCarrier is { Parked: true } caller)
         {
             if (caller.UdpPoller is { } io) io.SignalLocked();
-            else caller.Wake.Set();
+            else caller.Wake.TryAdd(0);
         }
         for (int i = 0; i < startedCarriers; i++)
-            if (Carriers[i].Parked) Carriers[i].Wake.Set();
+            if (Carriers[i].Parked) Carriers[i].Wake.TryAdd(0);
     }
 
     private static Owner? ClaimReadyLocked(Carrier carrier)
@@ -477,7 +478,7 @@ public static partial class RootTaskI64
             if (owner is null)
             {
                 if (carrier.UdpPoller is { } io) io.Poll(idleMilliseconds);
-                else carrier.Wake.WaitOne(idleMilliseconds);
+                else carrier.Wake.TryTake(out _, idleMilliseconds);
                 continue;
             }
 
