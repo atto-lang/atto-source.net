@@ -26,24 +26,42 @@ run_guest() {
 cat "$fixture" > "$work/fixture.atto"
 printf '\npub fnc main(): int { return vrtl_dsp_fixture(); }\n' >> "$work/fixture.atto"
 run_guest fixture
-cat "$fixture" > "$work/matrix.atto"
-printf '\npub fnc main(): int {\n' >> "$work/matrix.atto"
+# Keep generated guests within the existing structured CFG budget.
+# Each independently linked guest contains at most 11 comparisons.
+# Preserve every oracle case and require all guests to execute.
 cases=0
+executions=1
 invalid=-9223372036854775807
+begin_guest() {
+  cat "$fixture" > "$work/$1.atto"
+  printf '\npub fnc main(): int {\n' >> "$work/$1.atto"
+}
+finish_guest() {
+  printf 'return 42; }\n' >> "$work/$1.atto"
+  run_guest "$1"
+  executions=$((executions+1))
+}
 for n in 1 2 3 7 256 1023 32768 65535 65536; do
+  name="count-$n"
+  begin_guest "$name"
   lo=$((-32768*n)); hi=$((32767*n))
+  index=0
   for sum in "$lo" "$((lo+1))" "$((-n-1))" -1 0 1 "$((n+1))" "$((hi-1))" "$hi" "$((lo-1))" "$((hi+1))"; do
     want=$invalid
     if ((sum>=lo && sum<=hi)); then want=$((sum/n)); fi
-    cases=$((cases+1))
-    printf 'if vrtl_dsp_average(%s,%s) neq %s then return 1; fi\n' "$sum" "$n" "$want" >> "$work/matrix.atto"
+    cases=$((cases+1)); index=$((index+1))
+    printf 'if vrtl_dsp_average(%s,%s) neq %s then return %s; fi\n' "$sum" "$n" "$want" "$index" >> "$work/$name.atto"
   done
+  finish_guest "$name"
 done
+name=invalid-count
+begin_guest "$name"
+index=0
 for n in -1 0 65537 9223372036854775807; do
-  cases=$((cases+1))
-  printf 'if vrtl_dsp_average(0,%s) neq %s then return 1; fi\n' "$n" "$invalid" >> "$work/matrix.atto"
+  cases=$((cases+1)); index=$((index+1))
+  printf 'if vrtl_dsp_average(0,%s) neq %s then return %s; fi\n' "$n" "$invalid" "$index" >> "$work/$name.atto"
 done
-printf 'return 42; }\n' >> "$work/matrix.atto"
+finish_guest "$name"
 test "$cases" = 103
-run_guest matrix
-echo "VRTL_NET_DSP profile=$profile fixture_checks=12 matrix_cases=$cases failures=0"
+test "$executions" = 11
+echo "VRTL_NET_DSP profile=$profile fixture_checks=12 matrix_cases=$cases executions=$executions failures=0"
