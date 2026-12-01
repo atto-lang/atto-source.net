@@ -3,6 +3,12 @@ using Mono.Cecil.Cil;
 using Ores.Net.Compiler;
 using Ores.Net.Runtime;
 
+if (args.Length == 2 && args[0] == "--incremental-declaration-identity")
+{
+    IncrementalDeclarationIdentityTests.Run(args[1]);
+    return;
+}
+
 if (args.Length == 1 && args[0] == "--index-cfg-evidence")
 {
     StaticFactsV0Tests.Run();
