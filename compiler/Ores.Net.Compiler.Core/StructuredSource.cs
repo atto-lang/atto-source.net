@@ -3461,7 +3461,8 @@ public static partial class OresStructuredParser
             if (transfer)
             {
                 RequireBindingTransferScalar(assigned);
-                if (assigned is StructuredRead read && read.Name == variable)
+                // Reads carry the resolved storage identity, including scalar let shadows.
+                if (assigned is StructuredRead read && read.Name == (binding.StorageName ?? variable))
                     throw Error("E_OWNERSHIP: cannot transfer a binding into itself");
             }
             Require(assigned, binding.Type, "Assignment has wrong type");

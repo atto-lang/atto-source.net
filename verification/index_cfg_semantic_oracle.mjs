@@ -179,7 +179,7 @@ if(process.argv.length>2){
   let passed=0;
   try{
     for(const [name,source,expected] of fixtures){
-      const path=join(root,name+'.atto'),unit='logical/日本😀/'+name;
+      const path=join(root,name+'.atto'),unit='logical/日本😀/'+name+'.atto';
       writeFileSync(path,source);
       const args=[dll,'--index-cfg-v1',path,unit];
       const run=()=>execFileSync('dotnet',args,{timeout:60000,maxBuffer:16*1024*1024});
@@ -192,6 +192,27 @@ if(process.argv.length>2){
       console.log('CFG_SEMANTIC_PASS '+name+' '+got.value+' '+createHash('sha256').update(a).digest('hex'));
       passed++;
     }
+    // Exercise the actual compiler CLI, including canonical suffix, byte
+    // length, control characters and empty components. Rejected units must
+    // not emit even a partial CFG document.
+    const path=join(root,'chain.atto');
+    const invalidUnits=['logical/日本😀/chain','main.ores','main.ATTO',
+      'src//main.atto','../main.atto','src/\u0085.atto',
+      'x'.repeat(1020)+'.atto','é'.repeat(510)+'.atto'];
+    let rejected=0;
+    for(const unit of invalidUnits){
+      try{
+        execFileSync('dotnet',[dll,'--index-cfg-v1',path,unit],
+          {timeout:60000,maxBuffer:16*1024*1024,stdio:['ignore','pipe','pipe']});
+      }catch(e){
+        if(e.status!==1||e.signal||e.stdout?.length!==0||
+          !e.stderr?.toString('utf8').includes('Invalid CFG logical unit'))throw e;
+        rejected++;continue;
+      }
+      throw Error('invalid CFG unit accepted '+JSON.stringify(unit));
+    }
+    if(rejected!==invalidUnits.length)throw Error('incomplete invalid unit inventory');
+    console.log('CFG_UNIT_NEGATIVE_LEDGER rejected='+rejected);
     if(passed!==fixtures.length)throw Error('incomplete fixture inventory');
     console.log('CFG_SEMANTIC_LEDGER passed='+passed+' required='+fixtures.length+' deterministic_replays='+passed);
   }finally{rmSync(root,{recursive:true,force:true})}

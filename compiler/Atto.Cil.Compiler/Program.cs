@@ -184,7 +184,7 @@ internal sealed class Parser
         if (name.Length == 0 || !(name[0] is >= 'a' and <= 'z' or '_') ||
             name.Any(c => !(c is >= 'a' and <= 'z' or >= '0' and <= '9' or '_')) ||
             name is "fnc" or "pub" or "return" or "int" or "float" or "bool" or "val" or "let"
-                or "true" or "false" or "actor" or "unsafe" or "await" or "async"
+                or "const" or "set" or "true" or "false" or "actor" or "unsafe" or "await" or "async"
                 or "susp" or "suspends" or "critical" or "trap" or "panic"
                 or "raise" or "throw" or "borrow" or "take" or "share"
                 or "copy" or "drop" or "pin" or "rt" or "io" or "stdio"
@@ -394,13 +394,21 @@ internal sealed class Parser
                         throw new CompilerError("E_RETURN", "statements after final return are forbidden");
                     break;
                 }
-                if (Eat("val"))
+                if (Peek is "val" or "const" or "int")
                 {
                     if (outputStarted) throw new CompilerError("E_PARSE", "locals must precede output");
                     if (localCount++ >= 4) throw new CompilerError("E_LIMIT", "4 local bindings per function");
+                    // Canonical const and type-first int bindings share the
+                    // existing immutable checked-i64 local slot. No folding,
+                    // mutation, shadowing or new source type is implied.
+                    bool typeFirst = Eat("int");
+                    if (!typeFirst)
+                    {
+                        if (Eat("const")) typeFirst = Eat("int");
+                        else Require("val");
+                    }
                     var localName = Name();
-                    // The direct CIL binding profile is exclusively i64.
-                    if (Eat(":")) Require("int");
+                    if (!typeFirst && Eat(":")) Require("int");
                     Require("=");
                     var initializer = ParseExpr(0, 0);
                     Require(";");
