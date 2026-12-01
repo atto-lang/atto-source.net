@@ -9,12 +9,12 @@ internal static class RootTaskI64Tests
         if (!condition) throw new Exception("Root Task-i64: " + reason);
     }
 
-    internal static void VerifyCallerDriven()
+    internal static async Task VerifyCallerDriven()
     {
         Thread caller = Thread.CurrentThread;
         long deadline = 0;
         int turns = 0;
-        var result = RootTaskI64.RunOnCaller(() =>
+        var result = await RootTaskI64.RunOnCaller(() =>
             RootTaskI64.RunTimedScheduledAsync((int pc, ref long slot, out ulong delay) =>
             {
                 delay = 0;
@@ -44,9 +44,16 @@ internal static class RootTaskI64Tests
             result.CooperativeHandoffs == 1 && result.TimerHandoffs == 1 && turns == 3,
             "caller loop lost the guest result or a handoff");
 
+        var observation = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var outcome = RootTaskI64.RunOnCaller(() => observation.Task);
+        Require(ReferenceEquals(outcome, observation.Task) && !outcome.IsCompleted,
+            "caller loop waited for the host observer after guest retirement");
+        observation.SetResult(42);
+        Require(await outcome == 42, "caller loop lost the deferred host result");
+
         RootTaskI64.Owner? cancelled = null;
         int foreignAdmissionDenied = 0;
-        Require(RootTaskI64.RunOnCaller(() =>
+        Require(await RootTaskI64.RunOnCaller(() =>
         {
             var foreign = new Thread(() =>
             {
@@ -73,7 +80,7 @@ internal static class RootTaskI64Tests
         var failure = new InvalidOperationException("caller admission failed");
         try
         {
-            RootTaskI64.RunOnCaller<int>(() =>
+            await RootTaskI64.RunOnCaller<int>(() =>
             {
                 admitted = RootTaskI64.Start(() => 42);
                 throw failure;
@@ -83,18 +90,18 @@ internal static class RootTaskI64Tests
         Require(admitted is { ProducerExecutions: 1 } && admitted.PhysicalDone.IsCompletedSuccessfully &&
             RootTaskI64.SpawnedCarrierCount == 0, "failed admission left work behind");
 
-        VerifySchedulerPolicy("1", "fifo", "A0,B,A1,C");
-        VerifySchedulerPolicy("2", "round-robin", "A0,B,C,A1");
-        VerifySchedulerPolicy("0", "fifo", "A0,B,A1,C");
-        VerifySchedulerPolicy("3", "work-stealing", "A0,B,A1,C");
+        await VerifySchedulerPolicy("1", "fifo", "A0,B,A1,C");
+        await VerifySchedulerPolicy("2", "round-robin", "A0,B,C,A1");
+        await VerifySchedulerPolicy("0", "fifo", "A0,B,A1,C");
+        await VerifySchedulerPolicy("3", "work-stealing", "A0,B,A1,C");
         Require(RootTaskI64.StolenTurnCount == 0, "caller mode claimed work from another carrier");
     }
 
-    private static void VerifySchedulerPolicy(string requested, string effective, string expected)
+    private static async Task VerifySchedulerPolicy(string requested, string effective, string expected)
     {
         Require(RootTaskI64.ConfigureScheduler(requested) == effective, "scheduler alias mismatch");
         var turns = new List<string>();
-        RootTaskI64.RunOnCaller(() =>
+        await RootTaskI64.RunOnCaller(() =>
         {
             RootTaskI64.StartScheduled((int pc, ref long _) =>
             {

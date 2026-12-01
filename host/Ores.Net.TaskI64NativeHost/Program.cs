@@ -26,10 +26,19 @@ try
     RootTaskI64.UdpReceipt receipt;
     if (callerDriven)
     {
-        receipt = RootTaskI64.RunUdpOnCaller(Oreslang.Generated.OresProgram.RunUdpTaskI64Step,
-            peerPort, TimeSpan.FromSeconds(8),
-            port => Console.WriteLine($"UDP_BOUND={port}"),
-            value => Console.WriteLine($"UDP_CHILD_RETIRED={value}"));
+        Task boundNotice = Task.CompletedTask;
+        Task childNotice = Task.CompletedTask;
+        try
+        {
+            receipt = await RootTaskI64.RunUdpOnCaller(Oreslang.Generated.OresProgram.RunUdpTaskI64Step,
+                peerPort, TimeSpan.FromSeconds(8),
+                port => boundNotice = Console.Out.WriteLineAsync($"UDP_BOUND={port}"),
+                value => childNotice = ReportUdpChildAsync(boundNotice, value));
+        }
+        finally
+        {
+            await Task.WhenAll(boundNotice, childNotice);
+        }
     }
     else
     {
@@ -165,9 +174,15 @@ static string? ConfigureScheduler(ref string[] arguments)
     return effective;
 }
 
-#if !UDP_TASK_I64
+#if UDP_TASK_I64
+static async Task ReportUdpChildAsync(Task boundNotice, long value)
+{
+    await boundNotice.ConfigureAwait(false);
+    await Console.Out.WriteLineAsync($"UDP_CHILD_RETIRED={value}");
+}
+#else
 static Task<T> RunGuest<T>(bool callerDriven, Func<Task<T>> admit) =>
-    callerDriven ? Task.FromResult(RootTaskI64.RunOnCaller(admit)) : admit();
+    callerDriven ? RootTaskI64.RunOnCaller(admit) : admit();
 #endif
 
 #if CHANNEL_TASK_I64

@@ -346,7 +346,7 @@ public static partial class RootTaskI64
         return AdmitUdp(program, new UdpPair(peerPort), cancellationToken);
     }
 
-    public static UdpReceipt RunUdpOnCaller(ChannelProgram program, int peerPort, TimeSpan timeout,
+    public static Task<UdpReceipt> RunUdpOnCaller(ChannelProgram program, int peerPort, TimeSpan timeout,
         Action<int> onBound, Action<long> onChildDone)
     {
         ArgumentNullException.ThrowIfNull(program);

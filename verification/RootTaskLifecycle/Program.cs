@@ -1,7 +1,7 @@
 // Host-only runtime lifecycle coverage. Not guest-language suspension proof.
 if (args is ["--single-threaded"])
 {
-    RootTaskI64Tests.VerifyCallerDriven();
+    await RootTaskI64Tests.VerifyCallerDriven();
     Console.WriteLine("ROOT_TASK_CALLER_HOST_PASS");
     return;
 }

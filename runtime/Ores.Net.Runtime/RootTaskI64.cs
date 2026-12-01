@@ -91,9 +91,10 @@ public static partial class RootTaskI64
 
     /// <summary>
     /// Drive an exclusive root session on the calling thread. The entry
-    /// synchronously admits work and returns its terminal result task.
+    /// synchronously admits work. Once every guest frame retires, return
+    /// the terminal result task so the host can await its observation.
     /// </summary>
-    public static T RunOnCaller<T>(Func<Task<T>> entry)
+    public static Task<T> RunOnCaller<T>(Func<Task<T>> entry)
     {
         ArgumentNullException.ThrowIfNull(entry);
         var carrier = new Carrier();
@@ -108,7 +109,7 @@ public static partial class RootTaskI64
         {
             Task<T> result = entry();
             DrainCaller();
-            return result.GetAwaiter().GetResult();
+            return result;
         }
         finally
         {
