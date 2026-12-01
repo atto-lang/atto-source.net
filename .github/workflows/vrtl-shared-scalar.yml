@@ -1,0 +1,59 @@
+name: Virtual device shared scalar .NET
+on:
+  pull_request:
+    paths:
+      - 'fixtures/cil/vrtl-admission-shared.atto'
+      - '.github/workflows/vrtl-shared-scalar.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native-guest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify exact source and fixture
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          test "$(git hash-object fixtures/cil/vrtl-admission-shared.atto)" = "87cbbdcabc55fb25ffda29c54519769fd7f0a339"
+          echo "EXACT_HEAD=$(git rev-parse HEAD)"
+          echo "EXACT_TREE=$(git rev-parse 'HEAD^{tree}')"
+          dotnet --info
+      - name: Compile and execute identical shared guest
+        shell: bash
+        run: |
+          set -euo pipefail
+          work=$(mktemp -d)
+          trap 'rm -rf "$work"' EXIT
+          cp fixtures/cil/vrtl-admission-shared.atto "$work/main.atto"
+          printf '\npub fnc main(): int { return vrtl_fixture(); }\n' >> "$work/main.atto"
+          compiler=compiler/Atto.Cil.Compiler/Atto.Cil.Compiler.csproj
+          host=tests/Atto.Cil.Guest.Host/Atto.Cil.Guest.Host.csproj
+          mkdir -p artifacts
+          rm -f artifacts/AttoGuest.dll
+          dotnet build "$compiler" -c Release
+          dotnet run --no-build -c Release --project "$compiler" -- "$work/main.atto" artifacts/AttoGuest.dll
+          test -s artifacts/AttoGuest.dll
+          dotnet build "$host" -c Release -t:Rebuild
+          set +e
+          timeout 30s dotnet run --no-build -c Release --project "$host"
+          status=$?
+          set -e
+          test "$status" = 42
+          echo "VRTL_GUEST_EXECUTED backend=dotnet-cil result=42"
+          dotnet publish "$host" -c Release -r linux-x64 -p:PublishAot=true --self-contained true -o "$work/native"
+          test -x "$work/native/Atto.Cil.Guest.Host"
+          set +e
+          timeout 30s "$work/native/Atto.Cil.Guest.Host"
+          status=$?
+          set -e
+          test "$status" = 42
+          echo "VRTL_GUEST_EXECUTED backend=dotnet-nativeaot result=42"
