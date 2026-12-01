@@ -22,9 +22,23 @@ public static partial class RootTaskI64
     private static readonly Owner?[] Queue = new Owner[Capacity];
     private static readonly SleepReservation[] Sleeping = new SleepReservation[Capacity];
     private static int head, count, active, sleepingCount;
-    private static bool pumping;
-    // Lazily created on a scheduler carrier, with no caller ExecutionContext.
-    private static Timer? timer;
+    private static int startedCarriers;
+    private static bool timerKeeper;
+
+    private static class Configuration
+    {
+        internal static readonly int CarrierCount = ReadCarrierCount();
+    }
+
+    private static int ReadCarrierCount()
+    {
+        string? configured = Environment.GetEnvironmentVariable("ATTO_ROOT_CARRIERS");
+        if (configured is null) return Math.Clamp(Environment.ProcessorCount, 2, 10);
+        if (int.TryParse(configured, out int count) && count is >= 1 and <= 10) return count;
+        throw new InvalidOperationException("ATTO_ROOT_CARRIERS must be an integer from 1 to 10");
+    }
+
+    public static int CarrierCount => Configuration.CarrierCount;
 
     public sealed class Owner
     {
@@ -41,6 +55,10 @@ public static partial class RootTaskI64
         private bool claimed, cancelled;
         private int executions;
         private int observed;
+        // Under Gate. A pair uses its consumer's claim for both owners.
+        internal Owner? DispatchLeader { get; set; }
+        internal Owner DispatchClaim => DispatchLeader ?? this;
+        internal bool DispatchClaimed { get; set; }
         private readonly TaskCompletionSource<long> result =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly TaskCompletionSource retired =
@@ -220,19 +238,10 @@ public static partial class RootTaskI64
         {
             if (active >= Capacity)
                 throw new InvalidOperationException("Root Task-i64 admission quota exhausted");
+            EnsureCarriersLocked();
             var owner = new Owner(producer, scheduled, timed);
             EnqueueLocked(owner);
             active++;
-            try
-            {
-                EnsurePumpLocked();
-            }
-            catch
-            {
-                Queue[(head + --count) % Capacity] = null;
-                active--;
-                throw;
-            }
             return owner;
         }
     }
@@ -252,17 +261,11 @@ public static partial class RootTaskI64
         {
             if (active > Capacity - 2)
                 throw new InvalidOperationException("Root Task-i64 admission quota exhausted");
+            EnsureCarriersLocked();
+            producer.DispatchLeader = consumer;
             EnqueueLocked(consumer);
             if (startProducer) EnqueueLocked(producer);
             active += 2;
-            try { EnsurePumpLocked(); }
-            catch
-            {
-                if (startProducer) Queue[(head + --count) % Capacity] = null;
-                Queue[(head + --count) % Capacity] = null;
-                active -= 2;
-                throw;
-            }
         }
     }
 
@@ -270,55 +273,90 @@ public static partial class RootTaskI64
     {
         Queue[(head + count) % Capacity] = owner;
         count++;
+        Monitor.PulseAll(Gate);
     }
 
-    private static Owner DequeueLocked()
+    private static Owner? ClaimReadyLocked()
     {
-        Owner owner = Queue[head]!;
-        Queue[head] = null;
-        head = (head + 1) % Capacity;
-        count--;
-        return owner;
+        for (int offset = 0; offset < count; offset++)
+        {
+            int index = (head + offset) % Capacity;
+            Owner owner = Queue[index]!;
+            if (owner.DispatchClaim.DispatchClaimed) continue;
+            owner.DispatchClaim.DispatchClaimed = true;
+            if (offset == 0)
+            {
+                Queue[head] = null;
+                head = (head + 1) % Capacity;
+                count--;
+            }
+            else
+            {
+                for (int following = offset + 1; following < count; following++)
+                    Queue[(head + following - 1) % Capacity] = Queue[(head + following) % Capacity];
+                Queue[(head + --count) % Capacity] = null;
+            }
+            return owner;
+        }
+        return null;
     }
 
-    private static bool QueuePump() =>
-        ThreadPool.UnsafeQueueUserWorkItem(static _ => Pump(), null);
-
-    private static void EnsurePumpLocked()
+    private static void EnsureCarriersLocked()
     {
-        if (pumping) return;
-        // Runtime carrier only. No caller ExecutionContext flows into guest work.
-        if (!QueuePump())
-            throw new InvalidOperationException("Root Task-i64 carrier rejected admission");
-        pumping = true;
+        while (startedCarriers < CarrierCount)
+        {
+            var carrier = new Thread(RunCarrier)
+            {
+                IsBackground = true,
+                Name = $"ores-net-root-{startedCarriers + 1}"
+            };
+            // A caller's ambient ExecutionContext never becomes a carrier's.
+            carrier.UnsafeStart();
+            startedCarriers++;
+        }
     }
 
-    private static void Pump()
+    private static void RunCarrier()
     {
-        int turns = 0;
         for (;;)
         {
             Owner owner;
             lock (Gate)
             {
-                if (count == 0) { pumping = false; return; }
-                owner = DequeueLocked();
+                for (;;)
+                {
+                    long now = sleepingCount == 0 ? 0 : Stopwatch.GetTimestamp();
+                    long nextDeadline = PublishDueLocked(now);
+                    if (ClaimReadyLocked() is { } ready)
+                    {
+                        owner = ready;
+                        break;
+                    }
+                    if (sleepingCount == 0 || timerKeeper)
+                        Monitor.Wait(Gate);
+                    else
+                    {
+                        timerKeeper = true;
+                        try { Monitor.Wait(Gate, DelayMilliseconds(nextDeadline, now)); }
+                        finally { timerKeeper = false; }
+                    }
+                }
             }
-            if (owner.Channel is not null) RunChannelTurn(owner);
-            else if (owner.Iterator is not null) RunIteratorTurn(owner);
-            else if (owner.Udp is not null) RunUdpTurn(owner);
-            else RunScalarTurn(owner);
 
-            // Bounded batches release the underlying CLR carrier to its pool.
-            if (++turns == 8)
+            try
+            {
+                if (owner.Channel is not null) RunChannelTurn(owner);
+                else if (owner.Iterator is not null) RunIteratorTurn(owner);
+                else if (owner.Udp is not null) RunUdpTurn(owner);
+                else RunScalarTurn(owner);
+            }
+            finally
             {
                 lock (Gate)
                 {
-                    if (count == 0) { pumping = false; return; }
-                    if (QueuePump()) return;
+                    owner.DispatchClaim.DispatchClaimed = false;
+                    if (count != 0) Monitor.PulseAll(Gate);
                 }
-                // A rejected reschedule must not strand already-owned work.
-                turns = 0;
             }
         }
     }
@@ -347,8 +385,11 @@ public static partial class RootTaskI64
 
     private static void Retire(Owner owner)
     {
-        lock (Gate) active--;
-        owner.Retire();
+        lock (Gate)
+        {
+            owner.Retire();
+            active--;
+        }
     }
 
     private static UInt128 RoundUp(UInt128 numerator, ulong denominator) =>
@@ -368,77 +409,36 @@ public static partial class RootTaskI64
                 EnqueueLocked(owner);
                 return;
             }
-            timer ??= new Timer(static _ => WakeTimers(), null, Timeout.Infinite, Timeout.Infinite);
             Sleeping[sleepingCount++] = new SleepReservation(owner, deadline);
-            try { ArmTimerLocked(); }
-            catch
-            {
-                Sleeping[--sleepingCount] = default;
-                throw;
-            }
             owner.MarkTimerParked();
+            Monitor.PulseAll(Gate);
         }
     }
 
-    private static void ArmTimerLocked()
+    private static int DelayMilliseconds(long deadline, long now)
     {
-        if (sleepingCount == 0)
-        {
-            timer!.Change(Timeout.Infinite, Timeout.Infinite);
-            return;
-        }
-
-        long earliest = Sleeping[0].Deadline;
-        for (int i = 1; i < sleepingCount; i++)
-            earliest = Math.Min(earliest, Sleeping[i].Deadline);
-        long now = Stopwatch.GetTimestamp();
-        int milliseconds = 0;
-        if (earliest > now)
-        {
-            UInt128 remaining = (UInt128)((Int128)earliest - now);
-            UInt128 delay = RoundUp(remaining * 1000, (ulong)Stopwatch.Frequency);
-            milliseconds = delay > int.MaxValue ? int.MaxValue : (int)delay;
-        }
-        timer!.Change(milliseconds, Timeout.Infinite);
+        UInt128 remaining = (UInt128)((Int128)deadline - now);
+        UInt128 delay = RoundUp(remaining * 1000, (ulong)Stopwatch.Frequency);
+        return delay > int.MaxValue ? int.MaxValue : (int)delay;
     }
 
-    private static void WakeTimers()
+    private static long PublishDueLocked(long now)
     {
-        lock (Gate)
+        long nextDeadline = long.MaxValue;
+        int live = 0;
+        for (int i = 0; i < sleepingCount; i++)
         {
-            long now = Stopwatch.GetTimestamp();
-            int live = 0;
-            for (int i = 0; i < sleepingCount; i++)
+            SleepReservation sleeping = Sleeping[i];
+            if (sleeping.Deadline <= now) EnqueueLocked(sleeping.Owner);
+            else
             {
-                SleepReservation sleeping = Sleeping[i];
-                if (sleeping.Deadline <= now) EnqueueLocked(sleeping.Owner);
-                else Sleeping[live++] = sleeping;
-            }
-            Array.Clear(Sleeping, live, sleepingCount - live);
-            sleepingCount = live;
-            ArmTimerLocked();
-            EnsureWakePumpLocked();
-        }
-    }
-
-    // External completions only publish work. If the carrier rejects a pump,
-    // fail the admitted turns and retire their scopes without entering CIL.
-    private static void EnsureWakePumpLocked()
-    {
-        if (count == 0) return;
-        try { EnsurePumpLocked(); }
-        catch (Exception error)
-        {
-            while (count != 0)
-            {
-                Owner rejected = DequeueLocked();
-                rejected.Fail(error);
-                if (rejected.Iterator is not null) RetireIteratorTurn(rejected);
-                else if (rejected.Udp is not null) RetireUdpTurn(rejected);
-                else if (rejected.Channel is not null) RetireChannel(rejected);
-                else Retire(rejected);
+                Sleeping[live++] = sleeping;
+                nextDeadline = Math.Min(nextDeadline, sleeping.Deadline);
             }
         }
+        Array.Clear(Sleeping, live, sleepingCount - live);
+        sleepingCount = live;
+        return nextDeadline;
     }
 
     private static bool RemoveSleepLocked(Owner owner)
@@ -449,7 +449,7 @@ public static partial class RootTaskI64
         if (index == sleepingCount) return false;
         Array.Copy(Sleeping, index + 1, Sleeping, index, sleepingCount - index - 1);
         Sleeping[--sleepingCount] = default;
-        ArmTimerLocked();
+        Monitor.PulseAll(Gate);
         return true;
     }
 
@@ -458,13 +458,12 @@ public static partial class RootTaskI64
         lock (Gate)
         {
             if (!RemoveSleepLocked(owner)) return false;
+            // Once removed, expiry has no authority to enqueue this frame.
+            owner.SetCancelled();
+            owner.Retire();
             active--;
+            return true;
         }
-
-        // Once removed, expiry has no authority to enqueue this frame.
-        owner.SetCancelled();
-        owner.Retire();
-        return true;
     }
 
     public sealed record Receipt(long Value, int ProducerExecutions,

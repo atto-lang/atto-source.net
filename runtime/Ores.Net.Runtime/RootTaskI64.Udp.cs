@@ -55,7 +55,6 @@ public static partial class RootTaskI64
             {
                 if (!RemoveSleepLocked(Child)) return;
                 EnqueueLocked(Child);
-                EnsureWakePumpLocked();
             }
         }
 
@@ -128,7 +127,6 @@ public static partial class RootTaskI64
         {
             owner.Udp!.CompletedIo = completion;
             EnqueueLocked(owner);
-            EnsureWakePumpLocked();
         }
     }
 

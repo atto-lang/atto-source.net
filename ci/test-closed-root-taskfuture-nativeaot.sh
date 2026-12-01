@@ -151,6 +151,15 @@ for name in taskfuture-int future-int taskfuture-cooperate-int task-i64-timer ta
         ;;
     esac | cmp -s - "$out/guest.err"
     cat "$out/guest.err"
+    if [[ "$name" == task-i64-select ]]; then
+      ATTO_ROOT_CARRIERS=1 timeout 15s "$app" >"$out/single.out" 2>"$out/single.err"
+      cmp -s "$out/guest.out" "$out/single.out"
+      cmp -s "$out/guest.err" "$out/single.err"
+      ATTO_ROOT_CARRIERS=2 timeout 15s "$app" --prove-parallel >"$out/parallel.out" 2>"$out/parallel.err"
+      cmp -s "$out/guest.out" "$out/parallel.out"
+      { cat "$out/guest.err"; printf '%s\n' 'CHANNEL_I64_PARALLEL_ROOTS=2'; } | cmp -s - "$out/parallel.err"
+      tail -n 1 "$out/parallel.err"
+    fi
   elif [[ "$iterator" == true ]]; then
     timeout 15s "$app" >"$out/guest.out" 2>"$out/guest.err"
     printf '42\n' | cmp -s - "$out/guest.out"

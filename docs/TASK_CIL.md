@@ -8,6 +8,27 @@ The explicitly selected `compile-task-i64` profile accepts `val Future<int> f = 
 
 `ci/test-task-inline-cil.sh` executes compiled inline cases and the separately scheduled typed child on CoreCLR or standalone macOS ARM64 NativeAOT. It checks that incompatible inline source emits no CIL.
 
+## Root carrier scheduling
+
+The closed Task-i64 profiles share a process-wide root scheduler. It runs on
+dedicated OS threads, with a default of 2 to 10 carriers based on the available
+processors. Set `ATTO_ROOT_CARRIERS` to an integer in that range or to `1` for
+single-carrier debugging. The scheduler reads the setting once at first use.
+The root carriers serve only root work. Actor execution uses its own domains.
+
+A channel, iterator or UDP pair shares one dispatch claim for its two frames.
+Other root scopes can progress on other carriers. A released pair may migrate
+to another root carrier for its next turn. Idle carriers wait on the ready
+queue, and one idle carrier is responsible for the next monotonic timer
+deadline. A socket completion publishes readiness to the same queue. Guest
+steps execute after the queue mutex is released.
+
+The NativeAOT gate runs the closed value-select guest in single-carrier mode
+and with two independent compiled scopes in one process. The parallel check
+holds one CIL turn while the other carrier runs a separate scope to physical
+retirement. The bounded profiles still use managed frame storage and have a
+process-lifetime scheduler.
+
 ## Guard integration boundary
 
 Both ordinary guard forms require an enclosing callable return on every failure path. The inline-task and imperative-match local return machinery must not silently retarget those returns to a lexical join. The admitted cleanup-free scalar/tagged CFG now targets the enclosing callable directly for guard failure, even inside a nested inline task or imperative match. Ordinary local returns still target their lexical join. General resource cleanup remains unsupported. Guards in the enclosing callable can be composed with inline tasks and trapped Result values. The integration fixture covers both guard spellings, trap success and division failure, and an inline match. Both runtime lanes run the new guard-nonlocal guest (both spellings, nested void tasks, imperative match and tagged callable return) and reject four malformed failure arms with diagnostic-specific check/compile denials and no guest DLL.

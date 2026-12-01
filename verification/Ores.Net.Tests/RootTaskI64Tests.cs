@@ -9,36 +9,117 @@ internal static class RootTaskI64Tests
         if (!condition) throw new Exception("Root Task-i64: " + reason);
     }
 
-    internal static async Task Run()
+    private static async Task VerifyPairClaimAndIndependentTimer()
     {
-        var receipt = await RootTaskI64.RunAsync(() => 42).WaitAsync(TimeSpan.FromSeconds(10));
-        Require(receipt.Value == 42 && receipt.ProducerExecutions == 1 &&
-            receipt.ObserverDistinct && receipt.ProducerBodyRetired, "root result/lifecycle");
-
-        // Gate the one root carrier to make preclaim cancellation deterministic.
-        using var entered = new ManualResetEventSlim();
-        using var release = new ManualResetEventSlim();
-        var blocker = RootTaskI64.Start(() =>
+        var limit = TimeSpan.FromSeconds(10);
+        using var pairRunning = new ManualResetEventSlim();
+        using var releasePair = new ManualResetEventSlim();
+        int holder = 0, senderTurns = 0;
+        var pair = RootTaskI64.RunChannelAsync((int pc, long[] slots, out ulong operand) =>
         {
-            entered.Set();
-            if (!release.Wait(TimeSpan.FromSeconds(10))) throw new TimeoutException();
-            return 1;
+            operand = 0;
+            switch (pc)
+            {
+                case -1: return 0;
+                case 0:
+                    holder = Environment.CurrentManagedThreadId;
+                    pairRunning.Set();
+                    if (!releasePair.Wait(limit)) throw new TimeoutException();
+                    operand = 1;
+                    return RootTaskI64.StepReadChannel;
+                case 1:
+                    slots[0] = slots[1];
+                    return RootTaskI64.StepComplete;
+                case RootTaskI64.ChannelSenderPcBase:
+                    Require(releasePair.IsSet, "a channel peer ran while its pair claim was held");
+                    Interlocked.Increment(ref senderTurns);
+                    slots[0] = 42;
+                    return RootTaskI64.StepWriteChannel;
+                case RootTaskI64.ChannelSenderPcBase + 1:
+                    return RootTaskI64.StepComplete;
+                default:
+                    throw new InvalidOperationException("test entered a stale channel turn");
+            }
         });
         try
         {
-            Require(entered.Wait(TimeSpan.FromSeconds(10)), "carrier did not start");
+            Require(pairRunning.Wait(limit), "channel receiver did not claim its first turn");
+            var timer = RootTaskI64.RunTimedScheduledAsync((int pc, ref long slot, out ulong delay) =>
+            {
+                delay = 0;
+                Require(!Thread.CurrentThread.IsThreadPoolThread, "timer executed guest code on the CLR pool");
+                if (RootTaskI64.CarrierCount > 1)
+                    Require(Environment.CurrentManagedThreadId != holder, "blocked pair carrier ran independent work");
+                if (pc == 0)
+                {
+                    delay = 5_000_000;
+                    slot = 41;
+                    return RootTaskI64.StepSleep;
+                }
+                Require(pc == 1 && slot == 41, "timer woke the wrong frame");
+                slot++;
+                return RootTaskI64.StepComplete;
+            });
+            if (RootTaskI64.CarrierCount > 1)
+            {
+                var receipt = await timer.WaitAsync(limit);
+                Require(receipt.Value == 42 && receipt.TimerHandoffs == 1 &&
+                    Volatile.Read(ref senderTurns) == 0,
+                    "independent timer did not progress while the channel pair was claimed");
+            }
+            else
+            {
+                Require(!timer.IsCompleted, "a second carrier executed in one-carrier mode");
+            }
+            releasePair.Set();
+            Require((await timer.WaitAsync(limit)).Value == 42, "independent timed scope lost its result");
+        }
+        finally { releasePair.Set(); }
+        var channel = await pair.WaitAsync(limit);
+        Require(channel.Value == 42 && channel.BothFramesRetired && senderTurns == 1,
+            "the channel peer did not claim and retire exactly once");
+    }
+
+    internal static async Task Run()
+    {
+        var ambient = new AsyncLocal<string?> { Value = "caller" };
+        var receipt = await RootTaskI64.RunAsync(() =>
+        {
+            Require(ambient.Value is null && !Thread.CurrentThread.IsThreadPoolThread,
+                "carrier inherited caller context or used the CLR thread pool");
+            return 42;
+        }).WaitAsync(TimeSpan.FromSeconds(10));
+        ambient.Value = null;
+        Require(receipt.Value == 42 && receipt.ProducerExecutions == 1 &&
+            receipt.ObserverDistinct && receipt.ProducerBodyRetired, "root result/lifecycle");
+
+        // Hold every root carrier to make preclaim cancellation deterministic.
+        using var occupied = new CountdownEvent(RootTaskI64.CarrierCount);
+        using var unblock = new ManualResetEventSlim();
+        var blockers = Enumerable.Range(0, RootTaskI64.CarrierCount)
+            .Select(_ => RootTaskI64.Start(() =>
+            {
+                occupied.Signal();
+                if (!unblock.Wait(TimeSpan.FromSeconds(10))) throw new TimeoutException();
+                return 1;
+            })).ToArray();
+        using var entered = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        try
+        {
+            Require(occupied.Wait(TimeSpan.FromSeconds(10)), "configured carriers did not start simultaneously");
             var cancelled = RootTaskI64.Start(() => throw new Exception("cancelled producer ran"));
             var future = cancelled.Observe();
             Require(cancelled.CancelBeforeClaim(), "owner cancellation rejected before claim");
             Require(!cancelled.PhysicalDone.IsCompleted, "queued cancellation forged physical retirement");
-            var queued = Enumerable.Range(0, 62).Select(_ => RootTaskI64.Start(() => 7)).ToArray();
+            var queued = Enumerable.Range(0, 63 - blockers.Length).Select(_ => RootTaskI64.Start(() => 7)).ToArray();
             bool quotaRejected = false;
             try { _ = RootTaskI64.Start(() => 99); }
             catch (InvalidOperationException error) when (error.Message.Contains("quota"))
             { quotaRejected = true; }
             Require(quotaRejected, "65th live root producer bypassed quota");
             foreach (var pending in queued) Require(pending.CancelBeforeClaim(), "queued claim raced blocked carrier");
-            release.Set();
+            unblock.Set();
             Task<long> cancelledResult = future.AwaitAsync();
             try { await cancelledResult.WaitAsync(TimeSpan.FromSeconds(10)); }
             catch (OperationCanceledException) when (cancelledResult.IsCanceled) { }
@@ -50,7 +131,11 @@ internal static class RootTaskI64Tests
                 Require(pending.ProducerExecutions == 0, "cancelled quota occupant executed");
             }
         }
-        finally { release.Set(); await blocker.PhysicalDone.WaitAsync(TimeSpan.FromSeconds(10)); }
+        finally
+        {
+            unblock.Set();
+            await Task.WhenAll(blockers.Select(blocker => blocker.PhysicalDone)).WaitAsync(TimeSpan.FromSeconds(10));
+        }
 
         entered.Reset(); release.Reset();
         var owner = RootTaskI64.Start(() =>
@@ -98,6 +183,8 @@ internal static class RootTaskI64Tests
             var result = scheduled.Observe().AwaitAsync();
             Require(!result.IsCompleted, "result became visible before the producer resumed");
             var sibling = RootTaskI64.Start(() => { order.Add(1); return 0; });
+            if (RootTaskI64.CarrierCount > 1)
+                await sibling.PhysicalDone.WaitAsync(TimeSpan.FromSeconds(10));
             release.Set();
             Require(await result.WaitAsync(TimeSpan.FromSeconds(10)) == 42, "scheduled result");
             await scheduled.PhysicalDone.WaitAsync(TimeSpan.FromSeconds(10));
@@ -118,17 +205,17 @@ internal static class RootTaskI64Tests
             malformed.CooperativeHandoffs == RootTaskI64.MaxCooperativeHandoffs,
             "malformed generated transition stranded its admission credit");
 
-        entered.Reset(); release.Reset(); order.Clear();
+        await VerifyPairClaimAndIndependentTimer();
+
+        var timedOrder = new System.Collections.Concurrent.ConcurrentQueue<int>();
         long armedAt = 0;
         var timed = RootTaskI64.StartTimedScheduled((int pc, ref long slot, out ulong delay) =>
         {
             delay = 0;
             if (pc == 0)
             {
-                order.Add(0);
+                timedOrder.Enqueue(0);
                 slot = 41;
-                entered.Set();
-                if (!release.Wait(TimeSpan.FromSeconds(10))) throw new TimeoutException();
                 delay = 30_000_000;
                 armedAt = System.Diagnostics.Stopwatch.GetTimestamp();
                 return RootTaskI64.StepSleep;
@@ -136,37 +223,15 @@ internal static class RootTaskI64Tests
             Require(pc == 1 && slot == 41, "timer resume lost the frame");
             Require(System.Diagnostics.Stopwatch.GetElapsedTime(armedAt) >= TimeSpan.FromMilliseconds(30),
                 "timer resumed before its monotonic deadline");
-            order.Add(2);
+            timedOrder.Enqueue(2);
             slot++;
             return RootTaskI64.StepComplete;
         });
-        try
-        {
-            Require(entered.Wait(TimeSpan.FromSeconds(10)), "timed producer did not start");
-            var result = timed.Observe().AwaitAsync();
-            var sibling = RootTaskI64.Start(() =>
-            {
-                // This runs on the only root pump after the sleeper's frame
-                // returned and before the sleeper's next dispatch.
-                Require(timed.TimerHandoffs == 1 && !result.IsCompleted,
-                    "timer did not leave the carrier available to a sibling");
-                order.Add(1);
-                return 0;
-            });
-            var siblingResult = sibling.Observe().AwaitAsync();
-            release.Set();
-            Require(await siblingResult.WaitAsync(TimeSpan.FromSeconds(10)) == 0, "sibling result");
-            Require(await result.WaitAsync(TimeSpan.FromSeconds(10)) == 42, "timed result");
-            await timed.PhysicalDone.WaitAsync(TimeSpan.FromSeconds(10));
-            Require(order.SequenceEqual([0, 1, 2]) && timed.ProducerExecutions == 1 &&
-                timed.CooperativeHandoffs == 0 && !timed.CancelPendingTimer(),
-                "timed producer resumed more than once or misclassified its wait");
-        }
-        finally
-        {
-            release.Set();
-            await timed.PhysicalDone.WaitAsync(TimeSpan.FromSeconds(10));
-        }
+        Require(await timed.Observe().AwaitAsync().WaitAsync(TimeSpan.FromSeconds(10)) == 42, "timed result");
+        await timed.PhysicalDone.WaitAsync(TimeSpan.FromSeconds(10));
+        Require(timedOrder.SequenceEqual([0, 2]) && timed.ProducerExecutions == 1 &&
+            timed.TimerHandoffs == 1 && timed.CooperativeHandoffs == 0 && !timed.CancelPendingTimer(),
+            "timed producer resumed more than once or misclassified its wait");
 
         var parked = RootTaskI64.StartTimedScheduled((int pc, ref long slot, out ulong delay) =>
         {
@@ -175,8 +240,8 @@ internal static class RootTaskI64Tests
             return RootTaskI64.StepSleep;
         });
         var parkedResult = parked.Observe().AwaitAsync();
-        var barrier = RootTaskI64.Start(() => 0);
-        await barrier.PhysicalDone.WaitAsync(TimeSpan.FromSeconds(10));
+        Require(SpinWait.SpinUntil(() => parked.TimerHandoffs == 1, TimeSpan.FromSeconds(10)),
+            "timer reservation was not published");
         Require(parked.TimerHandoffs == 1 && !parked.PhysicalDone.IsCompleted &&
             parked.CancelPendingTimer() && !parked.CancelPendingTimer(),
             "queued timer could not be revoked exactly once");

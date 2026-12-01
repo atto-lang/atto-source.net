@@ -34,8 +34,9 @@ public static partial class RootTaskI64
         public int SelectLosers { get; init; }
     }
 
-    // Only the serialized root pump owns this channel. Each frame can register
-    // at most MaxSuspensionSteps operations, and each operation owns its payload.
+    // The pair's dispatch claim protects this channel across carrier handoffs.
+    // Each frame can register at most MaxSuspensionSteps operations, and each
+    // operation owns its payload.
     internal sealed class ChannelPair(int capacity)
     {
         internal readonly SelectableI64Channel? Pipe =

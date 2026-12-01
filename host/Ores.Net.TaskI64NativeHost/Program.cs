@@ -29,7 +29,10 @@ try
     await Console.Error.WriteLineAsync(
         $"ITERATOR_I64_RECEIPT; demand_parks={iterator.DemandParks}; yield_parks={iterator.YieldParks}; timer_parks={iterator.TimerParks}; consumer_cooperations={iterator.ConsumerCooperations}; both_frames_retired={iterator.BothFramesRetired}");
 #elif CHANNEL_TASK_I64
-    var channel = await RootTaskI64.RunChannelAsync(Oreslang.Generated.OresProgram.RunChannelTaskI64Step);
+    bool proveParallel = args.Length == 1 && args[0] == "--prove-parallel";
+    var channel = proveParallel
+        ? await VerifyParallelChannels(Oreslang.Generated.OresProgram.RunChannelTaskI64Step)
+        : await RootTaskI64.RunChannelAsync(Oreslang.Generated.OresProgram.RunChannelTaskI64Step);
     if (!channel.BothFramesRetired)
         throw new InvalidOperationException("Channel producer and consumer did not retire");
     await Console.Out.WriteLineAsync(channel.Value.ToString(CultureInfo.InvariantCulture));
@@ -43,6 +46,8 @@ try
     if (channel.SelectWinners != 0)
         await Console.Error.WriteLineAsync(
             $"CHANNEL_I64_SELECT; winners={channel.SelectWinners}; revoked_losers={channel.SelectLosers}");
+    if (proveParallel)
+        await Console.Error.WriteLineAsync("CHANNEL_I64_PARALLEL_ROOTS=2");
 #else
 #if TIMED_TASK_I64
     var receipt = await RootTaskI64.RunTimedScheduledAsync(Oreslang.Generated.OresProgram.RunTimedTaskI64Step);
@@ -87,5 +92,52 @@ catch (Exception error) when (error is ArgumentException or UnauthorizedAccessEx
     string code = error is OperationCanceledException ? nameof(OperationCanceledException) : error.GetType().Name;
     await Console.Error.WriteLineAsync($"UDP Task-i64 FAILED {code}");
     return 70;
+}
+#endif
+
+#if CHANNEL_TASK_I64
+static async Task<RootTaskI64.ChannelReceipt> VerifyParallelChannels(RootTaskI64.ChannelProgram guest)
+{
+    if (RootTaskI64.CarrierCount != 2)
+        throw new InvalidOperationException("Parallel channel proof requires exactly two root carriers");
+
+    var timeout = TimeSpan.FromSeconds(5);
+    using var releaseFirst = new ManualResetEventSlim();
+    var firstCarrier = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+    var first = RootTaskI64.RunChannelAsync((int pc, long[] slots, out ulong operand) =>
+    {
+        if (pc == RootTaskI64.ChannelSenderPcBase && !releaseFirst.IsSet)
+            throw new InvalidOperationException("First scope ran two CIL frames with one active pair claim");
+        int step = guest(pc, slots, out operand);
+        if (pc == 0)
+        {
+            if (Thread.CurrentThread.IsThreadPoolThread)
+                throw new InvalidOperationException("First CIL frame ran on the CLR thread pool");
+            firstCarrier.SetResult(Environment.CurrentManagedThreadId);
+            if (!releaseFirst.Wait(timeout)) throw new TimeoutException("First CIL turn was never released");
+        }
+        return step;
+    });
+    RootTaskI64.ChannelReceipt second;
+    try
+    {
+        int pinnedCarrier = await firstCarrier.Task.WaitAsync(timeout);
+        second = await RootTaskI64.RunChannelAsync((int pc, long[] slots, out ulong operand) =>
+        {
+            if (pc >= 0 && (Environment.CurrentManagedThreadId == pinnedCarrier ||
+                Thread.CurrentThread.IsThreadPoolThread))
+                throw new InvalidOperationException("Second CIL scope did not use the other dedicated carrier");
+            return guest(pc, slots, out operand);
+        }).WaitAsync(timeout);
+    }
+    finally
+    {
+        releaseFirst.Set();
+        await first.WaitAsync(timeout);
+    }
+    var result = await first;
+    if (result != second || !second.BothFramesRetired)
+        throw new InvalidOperationException("Concurrent CIL scopes did not retire with identical receipts");
+    return result;
 }
 #endif

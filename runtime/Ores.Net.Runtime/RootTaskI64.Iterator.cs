@@ -10,8 +10,8 @@ public static partial class RootTaskI64
     public sealed record IteratorReceipt(long Value, int DemandParks, int YieldParks,
         int TimerParks, int ConsumerCooperations, bool BothFramesRetired);
 
-    // Only the serial root pump touches this protocol state. Timer callbacks
-    // may ready a producer with an outstanding demand; they never enter CIL.
+    // The pair's shared dispatch claim serializes access to its protocol
+    // state, even when different carriers execute successive turns.
     internal sealed class IteratorPair
     {
         internal Owner Producer = null!;
