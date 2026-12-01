@@ -23,6 +23,9 @@ run_guest restart
 cat contracts/vrtl-scalar/clock.atto > "$work/clock.atto"
 printf '\npub fnc main(): int { return virtual_clock_fixture(); }\n' >> "$work/clock.atto"
 run_guest clock
+cat contracts/vrtl-scalar/dsp-canonical.atto > "$work/dsp-canonical.atto"
+printf '\npub fnc main(): int { return vrtl_dsp_fixture(); }\n' >> "$work/dsp-canonical.atto"
+run_guest dsp-canonical
 cat contracts/vrtl-scalar/dsp.atto > "$work/dsp.atto"
 printf '\npub fnc main(): int { return vrtl_dsp_fixture(); }\n' >> "$work/dsp.atto"
 run_guest dsp
