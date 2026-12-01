@@ -21,6 +21,14 @@ jobs:
             expected: 0
           - fixture: selector-boundary
             expected: 42
+          - fixture: runtime-read
+            expected: 42
+          - fixture: lazy-ternary
+            expected: 42
+          - fixture: runtime-rejected
+            expected: 42
+          - fixture: runtime-loop
+            expected: 42
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:

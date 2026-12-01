@@ -1,1 +1,1 @@
-pub fnc main(): int { ^? 40 + 2; return 1; }
+pub fnc main(): int { ^? Some(42); return 1; }

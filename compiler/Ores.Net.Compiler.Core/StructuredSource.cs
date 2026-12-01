@@ -2926,7 +2926,7 @@ public static partial class OresStructuredParser
                 return (new StructuredIf(at, inverted, failure, null), false);
             }
             if (Current.Text is ("^?" or "return?" or "^?=" or "return?="))
-                return ConditionalLiteralReturn(depth, at);
+                return ConditionalScalarReturn(depth, at);
             if (Take("return") || Take("^"))
             {
                 if (localReturn is { } scope) return (ReadLocalExit(at, depth, scope), true);
@@ -4568,10 +4568,11 @@ public static partial class OresStructuredParser
             }
             return new StructuredRead(offset, binding.StorageName ?? name, binding.Type);
         }
-        // First closed scalar slice: literal/constant-folded leaves only.
+        private int conditionalReturnPlaces;
+        // Runtime-valued scalar slice: one private typed SSA snapshot.
         // Reuse normal checked CFG branches and returns, never a second emitter.
         // Do not admit local task/match exits or cleanup-bearing scopes here.
-        private (StructuredStmt Statement, bool Returns) ConditionalLiteralReturn(int depth, int at)
+        private (StructuredStmt Statement, bool Returns) ConditionalScalarReturn(int depth, int at)
         {
             if (localReturn is not null || inlineTaskDepth != 0 || guardFailureDepth != 0)
                 throw Error("E_CONDITIONAL_RETURN_SCOPE_UNSUPPORTED");
@@ -4595,23 +4596,48 @@ public static partial class OresStructuredParser
             if (value.Type is not (IrValueType.I64 or IrValueType.Bool) ||
                 value.Type != activeReturnType)
                 throw Error("E_CONDITIONAL_RETURN_TYPE");
-            long bits = value switch
-            {
-                StructuredInt n => n.Value,
-                StructuredBool b => b.Value ? 1L : 0L,
-                StructuredNegate { Value: StructuredInt n } when n.Value != long.MinValue => -n.Value,
-                _ => throw Error("E_CONDITIONAL_RETURN_NONLITERAL_UNSUPPORTED")
-            };
             if (selectors.Any(s => s.Type != value.Type))
                 throw Error("E_CONDITIONAL_SELECTOR_TYPE");
             Expect(";");
-            bool approved = explicitSelector ? selectors.Contains((value.Type, bits)) : bits != 0;
-            // The admitted operand is a side-effect-free, nonfaulting scalar.
-            // It appears in the normal typed return only, never twice.
-            // Retain the conservative fallthrough requirement even when a
-            // constant approval is known; broader flow refinement is deferred.
-            return (new StructuredIf(at, new StructuredBool(at, approved),
-                new StructuredStmt[] { new StructuredReturn(at, value) }, null), false);
+            // Unspellable compiler-private binding. The enclosing true arm
+            // confines its lifetime to this statement and prevents a hidden
+            // local from entering any later loop/join environment.
+            string place = "$atto_conditional_return_" + conditionalReturnPlaces++;
+            var read = new StructuredRead(at, place, value.Type);
+            StructuredExpr approval;
+            if (!explicitSelector)
+                approval = value.Type == IrValueType.Bool ? read :
+                    CheckedBinary(at, StructuredOperator.NotEqualI64, read,
+                        new StructuredInt(at, 0), IrValueType.Bool);
+            else
+            {
+                // Canonical order gives deterministic artifacts; predicates
+                // read only the already-evaluated operand. Balanced OR keeps
+                // expression depth logarithmic without a separate backend.
+                var ordered = selectors.OrderBy(s => s.Bits).ToArray();
+                StructuredExpr Membership(int start, int count)
+                {
+                    if (count == 1)
+                    {
+                        StructuredExpr constant = value.Type == IrValueType.Bool
+                            ? new StructuredBool(at, ordered[start].Bits != 0)
+                            : new StructuredInt(at, ordered[start].Bits);
+                        return CheckedBinary(at, value.Type == IrValueType.Bool
+                            ? StructuredOperator.EqualBool : StructuredOperator.EqualI64,
+                            read, constant, IrValueType.Bool);
+                    }
+                    int left = count / 2;
+                    return CheckedBinary(at, StructuredOperator.LogicalOr,
+                        Membership(start, left), Membership(start + left, count - left),
+                        IrValueType.Bool);
+                }
+                approval = Membership(0, ordered.Length);
+            }
+            var gated = new StructuredIf(at, approval,
+                new StructuredStmt[] { new StructuredReturn(at, read) }, null);
+            return (new StructuredIf(at, new StructuredBool(at, true),
+                new StructuredStmt[] { new StructuredLet(at, place, value.Type, value, StructuredBindingKind.Val), gated },
+                null), false);
         }
 
         private (IrValueType Type, long Bits) ReadConditionalSelector()
