@@ -35,7 +35,12 @@ jobs:
           python contracts/v1/verify_actor_pipeline_v1.py contracts/v1/actor-pipeline-routing-v1.json
           python contracts/v1/test_actor_pipeline_v1.py
       - name: Verify pinned Sendable Serializable DATA CONTROL contract
-        run: python scripts/verify_serde_contract.py
+        shell: pwsh
+        run: |
+          cargo test --manifest-path tools/serde-contract-gate/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { throw 'Rust serde gate tests failed' }
+          cargo run --manifest-path tools/serde-contract-gate/Cargo.toml -- --root .
+          if ($LASTEXITCODE -ne 0) { throw 'Rust serde contract admission failed' }
       - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
         with:
           dotnet-version: '10.0.x'
