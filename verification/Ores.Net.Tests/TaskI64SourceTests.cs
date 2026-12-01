@@ -81,6 +81,21 @@ internal static class TaskI64SourceTests
         var channel = ChannelTaskI64Source.Check(channelSource);
         string rendezvousSource = File.ReadAllText("examples/task-i64-rendezvous.atto");
         _ = ChannelTaskI64Source.Check(rendezvousSource);
+        string futuresSource = File.ReadAllText("examples/task-i64-channel-futures.atto");
+        _ = ChannelTaskI64Source.Check(futuresSource);
+        foreach (var rejected in new[]
+        {
+            futuresSource.Replace("await pendingWrite;", "", StringComparison.Ordinal),
+            futuresSource.Replace("await pendingWrite;", "await pendingWrite; await pendingWrite;", StringComparison.Ordinal),
+            futuresSource.Replace("await pendingWrite;", "await pendingRead;", StringComparison.Ordinal),
+            futuresSource.Replace("await pendingRead", "await pendingWrite", StringComparison.Ordinal),
+            futuresSource.Replace("Future<int> pendingRead", "Future<void> pendingRead", StringComparison.Ordinal)
+        })
+        {
+            try { _ = ChannelTaskI64Source.Check(rejected); }
+            catch (FormatException) { continue; }
+            throw new Exception("Unchecked channel Future was admitted");
+        }
         foreach (var rejected in new[]
         {
             channelSource.Replace("new<int>(1)", "new<int>(-1)", StringComparison.Ordinal),

@@ -118,7 +118,8 @@ public static partial class RootTaskI64
                     case StepSleep when (timed is not null || frame is not null) && pc < MaxSuspensionSteps:
                         pc++;
                         return StepSleep;
-                    case StepReadChannel or StepWriteChannel or StepJoinChannelProducer
+                    case StepReadChannel or StepWriteChannel or StepJoinChannelProducer or
+                        StepBeginChannelRead or StepBeginChannelWrite or StepAwaitChannelRead or StepAwaitChannelWrite
                         when Channel is not null && pc < MaxSuspensionSteps:
                         pc++;
                         return step;
@@ -131,6 +132,7 @@ public static partial class RootTaskI64
                         pc++;
                         return step;
                     case StepComplete:
+                        Channel?.RequireReceiptsConsumed();
                         result.TrySetResult(frame is not null ? frame.Slots[0] : slot);
                         return StepComplete;
                     default:

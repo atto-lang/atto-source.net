@@ -65,7 +65,6 @@ public static class ChannelTaskI64Source
             Expect(";");
             return expression;
         }
-        static Dictionary<string, int> NewSlots() => new(StringComparer.Ordinal);
         void Append(List<TaskI64FrameStep> frame,
             TaskI64FrameStep step)
         {
@@ -92,79 +91,158 @@ public static class ChannelTaskI64Source
         if (producerName == channel) throw Error("task and channel need distinct bindings");
         Expect("="); Expect("task"); Expect("<"); Expect("int"); Expect(">"); Expect("{");
 
-        var sender = new List<TaskI64FrameStep>();
-        var senderSlots = NewSlots();
-        int writes = 0;
-        while (Current() is not ("return" or "^"))
+        int reads = 0, writes = 0;
+        List<TaskI64FrameStep> Frame(bool child)
         {
-            if (Take("await"))
-            {
-                if (channel == "sleep") throw Error("timer intrinsic is shadowed");
-                Expect("sleep"); Expect("(");
-                ulong nanoseconds = TaskI64Source.ParseDuration(Current());
-                at++;
-                Expect(")"); Expect(";");
-                Append(sender, new(RootTaskI64.StepSleep, nanoseconds));
-                continue;
-            }
-            if (Take("rt"))
-            {
-                Expect("cooperate"); Expect(";");
-                Append(sender, new(RootTaskI64.StepCooperate));
-                continue;
-            }
-            if (Take("writech")) { Expect(channel); Expect(","); }
-            else { Expect(channel); Expect("<<"); }
-            Append(sender, new(RootTaskI64.StepWriteChannel, Value: Scalar(senderSlots)));
-            writes++;
-        }
+            var frame = new List<TaskI64FrameStep>();
+            var locals = new Dictionary<string, int>(StringComparer.Ordinal);
+            var futures = new Dictionary<string, (int Id, bool Read)>(StringComparer.Ordinal);
+            var names = new HashSet<string>(StringComparer.Ordinal) { channel, producerName };
+            int receipts = 0;
+            bool joined = false;
 
-        at++;
-        Append(sender, new(RootTaskI64.StepComplete, Value: Scalar(senderSlots)));
-        Expect("}"); Expect(";");
-
-        var receiver = new List<TaskI64FrameStep>();
-        var receiverSlots = NewSlots();
-        ulong BindReceiver(string name)
-        {
-            if (name == channel || name == producerName ||
-                !receiverSlots.TryAdd(name, receiverSlots.Count + 1))
-                throw Error("channel read and join need distinct local bindings");
-            return (ulong)receiverSlots[name];
-        }
-
-        int reads = 0;
-        while (true)
-        {
-            string name;
-            if (Take(channel))
+            void Bind(string name)
             {
-                Expect(">>"); Expect("val"); Take("int");
-                name = Binding();
+                if (!names.Add(name)) throw Error("duplicate channel-frame binding");
             }
-            else
+            ulong Store(string name)
             {
-                Expect("val"); Expect("int");
-                name = Binding();
-                Expect("=");
+                Bind(name);
+                int slot = locals.Count + 1;
+                locals.Add(name, slot);
+                return (ulong)slot;
+            }
+            (int Id, bool Read) Consume(string name, bool read)
+            {
+                if (!futures.Remove(name, out var future) || future.Read != read)
+                    throw Error("E_CHANNEL_RECEIPT: expected an unconsumed Future of the required payload");
+                return future;
+            }
+
+            while (Current() is not ("return" or "^"))
+            {
                 if (Take("await"))
                 {
-                    Expect(producerName); Expect(";");
-                    Append(receiver, new(RootTaskI64.StepJoinChannelProducer, BindReceiver(name)));
-                    break;
+                    if (Take("sleep"))
+                    {
+                        if (names.Contains("sleep")) throw Error("timer intrinsic is shadowed");
+                        Expect("(");
+                        ulong nanoseconds = TaskI64Source.ParseDuration(Current());
+                        at++;
+                        Expect(")"); Expect(";");
+                        Append(frame, new(RootTaskI64.StepSleep, nanoseconds));
+                    }
+                    else
+                    {
+                        var receipt = Consume(Binding(), read: false);
+                        Expect(";");
+                        Append(frame, new(RootTaskI64.StepAwaitChannelWrite, (ulong)receipt.Id));
+                    }
+                    continue;
                 }
-                Expect("readch"); Expect(channel);
+                if (Take("rt"))
+                {
+                    Expect("cooperate"); Expect(";");
+                    Append(frame, new(RootTaskI64.StepCooperate));
+                    continue;
+                }
+                if (Take("val"))
+                {
+                    if (Take("Future"))
+                    {
+                        Expect("<");
+                        bool read = Take("int");
+                        if (!read) Expect("void");
+                        Expect(">");
+                        string futureName = Binding();
+                        Bind(futureName);
+                        int receipt = ++receipts;
+                        futures.Add(futureName, (receipt, read));
+                        Expect("="); Expect("nb");
+                        if (read)
+                        {
+                            Expect("readch"); Expect(channel); Expect(";");
+                            Append(frame, new(RootTaskI64.StepBeginChannelRead, (ulong)receipt));
+                            reads++;
+                        }
+                        else
+                        {
+                            Expect("writech"); Expect(channel); Expect(",");
+                            Append(frame, new(RootTaskI64.StepBeginChannelWrite, (ulong)receipt,
+                                Value: Scalar(locals)));
+                            writes++;
+                        }
+                        continue;
+                    }
+
+                    Expect("int");
+                    string local = Binding();
+                    Expect("=");
+                    if (Take("await"))
+                    {
+                        string target = Binding();
+                        Expect(";");
+                        ulong slot = Store(local);
+                        if (!child && target == producerName && !joined)
+                        {
+                            Append(frame, new(RootTaskI64.StepJoinChannelProducer, slot));
+                            joined = true;
+                        }
+                        else
+                        {
+                            var receipt = Consume(target, read: true);
+                            Append(frame, new(RootTaskI64.StepAwaitChannelRead,
+                                (slot << 32) | (uint)receipt.Id));
+                        }
+                    }
+                    else
+                    {
+                        Expect("readch"); Expect(channel); Expect(";");
+                        Append(frame, new(RootTaskI64.StepReadChannel, Store(local)));
+                        reads++;
+                    }
+                    continue;
+                }
+                if (Take("writech"))
+                {
+                    Expect(channel); Expect(",");
+                    Append(frame, new(RootTaskI64.StepWriteChannel, Value: Scalar(locals)));
+                    writes++;
+                }
+                else
+                {
+                    Expect(channel);
+                    if (Take(">>"))
+                    {
+                        Expect("val"); Take("int");
+                        string local = Binding();
+                        Expect(";");
+                        Append(frame, new(RootTaskI64.StepReadChannel, Store(local)));
+                        reads++;
+                    }
+                    else
+                    {
+                        Expect("<<");
+                        Append(frame, new(RootTaskI64.StepWriteChannel, Value: Scalar(locals)));
+                        writes++;
+                    }
+                }
             }
-            Expect(";");
-            Append(receiver, new(RootTaskI64.StepReadChannel, BindReceiver(name)));
-            reads++;
+
+            if (futures.Count != 0)
+                throw Error("E_CHANNEL_RECEIPT: all submitted channel Futures must be awaited before return");
+            if (!child && !joined) throw Error("the root must join the channel child");
+            at++;
+            Append(frame, new(RootTaskI64.StepComplete, Value: Scalar(locals)));
+            Expect("}");
+            return frame;
         }
 
+        var sender = Frame(child: true);
+        Expect(";");
+        var receiver = Frame(child: false);
         if (writes == 0 || writes != reads)
-            throw Error("the closed channel requires one matched read for each write before the join");
-        if (!Take("^")) Expect("return");
-        Append(receiver, new(RootTaskI64.StepComplete, Value: Scalar(receiverSlots)));
-        Expect("}");
+            throw Error("the closed channel requires one matched read for each write");
         if (at != tokens.Count) throw Error("trailing source");
         return new VerifiedChannelTaskI64Program(capacity, receiver, sender);
     }

@@ -7,6 +7,10 @@ public static partial class RootTaskI64
     public const int StepReadChannel = 3;
     public const int StepWriteChannel = 4;
     public const int StepJoinChannelProducer = 5;
+    public const int StepBeginChannelRead = 15;
+    public const int StepBeginChannelWrite = 16;
+    public const int StepAwaitChannelRead = 17;
+    public const int StepAwaitChannelWrite = 18;
     public const int ChannelSenderPcBase = MaxSuspensionSteps + 1;
     public const int MaxChannelCapacity = 64;
 
@@ -17,76 +21,77 @@ public static partial class RootTaskI64
         int JoinParks, int TimerParks, bool BothFramesRetired)
     {
         public int RendezvousTransfers { get; init; }
+        public int PendingReadSubmissions { get; init; }
+        public int PendingWriteSubmissions { get; init; }
     }
 
-    internal readonly record struct RendezvousOffer(Owner Owner, int ReceiveSlot);
-
-    // This scope owns the only reference to the channel. Channel mutation,
-    // callbacks, and wait transitions run on the serial root pump. The
-    // callback publishes readiness and leaves commit to another queue turn.
+    // Only the serialized root pump owns this channel. Each frame can register
+    // at most MaxSuspensionSteps operations, and each operation owns its payload.
     internal sealed class ChannelPair(int capacity)
     {
         internal readonly SelectableI64Channel? Pipe =
             capacity == 0 ? null : new SelectableI64Channel(capacity, 1);
-        internal RendezvousOffer? Offered;
-        internal bool RendezvousClosed;
-        internal int RendezvousTransfers;
+        internal readonly ChannelTransfer[] Transfers = new ChannelTransfer[2 * MaxSuspensionSteps + 1];
+        internal readonly List<int> Reads = new(2 * MaxSuspensionSteps);
+        internal readonly List<int> Writes = new(2 * MaxSuspensionSteps);
+        internal int Issued;
+        internal bool Closed;
         internal Owner Sender = null!;
+        internal Owner Receiver = null!;
         internal bool SenderRetired;
         internal long SenderValue;
         internal bool ReceiverRetired;
         internal Exception? FirstFailure;
-        internal Owner? Joiner;
-        internal int JoinSlot;
+        internal int RendezvousTransfers;
         internal int ReadParks;
         internal int WriteParks;
         internal int JoinParks;
+        internal int PendingReadSubmissions;
+        internal int PendingWriteSubmissions;
     }
 
     internal sealed class ChannelFrame(ChannelPair pair, ChannelProgram program, bool sending)
         : PairFrame(program, sending)
     {
         internal readonly ChannelPair Pair = pair;
-        internal bool Sending => Producer;
-        internal ChannelWait? Pending;
-        internal bool RendezvousRevoked;
-    }
+        internal int Waiting;
+        internal int ReadSlot;
+        internal int JoinSlot;
+        internal bool JoinQueued;
+        internal int[]? Receipts;
 
-    internal sealed class ChannelWait(Owner owner, int kind, int slot)
-    {
-        internal SelectableI64Channel.Subscription Subscription = null!;
-        internal bool Queued;
-        private readonly ChannelFrame frame = owner.Channel!;
-        private SelectableI64Channel.NotificationBatch? notifications;
-
-        internal void Wake(SelectableI64Channel.Subscription _)
+        internal void RequireReceiptsConsumed()
         {
-            if (!ReferenceEquals(frame.Pending, this) || Queued) return;
-            Queued = true;
-            lock (Gate) EnqueueLocked(owner);
+            if (Receipts is not null && Array.Exists(Receipts, receipt => receipt != 0))
+                throw new InvalidOperationException("Unobserved compiled channel receipt");
         }
 
-        internal bool Commit()
+        internal bool IsWaiting => (Waiting != 0 && Pair.Transfers[Waiting] is { Done: false, Queued: false }) ||
+            (JoinSlot != 0 && !JoinQueued);
+    }
+
+    internal struct ChannelTransfer(Owner owner, bool read, bool blocking, long value)
+    {
+        internal Owner Owner { get; } = owner;
+        internal bool Read { get; } = read;
+        internal bool Blocking { get; } = blocking;
+        internal long Value = value;
+        internal bool Done;
+        internal Exception? Failure;
+        internal bool Queued;
+
+        internal void Settle(long result = 0, Exception? failure = null)
         {
-            Queued = false;
-            var pipe = frame.Pair.Pipe!;
-            notifications ??= pipe.CreateNotificationBatch();
-            if (kind == StepReadChannel)
-            {
-                if (!pipe.TryCommitRead(Subscription, out var read, notifications)) return false;
-                frame.Pending = null;
-                notifications.Dispatch();
-                StoreRead(frame, slot, read);
-            }
-            else
-            {
-                if (!pipe.TryCommitWrite(Subscription, frame.Slots[0], out var write, notifications))
-                    return false;
-                frame.Pending = null;
-                notifications.Dispatch();
-                RequireWrite(write);
-            }
-            return true;
+            Value = result;
+            Failure = failure;
+            Done = true;
+        }
+
+        internal void Publish(int id)
+        {
+            if (Queued || Owner.Channel!.Waiting != id) return;
+            Queued = true;
+            lock (Gate) EnqueueLocked(Owner);
         }
     }
 
@@ -97,67 +102,155 @@ public static partial class RootTaskI64
         return (int)operand;
     }
 
-    private static void StoreRead(ChannelFrame frame, int slot, SelectableI64Channel.ReadResult read)
+    private static int RequireReceipt(ulong operand)
     {
-        if (read.Status != SelectableI64Channel.ReadStatus.Value)
-            throw new InvalidOperationException("Channel closed before a required read");
-        frame.Slots[slot] = read.Value;
+        if (operand == 0 || operand > MaxSuspensionSteps)
+            throw new InvalidOperationException("Invalid compiled channel receipt");
+        return (int)operand;
     }
 
-    private static void RequireWrite(SelectableI64Channel.WriteStatus write)
-    {
-        if (write != SelectableI64Channel.WriteStatus.Written)
-            throw new InvalidOperationException("Channel closed before a required write");
-    }
+    private static Exception ClosedChannelError(ChannelPair pair, bool read) =>
+        pair.FirstFailure ?? new InvalidOperationException(read
+            ? "Channel closed before a required read" : "Channel closed before a required write");
 
-    // The closed profile has one sender and one receiver under the same
-    // serial pump. A pending send retains its value in the sender's frame.
-    // Matching copies it to the receiving frame before publishing the peer.
-    private static bool TryRendezvous(Owner owner, int receiveSlot)
+    private static bool TryCommitBuffered(ChannelPair pair, int id)
     {
-        var frame = owner.Channel!;
-        var pair = frame.Pair;
-        if (pair.RendezvousClosed)
-            throw new InvalidOperationException("Channel closed before a required rendezvous");
+        if (pair.Pipe is not { } pipe) return false;
+        ref var transfer = ref pair.Transfers[id];
+        var queue = transfer.Read ? pair.Reads : pair.Writes;
+        if (queue.Count == 0 || queue[0] != id) return false;
 
-        if (pair.Offered is not { } offer)
+        if (transfer.Read)
         {
-            pair.Offered = new RendezvousOffer(owner, receiveSlot);
-            if (frame.Sending) pair.WriteParks++;
-            else pair.ReadParks++;
-            return false;
+            var read = pipe.TryReadResult();
+            if (read.Status == SelectableI64Channel.ReadStatus.WouldBlock) return false;
+            transfer.Settle(read.Value, read.Status == SelectableI64Channel.ReadStatus.Eof
+                ? ClosedChannelError(pair, true) : null);
+        }
+        else
+        {
+            var write = pipe.TryWriteResult(transfer.Value);
+            if (write == SelectableI64Channel.WriteStatus.WouldBlock) return false;
+            transfer.Settle(failure: write == SelectableI64Channel.WriteStatus.Closed
+                ? ClosedChannelError(pair, false) : null);
         }
 
-        var peer = offer.Owner.Channel!;
-        if (frame.Sending == peer.Sending)
-            throw new InvalidOperationException("Rendezvous requires opposite channel operations");
-        pair.Offered = null;
-        if (frame.Sending) peer.Slots[offer.ReceiveSlot] = frame.Slots[0];
-        else frame.Slots[receiveSlot] = peer.Slots[0];
-        pair.RendezvousTransfers++;
-        lock (Gate) EnqueueLocked(offer.Owner);
+        queue.RemoveAt(0);
         return true;
     }
 
-    private static void CloseChannel(ChannelPair pair)
+    private static bool ProgressBuffered(ChannelPair pair, List<int> queue)
     {
-        if (pair.Pipe is { } pipe)
+        if (queue.Count == 0) return false;
+        int id = queue[0];
+        ref var transfer = ref pair.Transfers[id];
+        if (transfer.Blocking)
         {
-            pipe.Close();
+            // Blocking operations commit in the waiting frame's next dispatch.
+            // A younger Future must preserve the older registration's position.
+            var pipe = pair.Pipe!;
+            if (pair.Closed || (transfer.Read ? pipe.Count != 0 : pipe.Count < pipe.Capacity))
+                transfer.Publish(id);
+            return false;
+        }
+        if (!TryCommitBuffered(pair, id)) return false;
+        transfer.Publish(id);
+        return true;
+    }
+
+    private static void ProgressChannel(ChannelPair pair)
+    {
+        if (pair.Pipe is not null)
+        {
+            while (ProgressBuffered(pair, pair.Reads) | ProgressBuffered(pair, pair.Writes)) { }
             return;
         }
 
-        pair.RendezvousClosed = true;
-        if (pair.Offered is not { } offer) return;
-        pair.Offered = null;
-        offer.Owner.Channel!.RendezvousRevoked = true;
-        lock (Gate) EnqueueLocked(offer.Owner);
+        while (!pair.Closed && pair.Reads.Count != 0 && pair.Writes.Count != 0)
+        {
+            int readId = pair.Reads[0], writeId = pair.Writes[0];
+            ref var read = ref pair.Transfers[readId];
+            ref var write = ref pair.Transfers[writeId];
+            pair.Reads.RemoveAt(0);
+            pair.Writes.RemoveAt(0);
+            read.Settle(write.Value);
+            write.Settle();
+            pair.RendezvousTransfers++;
+            read.Publish(readId);
+            write.Publish(writeId);
+        }
+
+        if (!pair.Closed) return;
+        FailRendezvousOffers(pair, pair.Reads);
+        FailRendezvousOffers(pair, pair.Writes);
+    }
+
+    private static void FailRendezvousOffers(ChannelPair pair, List<int> queue)
+    {
+        foreach (int id in queue)
+        {
+            ref var transfer = ref pair.Transfers[id];
+            transfer.Settle(failure: ClosedChannelError(pair, transfer.Read));
+            transfer.Publish(id);
+        }
+        queue.Clear();
+    }
+
+    private static int Submit(Owner owner, bool read, bool blocking)
+    {
+        var frame = owner.Channel!;
+        var pair = frame.Pair;
+        int id = ++pair.Issued;
+        if (id >= pair.Transfers.Length)
+            throw new InvalidOperationException("Compiled channel transfer budget exhausted");
+        pair.Transfers[id] = new ChannelTransfer(owner, read, blocking, frame.Slots[0]);
+        (read ? pair.Reads : pair.Writes).Add(id);
+        if (blocking) TryCommitBuffered(pair, id);
+        ProgressChannel(pair);
+        return id;
+    }
+
+    private static void ConsumeTransfer(ChannelFrame frame, int id, int readSlot)
+    {
+        var transfer = frame.Pair.Transfers[id];
+        frame.Pair.Transfers[id] = default;
+        if (transfer.Failure is { } error) ExceptionDispatchInfo.Throw(error);
+        if (transfer.Read) frame.Slots[readSlot] = transfer.Value;
+    }
+
+    private static bool AwaitTransfer(ChannelFrame frame, int id, int readSlot)
+    {
+        ref var transfer = ref frame.Pair.Transfers[id];
+        if (transfer.Done)
+        {
+            ConsumeTransfer(frame, id, readSlot);
+            return true;
+        }
+
+        frame.Waiting = id;
+        frame.ReadSlot = readSlot;
+        if (transfer.Read) frame.Pair.ReadParks++;
+        else frame.Pair.WriteParks++;
+        return false;
+    }
+
+    private static void CompleteJoin(ChannelFrame frame, int slot)
+    {
+        if (frame.Pair.FirstFailure is { } error) ExceptionDispatchInfo.Throw(error);
+        frame.Slots[slot] = frame.Pair.SenderValue;
     }
 
     private static void RunChannelTurn(Owner owner)
     {
         bool terminal;
-        try { terminal = AdvanceChannel(owner); }
+        try
+        {
+            terminal = AdvanceChannel(owner);
+            var pair = owner.Channel!.Pair;
+            if (!terminal && pair.Receiver.Channel!.IsWaiting &&
+                (pair.SenderRetired || pair.Sender.Channel!.IsWaiting))
+                throw new InvalidOperationException("Channel frames are waiting without a possible transfer");
+        }
         catch (Exception error)
         {
             owner.Fail(error);
@@ -170,11 +263,24 @@ public static partial class RootTaskI64
     {
         var frame = owner.Channel!;
         var pair = frame.Pair;
-        if (frame.RendezvousRevoked)
-            throw new InvalidOperationException("Channel closed before a required rendezvous");
-        if (frame.Sending && pair.ReceiverRetired)
+        if (pair.FirstFailure is { } failure) ExceptionDispatchInfo.Throw(failure);
+        if (frame.Producer && pair.ReceiverRetired)
             throw new InvalidOperationException("Channel receiver retired before the sender");
-        if (frame.Pending is { } pending && !pending.Commit()) return false;
+        if (frame.JoinSlot != 0)
+        {
+            CompleteJoin(frame, frame.JoinSlot);
+            frame.JoinSlot = 0;
+        }
+        if (frame.Waiting != 0)
+        {
+            int id = frame.Waiting;
+            ref var waiting = ref pair.Transfers[id];
+            waiting.Queued = false;
+            if (!waiting.Done && (!waiting.Blocking || !TryCommitBuffered(pair, id))) return false;
+            frame.Waiting = 0;
+            ConsumeTransfer(frame, id, frame.ReadSlot);
+            ProgressChannel(pair);
+        }
 
         for (;;)
         {
@@ -186,61 +292,59 @@ public static partial class RootTaskI64
                 case StepCooperate:
                     lock (Gate) EnqueueLocked(owner);
                     return false;
-                case StepSleep when frame.Sending:
+                case StepSleep:
                     Park(owner, operand);
                     return false;
-                case StepReadChannel when !frame.Sending:
+                case StepReadChannel or StepWriteChannel:
                 {
-                    int slot = RequireTarget(frame, operand);
-                    if (pair.Pipe is not { } pipe)
+                    bool read = step == StepReadChannel;
+                    int slot = read ? RequireTarget(frame, operand) : 0;
+                    int transfer = Submit(owner, read, blocking: true);
+                    if (!AwaitTransfer(frame, transfer, slot))
                     {
-                        if (!TryRendezvous(owner, slot)) return false;
-                        break;
-                    }
-                    var read = pipe.TryReadResult();
-                    if (read.Status == SelectableI64Channel.ReadStatus.WouldBlock)
-                    {
-                        var wait = new ChannelWait(owner, step, slot);
-                        frame.Pending = wait;
-                        wait.Subscription = pipe.SubscribeReadable(wait.Wake);
-                        pair.ReadParks++;
+                        ProgressChannel(pair);
                         return false;
                     }
-                    StoreRead(frame, slot, read);
                     break;
                 }
-                case StepWriteChannel when frame.Sending:
+                case StepBeginChannelRead or StepBeginChannelWrite:
                 {
-                    if (pair.Pipe is not { } pipe)
+                    int id = RequireReceipt(operand);
+                    var receipts = frame.Receipts ??= new int[MaxSuspensionSteps + 1];
+                    if (receipts[id] != 0)
+                        throw new InvalidOperationException("Compiled channel receipt already registered");
+                    bool read = step == StepBeginChannelRead;
+                    int transfer = Submit(owner, read, blocking: false);
+                    receipts[id] = transfer;
+                    if (!pair.Transfers[transfer].Done)
                     {
-                        if (!TryRendezvous(owner, 0)) return false;
-                        break;
+                        if (read) pair.PendingReadSubmissions++;
+                        else pair.PendingWriteSubmissions++;
                     }
-                    var write = pipe.TryWriteResult(frame.Slots[0]);
-                    if (write == SelectableI64Channel.WriteStatus.WouldBlock)
-                    {
-                        var wait = new ChannelWait(owner, step, 0);
-                        frame.Pending = wait;
-                        wait.Subscription = pipe.SubscribeWritable(wait.Wake);
-                        pair.WriteParks++;
-                        return false;
-                    }
-                    RequireWrite(write);
                     break;
                 }
-                case StepJoinChannelProducer when !frame.Sending:
+                case StepAwaitChannelRead or StepAwaitChannelWrite:
+                {
+                    bool read = step == StepAwaitChannelRead;
+                    int slot = read ? RequireTarget(frame, operand >> 32) : 0;
+                    int id = RequireReceipt(read ? operand & uint.MaxValue : operand);
+                    int transfer = frame.Receipts?[id] ?? 0;
+                    if (transfer == 0 || pair.Transfers[transfer].Read != read)
+                        throw new InvalidOperationException("Missing or mismatched compiled channel receipt");
+                    frame.Receipts![id] = 0;
+                    if (!AwaitTransfer(frame, transfer, slot)) return false;
+                    break;
+                }
+                case StepJoinChannelProducer when !frame.Producer:
                 {
                     int slot = RequireTarget(frame, operand);
                     if (!pair.SenderRetired)
                     {
-                        pair.JoinSlot = slot;
-                        pair.Joiner = owner;
+                        frame.JoinSlot = slot;
                         pair.JoinParks++;
                         return false;
                     }
-                    // Published after the physical retirement fence.
-                    if (pair.FirstFailure is { } error) ExceptionDispatchInfo.Throw(error);
-                    frame.Slots[slot] = pair.SenderValue;
+                    CompleteJoin(frame, slot);
                     break;
                 }
                 default:
@@ -249,48 +353,68 @@ public static partial class RootTaskI64
         }
     }
 
+    private static void RevokeTransfers(ChannelPair pair, List<int> queue, Owner owner)
+    {
+        for (int i = queue.Count - 1; i >= 0; i--)
+        {
+            int id = queue[i];
+            if (!ReferenceEquals(pair.Transfers[id].Owner, owner)) continue;
+            queue.RemoveAt(i);
+            pair.Transfers[id] = default;
+        }
+    }
+
     private static void RetireChannel(Owner owner)
     {
         var frame = owner.Channel!;
         var pair = frame.Pair;
-        if (frame.Pending is { } pending)
+        RevokeTransfers(pair, pair.Reads, owner);
+        RevokeTransfers(pair, pair.Writes, owner);
+        if (frame.Waiting != 0) pair.Transfers[frame.Waiting] = default;
+        if (frame.Receipts is not null)
         {
-            frame.Pending = null;
-            pending.Subscription?.Close();
+            foreach (int id in frame.Receipts)
+                if (id != 0) pair.Transfers[id] = default;
         }
-        if (pair.Offered is { } offer && ReferenceEquals(offer.Owner, owner))
-            pair.Offered = null;
+        frame.Waiting = 0;
+        frame.Receipts = null;
         pair.FirstFailure ??= owner.Outcome.Exception?.InnerException;
-        if (!frame.Sending)
+        var receiver = pair.Receiver.Channel!;
+        if (!frame.Producer || pair.FirstFailure is not null ||
+            (receiver.Waiting != 0 && receiver.IsWaiting))
         {
-            pair.ReceiverRetired = true;
-            // Expiry may win and enqueue a turn. That turn observes
-            // ReceiverRetired before it can execute the producer again.
-            if (!pair.SenderRetired && CancelSleep(pair.Sender))
-                pair.SenderRetired = true;
+            pair.Closed = true;
+            pair.Pipe?.Close();
         }
-        if (frame.Sending) pair.SenderValue = frame.Slots[0];
-        Retire(owner);
-        if (frame.Sending)
+        // For a retiring receiver, suppress all further sender guest work
+        // before publishing any ready ticket from channel closure.
+        if (!frame.Producer) pair.ReceiverRetired = true;
+        ProgressChannel(pair);
+        if (!frame.Producer || pair.FirstFailure is not null)
         {
-            pair.SenderRetired = true;
-            if (pair.Joiner is { } joiner)
+            // Revocation wakes the peer for its normal retirement path. If
+            // expiry already enqueued it, the same fault fence applies there.
+            var peer = frame.Producer ? pair.Receiver : pair.Sender;
+            lock (Gate)
             {
-                pair.Joiner = null;
-                if (owner.Outcome.IsCompletedSuccessfully)
-                {
-                    joiner.Channel!.Slots[pair.JoinSlot] = pair.SenderValue;
-                    lock (Gate) EnqueueLocked(joiner);
-                }
-                else
-                {
-                    joiner.Fail(owner.Outcome.Exception?.InnerException ??
-                        new InvalidOperationException("Channel producer was cancelled"));
-                    Retire(joiner);
-                }
+                if (RemoveSleepLocked(peer)) EnqueueLocked(peer);
             }
         }
-        CloseChannel(pair);
+        if (frame.Producer)
+        {
+            pair.SenderValue = frame.Slots[0];
+            pair.SenderRetired = true;
+            Retire(owner);
+            if (receiver.JoinSlot != 0 && !pair.ReceiverRetired)
+            {
+                receiver.JoinQueued = true;
+                lock (Gate) EnqueueLocked(pair.Receiver);
+            }
+        }
+        else
+        {
+            Retire(owner);
+        }
     }
 
     public static async Task<ChannelReceipt> RunChannelAsync(ChannelProgram program)
@@ -302,17 +426,21 @@ public static partial class RootTaskI64
         var pair = new ChannelPair(capacity);
         var receiver = new Owner(null, null, null, new ChannelFrame(pair, program, false));
         var sender = new Owner(null, null, null, new ChannelFrame(pair, program, true));
+        pair.Receiver = receiver;
         pair.Sender = sender;
         AdmitPair(receiver, sender, startProducer: true);
 
         await Task.WhenAll(receiver.PhysicalDone, sender.PhysicalDone).ConfigureAwait(false);
-        // The second fault can be a consequence of closing the channel.
-        // Re-throw the first fault with its original stack and observe both.
         _ = sender.Outcome.Exception;
         _ = receiver.Outcome.Exception;
         if (pair.FirstFailure is { } error) ExceptionDispatchInfo.Throw(error);
         return new ChannelReceipt(await receiver.Outcome.ConfigureAwait(false),
-            pair.ReadParks, pair.WriteParks, pair.JoinParks, sender.TimerHandoffs, true)
-            { RendezvousTransfers = pair.RendezvousTransfers };
+            pair.ReadParks, pair.WriteParks, pair.JoinParks,
+            sender.TimerHandoffs + receiver.TimerHandoffs, true)
+        {
+            RendezvousTransfers = pair.RendezvousTransfers,
+            PendingReadSubmissions = pair.PendingReadSubmissions,
+            PendingWriteSubmissions = pair.PendingWriteSubmissions
+        };
     }
 }

@@ -300,6 +300,91 @@ internal static class RootTaskI64Tests
             "a cancelled sibling timer hid the receiver failure"); }
         Require(brokenReceiver.IsFaulted, "receiver failure did not retire the owned timer");
 
+        var queuedReceipts = RootTaskI64.RunChannelAsync((int pc, long[] slots, out ulong operand) =>
+        {
+            operand = 0;
+            switch (pc)
+            {
+                case -1: return 0;
+                case 0: operand = 1; return RootTaskI64.StepBeginChannelRead;
+                case 1: operand = 2; return RootTaskI64.StepBeginChannelRead;
+                case 2: operand = (2UL << 32) | 2; return RootTaskI64.StepAwaitChannelRead;
+                case 3: operand = (1UL << 32) | 1; return RootTaskI64.StepAwaitChannelRead;
+                case 4: operand = 3; return RootTaskI64.StepJoinChannelProducer;
+                case 5: slots[0] = 10 * slots[1] + slots[2]; return RootTaskI64.StepComplete;
+                case RootTaskI64.ChannelSenderPcBase:
+                    slots[0] = 4;
+                    return RootTaskI64.StepWriteChannel;
+                case RootTaskI64.ChannelSenderPcBase + 1:
+                    slots[0] = 2;
+                    return RootTaskI64.StepWriteChannel;
+                case RootTaskI64.ChannelSenderPcBase + 2:
+                    return RootTaskI64.StepComplete;
+                default: throw new InvalidOperationException("channel receipt used a stale PC");
+            }
+        });
+        var receiptOrder = await queuedReceipts.WaitAsync(TimeSpan.FromSeconds(10));
+        Require(receiptOrder.Value == 42 && receiptOrder.ReadParks == 1 &&
+            receiptOrder.PendingReadSubmissions == 2 && receiptOrder.RendezvousTransfers == 2 &&
+            receiptOrder.BothFramesRetired, "channel receipts matched in await order or lost a wake");
+
+        foreach (int capacity in new[] { 0, 1 })
+        {
+            var retainedWrites = await RootTaskI64.RunChannelAsync((int pc, long[] slots, out ulong operand) =>
+            {
+                operand = 1;
+                switch (pc)
+                {
+                    case -1: return capacity;
+                    case 0: return RootTaskI64.StepCooperate;
+                    case 1: return RootTaskI64.StepReadChannel;
+                    case 2: operand = 2; return RootTaskI64.StepReadChannel;
+                    case 3: operand = 3; return RootTaskI64.StepJoinChannelProducer;
+                    case 4: slots[0] = 10 * slots[1] + slots[2]; return RootTaskI64.StepComplete;
+                    case RootTaskI64.ChannelSenderPcBase:
+                        slots[0] = 4;
+                        return RootTaskI64.StepBeginChannelWrite;
+                    case RootTaskI64.ChannelSenderPcBase + 1:
+                        slots[0] = 2;
+                        operand = 2;
+                        return RootTaskI64.StepBeginChannelWrite;
+                    case RootTaskI64.ChannelSenderPcBase + 2:
+                        operand = 2;
+                        return RootTaskI64.StepAwaitChannelWrite;
+                    case RootTaskI64.ChannelSenderPcBase + 3:
+                        return RootTaskI64.StepAwaitChannelWrite;
+                    case RootTaskI64.ChannelSenderPcBase + 4:
+                        return RootTaskI64.StepComplete;
+                    default: throw new InvalidOperationException("channel write receipt used a stale PC");
+                }
+            }).WaitAsync(TimeSpan.FromSeconds(10));
+            Require(retainedWrites.Value == 42 && retainedWrites.PendingWriteSubmissions == 2 - capacity &&
+                retainedWrites.WriteParks == 1 && retainedWrites.BothFramesRetired,
+                "pending channel writes lost their payload snapshot or their FIFO position");
+        }
+
+        var stalled = RootTaskI64.RunChannelAsync((int pc, long[] slots, out ulong operand) =>
+        {
+            operand = 1;
+            return pc switch
+            {
+                -1 => 0,
+                0 or RootTaskI64.ChannelSenderPcBase => RootTaskI64.StepBeginChannelRead,
+                1 or RootTaskI64.ChannelSenderPcBase + 1 => AwaitRead(out operand),
+                _ => throw new InvalidOperationException("stalled channel replayed guest instructions")
+            };
+
+            static int AwaitRead(out ulong operand)
+            {
+                operand = (1UL << 32) | 1;
+                return RootTaskI64.StepAwaitChannelRead;
+            }
+        });
+        try { await stalled.WaitAsync(TimeSpan.FromSeconds(10)); }
+        catch (InvalidOperationException error) { Require(error.Message.Contains("without a possible transfer"),
+            "channel deadlock was not retired through its failure fence"); }
+        Require(stalled.IsFaulted, "channel deadlock stranded a frame");
+
         await CheckAsyncIterator();
         await CheckUdpRetirement();
         var userFailure = new OperationCanceledException("user failure");
