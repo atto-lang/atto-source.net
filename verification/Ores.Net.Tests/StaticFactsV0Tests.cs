@@ -69,6 +69,12 @@ internal static class StaticFactsV0Tests
         Require(branchCfg.GetProperty("functions")[0].GetProperty("blocks").EnumerateArray().Any(b => b.GetProperty("term").GetProperty("op").GetString() == "branch"), "actual CFG branch");
         Reject(() => IndexCfgV1.Emit("fnc main():int{return true;}", "bad.atto"), "invalid CFG input");
         Reject(() => IndexCfgV1.Emit(chain, "../bad.atto"), "invalid CFG logical path");
+        foreach (var path in new[]{"main.atto","src/日本😀.atto",new string('x',1019)+".atto",new string('é',509)+"a.atto"})
+            Require(Root(IndexCfgV1.Emit(chain,path)).GetProperty("unit").GetString()==path, "bounded lossless CFG unit identity");
+        foreach (var path in new[]{"main.ores","src/no_suffix","main.ATTO",new string('x',1020)+".atto",
+            new string('é',510)+".atto","src/\uD800.atto","src/\u0085.atto","src//main.atto"})
+            Reject(()=>IndexCfgV1.Emit(chain,path),"invalid CFG unit profile");
+
 
         const string scalar = "fnc main():int{return 2+3*4;}";
         var canonical = StaticFactsV0Exporter.IndexFactsV1(scalar, "src/main.atto");
