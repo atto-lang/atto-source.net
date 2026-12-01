@@ -7,17 +7,22 @@ trap 'rm -rf -- "$work"' EXIT
 run_guest() {
   local name="$1" status=0
   local out="artifacts/vrtl-lifecycle-$name"
+  # Fresh, unique publication directory: no stale executable can satisfy
+  # a failed or incomplete build. The publisher validates its own paths.
+  test ! -e "$out" && test ! -L "$out"
   bash scripts/publish-linux.sh "$work/$name.atto" "$out"
   local app="$out/linux-x64/oreslang-app"
   test -x "$app"
-  readelf -h "$app" | grep -E 'Class:[[:space:]]*ELF64'
+  # Use the same release gate as the shipping NativeAOT publisher: regular
+  # x86-64 ELF executable and no managed-runtime sidecars.
+  bash verification/assert-linux-native-release.sh "$app"
   timeout 10s "$app" >"$work/stdout" 2>"$work/stderr" || status=$?
   test "$status" = 0
   printf '42\n' > "$work/expected"
   cmp "$work/stdout" "$work/expected"
   test ! -s "$work/stderr"
-  sha256sum "$app"
-  echo "VRTL_NET_NATIVE name=$name result=42"
+  sha256sum "$work/$name.atto" "$app"
+  echo "VRTL_NET_NATIVE name=$name result=42 exit=0 stderr_bytes=0"
 }
 cat "$fixture" > "$work/fixture.atto"
 printf '\npub fnc main(): int { return lifecycle_fixture(); }\n' >> "$work/fixture.atto"
