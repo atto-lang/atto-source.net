@@ -990,6 +990,7 @@ public static partial class OresStructuredParser
             recentTokens.Enqueue(word);
         }
         private bool insideBooleanLiteralPack;
+        private bool insideConditionalSelectorList;
         private bool previousWasConst;
         private bool sawTupleDeclaration;
         private bool sawPatternDeclaration;
@@ -1287,11 +1288,28 @@ public static partial class OresStructuredParser
             // fail-closed macro and ownership admission gates.
             else if (ch is '!' or '¬') index++;
             else if (ch is '⧖' or '∂') index++;
+            else if (ch == '[' && previousToken is ("^?=" or "return?="))
+            {
+                insideConditionalSelectorList = true;
+                index++;
+            }
+            else if (ch == ']' && insideConditionalSelectorList)
+            {
+                insideConditionalSelectorList = false;
+                index++;
+            }
             else if (patternBracket || booleanPackBracket || "()+-*/{}:;=<>.,?~&".IndexOf(ch) >= 0 ||
                 (ch == '|' && (precededByString || ownedUnwind || scalarAliasLexicalCandidate)) ||
                 (allowStaticTupleProjection && sawTupleDeclaration && ch is ('[' or ']')) ||
                 (moduleMode && "[]/>!|&".IndexOf(ch) >= 0)) index++;
             else throw new FormatException($"Invalid character at offset {offset}");
+            // Longest contiguous conditional-return marker; no trivia synthesis.
+            if (source[offset..index] is ("return" or "^") &&
+                index < source.Length && source[index] == '?')
+            {
+                index++;
+                if (index < source.Length && source[index] == '=') index++;
+            }
             var tokenText = source[offset..index];
             if (tokenText is "susp" or "⧖" or "∂") tokenText = "suspends";
             if (tokenText == "import" && !moduleMode)
@@ -2903,6 +2921,8 @@ public static partial class OresStructuredParser
                 // A guard does not itself terminate the success continuation.
                 return (new StructuredIf(at, inverted, failure, null), false);
             }
+            if (Current.Text is ("^?" or "return?" or "^?=" or "return?="))
+                return ConditionalLiteralReturn(depth, at);
             if (Take("return") || Take("^"))
             {
                 if (localReturn is { } scope) return (ReadLocalExit(at, depth, scope), true);
@@ -4544,6 +4564,66 @@ public static partial class OresStructuredParser
             }
             return new StructuredRead(offset, binding.StorageName ?? name, binding.Type);
         }
+        // First closed scalar slice: literal/constant-folded leaves only.
+        // Reuse normal checked CFG branches and returns, never a second emitter.
+        // Do not admit local task/match exits or cleanup-bearing scopes here.
+        private (StructuredStmt Statement, bool Returns) ConditionalLiteralReturn(int depth, int at)
+        {
+            if (localReturn is not null || inlineTaskDepth != 0 || guardFailureDepth != 0)
+                throw Error("E_CONDITIONAL_RETURN_SCOPE_UNSUPPORTED");
+            bool explicitSelector = Current.Text is "^?=" or "return?=";
+            index++;
+            var selectors = new HashSet<(IrValueType Type, long Bits)>();
+            if (explicitSelector)
+            {
+                bool list = Take("[");
+                do
+                {
+                    if (selectors.Count >= 64)
+                        throw Error("E_CONDITIONAL_SELECTOR_LIMIT");
+                    var item = ReadConditionalSelector();
+                    if (!selectors.Add(item))
+                        throw Error("E_CONDITIONAL_SELECTOR_DUPLICATE");
+                } while (list && Take(","));
+                if (list) Expect("]");
+            }
+            var value = Expr(depth + 1);
+            if (value.Type is not (IrValueType.I64 or IrValueType.Bool) ||
+                value.Type != activeReturnType)
+                throw Error("E_CONDITIONAL_RETURN_TYPE");
+            long bits = value switch
+            {
+                StructuredInt n => n.Value,
+                StructuredBool b => b.Value ? 1L : 0L,
+                StructuredNegate { Value: StructuredInt n } when n.Value != long.MinValue => -n.Value,
+                _ => throw Error("E_CONDITIONAL_RETURN_NONLITERAL_UNSUPPORTED")
+            };
+            if (selectors.Any(s => s.Type != value.Type))
+                throw Error("E_CONDITIONAL_SELECTOR_TYPE");
+            Expect(";");
+            bool approved = explicitSelector ? selectors.Contains((value.Type, bits)) : bits != 0;
+            // The admitted operand is a side-effect-free, nonfaulting scalar.
+            // It appears in the normal typed return only, never twice.
+            // Retain the conservative fallthrough requirement even when a
+            // constant approval is known; broader flow refinement is deferred.
+            return (new StructuredIf(at, new StructuredBool(at, approved),
+                new StructuredStmt[] { new StructuredReturn(at, value) }, null), false);
+        }
+
+        private (IrValueType Type, long Bits) ReadConditionalSelector()
+        {
+            if (Take("true")) return (IrValueType.Bool, 1L);
+            if (Take("false")) return (IrValueType.Bool, 0L);
+            bool negative = Take("-");
+            string raw = Current.Text;
+            if (raw.Length == 0 || !Digit(raw[0]) ||
+                !long.TryParse((negative ? "-" : "") + raw.Replace("_", "", StringComparison.Ordinal),
+                    NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out long bits))
+                throw Error("E_CONDITIONAL_SELECTOR_LITERAL");
+            index++;
+            return (IrValueType.I64, bits);
+        }
+
         private static void Require(StructuredExpr expression,
             IrValueType expected, string reason)
         {
