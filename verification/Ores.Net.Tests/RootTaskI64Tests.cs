@@ -385,6 +385,7 @@ internal static class RootTaskI64Tests
             "channel deadlock was not retired through its failure fence"); }
         Require(stalled.IsFaulted, "channel deadlock stranded a frame");
 
+        await CheckChannelValueSelect();
         await CheckAsyncIterator();
         await CheckUdpRetirement();
         var userFailure = new OperationCanceledException("user failure");
@@ -397,6 +398,53 @@ internal static class RootTaskI64Tests
         var failedRoot = RootTaskI64.RunAsync(() => throw userFailure);
         try { await failedRoot; } catch (OperationCanceledException) { }
         Require(failedRoot.IsFaulted, "root scope reclassified cancellation-named fault");
+    }
+
+    private static async Task CheckChannelValueSelect()
+    {
+        const ulong both = RootTaskI64.SelectRead | RootTaskI64.SelectWrite | RootTaskI64.SelectReadValue;
+        var buffered = await RootTaskI64.RunChannelAsync((int pc, long[] slots, out ulong operand) =>
+        {
+            operand = 0;
+            switch (pc)
+            {
+                case -1: return 2;
+                case 0: slots[0] = 4; return RootTaskI64.StepWriteChannel;
+                case 1:
+                    slots[0] = 31;
+                    slots[RootTaskI64.SelectWriteSlot] = 7;
+                    operand = (1UL << 8) | both | RootTaskI64.SelectFirst | RootTaskI64.SelectWriteFirst;
+                    return RootTaskI64.StepBeginChannelSelect;
+                case 2: operand = (1UL << 32) | 1; return RootTaskI64.StepAwaitChannelRead;
+                case 3: operand = 2; return RootTaskI64.StepReadChannel;
+                case 4: operand = 3; return RootTaskI64.StepReadChannel;
+                case 5: operand = 4; return RootTaskI64.StepJoinChannelProducer;
+                case 6: slots[0] = slots[1] + slots[2] + slots[3]; return RootTaskI64.StepComplete;
+                case RootTaskI64.ChannelSenderPcBase: return RootTaskI64.StepComplete;
+                default: throw new InvalidOperationException("stale buffered select PC");
+            }
+        }).WaitAsync(TimeSpan.FromSeconds(5));
+        Require(buffered.Value == 42 && buffered.SelectWinners == 1 && buffered.SelectLosers == 1 &&
+            buffered.ReadParks == 0 && buffered.BothFramesRetired,
+            "write-first select consumed its losing read, or lost its arm result");
+
+        var childFault = new OverflowException("selected-channel child fault");
+        var aborted = RootTaskI64.RunChannelAsync((int pc, long[] slots, out ulong operand) =>
+        {
+            operand = 0;
+            switch (pc)
+            {
+                case -1: return 0;
+                case 0: operand = (1UL << 8) | both; return RootTaskI64.StepBeginChannelSelect;
+                case 1: operand = (1UL << 32) | 1; return RootTaskI64.StepAwaitChannelRead;
+                case RootTaskI64.ChannelSenderPcBase: throw childFault;
+                default: throw new InvalidOperationException("retired select executed guest code");
+            }
+        });
+        try { await aborted.WaitAsync(TimeSpan.FromSeconds(5)); }
+        catch (OverflowException error) { Require(ReferenceEquals(error, childFault),
+            "select cancellation hid the originating child fault"); }
+        Require(aborted.IsFaulted, "select retained a dead peer");
     }
 
     private static async Task CheckAsyncIterator()

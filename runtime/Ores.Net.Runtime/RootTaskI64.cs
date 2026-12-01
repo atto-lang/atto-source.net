@@ -119,7 +119,8 @@ public static partial class RootTaskI64
                         pc++;
                         return StepSleep;
                     case StepReadChannel or StepWriteChannel or StepJoinChannelProducer or
-                        StepBeginChannelRead or StepBeginChannelWrite or StepAwaitChannelRead or StepAwaitChannelWrite
+                        StepBeginChannelRead or StepBeginChannelWrite or StepAwaitChannelRead or
+                        StepAwaitChannelWrite or StepBeginChannelSelect
                         when Channel is not null && pc < MaxSuspensionSteps:
                         pc++;
                         return step;
@@ -236,10 +237,10 @@ public static partial class RootTaskI64
         }
     }
 
-    internal abstract class PairFrame(ChannelProgram program, bool producer)
+    internal abstract class PairFrame(ChannelProgram program, bool producer, int extraSlots = 0)
     {
         internal readonly bool Producer = producer;
-        internal readonly long[] Slots = new long[MaxSuspensionSteps + 1];
+        internal readonly long[] Slots = new long[MaxSuspensionSteps + 1 + extraSlots];
 
         internal int Invoke(int pc, out ulong operand) =>
             program(pc + (Producer ? ChannelSenderPcBase : 0), Slots, out operand);

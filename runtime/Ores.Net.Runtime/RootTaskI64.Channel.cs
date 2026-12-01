@@ -11,6 +11,13 @@ public static partial class RootTaskI64
     public const int StepBeginChannelWrite = 16;
     public const int StepAwaitChannelRead = 17;
     public const int StepAwaitChannelWrite = 18;
+    public const int StepBeginChannelSelect = 19;
+    public const ulong SelectRead = 1, SelectWrite = 2, SelectDefault = 4,
+        SelectReadValue = 8, SelectFirst = 16, SelectWriteFirst = 32;
+    public const ulong SelectArmMask = SelectRead | SelectWrite | SelectDefault;
+    public const int SelectReadSlot = MaxSuspensionSteps + 1;
+    public const int SelectWriteSlot = MaxSuspensionSteps + 2;
+    public const int SelectDefaultSlot = MaxSuspensionSteps + 3;
     public const int ChannelSenderPcBase = MaxSuspensionSteps + 1;
     public const int MaxChannelCapacity = 64;
 
@@ -23,6 +30,8 @@ public static partial class RootTaskI64
         public int RendezvousTransfers { get; init; }
         public int PendingReadSubmissions { get; init; }
         public int PendingWriteSubmissions { get; init; }
+        public int SelectWinners { get; init; }
+        public int SelectLosers { get; init; }
     }
 
     // Only the serialized root pump owns this channel. Each frame can register
@@ -31,7 +40,7 @@ public static partial class RootTaskI64
     {
         internal readonly SelectableI64Channel? Pipe =
             capacity == 0 ? null : new SelectableI64Channel(capacity, 1);
-        internal readonly ChannelTransfer[] Transfers = new ChannelTransfer[2 * MaxSuspensionSteps + 1];
+        internal readonly ChannelTransfer[] Transfers = new ChannelTransfer[6 * MaxSuspensionSteps + 1];
         internal readonly List<int> Reads = new(2 * MaxSuspensionSteps);
         internal readonly List<int> Writes = new(2 * MaxSuspensionSteps);
         internal int Issued;
@@ -48,10 +57,13 @@ public static partial class RootTaskI64
         internal int JoinParks;
         internal int PendingReadSubmissions;
         internal int PendingWriteSubmissions;
+        internal int SelectWinners;
+        internal int SelectLosers;
+        internal bool PreferSelectWrite;
     }
 
     internal sealed class ChannelFrame(ChannelPair pair, ChannelProgram program, bool sending)
-        : PairFrame(program, sending)
+        : PairFrame(program, sending, extraSlots: 3)
     {
         internal readonly ChannelPair Pair = pair;
         internal int Waiting;
@@ -79,6 +91,9 @@ public static partial class RootTaskI64
         internal bool Done;
         internal Exception? Failure;
         internal bool Queued;
+        internal int Selection, ReadArm, WriteArm;
+        internal long Projection;
+        internal ulong SelectFlags;
 
         internal void Settle(long result = 0, Exception? failure = null)
         {
@@ -97,7 +112,7 @@ public static partial class RootTaskI64
 
     private static int RequireTarget(ChannelFrame frame, ulong operand)
     {
-        if (operand == 0 || operand >= (ulong)frame.Slots.Length)
+        if (operand == 0 || operand > MaxSuspensionSteps)
             throw new InvalidOperationException("Invalid compiled channel frame slot");
         return (int)operand;
     }
@@ -113,7 +128,7 @@ public static partial class RootTaskI64
         pair.FirstFailure ?? new InvalidOperationException(read
             ? "Channel closed before a required read" : "Channel closed before a required write");
 
-    private static bool TryCommitBuffered(ChannelPair pair, int id)
+    private static bool TryCommitBuffered(ChannelPair pair, int id, bool publish = false)
     {
         if (pair.Pipe is not { } pipe) return false;
         ref var transfer = ref pair.Transfers[id];
@@ -124,18 +139,20 @@ public static partial class RootTaskI64
         {
             var read = pipe.TryReadResult();
             if (read.Status == SelectableI64Channel.ReadStatus.WouldBlock) return false;
-            transfer.Settle(read.Value, read.Status == SelectableI64Channel.ReadStatus.Eof
-                ? ClosedChannelError(pair, true) : null);
+            queue.RemoveAt(0);
+            CompleteChannelTransfer(pair, id, read.Value,
+                read.Status == SelectableI64Channel.ReadStatus.Eof
+                    ? ClosedChannelError(pair, true) : null, publish);
         }
         else
         {
             var write = pipe.TryWriteResult(transfer.Value);
             if (write == SelectableI64Channel.WriteStatus.WouldBlock) return false;
-            transfer.Settle(failure: write == SelectableI64Channel.WriteStatus.Closed
-                ? ClosedChannelError(pair, false) : null);
+            queue.RemoveAt(0);
+            CompleteChannelTransfer(pair, id, 0, write == SelectableI64Channel.WriteStatus.Closed
+                ? ClosedChannelError(pair, false) : null, publish);
         }
 
-        queue.RemoveAt(0);
         return true;
     }
 
@@ -153,31 +170,42 @@ public static partial class RootTaskI64
                 transfer.Publish(id);
             return false;
         }
-        if (!TryCommitBuffered(pair, id)) return false;
-        transfer.Publish(id);
-        return true;
+        return TryCommitBuffered(pair, id, publish: true);
     }
 
     private static void ProgressChannel(ChannelPair pair)
     {
         if (pair.Pipe is not null)
         {
-            while (ProgressBuffered(pair, pair.Reads) | ProgressBuffered(pair, pair.Writes)) { }
-            return;
+            while (true)
+            {
+                bool writeFirst = MatchingSelectionHeads(pair, out int selection) &&
+                    PreferSelectWrite(pair, selection);
+                bool progressed = writeFirst
+                    ? ProgressBuffered(pair, pair.Writes) | ProgressBuffered(pair, pair.Reads)
+                    : ProgressBuffered(pair, pair.Reads) | ProgressBuffered(pair, pair.Writes);
+                if (!progressed) return;
+            }
         }
 
         while (!pair.Closed && pair.Reads.Count != 0 && pair.Writes.Count != 0)
         {
             int readId = pair.Reads[0], writeId = pair.Writes[0];
-            ref var read = ref pair.Transfers[readId];
-            ref var write = ref pair.Transfers[writeId];
-            pair.Reads.RemoveAt(0);
-            pair.Writes.RemoveAt(0);
-            read.Settle(write.Value);
-            write.Settle();
+            if (MatchingSelectionHeads(pair, out int selection))
+            {
+                int nextRead = FindRendezvousPeer(pair, pair.Reads, selection);
+                int nextWrite = FindRendezvousPeer(pair, pair.Writes, selection);
+                if (nextRead == 0 && nextWrite == 0) return;
+                if (nextWrite == 0 || (nextRead != 0 && PreferSelectWrite(pair, selection)))
+                    readId = nextRead;
+                else writeId = nextWrite;
+            }
+            long sent = pair.Transfers[writeId].Value;
+            pair.Reads.Remove(readId);
+            pair.Writes.Remove(writeId);
             pair.RendezvousTransfers++;
-            read.Publish(readId);
-            write.Publish(writeId);
+            CompleteChannelTransfer(pair, readId, sent, null, publish: true);
+            CompleteChannelTransfer(pair, writeId, 0, null, publish: true);
         }
 
         if (!pair.Closed) return;
@@ -187,22 +215,20 @@ public static partial class RootTaskI64
 
     private static void FailRendezvousOffers(ChannelPair pair, List<int> queue)
     {
-        foreach (int id in queue)
+        while (queue.Count != 0)
         {
-            ref var transfer = ref pair.Transfers[id];
-            transfer.Settle(failure: ClosedChannelError(pair, transfer.Read));
-            transfer.Publish(id);
+            int id = queue[0];
+            queue.RemoveAt(0);
+            CompleteChannelTransfer(pair, id, 0, ClosedChannelError(pair, pair.Transfers[id].Read),
+                publish: true);
         }
-        queue.Clear();
     }
 
     private static int Submit(Owner owner, bool read, bool blocking)
     {
         var frame = owner.Channel!;
         var pair = frame.Pair;
-        int id = ++pair.Issued;
-        if (id >= pair.Transfers.Length)
-            throw new InvalidOperationException("Compiled channel transfer budget exhausted");
+        int id = AllocateChannelTransfer(pair);
         pair.Transfers[id] = new ChannelTransfer(owner, read, blocking, frame.Slots[0]);
         (read ? pair.Reads : pair.Writes).Add(id);
         if (blocking) TryCommitBuffered(pair, id);
@@ -323,6 +349,9 @@ public static partial class RootTaskI64
                     }
                     break;
                 }
+                case StepBeginChannelSelect:
+                    SubmitChannelSelect(owner, operand);
+                    break;
                 case StepAwaitChannelRead or StepAwaitChannelWrite:
                 {
                     bool read = step == StepAwaitChannelRead;
@@ -440,7 +469,9 @@ public static partial class RootTaskI64
         {
             RendezvousTransfers = pair.RendezvousTransfers,
             PendingReadSubmissions = pair.PendingReadSubmissions,
-            PendingWriteSubmissions = pair.PendingWriteSubmissions
+            PendingWriteSubmissions = pair.PendingWriteSubmissions,
+            SelectWinners = pair.SelectWinners,
+            SelectLosers = pair.SelectLosers
         };
     }
 }

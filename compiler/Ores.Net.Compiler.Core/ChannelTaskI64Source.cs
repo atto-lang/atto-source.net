@@ -4,7 +4,10 @@ using Ores.Net.Runtime;
 namespace Ores.Net.Compiler;
 
 internal readonly record struct TaskI64FrameStep(int Kind, ulong Operand = 0,
-    Expression? Value = null, int Slot = 0, IteratorReturn? Return = null);
+    Expression? Value = null, int Slot = 0, IteratorReturn? Return = null,
+    ChannelSelectProjection? Select = null);
+
+internal sealed record ChannelSelectProjection(Expression? Read, Expression? Write, Expression? Default);
 
 public sealed class VerifiedChannelTaskI64Program
 {
@@ -25,7 +28,7 @@ public static class ChannelTaskI64Source
 {
     public static VerifiedChannelTaskI64Program Check(string source)
     {
-        var tokens = TaskI64Source.Tokenize(source);
+        var tokens = TaskI64Source.Tokenize(source, channelSyntax: true);
         int at = 0;
         string Current() => at < tokens.Count ? tokens[at] : "";
         FormatException Error(string message) => new($"Channel Task-i64 token {at}: {message}");
@@ -47,10 +50,10 @@ public static class ChannelTaskI64Source
             at++;
             return name;
         }
-        Expression Scalar(Dictionary<string, int> slots)
+        Expression Scalar(Dictionary<string, int> slots, string end = ";")
         {
             int start = at;
-            while (Current() != ";" && Current().Length != 0)
+            while (Current() != end && Current().Length != 0)
             {
                 string token = Current();
                 if (!slots.ContainsKey(token) &&
@@ -62,7 +65,7 @@ public static class ChannelTaskI64Source
 
             var expression = OresParser.ParseFrameScalar(
                 string.Join(' ', tokens.GetRange(start, at - start)), slots);
-            Expect(";");
+            Expect(end);
             return expression;
         }
         void Append(List<TaskI64FrameStep> frame,
@@ -91,7 +94,7 @@ public static class ChannelTaskI64Source
         if (producerName == channel) throw Error("task and channel need distinct bindings");
         Expect("="); Expect("task"); Expect("<"); Expect("int"); Expect(">"); Expect("{");
 
-        int reads = 0, writes = 0;
+        int reads = 0, writes = 0, selects = 0;
         List<TaskI64FrameStep> Frame(bool child)
         {
             var frame = new List<TaskI64FrameStep>();
@@ -117,6 +120,80 @@ public static class ChannelTaskI64Source
                 if (!futures.Remove(name, out var future) || future.Read != read)
                     throw Error("E_CHANNEL_RECEIPT: expected an unconsumed Future of the required payload");
                 return future;
+            }
+
+            // These arm results are total. Snapshot immutable locals when
+            // registering and use the winner's received value for its binding.
+            // General compiled arm expressions need a separate projection turn.
+            Expression? ArmValue(string? binding)
+            {
+                if (binding is not null && Take(binding)) return null;
+                string token = Current();
+                if (locals.TryGetValue(token, out int slot))
+                {
+                    at++;
+                    return new ScalarPatternSlot(slot);
+                }
+                var sign = Take("-") ? "-" : "";
+                if (!long.TryParse(sign + Current(), NumberStyles.AllowLeadingSign,
+                    CultureInfo.InvariantCulture, out long value))
+                    throw Error("select arm must project an immutable int or read binding");
+                at++;
+                return new Literal(value);
+            }
+
+            void Select(int receipt)
+            {
+                bool first = Take("first");
+                if (!first) Take("fair");
+                bool delimited = Take("over");
+                if (!delimited) Expect("{");
+                string close = delimited ? "end" : "}";
+                ulong flags = first ? RootTaskI64.SelectFirst : 0;
+                Expression? readResult = null, writeResult = null, defaultResult = null, payload = null;
+                while (!Take(close))
+                {
+                    if (Take("default"))
+                    {
+                        Expect(":"); Expect("->");
+                        defaultResult = ArmValue(null);
+                        flags |= RootTaskI64.SelectDefault;
+                        _ = Take(",") || Take(";");
+                        Expect(close);
+                        break;
+                    }
+                    Expect("when");
+                    if (Take("readch"))
+                    {
+                        if ((flags & RootTaskI64.SelectRead) != 0)
+                            throw Error("one read arm is admitted per scalar channel select");
+                        flags |= RootTaskI64.SelectRead;
+                        Expect(channel); Expect(":"); Expect("int");
+                        var binding = Binding();
+                        Expect("->");
+                        readResult = ArmValue(binding);
+                        if (readResult is null) flags |= RootTaskI64.SelectReadValue;
+                    }
+                    else
+                    {
+                        Expect("writech");
+                        if ((flags & RootTaskI64.SelectWrite) != 0)
+                            throw Error("one write arm is admitted per scalar channel select");
+                        if ((flags & RootTaskI64.SelectRead) == 0) flags |= RootTaskI64.SelectWriteFirst;
+                        flags |= RootTaskI64.SelectWrite;
+                        Expect(channel); Expect(",");
+                        payload = Scalar(locals, ":");
+                        Expect("->");
+                        writeResult = ArmValue(null);
+                    }
+                    if (Current() != close && !Take(",") && !Take(";"))
+                        throw Error("select arms need a separator");
+                }
+                if ((flags & RootTaskI64.SelectArmMask) == 0) throw Error("select needs an arm");
+                selects++;
+                Append(frame, new(RootTaskI64.StepBeginChannelSelect,
+                    ((ulong)receipt << 8) | flags, payload,
+                    Select: new(readResult, writeResult, defaultResult)));
             }
 
             while (Current() is not ("return" or "^"))
@@ -158,7 +235,14 @@ public static class ChannelTaskI64Source
                         Bind(futureName);
                         int receipt = ++receipts;
                         futures.Add(futureName, (receipt, read));
-                        Expect("="); Expect("nb");
+                        Expect("=");
+                        if (read && Take("select"))
+                        {
+                            Select(receipt);
+                            Expect(";");
+                            continue;
+                        }
+                        Expect("nb");
                         if (read)
                         {
                             Expect("readch"); Expect(channel); Expect(";");
@@ -180,6 +264,15 @@ public static class ChannelTaskI64Source
                     Expect("=");
                     if (Take("await"))
                     {
+                        if (Take("select"))
+                        {
+                            int receipt = ++receipts;
+                            Select(receipt);
+                            Expect(";");
+                            Append(frame, new(RootTaskI64.StepAwaitChannelRead,
+                                (Store(local) << 32) | (uint)receipt));
+                            continue;
+                        }
                         string target = Binding();
                         Expect(";");
                         ulong slot = Store(local);
@@ -241,7 +334,7 @@ public static class ChannelTaskI64Source
         var sender = Frame(child: true);
         Expect(";");
         var receiver = Frame(child: false);
-        if (writes == 0 || writes != reads)
+        if (selects == 0 && (writes == 0 || writes != reads))
             throw Error("the closed channel requires one matched read for each write");
         if (at != tokens.Count) throw Error("trailing source");
         return new VerifiedChannelTaskI64Program(capacity, receiver, sender);

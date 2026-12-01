@@ -133,6 +133,12 @@ public static class CilEmitter
                     il.LoadConstantI4(pcBase + index);
                     il.Branch(ILOpCode.Bne_un, next);
                     if (step.Value is { } value) Store(value, step.Slot);
+                    if (step.Select is { } select)
+                    {
+                        if (select.Read is { } read) Store(read, RootTaskI64.SelectReadSlot);
+                        if (select.Write is { } write) Store(write, RootTaskI64.SelectWriteSlot);
+                        if (select.Default is { } fallback) Store(fallback, RootTaskI64.SelectDefaultSlot);
+                    }
                     if (step.Return is { } answer)
                     {
                         if (answer.Otherwise is null) Store(answer.Then, 0);

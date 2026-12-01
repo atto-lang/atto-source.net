@@ -81,6 +81,23 @@ internal static class TaskI64SourceTests
         var channel = ChannelTaskI64Source.Check(channelSource);
         string rendezvousSource = File.ReadAllText("examples/task-i64-rendezvous.atto");
         _ = ChannelTaskI64Source.Check(rendezvousSource);
+        string selectSource = File.ReadAllText("examples/task-i64-select.atto");
+        _ = ChannelTaskI64Source.Check(selectSource);
+        foreach (var rejected in new[]
+        {
+            selectSource.Replace("await pending;", "await pending; val int duplicate = await pending;",
+                StringComparison.Ordinal),
+            selectSource.Replace("val int first = await pending;", "", StringComparison.Ordinal),
+            selectSource.Replace("= select {", "= nb select {", StringComparison.Ordinal),
+            selectSource.Replace("when readch values", "when readch foreign", StringComparison.Ordinal),
+            selectSource.Replace("-> received", "-> suspend()", StringComparison.Ordinal),
+            selectSource.Replace("-> received,", "-> received, default: -> 0,", StringComparison.Ordinal)
+        })
+        {
+            try { _ = ChannelTaskI64Source.Check(rejected); }
+            catch (FormatException) { continue; }
+            throw new Exception("Unchecked scalar select was admitted");
+        }
         string futuresSource = File.ReadAllText("examples/task-i64-channel-futures.atto");
         _ = ChannelTaskI64Source.Check(futuresSource);
         foreach (var rejected in new[]

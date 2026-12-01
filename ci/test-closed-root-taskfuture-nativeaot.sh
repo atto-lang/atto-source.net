@@ -22,6 +22,8 @@ rendezvous_source="$root/examples/task-i64-rendezvous.atto"
 [[ ! -L "$rendezvous_source" && "$(git hash-object --no-filters "$rendezvous_source")" == "0364f80b630f17d9ca5759c1454429db366fb824" ]]
 channel_futures_source="$root/examples/task-i64-channel-futures.atto"
 [[ ! -L "$channel_futures_source" && "$(git hash-object --no-filters "$channel_futures_source")" == "5dbe349f3a4636d372bec6885935a27b607250d5" ]]
+select_source="$root/examples/task-i64-select.atto"
+[[ ! -L "$select_source" && "$(git hash-object --no-filters "$select_source")" == "c60aa90aafc748650993d303550fff606c3cd7df" ]]
 iterator_source="$root/examples/async-iterator-i64.atto"
 [[ ! -L "$iterator_source" && "$(git hash-object --no-filters "$iterator_source")" == "64bd9e0c76a2ac279fe4554a8a68809f22bbb7fa" ]]
 exhaustion_source="$root/examples/async-iterator-i64-exhaustion.atto"
@@ -95,7 +97,7 @@ dotnet publish "$project" -c Release -r linux-x64 --self-contained true -p:Publi
 compiler="$work/compiler/oresnet"
 bash verification/assert-linux-native-release.sh "$compiler"
 compiler_sha="$(sha256sum "$compiler" | cut -d' ' -f1)"
-for name in taskfuture-int future-int taskfuture-cooperate-int task-i64-timer task-i64-channel task-i64-rendezvous task-i64-channel-futures async-iterator-i64 async-iterator-i64-exhaustion task-i64-udp; do
+for name in taskfuture-int future-int taskfuture-cooperate-int task-i64-timer task-i64-channel task-i64-rendezvous task-i64-channel-futures task-i64-select async-iterator-i64 async-iterator-i64-exhaustion task-i64-udp; do
   out="$work/$name"; mkdir "$out"
   source="$fixture_dir/$name.atto"
   action=task-i64
@@ -104,6 +106,7 @@ for name in taskfuture-int future-int taskfuture-cooperate-int task-i64-timer ta
     task-i64-channel) source="$channel_source"; action=channel-task-i64;;
     task-i64-rendezvous) source="$rendezvous_source"; action=channel-task-i64;;
     task-i64-channel-futures) source="$channel_futures_source"; action=channel-task-i64;;
+    task-i64-select) source="$select_source"; action=channel-task-i64;;
     async-iterator-i64) source="$iterator_source"; action=async-iterator-i64;;
     async-iterator-i64-exhaustion) source="$exhaustion_source"; action=async-iterator-i64;;
     task-i64-udp) source="$udp_source"; action=udp-task-i64;;
@@ -116,7 +119,7 @@ for name in taskfuture-int future-int taskfuture-cooperate-int task-i64-timer ta
   case "$name" in
     taskfuture-cooperate-int) scheduled=true; handoffs=3;;
     task-i64-timer) timed=true; handoffs=1; timers=2;;
-    task-i64-channel|task-i64-rendezvous|task-i64-channel-futures) channel=true;;
+    task-i64-channel|task-i64-rendezvous|task-i64-channel-futures|task-i64-select) channel=true;;
     async-iterator-i64|async-iterator-i64-exhaustion) iterator=true;;
     task-i64-udp) udp=true;;
   esac
@@ -140,6 +143,11 @@ for name in taskfuture-int future-int taskfuture-cooperate-int task-i64-timer ta
       task-i64-channel-futures)
         printf '%s\n' 'CHANNEL_I64_RECEIPT; read_parks=0; write_parks=0; join_parks=1; timer_parks=1; both_frames_retired=True'
         printf '%s\n' 'CHANNEL_I64_PENDING_SUBMISSIONS; reads=1; writes=1'
+        ;;
+      task-i64-select)
+        printf '%s\n' 'CHANNEL_I64_RECEIPT; read_parks=1; write_parks=1; join_parks=1; timer_parks=1; both_frames_retired=True'
+        printf '%s\n' 'CHANNEL_I64_RENDEZVOUS_TRANSFERS=2'
+        printf '%s\n' 'CHANNEL_I64_SELECT; winners=3; revoked_losers=3'
         ;;
     esac | cmp -s - "$out/guest.err"
     cat "$out/guest.err"

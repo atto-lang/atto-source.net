@@ -40,6 +40,9 @@ try
     if (channel.PendingReadSubmissions != 0 || channel.PendingWriteSubmissions != 0)
         await Console.Error.WriteLineAsync(
             $"CHANNEL_I64_PENDING_SUBMISSIONS; reads={channel.PendingReadSubmissions}; writes={channel.PendingWriteSubmissions}");
+    if (channel.SelectWinners != 0)
+        await Console.Error.WriteLineAsync(
+            $"CHANNEL_I64_SELECT; winners={channel.SelectWinners}; revoked_losers={channel.SelectLosers}");
 #else
 #if TIMED_TASK_I64
     var receipt = await RootTaskI64.RunTimedScheduledAsync(Oreslang.Generated.OresProgram.RunTimedTaskI64Step);

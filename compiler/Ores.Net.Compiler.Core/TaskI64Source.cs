@@ -247,7 +247,8 @@ public static class TaskI64Source
         return magnitude * scale;
     }
 
-    internal static List<string> Tokenize(string source, bool iteratorSyntax = false, bool udpSyntax = false)
+    internal static List<string> Tokenize(string source, bool iteratorSyntax = false,
+        bool udpSyntax = false, bool channelSyntax = false)
     {
         ArgumentNullException.ThrowIfNull(source);
         // Reuse scalar validation (including malformed UTF-16 and byte bounds)
@@ -285,7 +286,8 @@ public static class TaskI64Source
             }
             int start = i++;
             if (i < source.Length && ((c == '|' && source[i] == '>') ||
-                (c is '<' or '>' && source[i] == c) || (iteratorSyntax && c == '&' && source[i] == '&')))
+                (c is '<' or '>' && source[i] == c) || (iteratorSyntax && c == '&' && source[i] == '&') ||
+                (channelSyntax && c == '-' && source[i] == '>')))
             {
                 i++;
                 tokens.Add(source[start..i]);
