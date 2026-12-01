@@ -37,6 +37,7 @@ public static partial class RootTaskI64
         internal readonly BlockingCollection<byte> Wake = new(1);
         internal bool Parked;
         internal bool Driving;
+        internal CallerUdpPoller? UdpPoller;
     }
 
     private static class Configuration
@@ -88,6 +89,7 @@ public static partial class RootTaskI64
                     callerCarrier = null;
                     currentCaller = null;
                 }
+                carrier.UdpPoller?.Dispose();
             }
         }
     }
@@ -343,7 +345,11 @@ public static partial class RootTaskI64
 
     private static void WakeIdleCarriersLocked()
     {
-        if (callerCarrier is { Parked: true } caller) caller.Wake.TryAdd(0);
+        if (callerCarrier is { Parked: true } caller)
+        {
+            if (caller.UdpPoller is { } io) io.SignalLocked();
+            else caller.Wake.TryAdd(0);
+        }
         for (int i = 0; i < startedCarriers; i++)
             if (Carriers[i].Parked) Carriers[i].Wake.TryAdd(0);
     }
@@ -400,6 +406,7 @@ public static partial class RootTaskI64
         bool keptTimer = false;
         for (;;)
         {
+            carrier.UdpPoller?.Poll(0);
             Owner? owner;
             int idleMilliseconds = Timeout.Infinite;
             lock (Gate)
@@ -429,7 +436,8 @@ public static partial class RootTaskI64
             }
             if (owner is null)
             {
-                carrier.Wake.TryTake(out _, idleMilliseconds);
+                if (carrier.UdpPoller is { } io) io.Poll(idleMilliseconds);
+                else carrier.Wake.TryTake(out _, idleMilliseconds);
                 continue;
             }
 

@@ -21,13 +21,14 @@ internal sealed class UdpLoopbackHost : IDisposable
     internal sealed class Packet
     {
         private readonly byte[] _data;
-        internal Packet(byte[] data, int peerPort)
+        internal Packet(ReadOnlySpan<byte> data, int peerPort)
         {
-            _data = (byte[])data.Clone();
+            _data = data.ToArray();
             SourcePort = peerPort;
         }
         internal int SourcePort { get; }
         internal byte[] CopyBytes() => (byte[])_data.Clone();
+        internal ReadOnlySpan<byte> Bytes => _data;
         internal int Length => _data.Length;
     }
 
@@ -99,6 +100,48 @@ internal sealed class UdpLoopbackHost : IDisposable
 
     private void Exit() => Volatile.Write(ref _lifecycle, Idle);
 
+    // Only the owning caller-driven reactor may borrow this descriptor.
+    // The root frame retains the socket until its poll registration settles.
+    internal int PollDescriptor => _socket.SafeHandle.DangerousGetHandle().ToInt32();
+
+    internal bool TrySendTo(int destinationPort, ReadOnlySpan<byte> payload)
+    {
+        if (destinationPort is < 1 or > 65535)
+            throw new ArgumentOutOfRangeException(nameof(destinationPort));
+        Enter();
+        try
+        {
+            _authorize(_requestedPort, Action.Local);
+            _authorize(destinationPort, Action.Send);
+            if (payload.Length > MaxPayload)
+                throw new ArgumentOutOfRangeException(nameof(payload));
+            int sent = _socket.SendTo(payload, SocketFlags.None,
+                new IPEndPoint(IPAddress.Loopback, destinationPort));
+            if (sent != payload.Length) throw new IOException("partial UDP datagram send");
+            return true;
+        }
+        catch (SocketException ex) when (ex.SocketErrorCode == SocketError.WouldBlock) { return false; }
+        finally { Exit(); }
+    }
+
+    internal Packet? TryReceiveFrom(byte[] scratch)
+    {
+        Enter();
+        try
+        {
+            _authorize(_requestedPort, Action.Local);
+            EndPoint endpoint = new IPEndPoint(IPAddress.Any, 0);
+            int count = _socket.ReceiveFrom(scratch.AsSpan(), SocketFlags.None, ref endpoint);
+            return AcceptPacket(endpoint, scratch, count);
+        }
+        catch (SocketException ex) when (ex.SocketErrorCode == SocketError.WouldBlock) { return null; }
+        catch (SocketException ex) when (ex.SocketErrorCode == SocketError.MessageSize)
+        {
+            throw new InvalidDataException("UDP datagram truncated and discarded", ex);
+        }
+        finally { Exit(); }
+    }
+
     // Cancellation settles the local socket operation; it is not a guarantee
     // that a datagram was never accepted by the operating system.
     internal async ValueTask SendToAsync(int destinationPort, ReadOnlyMemory<byte> payload,
@@ -152,19 +195,22 @@ internal sealed class UdpLoopbackHost : IDisposable
             {
                 throw new InvalidDataException("UDP datagram truncated and discarded", ex);
             }
-            // Authorization is checked again after the await. A policy that
-            // was revoked while waiting must not publish an owned packet.
-            _authorize(_requestedPort, Action.Local);
-            if (received.RemoteEndPoint is not IPEndPoint peer ||
-                !peer.Address.Equals(IPAddress.Loopback) ||
-                peer.Port is < 1 or > 65535)
-                throw new UnauthorizedAccessException("UDP packet source outside loopback");
-            _authorize(peer.Port, Action.Source);
-            if (received.ReceivedBytes > capacity)
-                throw new InvalidDataException("UDP datagram truncated and discarded");
-            return new Packet(scratch.AsSpan(0, received.ReceivedBytes).ToArray(), peer.Port);
+            return AcceptPacket(received.RemoteEndPoint, scratch, received.ReceivedBytes);
         }
         finally { Exit(); }
+    }
+
+    private Packet AcceptPacket(EndPoint endpoint, byte[] scratch, int count)
+    {
+        // Reauthorize after the operation in case its authority was revoked.
+        _authorize(_requestedPort, Action.Local);
+        if (endpoint is not IPEndPoint peer || !peer.Address.Equals(IPAddress.Loopback) ||
+            peer.Port is < 1 or > 65535)
+            throw new UnauthorizedAccessException("UDP packet source outside loopback");
+        _authorize(peer.Port, Action.Source);
+        if (count >= scratch.Length)
+            throw new InvalidDataException("UDP datagram truncated and discarded");
+        return new Packet(scratch.AsSpan(0, count), peer.Port);
     }
 
     // The trusted teardown worker must cancel and await pending operations

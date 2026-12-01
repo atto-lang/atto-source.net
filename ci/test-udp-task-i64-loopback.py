@@ -3,6 +3,7 @@
 
 import argparse
 import os
+from pathlib import Path
 import selectors
 import socket
 import subprocess
@@ -10,6 +11,7 @@ import subprocess
 parser = argparse.ArgumentParser()
 parser.add_argument("guest")
 parser.add_argument("--include-timeout", action="store_true")
+parser.add_argument("--single-threaded", action="store_true")
 args = parser.parse_args()
 
 
@@ -19,7 +21,8 @@ def check(payload, expected_code=0, error="", *, wrong_peer=False):
         peer.bind(("127.0.0.1", 0))
         other.bind(("127.0.0.1", 0))
         peer.settimeout(3)
-        child = subprocess.Popen([args.guest, "--peer-port", str(peer.getsockname()[1])],
+        mode = ["--single-threaded"] if args.single_threaded else []
+        child = subprocess.Popen([args.guest, *mode, "--peer-port", str(peer.getsockname()[1])],
                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         pending = bytearray()
 
@@ -41,6 +44,15 @@ def check(payload, expected_code=0, error="", *, wrong_peer=False):
                 port = int(first.removeprefix("UDP_BOUND="))
                 assert 0 < port < 65536
                 assert read_line(selector) == "UDP_CHILD_RETIRED=38"
+                if args.single_threaded and Path("/proc/self/task").is_dir():
+                    tasks = Path(f"/proc/{child.pid}/task")
+                    names = set()
+                    for task in tasks.iterdir():
+                        try:
+                            names.add((task / "comm").read_text().strip())
+                        except FileNotFoundError:
+                            continue
+                    assert not any(name.startswith(("ores-net-root", ".NET Sockets")) for name in names), names
                 # Neither peer sends until the guest's timer task physically
                 # retires. The root receive must have released its scheduler turn.
                 if payload is not None:
@@ -63,8 +75,11 @@ def check(payload, expected_code=0, error="", *, wrong_peer=False):
                 child.communicate(timeout=5)
 
 
-receipt = ("UDP_I64_RECEIPT read_parks=1 io_wakes=2 timer_parks=1 "
+wakes = 1 if args.single_threaded else 2
+receipt = (f"UDP_I64_RECEIPT read_parks=1 io_wakes={wakes} timer_parks=1 "
            "both_frames_retired=True socket_closed=True\n")
+if args.single_threaded:
+    receipt += "ROOT_I64_CALLER; carriers=1; spawned=0\n"
 check(bytes([0, 255, 81, 42]), error=receipt)
 check(b"", error=receipt)
 check(b"12345", 70, "UDP Task-i64 FAILED InvalidDataException\n")

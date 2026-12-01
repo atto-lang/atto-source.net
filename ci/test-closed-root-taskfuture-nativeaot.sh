@@ -133,6 +133,7 @@ for name in taskfuture-int future-int taskfuture-cooperate-int task-i64-timer ta
   bash verification/assert-linux-native-release.sh "$app"
   if [[ "$udp" == true ]]; then
     python3 ci/test-udp-task-i64-loopback.py "$app" --include-timeout
+    ATTO_ROOT_CARRIERS=10 python3 ci/test-udp-task-i64-loopback.py "$app" --include-timeout --single-threaded
   elif [[ "$critical" == true ]]; then
     ATTO_ROOT_CARRIERS=1 timeout 15s "$app" >"$out/single.out" 2>"$out/single.err"
     ATTO_ROOT_CARRIERS=2 timeout 15s "$app" --prove-contended >"$out/contended.out" 2>"$out/contended.err"

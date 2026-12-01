@@ -2,27 +2,40 @@ using Ores.Net.Runtime;
 using System.Collections.Concurrent;
 using System.Globalization;
 
-#if !UDP_TASK_I64
+#if UDP_TASK_I64
+bool callerDriven = args is ["--single-threaded", "--peer-port", _];
+#else
 bool callerDriven = args is ["--single-threaded"];
 #endif
 try
 {
 #if UDP_TASK_I64
-    if (args.Length != 2 || args[0] != "--peer-port" ||
-        !int.TryParse(args[1], NumberStyles.None, CultureInfo.InvariantCulture, out int peerPort) ||
+    int offset = callerDriven ? 1 : 0;
+    if (args.Length != offset + 2 || args[offset] != "--peer-port" ||
+        !int.TryParse(args[offset + 1], NumberStyles.None, CultureInfo.InvariantCulture, out int peerPort) ||
         peerPort is < 1 or > 65535)
         throw new ArgumentException("Expected --peer-port with one authorized IPv4 loopback port");
-    using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(8));
-    var udp = RootTaskI64.RunUdp(Oreslang.Generated.OresProgram.RunUdpTaskI64Step, peerPort, deadline.Token);
     RootTaskI64.UdpReceipt receipt;
-    try
+    if (callerDriven)
     {
-        await Console.Out.WriteLineAsync($"UDP_BOUND={await udp.BoundPort}");
-        await Console.Out.WriteLineAsync($"UDP_CHILD_RETIRED={await udp.ChildDone}");
+        receipt = RootTaskI64.RunUdpOnCaller(Oreslang.Generated.OresProgram.RunUdpTaskI64Step,
+            peerPort, TimeSpan.FromSeconds(8),
+            port => Console.WriteLine($"UDP_BOUND={port}"),
+            value => Console.WriteLine($"UDP_CHILD_RETIRED={value}"));
     }
-    finally
+    else
     {
-        receipt = await udp.Completion;
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+        var udp = RootTaskI64.RunUdp(Oreslang.Generated.OresProgram.RunUdpTaskI64Step, peerPort, deadline.Token);
+        try
+        {
+            await Console.Out.WriteLineAsync($"UDP_BOUND={await udp.BoundPort}");
+            await Console.Out.WriteLineAsync($"UDP_CHILD_RETIRED={await udp.ChildDone}");
+        }
+        finally
+        {
+            receipt = await udp.Completion;
+        }
     }
     await Console.Out.WriteLineAsync(receipt.Value.ToString(CultureInfo.InvariantCulture));
     await Console.Error.WriteLineAsync(
@@ -96,10 +109,8 @@ try
     await Console.Error.WriteLineAsync($"TASK_I64_TIMER_HANDOFFS={receipt.TimerHandoffs}");
 #endif
 #endif
-#if !UDP_TASK_I64
     if (callerDriven)
         Console.Error.WriteLine($"ROOT_I64_CALLER; carriers=1; spawned={RootTaskI64.SpawnedCarrierCount}");
-#endif
     return 0;
 }
 catch (OverflowException)
@@ -116,7 +127,8 @@ catch (InvalidOperationException error)
 #endif
 #if UDP_TASK_I64
 catch (Exception error) when (error is ArgumentException or UnauthorizedAccessException or
-    IOException or InvalidDataException or OperationCanceledException or System.Net.Sockets.SocketException)
+    IOException or InvalidDataException or OperationCanceledException or PlatformNotSupportedException or
+    System.Net.Sockets.SocketException)
 {
     string code = error is OperationCanceledException ? nameof(OperationCanceledException) : error.GetType().Name;
     await Console.Error.WriteLineAsync($"UDP Task-i64 FAILED {code}");

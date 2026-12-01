@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Runtime.ExceptionServices;
 using Ores.Net.Runtime.Net;
 
@@ -16,7 +17,7 @@ public static partial class RootTaskI64
         bool BothFramesRetired, bool SocketClosed);
     public sealed record UdpRun(Task<int> BoundPort, Task<long> ChildDone, Task<UdpReceipt> Completion);
 
-    internal sealed class UdpPair(int peerPort)
+    internal sealed class UdpPair(int peerPort, Action<int>? onBound = null, Action<long>? onChildDone = null)
     {
         private readonly CancellationTokenSource cancellationSource = new();
         private const int Live = 0, Cancelling = 1, Retired = 2;
@@ -38,6 +39,29 @@ public static partial class RootTaskI64
         internal bool ReaderRetired, ChildRetired, SocketClosed, Finished;
         internal long ChildValue, Value;
         internal int ReadParks, IoWakes;
+        internal bool CallerDriven => onBound is not null;
+
+        internal void PublishBound()
+        {
+            int port = Socket!.LocalPort;
+            if (onBound is null) BoundPort.TrySetResult(port);
+            else onBound(port);
+        }
+
+        internal void PublishChildDone()
+        {
+            if (onChildDone is not null)
+            {
+                if (Failure is null)
+                {
+                    try { onChildDone(ChildValue); }
+                    catch (Exception error) { Failure = error; }
+                }
+                return;
+            }
+            if (Failure is { } failure) ChildDone.TrySetException(failure);
+            else ChildDone.TrySetResult(ChildValue);
+        }
 
         // Authority is installed by the trusted host, never by frame slots.
         // The socket owns a single ephemeral bind and may reply to one peer.
@@ -95,11 +119,15 @@ public static partial class RootTaskI64
     internal readonly record struct UdpCompletion(UdpLoopbackHost.Packet? Packet,
         ExceptionDispatchInfo? Failure);
 
+    internal enum UdpInterest { None, Read, Write }
+
     internal sealed class UdpFrame(UdpPair pair, ChannelProgram program, bool producer)
         : PairFrame(program, producer)
     {
         internal readonly UdpPair Pair = pair;
         internal UdpCompletion? CompletedIo;
+        internal UdpInterest Interest;
+        internal byte[]? ReceiveBuffer;
         internal bool Bound, Received, Sent;
     }
 
@@ -144,6 +172,13 @@ public static partial class RootTaskI64
     {
         var frame = owner.Udp!;
         var pair = frame.Pair;
+        if (frame.Interest != UdpInterest.None)
+        {
+            if (pair.Failure is { } failure) ExceptionDispatchInfo.Throw(failure);
+            pair.Token.ThrowIfCancellationRequested();
+            pair.IoWakes++;
+            if (!TryCallerUdp(owner)) return false;
+        }
         if (frame.CompletedIo is { } completion)
         {
             frame.CompletedIo = null;
@@ -175,18 +210,32 @@ public static partial class RootTaskI64
                 case StepBindUdp when !frame.Producer && !frame.Bound:
                     pair.Socket = UdpLoopbackHost.Bind(0, pair.Authorize);
                     frame.Bound = true;
-                    pair.BoundPort.TrySetResult(pair.Socket.LocalPort);
+                    pair.PublishBound();
                     break;
                 case StepReceiveUdp when !frame.Producer && !frame.Received && pair.Socket is not null:
                 {
                     if (operand is < 1 or > UdpLoopbackHost.MaxPayload)
                         throw new InvalidOperationException("Invalid compiled UDP capacity");
+                    if (pair.CallerDriven)
+                    {
+                        frame.ReceiveBuffer = new byte[(int)operand + 1];
+                        frame.Interest = UdpInterest.Read;
+                        if (TryCallerUdp(owner)) break;
+                        pair.ReadParks++;
+                        return false;
+                    }
                     var receive = pair.Socket.ReceiveFromAsync((int)operand, pair.Token);
                     if (!receive.IsCompleted) pair.ReadParks++;
                     _ = ObserveUdpReceive(owner, receive);
                     return false;
                 }
                 case StepSendUdp when !frame.Producer && !frame.Sent && pair.Socket is not null && pair.Packet is { } reply:
+                    if (pair.CallerDriven)
+                    {
+                        frame.Interest = UdpInterest.Write;
+                        if (TryCallerUdp(owner)) break;
+                        return false;
+                    }
                     _ = ObserveUdpSend(owner, pair.Socket.SendToAsync(reply.SourcePort, reply.CopyBytes(), pair.Token));
                     return false;
                 case StepCloseUdp when !frame.Producer && frame.Sent:
@@ -202,6 +251,37 @@ public static partial class RootTaskI64
         }
     }
 
+    private static bool TryCallerUdp(Owner owner)
+    {
+        var frame = owner.Udp!;
+        var pair = frame.Pair;
+        if (frame.Interest == UdpInterest.Read)
+        {
+            var received = pair.Socket!.TryReceiveFrom(frame.ReceiveBuffer!);
+            if (received is null)
+            {
+                currentCaller!.UdpPoller!.Arm(owner);
+                return false;
+            }
+            frame.ReceiveBuffer = null;
+            pair.Packet = received;
+            frame.Slots[1] = received.Length;
+            frame.Received = true;
+        }
+        else
+        {
+            var reply = pair.Packet!;
+            if (!pair.Socket!.TrySendTo(reply.SourcePort, reply.Bytes))
+            {
+                currentCaller!.UdpPoller!.Arm(owner);
+                return false;
+            }
+            frame.Sent = true;
+        }
+        frame.Interest = UdpInterest.None;
+        return true;
+    }
+
     private static void RetireUdpTurn(Owner owner)
     {
         var frame = owner.Udp!;
@@ -212,8 +292,7 @@ public static partial class RootTaskI64
             pair.ChildValue = frame.Slots[0];
             Retire(owner);
             pair.ChildRetired = true;
-            if (pair.Failure is { } failure) pair.ChildDone.TrySetException(failure);
-            else pair.ChildDone.TrySetResult(pair.ChildValue);
+            pair.PublishChildDone();
             if (pair.Joiner is { } joiner)
             {
                 pair.Joiner = null;
@@ -226,6 +305,8 @@ public static partial class RootTaskI64
         {
             // A reader can only become ready after its pending I/O settles.
             frame.CompletedIo = null;
+            frame.ReceiveBuffer = null;
+            frame.Interest = UdpInterest.None;
             pair.Value = frame.Slots[0];
             try { pair.CloseSocket(); }
             catch (Exception error) { pair.Failure ??= error; }
@@ -242,8 +323,11 @@ public static partial class RootTaskI64
         pair.DisposeCancellation();
         if (pair.Failure is { } errorResult)
         {
-            pair.BoundPort.TrySetException(errorResult);
-            pair.ChildDone.TrySetException(errorResult);
+            if (!pair.CallerDriven)
+            {
+                pair.BoundPort.TrySetException(errorResult);
+                pair.ChildDone.TrySetException(errorResult);
+            }
             pair.Completion.TrySetException(errorResult);
         }
         else pair.Completion.TrySetResult(new UdpReceipt(pair.Value, pair.ReadParks, pair.IoWakes,
@@ -255,7 +339,33 @@ public static partial class RootTaskI64
     {
         ArgumentNullException.ThrowIfNull(program);
         if (peerPort is < 1 or > 65535) throw new ArgumentOutOfRangeException(nameof(peerPort));
-        var pair = new UdpPair(peerPort);
+        return AdmitUdp(program, new UdpPair(peerPort), cancellationToken);
+    }
+
+    public static UdpReceipt RunUdpOnCaller(ChannelProgram program, int peerPort, TimeSpan timeout,
+        Action<int> onBound, Action<long> onChildDone)
+    {
+        ArgumentNullException.ThrowIfNull(program);
+        ArgumentNullException.ThrowIfNull(onBound);
+        ArgumentNullException.ThrowIfNull(onChildDone);
+        if (peerPort is < 1 or > 65535) throw new ArgumentOutOfRangeException(nameof(peerPort));
+        if (timeout <= TimeSpan.Zero) throw new ArgumentOutOfRangeException(nameof(timeout));
+        if (!OperatingSystem.IsLinux() && !OperatingSystem.IsMacOS())
+            throw new PlatformNotSupportedException("Caller UDP polling requires Linux or macOS");
+        return RunOnCaller(() =>
+        {
+            long ticks = checked((long)RoundUp((UInt128)(ulong)timeout.Ticks *
+                (ulong)Stopwatch.Frequency, TimeSpan.TicksPerSecond));
+            long deadline = checked(Stopwatch.GetTimestamp() + ticks);
+            var pair = new UdpPair(peerPort, onBound, onChildDone);
+            try { currentCaller!.UdpPoller = new CallerUdpPoller(pair, deadline); }
+            catch { pair.DisposeCancellation(); throw; }
+            return AdmitUdp(program, pair, default).Completion;
+        });
+    }
+
+    private static UdpRun AdmitUdp(ChannelProgram program, UdpPair pair, CancellationToken cancellationToken)
+    {
         pair.Reader = new Owner(null, null, null, new UdpFrame(pair, program, false));
         pair.Child = new Owner(null, null, null, new UdpFrame(pair, program, true));
         pair.CancellationWake = cancellationToken.UnsafeRegister(static state => ((UdpPair)state!).Cancel(), pair);
