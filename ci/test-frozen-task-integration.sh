@@ -26,7 +26,7 @@ generated="$work/OresGenerated.dll"
 "${cli[@]}" compile-frozen "$work/main.atto" --package "$work/good.zip" @org/project/package 1.0.0 "$pin" --out "$generated"
 test -s "$generated"
 cp "$generated" "$work/baseline.dll"
-for pair in guard-provider:E_UNSUPPORTED match-provider:E_UNSUPPORTED sync-provider:E_LINKED_SYNC_TASK_UNSUPPORTED suspends-provider:E_SUSPENDS_UNSUPPORTED trap-provider:E_LINKED_GUEST_EFFECT_UNSUPPORTED; do
+for pair in guard-provider:E_UNSUPPORTED match-provider:E_UNSUPPORTED sync-provider:E_LINKED_SYNC_TASK_UNSUPPORTED suspends-provider:E_SUSPENDS_UNSUPPORTED susp-provider:E_SUSPENDS_UNSUPPORTED hourglass-provider:E_SUSPENDS_UNSUPPORTED partial-provider:E_SUSPENDS_UNSUPPORTED trap-provider:E_LINKED_GUEST_EFFECT_UNSUPPORTED; do
   fixture=${pair%%:*}
   expected=${pair#*:}
   for action in check-frozen compile-frozen; do

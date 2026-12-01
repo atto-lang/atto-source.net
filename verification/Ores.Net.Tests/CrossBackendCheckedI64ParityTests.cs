@@ -29,6 +29,7 @@ static class CrossBackendCheckedI64ParityTests
 
     public static void Run()
     {
+        OresllmScalarIntersectionCases();
         OreslanaPortableScalarCilBoundary();
         RemovedPercentSourceOperator();
         ReservedSourceOperatorsAndIr();
