@@ -80,7 +80,7 @@ public static partial class RootTaskI64
             {
                 fds[1] = new PollFd
                 {
-                    Descriptor = pair.Socket!.PollDescriptor,
+                    Descriptor = pair.CallerSocket!.Descriptor,
                     Events = frame.Interest == UdpInterest.Read ? Readable : Writable
                 };
                 count++;

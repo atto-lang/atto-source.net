@@ -100,48 +100,6 @@ internal sealed class UdpLoopbackHost : IDisposable
 
     private void Exit() => Volatile.Write(ref _lifecycle, Idle);
 
-    // Only the owning caller-driven reactor may borrow this descriptor.
-    // The root frame retains the socket until its poll registration settles.
-    internal int PollDescriptor => _socket.SafeHandle.DangerousGetHandle().ToInt32();
-
-    internal bool TrySendTo(int destinationPort, ReadOnlySpan<byte> payload)
-    {
-        if (destinationPort is < 1 or > 65535)
-            throw new ArgumentOutOfRangeException(nameof(destinationPort));
-        Enter();
-        try
-        {
-            _authorize(_requestedPort, Action.Local);
-            _authorize(destinationPort, Action.Send);
-            if (payload.Length > MaxPayload)
-                throw new ArgumentOutOfRangeException(nameof(payload));
-            int sent = _socket.SendTo(payload, SocketFlags.None,
-                new IPEndPoint(IPAddress.Loopback, destinationPort));
-            if (sent != payload.Length) throw new IOException("partial UDP datagram send");
-            return true;
-        }
-        catch (SocketException ex) when (ex.SocketErrorCode == SocketError.WouldBlock) { return false; }
-        finally { Exit(); }
-    }
-
-    internal Packet? TryReceiveFrom(byte[] scratch)
-    {
-        Enter();
-        try
-        {
-            _authorize(_requestedPort, Action.Local);
-            EndPoint endpoint = new IPEndPoint(IPAddress.Any, 0);
-            int count = _socket.ReceiveFrom(scratch.AsSpan(), SocketFlags.None, ref endpoint);
-            return AcceptPacket(endpoint, scratch, count);
-        }
-        catch (SocketException ex) when (ex.SocketErrorCode == SocketError.WouldBlock) { return null; }
-        catch (SocketException ex) when (ex.SocketErrorCode == SocketError.MessageSize)
-        {
-            throw new InvalidDataException("UDP datagram truncated and discarded", ex);
-        }
-        finally { Exit(); }
-    }
-
     // Cancellation settles the local socket operation; it is not a guarantee
     // that a datagram was never accepted by the operating system.
     internal async ValueTask SendToAsync(int destinationPort, ReadOnlyMemory<byte> payload,

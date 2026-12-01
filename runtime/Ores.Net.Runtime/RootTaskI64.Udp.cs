@@ -34,6 +34,7 @@ public static partial class RootTaskI64
         internal Owner Child = null!;
         internal Owner? Joiner;
         internal UdpLoopbackHost? Socket;
+        internal CallerUdpSocket? CallerSocket;
         internal UdpLoopbackHost.Packet? Packet;
         internal Exception? Failure;
         internal bool ReaderRetired, ChildRetired, SocketClosed, Finished;
@@ -43,7 +44,7 @@ public static partial class RootTaskI64
 
         internal void PublishBound()
         {
-            int port = Socket!.LocalPort;
+            int port = CallerSocket?.LocalPort ?? Socket!.LocalPort;
             if (onBound is null) BoundPort.TrySetResult(port);
             else onBound(port);
         }
@@ -109,6 +110,8 @@ public static partial class RootTaskI64
 
         internal void CloseSocket()
         {
+            CallerSocket?.Dispose();
+            CallerSocket = null;
             Socket?.Dispose();
             Socket = null;
             SocketClosed = true;
@@ -208,11 +211,12 @@ public static partial class RootTaskI64
                     Park(owner, operand);
                     return false;
                 case StepBindUdp when !frame.Producer && !frame.Bound:
-                    pair.Socket = UdpLoopbackHost.Bind(0, pair.Authorize);
+                    if (pair.CallerDriven) pair.CallerSocket = CallerUdpSocket.Bind(pair.Authorize);
+                    else pair.Socket = UdpLoopbackHost.Bind(0, pair.Authorize);
                     frame.Bound = true;
                     pair.PublishBound();
                     break;
-                case StepReceiveUdp when !frame.Producer && !frame.Received && pair.Socket is not null:
+                case StepReceiveUdp when !frame.Producer && !frame.Received && frame.Bound:
                 {
                     if (operand is < 1 or > UdpLoopbackHost.MaxPayload)
                         throw new InvalidOperationException("Invalid compiled UDP capacity");
@@ -224,19 +228,19 @@ public static partial class RootTaskI64
                         pair.ReadParks++;
                         return false;
                     }
-                    var receive = pair.Socket.ReceiveFromAsync((int)operand, pair.Token);
+                    var receive = pair.Socket!.ReceiveFromAsync((int)operand, pair.Token);
                     if (!receive.IsCompleted) pair.ReadParks++;
                     _ = ObserveUdpReceive(owner, receive);
                     return false;
                 }
-                case StepSendUdp when !frame.Producer && !frame.Sent && pair.Socket is not null && pair.Packet is { } reply:
+                case StepSendUdp when !frame.Producer && !frame.Sent && pair.Packet is { } reply:
                     if (pair.CallerDriven)
                     {
                         frame.Interest = UdpInterest.Write;
                         if (TryCallerUdp(owner)) break;
                         return false;
                     }
-                    _ = ObserveUdpSend(owner, pair.Socket.SendToAsync(reply.SourcePort, reply.CopyBytes(), pair.Token));
+                    _ = ObserveUdpSend(owner, pair.Socket!.SendToAsync(reply.SourcePort, reply.CopyBytes(), pair.Token));
                     return false;
                 case StepCloseUdp when !frame.Producer && frame.Sent:
                     pair.CloseSocket();
@@ -257,7 +261,7 @@ public static partial class RootTaskI64
         var pair = frame.Pair;
         if (frame.Interest == UdpInterest.Read)
         {
-            var received = pair.Socket!.TryReceiveFrom(frame.ReceiveBuffer!);
+            var received = pair.CallerSocket!.TryReceive(frame.ReceiveBuffer!);
             if (received is null)
             {
                 currentCaller!.UdpPoller!.Arm(owner);
@@ -271,7 +275,7 @@ public static partial class RootTaskI64
         else
         {
             var reply = pair.Packet!;
-            if (!pair.Socket!.TrySendTo(reply.SourcePort, reply.Bytes))
+            if (!pair.CallerSocket!.TrySend(reply.SourcePort, reply.Bytes))
             {
                 currentCaller!.UdpPoller!.Arm(owner);
                 return false;
