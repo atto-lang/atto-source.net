@@ -1099,7 +1099,21 @@ public static partial class OresStructuredParser
                 patternBracketDepth--;
                 patternBracket = true;
             }
-            if (!patternBracket && !booleanPackBracket && !(allowStaticTupleProjection && sawTupleDeclaration))
+            // Admit exactly one candidate selector bracket pair before the
+            // general collection gate; the statement reader validates its contents.
+            bool conditionalSelectorBracket = false;
+            if (!insideConditionalSelectorList && ch == '[' &&
+                previousToken is ("^?=" or "return?="))
+            {
+                insideConditionalSelectorList = true;
+                conditionalSelectorBracket = true;
+            }
+            else if (insideConditionalSelectorList && ch == ']')
+            {
+                insideConditionalSelectorList = false;
+                conditionalSelectorBracket = true;
+            }
+            if (!conditionalSelectorBracket && !patternBracket && !booleanPackBracket && !(allowStaticTupleProjection && sawTupleDeclaration))
                 SafeCollectionSourceAdmission.RejectUnverifiedBracket(ch, offset);
             // Injection changes ownership and lifetime authority. The scalar
             // CIL bootstrap cannot treat an annotation as harmless metadata.
@@ -1288,17 +1302,7 @@ public static partial class OresStructuredParser
             // fail-closed macro and ownership admission gates.
             else if (ch is '!' or '¬') index++;
             else if (ch is '⧖' or '∂') index++;
-            else if (ch == '[' && previousToken is ("^?=" or "return?="))
-            {
-                insideConditionalSelectorList = true;
-                index++;
-            }
-            else if (ch == ']' && insideConditionalSelectorList)
-            {
-                insideConditionalSelectorList = false;
-                index++;
-            }
-            else if (patternBracket || booleanPackBracket || "()+-*/{}:;=<>.,?~&".IndexOf(ch) >= 0 ||
+            else if (conditionalSelectorBracket || patternBracket || booleanPackBracket || "()+-*/{}:;=<>.,?~&".IndexOf(ch) >= 0 ||
                 (ch == '|' && (precededByString || ownedUnwind || scalarAliasLexicalCandidate)) ||
                 (allowStaticTupleProjection && sawTupleDeclaration && ch is ('[' or ']')) ||
                 (moduleMode && "[]/>!|&".IndexOf(ch) >= 0)) index++;
