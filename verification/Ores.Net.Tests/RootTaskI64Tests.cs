@@ -9,6 +9,81 @@ internal static class RootTaskI64Tests
         if (!condition) throw new Exception("Root Task-i64: " + reason);
     }
 
+    internal static void VerifyCallerDriven()
+    {
+        Thread caller = Thread.CurrentThread;
+        long deadline = 0;
+        int turns = 0;
+        var result = RootTaskI64.RunOnCaller(() =>
+            RootTaskI64.RunTimedScheduledAsync((int pc, ref long slot, out ulong delay) =>
+            {
+                delay = 0;
+                Require(ReferenceEquals(Thread.CurrentThread, caller), "guest turn left the caller");
+                Require(RootTaskI64.CarrierCount == 1 && RootTaskI64.SpawnedCarrierCount == 0,
+                    "caller mode started a dedicated carrier");
+                Require(turns++ == pc, "caller replayed a continuation");
+                switch (pc)
+                {
+                    case 0:
+                        slot = 19;
+                        return RootTaskI64.StepCooperate;
+                    case 1:
+                        delay = 20_000_000;
+                        deadline = System.Diagnostics.Stopwatch.GetTimestamp() +
+                            System.Diagnostics.Stopwatch.Frequency / 50;
+                        return RootTaskI64.StepSleep;
+                    case 2:
+                        Require(System.Diagnostics.Stopwatch.GetTimestamp() >= deadline,
+                            "caller timer resumed early");
+                        slot += 23;
+                        return RootTaskI64.StepComplete;
+                    default: throw new InvalidOperationException("unexpected caller continuation");
+                }
+            }));
+        Require(result.Value == 42 && result.ProducerBodyRetired && result.ObserverDistinct &&
+            result.CooperativeHandoffs == 1 && result.TimerHandoffs == 1 && turns == 3,
+            "caller loop lost the guest result or a handoff");
+
+        RootTaskI64.Owner? cancelled = null;
+        int foreignAdmissionDenied = 0;
+        Require(RootTaskI64.RunOnCaller(() =>
+        {
+            var foreign = new Thread(() =>
+            {
+                try { RootTaskI64.Start(() => -1); }
+                catch (InvalidOperationException) { foreignAdmissionDenied = 1; }
+            });
+            foreign.UnsafeStart();
+            Require(foreign.Join(TimeSpan.FromSeconds(5)), "foreign admission did not settle");
+            try
+            {
+                _ = RootTaskI64.RunOnCaller(() => Task.FromResult(false));
+                return Task.FromResult(false);
+            }
+            catch (InvalidOperationException) { }
+            cancelled = RootTaskI64.Start(() => throw new Exception("cancelled guest ran"));
+            Require(cancelled.CancelBeforeClaim(), "caller mode claimed a producer before dispatch");
+            return Task.FromResult(true);
+        }), "nested caller loop was admitted");
+        Require(foreignAdmissionDenied == 1, "foreign thread admitted work into caller mode");
+        Require(cancelled is { ProducerExecutions: 0 } && cancelled.PhysicalDone.IsCompletedSuccessfully,
+            "pre-claim cancellation did not retire on the caller");
+
+        RootTaskI64.Owner? admitted = null;
+        var failure = new InvalidOperationException("caller admission failed");
+        try
+        {
+            RootTaskI64.RunOnCaller<int>(() =>
+            {
+                admitted = RootTaskI64.Start(() => 42);
+                throw failure;
+            });
+        }
+        catch (InvalidOperationException error) when (ReferenceEquals(error, failure)) { }
+        Require(admitted is { ProducerExecutions: 1 } && admitted.PhysicalDone.IsCompletedSuccessfully &&
+            RootTaskI64.SpawnedCarrierCount == 0, "failed admission left work behind");
+    }
+
     private static async Task VerifyPairClaimAndIndependentTimer()
     {
         var limit = TimeSpan.FromSeconds(10);

@@ -27,6 +27,8 @@ public static partial class RootTaskI64
     private static int head, count, active, sleepingCount;
     private static int startedCarriers;
     private static bool timerKeeper;
+    private static Carrier? callerCarrier;
+    [ThreadStatic] private static Carrier? currentCaller;
 
     private sealed class Carrier
     {
@@ -34,6 +36,7 @@ public static partial class RootTaskI64
         // The token is sticky across publication racing entry into TryTake.
         internal readonly BlockingCollection<byte> Wake = new(1);
         internal bool Parked;
+        internal bool Driving;
     }
 
     private static class Configuration
@@ -49,7 +52,53 @@ public static partial class RootTaskI64
         throw new InvalidOperationException($"ATTO_ROOT_CARRIERS must be an integer from 1 to {MaxCarriers}");
     }
 
-    public static int CarrierCount => Configuration.CarrierCount;
+    public static int CarrierCount =>
+        Volatile.Read(ref callerCarrier) is null ? Configuration.CarrierCount : 1;
+
+    public static int SpawnedCarrierCount => Volatile.Read(ref startedCarriers);
+
+    /// <summary>
+    /// Drive an exclusive root session on the calling thread. The entry
+    /// synchronously admits work and returns its terminal result task.
+    /// </summary>
+    public static T RunOnCaller<T>(Func<Task<T>> entry)
+    {
+        ArgumentNullException.ThrowIfNull(entry);
+        var carrier = new Carrier();
+        using var wake = carrier.Wake;
+        lock (Gate)
+        {
+            if (startedCarriers != 0 || active != 0 || callerCarrier is not null)
+                throw new InvalidOperationException("Caller mode requires an idle root with no spawned carriers");
+            callerCarrier = currentCaller = carrier;
+        }
+        try
+        {
+            Task<T> result = entry();
+            DrainCaller();
+            return result.GetAwaiter().GetResult();
+        }
+        finally
+        {
+            try { DrainCaller(); }
+            finally
+            {
+                lock (Gate)
+                {
+                    callerCarrier = null;
+                    currentCaller = null;
+                }
+            }
+        }
+    }
+
+    private static void DrainCaller()
+    {
+        if (currentCaller is not { Driving: false } carrier) return;
+        carrier.Driving = true;
+        try { RunCarrier(carrier, callerDriven: true); }
+        finally { carrier.Driving = false; }
+    }
 
     public sealed class Owner
     {
@@ -294,6 +343,7 @@ public static partial class RootTaskI64
 
     private static void WakeIdleCarriersLocked()
     {
+        if (callerCarrier is { Parked: true } caller) caller.Wake.TryAdd(0);
         for (int i = 0; i < startedCarriers; i++)
             if (Carriers[i].Parked) Carriers[i].Wake.TryAdd(0);
     }
@@ -325,6 +375,12 @@ public static partial class RootTaskI64
 
     private static void EnsureCarriersLocked()
     {
+        if (callerCarrier is not null)
+        {
+            if (currentCaller != callerCarrier)
+                throw new InvalidOperationException("Root admission belongs to the caller thread");
+            return;
+        }
         while (startedCarriers < CarrierCount)
         {
             var carrier = new Carrier();
@@ -339,7 +395,7 @@ public static partial class RootTaskI64
         }
     }
 
-    private static void RunCarrier(Carrier carrier)
+    private static void RunCarrier(Carrier carrier, bool callerDriven = false)
     {
         bool keptTimer = false;
         for (;;)
@@ -351,6 +407,7 @@ public static partial class RootTaskI64
                 carrier.Parked = false;
                 if (keptTimer) timerKeeper = false;
                 keptTimer = false;
+                if (callerDriven && active == 0) return;
                 long now = sleepingCount == 0 ? 0 : Stopwatch.GetTimestamp();
                 long nextDeadline = PublishDueLocked(now);
                 owner = ClaimReadyLocked();
@@ -520,6 +577,7 @@ public static partial class RootTaskI64
 
     private static Task<Receipt> ObserveRoot(Owner owner)
     {
+        DrainCaller();
         var completion = new TaskCompletionSource<Receipt>(TaskCreationOptions.RunContinuationsAsynchronously);
         _ = CompleteRoot(owner, completion);
         return completion.Task;

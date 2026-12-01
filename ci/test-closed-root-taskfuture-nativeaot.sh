@@ -201,6 +201,12 @@ for name in taskfuture-int future-int taskfuture-cooperate-int task-i64-timer ta
   else
     run_guest "$app" "$out" "$handoffs" "$timers"
   fi
+  if [[ "$udp" != true ]]; then
+    ATTO_ROOT_CARRIERS=10 timeout 15s "$app" --single-threaded >"$out/caller.out" 2>"$out/caller.err"
+    printf '42\n' | cmp -s - "$out/caller.out"
+    grep -Fxq 'ROOT_I64_CALLER; carriers=1; spawned=0' "$out/caller.err"
+    printf 'ROOT_I64_CALLER_PASS|case=%s\n' "$name"
+  fi
   [[ "$(sha256sum "$source" | cut -d' ' -f1)" == "$fixture_sha" ]]
   [[ "$(sha256sum "$compiler" | cut -d' ' -f1)" == "$compiler_sha" ]]
   printf 'CLOSED_TASK_NATIVEAOT_PASS|head=%s|case=%s|value=42|compiler_sha256=%s|fixture_sha256=%s|cil_sha256=%s|artifact_sha256=%s\n' "$EXPECTED_HEAD" "$name" "$compiler_sha" "$fixture_sha" "$(sha256sum "$out/OresGenerated.dll" | cut -d' ' -f1)" "$(sha256sum "$app" | cut -d' ' -f1)"

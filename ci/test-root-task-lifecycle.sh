@@ -33,3 +33,9 @@ for carriers in 1 2 10; do
   printf 'ROOT_TASK_LIFECYCLE_HOST_PASS %s carriers=%s test_blob=%s\n' "$profile" "$carriers" \
     "$(git hash-object verification/Ores.Net.Tests/RootTaskI64Tests.cs)"
 done
+ATTO_ROOT_CARRIERS=10 "${runner[@]}" --single-threaded >"$work/stdout" 2>"$work/stderr" || {
+  cat "$work/stdout" "$work/stderr" >&2
+  exit 1
+}
+[[ "$(cat "$work/stdout")" == ROOT_TASK_CALLER_HOST_PASS && ! -s "$work/stderr" ]]
+printf 'ROOT_TASK_CALLER_HOST_PASS %s\n' "$profile"

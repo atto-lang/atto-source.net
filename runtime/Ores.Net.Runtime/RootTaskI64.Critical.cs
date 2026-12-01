@@ -75,6 +75,7 @@ public static partial class RootTaskI64
             // The frames have independent dispatch claims. They arbitrate
             // only the lexical critical region and structured join.
             AdmitPair(scope.Root, scope.Child, startProducer: true, serialize: false);
+            DrainCaller();
             await Task.WhenAll(scope.Root.PhysicalDone, scope.Child.PhysicalDone).ConfigureAwait(false);
         }
         finally

@@ -2,6 +2,9 @@ using Ores.Net.Runtime;
 using System.Collections.Concurrent;
 using System.Globalization;
 
+#if !UDP_TASK_I64
+bool callerDriven = args is ["--single-threaded"];
+#endif
 try
 {
 #if UDP_TASK_I64
@@ -25,7 +28,8 @@ try
     await Console.Error.WriteLineAsync(
         $"UDP_I64_RECEIPT read_parks={receipt.ReadParks} io_wakes={receipt.IoWakes} timer_parks={receipt.TimerParks} both_frames_retired={receipt.BothFramesRetired} socket_closed={receipt.SocketClosed}");
 #elif ASYNC_ITERATOR_I64
-    var iterator = await RootTaskI64.RunIteratorAsync(Oreslang.Generated.OresProgram.RunAsyncIteratorI64Step);
+    var iterator = await RunGuest(callerDriven,
+        () => RootTaskI64.RunIteratorAsync(Oreslang.Generated.OresProgram.RunAsyncIteratorI64Step));
     await Console.Out.WriteLineAsync(iterator.Value.ToString(CultureInfo.InvariantCulture));
     await Console.Error.WriteLineAsync(
         $"ITERATOR_I64_RECEIPT; demand_parks={iterator.DemandParks}; yield_parks={iterator.YieldParks}; timer_parks={iterator.TimerParks}; consumer_cooperations={iterator.ConsumerCooperations}; both_frames_retired={iterator.BothFramesRetired}");
@@ -41,7 +45,7 @@ try
     }
     var critical = args is ["--prove-contended"]
         ? (await VerifyCriticalContention(compiled, cancel: false))!
-        : await RootTaskI64.RunCritical(compiled).Completion;
+        : await RunGuest(callerDriven, () => RootTaskI64.RunCritical(compiled).Completion);
     await Console.Out.WriteLineAsync(critical.Value.ToString(CultureInfo.InvariantCulture));
     await Console.Error.WriteLineAsync(
         $"CRITICAL_I64_RECEIPT; lock_parks={critical.LockParks}; claims={critical.Claims}; releases={critical.Releases}; timer_parks={critical.TimerParks}; both_frames_retired={critical.BothFramesRetired}");
@@ -49,7 +53,8 @@ try
     bool proveParallel = args.Length == 1 && args[0] == "--prove-parallel";
     var channel = proveParallel
         ? await VerifyParallelChannels(Oreslang.Generated.OresProgram.RunChannelTaskI64Step)
-        : await RootTaskI64.RunChannelAsync(Oreslang.Generated.OresProgram.RunChannelTaskI64Step);
+        : await RunGuest(callerDriven,
+            () => RootTaskI64.RunChannelAsync(Oreslang.Generated.OresProgram.RunChannelTaskI64Step));
     if (!channel.BothFramesRetired)
         throw new InvalidOperationException("Channel producer and consumer did not retire");
     await Console.Out.WriteLineAsync(channel.Value.ToString(CultureInfo.InvariantCulture));
@@ -67,15 +72,18 @@ try
         await Console.Error.WriteLineAsync("CHANNEL_I64_PARALLEL_ROOTS=2");
 #else
 #if TIMED_TASK_I64
-    var receipt = await RootTaskI64.RunTimedScheduledAsync(Oreslang.Generated.OresProgram.RunTimedTaskI64Step);
+    var receipt = await RunGuest(callerDriven,
+        () => RootTaskI64.RunTimedScheduledAsync(Oreslang.Generated.OresProgram.RunTimedTaskI64Step));
     if (receipt.TimerHandoffs <= 0)
         throw new InvalidOperationException("Timed producer did not enter a timer wait");
 #elif SCHEDULED_TASK_I64
-    var receipt = await RootTaskI64.RunScheduledAsync(Oreslang.Generated.OresProgram.RunTaskI64Step);
+    var receipt = await RunGuest(callerDriven,
+        () => RootTaskI64.RunScheduledAsync(Oreslang.Generated.OresProgram.RunTaskI64Step));
     if (receipt.CooperativeHandoffs <= 0)
         throw new InvalidOperationException("Scheduled producer did not return its carrier");
 #else
-    var receipt = await RootTaskI64.RunAsync(Oreslang.Generated.OresProgram.RunTaskI64Producer);
+    var receipt = await RunGuest(callerDriven,
+        () => RootTaskI64.RunAsync(Oreslang.Generated.OresProgram.RunTaskI64Producer));
 #endif
     if (receipt.ProducerExecutions != 1 || !receipt.ObserverDistinct || !receipt.ProducerBodyRetired)
         throw new InvalidOperationException("Task-i64 root lifecycle receipt failed");
@@ -87,6 +95,10 @@ try
 #if TIMED_TASK_I64
     await Console.Error.WriteLineAsync($"TASK_I64_TIMER_HANDOFFS={receipt.TimerHandoffs}");
 #endif
+#endif
+#if !UDP_TASK_I64
+    if (callerDriven)
+        Console.Error.WriteLine($"ROOT_I64_CALLER; carriers=1; spawned={RootTaskI64.SpawnedCarrierCount}");
 #endif
     return 0;
 }
@@ -110,6 +122,11 @@ catch (Exception error) when (error is ArgumentException or UnauthorizedAccessEx
     await Console.Error.WriteLineAsync($"UDP Task-i64 FAILED {code}");
     return 70;
 }
+#endif
+
+#if !UDP_TASK_I64
+static Task<T> RunGuest<T>(bool callerDriven, Func<Task<T>> admit) =>
+    callerDriven ? Task.FromResult(RootTaskI64.RunOnCaller(admit)) : admit();
 #endif
 
 #if CHANNEL_TASK_I64

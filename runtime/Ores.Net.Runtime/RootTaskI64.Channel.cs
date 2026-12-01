@@ -460,6 +460,7 @@ public static partial class RootTaskI64
         pair.Sender = sender;
         AdmitPair(receiver, sender, startProducer: true);
 
+        DrainCaller();
         await Task.WhenAll(receiver.PhysicalDone, sender.PhysicalDone).ConfigureAwait(false);
         _ = sender.Outcome.Exception;
         _ = receiver.Outcome.Exception;
