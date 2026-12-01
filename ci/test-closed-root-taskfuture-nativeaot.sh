@@ -16,6 +16,8 @@ fixture_dir="$root/tests/fixtures/portable-task-v2-pilot"
 [[ ! -L "$fixture_dir/taskfuture-cooperate-int.atto" && "$(git hash-object --no-filters "$fixture_dir/taskfuture-cooperate-int.atto")" == "1eb520cb2648b631b08a346ddfb043667bd8dfad" ]]
 timed_source="$root/examples/task-i64-timer.atto"
 [[ ! -L "$timed_source" && "$(git hash-object --no-filters "$timed_source")" == "73c22de47fadbb93cead32d9d36f5d2ba19b6953" ]]
+channel_source="$root/examples/task-i64-channel.atto"
+[[ ! -L "$channel_source" && "$(git hash-object --no-filters "$channel_source")" == "5b41e19833748fb880fc1efa38c1d15988ed9618" ]]
 work="$(mktemp -d)"
 trap 'rm -rf -- "$work"' EXIT
 # Require successful process termination, not merely expected stdout before a failure.
@@ -83,24 +85,36 @@ dotnet publish "$project" -c Release -r linux-x64 --self-contained true -p:Publi
 compiler="$work/compiler/oresnet"
 bash verification/assert-linux-native-release.sh "$compiler"
 compiler_sha="$(sha256sum "$compiler" | cut -d' ' -f1)"
-for name in taskfuture-int future-int taskfuture-cooperate-int task-i64-timer; do
+for name in taskfuture-int future-int taskfuture-cooperate-int task-i64-timer task-i64-channel; do
   out="$work/$name"; mkdir "$out"
   source="$fixture_dir/$name.atto"
-  if [[ "$name" == task-i64-timer ]]; then source="$timed_source"; fi
+  action=task-i64
+  case "$name" in
+    task-i64-timer) source="$timed_source";;
+    task-i64-channel) source="$channel_source"; action=channel-task-i64;;
+  esac
   fixture_sha="$(sha256sum "$source" | cut -d' ' -f1)"
-  "$compiler" check-task-i64 "$source"
-  "$compiler" compile-task-i64 "$source" --out "$out/OresGenerated.dll"
+  "$compiler" "check-$action" "$source"
+  "$compiler" "compile-$action" "$source" --out "$out/OresGenerated.dll"
   [[ -s "$out/OresGenerated.dll" && ! -L "$out/OresGenerated.dll" ]]
-  scheduled=false; timed=false; handoffs=0; timers=0
+  scheduled=false; timed=false; channel=false; handoffs=0; timers=0
   case "$name" in
     taskfuture-cooperate-int) scheduled=true; handoffs=3;;
     task-i64-timer) timed=true; handoffs=1; timers=2;;
+    task-i64-channel) channel=true;;
   esac
-  dotnet clean "$host" -p:ScheduledTaskI64="$scheduled" -p:TimedTaskI64="$timed" -c Release -r linux-x64 "-p:GeneratedAssembly=$out/OresGenerated.dll"
-  dotnet publish "$host" -p:ScheduledTaskI64="$scheduled" -p:TimedTaskI64="$timed" -c Release -r linux-x64 --self-contained true -p:PublishAot=true "-p:GeneratedAssembly=$out/OresGenerated.dll" -o "$out/app" -warnaserror
+  dotnet clean "$host" -p:ScheduledTaskI64="$scheduled" -p:TimedTaskI64="$timed" -p:ChannelTaskI64="$channel" -c Release -r linux-x64 "-p:GeneratedAssembly=$out/OresGenerated.dll"
+  dotnet publish "$host" -p:ScheduledTaskI64="$scheduled" -p:TimedTaskI64="$timed" -p:ChannelTaskI64="$channel" -c Release -r linux-x64 --self-contained true -p:PublishAot=true "-p:GeneratedAssembly=$out/OresGenerated.dll" -o "$out/app" -warnaserror
   app="$out/app/oreslang-task-i64"
   bash verification/assert-linux-native-release.sh "$app"
-  run_guest "$app" "$out" "$handoffs" "$timers"
+  if [[ "$channel" == true ]]; then
+    timeout 15s "$app" >"$out/guest.out" 2>"$out/guest.err"
+    printf '42\n' | cmp -s - "$out/guest.out"
+    printf '%s\n' 'CHANNEL_I64_RECEIPT; read_parks=2; write_parks=1; join_parks=1; timer_parks=1; both_frames_retired=True' | cmp -s - "$out/guest.err"
+    cat "$out/guest.err"
+  else
+    run_guest "$app" "$out" "$handoffs" "$timers"
+  fi
   [[ "$(sha256sum "$source" | cut -d' ' -f1)" == "$fixture_sha" ]]
   [[ "$(sha256sum "$compiler" | cut -d' ' -f1)" == "$compiler_sha" ]]
   printf 'CLOSED_TASK_NATIVEAOT_PASS|head=%s|case=%s|value=42|compiler_sha256=%s|fixture_sha256=%s|cil_sha256=%s|artifact_sha256=%s\n' "$EXPECTED_HEAD" "$name" "$compiler_sha" "$fixture_sha" "$(sha256sum "$out/OresGenerated.dll" | cut -d' ' -f1)" "$(sha256sum "$app" | cut -d' ' -f1)"

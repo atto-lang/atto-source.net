@@ -6,7 +6,7 @@ namespace Ores.Net.Runtime;
 /// Soft-RT root-only executor for closed scalar producers. Generated
 /// resumable producers retain one scalar slot across scheduler waits.
 /// </summary>
-public static class RootTaskI64
+public static partial class RootTaskI64
 {
     private const int Capacity = 64;
     public const int MaxSuspensionSteps = 16;
@@ -32,6 +32,7 @@ public static class RootTaskI64
         private Func<long>? producer;
         private ScheduledProducer? scheduled;
         private TimedScheduledProducer? timed;
+        internal ChannelFrame? Channel { get; }
         private long slot;
         private int pc, cooperativeHandoffs, timerHandoffs;
         private bool claimed, cancelled;
@@ -42,11 +43,13 @@ public static class RootTaskI64
         private readonly TaskCompletionSource retired =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        internal Owner(Func<long>? producer, ScheduledProducer? scheduled, TimedScheduledProducer? timed)
+        internal Owner(Func<long>? producer, ScheduledProducer? scheduled, TimedScheduledProducer? timed,
+            ChannelFrame? channel = null)
         {
             this.producer = producer;
             this.scheduled = scheduled;
             this.timed = timed;
+            Channel = channel;
         }
         public Task PhysicalDone => retired.Task;
         public int ProducerExecutions => Volatile.Read(ref executions);
@@ -95,25 +98,29 @@ public static class RootTaskI64
             try
             {
                 if (first) Interlocked.Increment(ref executions);
-                if (scheduled is null && timed is null)
+                if (scheduled is null && timed is null && Channel is null)
                 {
                     result.TrySetResult(producer!());
                     return StepComplete;
                 }
-                int step = timed is not null
-                    ? timed(pc, ref slot, out nanoseconds)
-                    : scheduled!(pc, ref slot);
+                int step = Channel is not null
+                    ? Channel.Invoke(pc, out nanoseconds)
+                    : timed is not null ? timed(pc, ref slot, out nanoseconds) : scheduled!(pc, ref slot);
                 switch (step)
                 {
                     case StepCooperate when pc < MaxSuspensionSteps:
                         pc++;
                         Interlocked.Increment(ref cooperativeHandoffs);
                         return StepCooperate;
-                    case StepSleep when timed is not null && pc < MaxSuspensionSteps:
+                    case StepSleep when (timed is not null || Channel is not null) && pc < MaxSuspensionSteps:
                         pc++;
                         return StepSleep;
+                    case StepReadChannel or StepWriteChannel or StepJoinChannelProducer
+                        when Channel is not null && pc < MaxSuspensionSteps:
+                        pc++;
+                        return step;
                     case StepComplete:
-                        result.TrySetResult(slot);
+                        result.TrySetResult(Channel is not null ? Channel.Slots[0] : slot);
                         return StepComplete;
                     default:
                         throw new InvalidOperationException("Invalid compiled Task-i64 transition");
@@ -126,6 +133,8 @@ public static class RootTaskI64
                 return StepComplete;
             }
         }
+
+        internal Task<long> Outcome => result.Task;
 
         internal void MarkTimerParked() => Interlocked.Increment(ref timerHandoffs);
 
@@ -141,6 +150,7 @@ public static class RootTaskI64
                 scheduled = null;
                 timed = null;
                 slot = 0;
+                if (Channel is not null) Array.Clear(Channel.Slots);
             }
             retired.TrySetResult();
         }
@@ -251,24 +261,8 @@ public static class RootTaskI64
                 if (count == 0) { pumping = false; return; }
                 owner = DequeueLocked();
             }
-            int step = owner.Execute(out ulong nanoseconds);
-            if (step == StepCooperate)
-            {
-                lock (Gate) EnqueueLocked(owner);
-            }
-            else if (step == StepSleep)
-            {
-                try { Park(owner, nanoseconds); }
-                catch (Exception error)
-                {
-                    owner.Fail(error);
-                    Retire(owner);
-                }
-            }
-            else
-            {
-                Retire(owner);
-            }
+            if (owner.Channel is not null) RunChannelTurn(owner);
+            else RunScalarTurn(owner);
 
             // Bounded batches release the underlying CLR carrier to its pool.
             if (++turns == 8)
@@ -281,6 +275,28 @@ public static class RootTaskI64
                 // A rejected reschedule must not strand already-owned work.
                 turns = 0;
             }
+        }
+    }
+
+    private static void RunScalarTurn(Owner owner)
+    {
+        int step = owner.Execute(out ulong nanoseconds);
+        if (step == StepCooperate)
+        {
+            lock (Gate) EnqueueLocked(owner);
+        }
+        else if (step == StepSleep)
+        {
+            try { Park(owner, nanoseconds); }
+            catch (Exception error)
+            {
+                owner.Fail(error);
+                Retire(owner);
+            }
+        }
+        else
+        {
+            Retire(owner);
         }
     }
 

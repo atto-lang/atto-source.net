@@ -33,15 +33,7 @@ public static class TaskI64Source
 {
     public static VerifiedTaskI64Program Check(string source)
     {
-        ArgumentNullException.ThrowIfNull(source);
-        // Reuse scalar validation (including malformed UTF-16 and byte bounds)
-        // on producer expressions below; enforce the whole input budget here.
-        if (source.Length > 1_048_576 || Encoding.UTF8.GetByteCount(source) > 1_048_576)
-            throw new FormatException("Task-i64 source exceeds 1 MiB");
-        if (source.Contains('\0')) throw new FormatException("Task-i64 source contains NUL");
-        try { _ = new UTF8Encoding(false, true).GetByteCount(source); }
-        catch (EncoderFallbackException error) { throw new FormatException("Task-i64 source contains invalid UTF-16", error); }
-        var tokens = Lex(source);
+        var tokens = Tokenize(source);
         int at = 0;
         string Current() => at < tokens.Count ? tokens[at] : "";
         void Expect(string token)
@@ -221,7 +213,7 @@ public static class TaskI64Source
         return new VerifiedTaskI64Program(producer, handoffs, valueStep);
     }
 
-    private static ulong ParseDuration(string literal)
+    internal static ulong ParseDuration(string literal)
     {
         if (literal.Length == 0 || !char.IsAsciiDigit(literal[0]))
             throw new FormatException(literal == "-"
@@ -255,8 +247,17 @@ public static class TaskI64Source
         return magnitude * scale;
     }
 
-    private static List<string> Lex(string source)
+    internal static List<string> Tokenize(string source)
     {
+        ArgumentNullException.ThrowIfNull(source);
+        // Reuse scalar validation (including malformed UTF-16 and byte bounds)
+        // on producer expressions below; enforce the whole input budget here.
+        if (source.Length > 1_048_576 || Encoding.UTF8.GetByteCount(source) > 1_048_576)
+            throw new FormatException("Task-i64 source exceeds 1 MiB");
+        if (source.Contains('\0')) throw new FormatException("Task-i64 source contains NUL");
+        try { _ = new UTF8Encoding(false, true).GetByteCount(source); }
+        catch (EncoderFallbackException error) { throw new FormatException("Task-i64 source contains invalid UTF-16", error); }
+
         var tokens = new List<string>();
         for (int i = 0; i < source.Length;)
         {
@@ -283,17 +284,19 @@ public static class TaskI64Source
                 continue;
             }
             int start = i++;
-            if (c == '|' && i < source.Length && source[i] == '>')
+            if (i < source.Length && ((c == '|' && source[i] == '>') ||
+                (c is '<' or '>' && source[i] == c)))
             {
                 i++;
-                tokens.Add("|>");
+                tokens.Add(source[start..i]);
+                if (tokens.Count > 100_000) throw new FormatException("Task-i64 token budget exceeded");
                 continue;
             }
             if (IdentifierPart(c))
             {
                 while (i < source.Length && IdentifierPart(source[i])) i++;
             }
-            else if (!"(){}:;=<>.+-*^".Contains(c))
+            else if (!"(){}:;=<>.,+-*^".Contains(c))
                 throw new FormatException($"Unsupported Task-i64 source character at offset {start}");
             if (i - start > 128) throw new FormatException("Task-i64 token exceeds 128 characters");
             tokens.Add(source[start..i]);
@@ -302,7 +305,7 @@ public static class TaskI64Source
         return tokens;
     }
 
-    private static bool IsBinding(string name) => !(name.Length is < 1 or > 128 || !IdentifierStart(name[0]) ||
+    internal static bool IsBinding(string name) => !(name.Length is < 1 or > 128 || !IdentifierStart(name[0]) ||
             !name.All(IdentifierPart) || name is "task" or "await" or "return" or "susp" or "suspends" or "val" or "sync" or
                 "Future" or "TaskFuture" or "Task" or "self" or "main" or "int" or "let" or "const" or
                 "throw" or "raise" or "panic" or "async" or "suspend" or "spawn" or

@@ -77,6 +77,23 @@ internal static class TaskI64SourceTests
             throw new Exception("Task-i64 timer validation accepted " + literal);
         }
 
+        string channelSource = File.ReadAllText("examples/task-i64-channel.atto");
+        var channel = ChannelTaskI64Source.Check(channelSource);
+        foreach (var rejected in new[]
+        {
+            channelSource.Replace("new<int>(1)", "new<int>(0)", StringComparison.Ordinal),
+            channelSource.Replace("writech values, 22;", "writech foreign, 22;", StringComparison.Ordinal),
+            channelSource.Replace("values >> val first;", "", StringComparison.Ordinal),
+            channelSource.Replace("return first +", "return unknown +", StringComparison.Ordinal),
+            channelSource.Replace("await sender", "await values", StringComparison.Ordinal),
+            channelSource.Replace("pub suspends", "pub", StringComparison.Ordinal)
+        })
+        {
+            try { _ = ChannelTaskI64Source.Check(rejected); }
+            catch (FormatException) { continue; }
+            throw new Exception("Unchecked channel program was admitted");
+        }
+
         var dir = Path.Combine(Path.GetTempPath(), "ores-task-ir-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(dir);
         try
@@ -120,6 +137,16 @@ internal static class TaskI64SourceTests
                 !timedStep.Body.Instructions.Any(i =>
                     i.OpCode.Code == Mono.Cecil.Cil.Code.Ldc_I8 && (long)i.Operand == 15_000_000L))
                 throw new Exception("Timed Task-i64 did not emit its exact unsigned delay ABI");
+
+            string channelPath = Path.Combine(dir, "channel.dll");
+            CilEmitter.EmitChannelTaskI64Library(channel, channelPath);
+            using var channelAssembly = AssemblyDefinition.ReadAssembly(channelPath);
+            var channelStep = channelAssembly.MainModule.Types.Single(t => t.Name == "OresProgram").Methods.Single();
+            if (channelStep.Name != "RunChannelTaskI64Step" || channelStep.Parameters.Count != 3 ||
+                channelStep.Parameters[1].ParameterType is not ArrayType { ElementType.MetadataType: MetadataType.Int64 } ||
+                !channelStep.Body.Instructions.Any(i => i.OpCode.Code == Mono.Cecil.Cil.Code.Ldelem_I8) ||
+                !channelStep.Body.Instructions.Any(i => i.OpCode.Code == Mono.Cecil.Cil.Code.Add_Ovf))
+                throw new Exception("Channel Task-i64 did not emit persisted reads and checked arithmetic");
         }
         finally { Directory.Delete(dir, recursive: true); }
 

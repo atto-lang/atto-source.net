@@ -3,6 +3,14 @@ using System.Globalization;
 
 try
 {
+#if CHANNEL_TASK_I64
+    var channel = await RootTaskI64.RunChannelAsync(Oreslang.Generated.OresProgram.RunChannelTaskI64Step);
+    if (!channel.BothFramesRetired)
+        throw new InvalidOperationException("Channel producer and consumer did not retire");
+    await Console.Out.WriteLineAsync(channel.Value.ToString(CultureInfo.InvariantCulture));
+    await Console.Error.WriteLineAsync(
+        $"CHANNEL_I64_RECEIPT; read_parks={channel.ReadParks}; write_parks={channel.WriteParks}; join_parks={channel.JoinParks}; timer_parks={channel.TimerParks}; both_frames_retired={channel.BothFramesRetired}");
+#else
 #if TIMED_TASK_I64
     var receipt = await RootTaskI64.RunTimedScheduledAsync(Oreslang.Generated.OresProgram.RunTimedTaskI64Step);
     if (receipt.TimerHandoffs <= 0)
@@ -23,6 +31,7 @@ try
 #endif
 #if TIMED_TASK_I64
     await Console.Error.WriteLineAsync($"TASK_I64_TIMER_HANDOFFS={receipt.TimerHandoffs}");
+#endif
 #endif
     return 0;
 }

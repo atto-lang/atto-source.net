@@ -58,6 +58,62 @@ public static class CilEmitter
                 scheduling: program);
     }
 
+    public static void EmitChannelTaskI64Library(VerifiedChannelTaskI64Program plan, string outputFile)
+    {
+        ArgumentNullException.ThrowIfNull(plan);
+        ArgumentException.ThrowIfNullOrWhiteSpace(outputFile);
+        EmitLibraryCore(outputFile, (_, bodies) =>
+        {
+            var code = new BlobBuilder();
+            var il = new InstructionEncoder(code, new ControlFlowBuilder());
+            int stack = 3;
+            var first = il.DefineLabel();
+            il.LoadArgument(2);
+            il.LoadConstantI8(0);
+            il.OpCode(ILOpCode.Stind_i8);
+            il.LoadArgument(0);
+            il.LoadConstantI4(-1);
+            il.Branch(ILOpCode.Bne_un, first);
+            il.LoadConstantI4(plan.Capacity);
+            il.OpCode(ILOpCode.Ret);
+            il.MarkLabel(first);
+
+            void EmitFrame(IReadOnlyList<VerifiedChannelTaskI64Program.Step> steps, int pcBase)
+            {
+                for (int index = 0; index < steps.Count; index++)
+                {
+                    var step = steps[index];
+                    var next = il.DefineLabel();
+                    il.LoadArgument(0);
+                    il.LoadConstantI4(pcBase + index);
+                    il.Branch(ILOpCode.Bne_un, next);
+                    if (step.Value is { } value)
+                    {
+                        il.LoadArgument(1);
+                        il.LoadConstantI4(0);
+                        stack = Math.Max(stack, Write(value, il, frameSlots: true) + 2);
+                        il.OpCode(ILOpCode.Stelem_i8);
+                    }
+                    if (step.Operand != 0)
+                    {
+                        il.LoadArgument(2);
+                        il.LoadConstantI8(unchecked((long)step.Operand));
+                        il.OpCode(ILOpCode.Stind_i8);
+                    }
+                    il.LoadConstantI4(step.Kind);
+                    il.OpCode(ILOpCode.Ret);
+                    il.MarkLabel(next);
+                }
+            }
+
+            EmitFrame(plan.Receiver, 0);
+            EmitFrame(plan.Sender, RootTaskI64.ChannelSenderPcBase);
+            il.LoadConstantI4(-1);
+            il.OpCode(ILOpCode.Ret);
+            return (bodies.AddMethodBody(il, maxStack: stack), code, null);
+        }, "RunChannelTaskI64Step", taskStep: true, timedTaskStep: true, channelTaskStep: true);
+    }
+
     private static void EmitVerifiedLibrary(VerifiedIrFunction program, string outputFile,
         string entryName, bool unsignedResult = false, VerifiedTaskI64Program? scheduling = null)
     {
@@ -341,7 +397,7 @@ public static class CilEmitter
             (int BodyOffset, BlobBuilder Code, BlobBuilder? Locals)> buildBody,
         string entryName = "Run",
         string hostCallIdentity = "", bool unsignedResult = false, bool taskStep = false,
-        bool timedTaskStep = false)
+        bool timedTaskStep = false, bool channelTaskStep = false)
     {
         var ilStream = new BlobBuilder();
         var bodyStream = new MethodBodyStreamEncoder(ilStream);
@@ -413,7 +469,8 @@ public static class CilEmitter
             {
                 if (!taskStep) return;
                 parameters.AddParameter().Type().Int32();
-                parameters.AddParameter().Type(isByRef: true).Int64();
+                if (channelTaskStep) parameters.AddParameter().Type().SZArray().Int64();
+                else parameters.AddParameter().Type(isByRef: true).Int64();
                 if (timedTaskStep)
                     parameters.AddParameter().Type(isByRef: true).UInt64();
             });
@@ -431,9 +488,9 @@ public static class CilEmitter
         if (taskStep)
         {
             metadata.AddParameter(ParameterAttributes.None, metadata.GetOrAddString("pc"), 1);
-            metadata.AddParameter(ParameterAttributes.None, metadata.GetOrAddString("slot"), 2);
+            metadata.AddParameter(ParameterAttributes.None, metadata.GetOrAddString(channelTaskStep ? "slots" : "slot"), 2);
             if (timedTaskStep)
-                metadata.AddParameter(ParameterAttributes.Out, metadata.GetOrAddString("nanoseconds"), 3);
+                metadata.AddParameter(ParameterAttributes.Out, metadata.GetOrAddString(channelTaskStep ? "operand" : "nanoseconds"), 3);
         }
         metadata.AddTypeDefinition(
             default, default, metadata.GetOrAddString("<Module>"),
@@ -702,7 +759,7 @@ public static class CilEmitter
     // A flat expression such as a+b+c+... may create thousands of AST nodes,
     // even with shallow source nesting. Traversal MUST NOT recurse on the CLR
     // call stack. Emit exact postorder CIL and track its evaluation stack.
-    private static int Write(Expression root, InstructionEncoder il)
+    private static int Write(Expression root, InstructionEncoder il, bool frameSlots = false)
     {
         var pending = new Stack<Pending>();
         pending.Push(new Pending(root, false));
@@ -746,6 +803,14 @@ public static class CilEmitter
                 {
                     case Literal literal:
                         il.LoadConstantI8(literal.Value);
+                        evaluationDepth++;
+                        break;
+                    case ScalarPatternSlot frame when frameSlots &&
+                        frame.Id is > 0 and <= RootTaskI64.MaxSuspensionSteps:
+                        il.LoadArgument(1);
+                        il.LoadConstantI4(frame.Id);
+                        il.OpCode(ILOpCode.Ldelem_i8);
+                        maximum = Math.Max(maximum, evaluationDepth + 2);
                         evaluationDepth++;
                         break;
                     case Unary { Operator: '+' } unary:

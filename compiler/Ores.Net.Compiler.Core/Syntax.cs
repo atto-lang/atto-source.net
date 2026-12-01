@@ -90,6 +90,10 @@ public static partial class OresParser
         return new Reader(tokens, policy ?? DotnetHostImportPolicy.DenyAll, source, languageVersion).ParseProgram();
     }
 
+    internal static Expression ParseFrameScalar(string source, Dictionary<string, int> frame) =>
+        new Reader(Tokenize(source), DotnetHostImportPolicy.DenyAll, source, null)
+            .ParseFrameScalar(frame);
+
     /// Parse file-root exports using the shared explicit-export grammar.
     /// The NativeAOT scalar entrypoint currently implements only fnc main;
     /// other target kinds and package linking must remain explicit errors.
@@ -1173,6 +1177,15 @@ public static partial class OresParser
         private void SkipFileExports()
         {
             while (Take("export")) { }
+        }
+
+        public Expression ParseFrameScalar(Dictionary<string, int> frame)
+        {
+            _patternScope = frame;
+            var result = ParseAdd(0);
+            if (Current.Text.Length != 0)
+                throw new FormatException($"Invalid channel frame scalar at offset {Current.Offset}");
+            return result;
         }
 
         public Expression ParseProgram()
