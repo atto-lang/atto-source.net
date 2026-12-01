@@ -9,6 +9,13 @@ if (args.Length == 2 && args[0] == "--incremental-declaration-identity")
     return;
 }
 
+if (args.Length == 2 && args[0] == "--frozen-cil-cache-guests")
+{
+    FrozenDependencyGraphSelfTest.EmitCilCacheGuests(args[1]);
+    Console.WriteLine("NET_FROZEN_CIL_CACHE_EQUIVALENCE_PASS");
+    return;
+}
+
 if (args.Length == 1 && args[0] == "--index-cfg-evidence")
 {
     StaticFactsV0Tests.Run();

@@ -29,7 +29,8 @@ internal static class IncrementalDeclarationIdentityTests
                 Decode(f[0]), f[1], Decode(f[2]), Seq(f[3]), f[4], Decode(f[5]), Seq(f[6]))).ToLowerInvariant();
             Check(actual == f[7] && seen.Add(actual));
         }
-        Check(seen.Count == 9408);
+        // Common-source pinned generator: 3 packages * 4 scopes * 4 enclosing * 7 kinds * 10 names * 4 overloads.
+        Check(seen.Count == 13440);
         Deny(() => Enc(sk:"unknown"));
         Deny(() => Enc(scope:"a..b"));
         Deny(() => Enc(scope:"a\n"));
