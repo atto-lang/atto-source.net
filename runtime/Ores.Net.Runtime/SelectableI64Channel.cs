@@ -363,6 +363,7 @@ public sealed class SelectableI64Channel
             notifications.Add(waiter.Notify,
                 new Subscription(this, kind, index, waiter.Id));
         }
+        notifications.SortByAge();
     }
 
     private bool Matches(Subscription subscription, WaitKind expected)
@@ -484,6 +485,19 @@ public sealed class SelectableI64Channel
         }
 
         public int Count => _count;
+
+        // Recycled waiter slots do not encode registration order. Keep the
+        // callback and subscription arrays paired while sorting by identity.
+        private static readonly System.Collections.Generic.Comparer<Subscription?> AgeComparer =
+            System.Collections.Generic.Comparer<Subscription?>.Create(
+                (left, right) => left!.Id.CompareTo(right!.Id));
+
+        internal void SortByAge()
+        {
+            if (_count > 1)
+                Array.Sort(_subscriptions, _callbacks, 0, _count, AgeComparer);
+        }
+
 
         internal void RequireEmpty()
         {
