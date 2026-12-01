@@ -1,4 +1,5 @@
 using Ores.Net.Runtime;
+using System.Collections.Concurrent;
 using System.Globalization;
 
 try
@@ -102,11 +103,12 @@ static async Task<RootTaskI64.ChannelReceipt> VerifyParallelChannels(RootTaskI64
         throw new InvalidOperationException("Parallel channel proof requires exactly two root carriers");
 
     var timeout = TimeSpan.FromSeconds(5);
-    using var releaseFirst = new ManualResetEventSlim();
+    using var releaseFirst = new BlockingCollection<byte>(1);
+    int firstReleased = 0;
     var firstCarrier = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
     var first = RootTaskI64.RunChannelAsync((int pc, long[] slots, out ulong operand) =>
     {
-        if (pc == RootTaskI64.ChannelSenderPcBase && !releaseFirst.IsSet)
+        if (pc == RootTaskI64.ChannelSenderPcBase && Volatile.Read(ref firstReleased) == 0)
             throw new InvalidOperationException("First scope ran two CIL frames with one active pair claim");
         int step = guest(pc, slots, out operand);
         if (pc == 0)
@@ -114,7 +116,8 @@ static async Task<RootTaskI64.ChannelReceipt> VerifyParallelChannels(RootTaskI64
             if (Thread.CurrentThread.IsThreadPoolThread)
                 throw new InvalidOperationException("First CIL frame ran on the CLR thread pool");
             firstCarrier.SetResult(Environment.CurrentManagedThreadId);
-            if (!releaseFirst.Wait(timeout)) throw new TimeoutException("First CIL turn was never released");
+            if (!releaseFirst.TryTake(out _, timeout))
+                throw new TimeoutException("First CIL turn was never released");
         }
         return step;
     });
@@ -132,7 +135,8 @@ static async Task<RootTaskI64.ChannelReceipt> VerifyParallelChannels(RootTaskI64
     }
     finally
     {
-        releaseFirst.Set();
+        Volatile.Write(ref firstReleased, 1);
+        releaseFirst.TryAdd(0);
         await first.WaitAsync(timeout);
     }
     var result = await first;

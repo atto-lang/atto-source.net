@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 
 namespace Ores.Net.Runtime;
@@ -9,6 +10,7 @@ namespace Ores.Net.Runtime;
 public static partial class RootTaskI64
 {
     private const int Capacity = 64;
+    private const int MaxCarriers = 10;
     public const int MaxSuspensionSteps = 16;
     public const int MaxCooperativeHandoffs = MaxSuspensionSteps;
     public const int StepComplete = 0;
@@ -21,9 +23,18 @@ public static partial class RootTaskI64
     private static readonly object Gate = new();
     private static readonly Owner?[] Queue = new Owner[Capacity];
     private static readonly SleepReservation[] Sleeping = new SleepReservation[Capacity];
+    private static readonly Carrier[] Carriers = new Carrier[MaxCarriers];
     private static int head, count, active, sleepingCount;
     private static int startedCarriers;
     private static bool timerKeeper;
+
+    private sealed class Carrier
+    {
+        // At most one wake is needed to make a parked carrier recheck Gate.
+        // The token is sticky across publication racing entry into TryTake.
+        internal readonly BlockingCollection<byte> Wake = new(1);
+        internal bool Parked;
+    }
 
     private static class Configuration
     {
@@ -33,9 +44,9 @@ public static partial class RootTaskI64
     private static int ReadCarrierCount()
     {
         string? configured = Environment.GetEnvironmentVariable("ATTO_ROOT_CARRIERS");
-        if (configured is null) return Math.Clamp(Environment.ProcessorCount, 2, 10);
-        if (int.TryParse(configured, out int count) && count is >= 1 and <= 10) return count;
-        throw new InvalidOperationException("ATTO_ROOT_CARRIERS must be an integer from 1 to 10");
+        if (configured is null) return Math.Clamp(Environment.ProcessorCount, 2, MaxCarriers);
+        if (int.TryParse(configured, out int count) && count is >= 1 and <= MaxCarriers) return count;
+        throw new InvalidOperationException($"ATTO_ROOT_CARRIERS must be an integer from 1 to {MaxCarriers}");
     }
 
     public static int CarrierCount => Configuration.CarrierCount;
@@ -273,7 +284,13 @@ public static partial class RootTaskI64
     {
         Queue[(head + count) % Capacity] = owner;
         count++;
-        Monitor.PulseAll(Gate);
+        WakeIdleCarriersLocked();
+    }
+
+    private static void WakeIdleCarriersLocked()
+    {
+        for (int i = 0; i < startedCarriers; i++)
+            if (Carriers[i].Parked) Carriers[i].Wake.TryAdd(0);
     }
 
     private static Owner? ClaimReadyLocked()
@@ -305,42 +322,53 @@ public static partial class RootTaskI64
     {
         while (startedCarriers < CarrierCount)
         {
-            var carrier = new Thread(RunCarrier)
+            var carrier = new Carrier();
+            var thread = new Thread(() => RunCarrier(carrier))
             {
                 IsBackground = true,
                 Name = $"ores-net-root-{startedCarriers + 1}"
             };
             // A caller's ambient ExecutionContext never becomes a carrier's.
-            carrier.UnsafeStart();
-            startedCarriers++;
+            thread.UnsafeStart();
+            Carriers[startedCarriers++] = carrier;
         }
     }
 
-    private static void RunCarrier()
+    private static void RunCarrier(Carrier carrier)
     {
+        bool keptTimer = false;
         for (;;)
         {
-            Owner owner;
+            Owner? owner;
+            int idleMilliseconds = Timeout.Infinite;
             lock (Gate)
             {
-                for (;;)
+                carrier.Parked = false;
+                if (keptTimer) timerKeeper = false;
+                keptTimer = false;
+                long now = sleepingCount == 0 ? 0 : Stopwatch.GetTimestamp();
+                long nextDeadline = PublishDueLocked(now);
+                owner = ClaimReadyLocked();
+                if (owner is null)
                 {
-                    long now = sleepingCount == 0 ? 0 : Stopwatch.GetTimestamp();
-                    long nextDeadline = PublishDueLocked(now);
-                    if (ClaimReadyLocked() is { } ready)
+                    carrier.Parked = true;
+                    if (sleepingCount != 0 && !timerKeeper)
                     {
-                        owner = ready;
-                        break;
-                    }
-                    if (sleepingCount == 0 || timerKeeper)
-                        Monitor.Wait(Gate);
-                    else
-                    {
-                        timerKeeper = true;
-                        try { Monitor.Wait(Gate, DelayMilliseconds(nextDeadline, now)); }
-                        finally { timerKeeper = false; }
+                        timerKeeper = keptTimer = true;
+                        idleMilliseconds = DelayMilliseconds(nextDeadline, now);
                     }
                 }
+                else if (sleepingCount != 0 && !timerKeeper)
+                {
+                    // The previous keeper may be taking this turn. Invite
+                    // another idle carrier to claim its timer duty.
+                    WakeIdleCarriersLocked();
+                }
+            }
+            if (owner is null)
+            {
+                carrier.Wake.TryTake(out _, idleMilliseconds);
+                continue;
             }
 
             try
@@ -355,7 +383,7 @@ public static partial class RootTaskI64
                 lock (Gate)
                 {
                     owner.DispatchClaim.DispatchClaimed = false;
-                    if (count != 0) Monitor.PulseAll(Gate);
+                    if (count != 0) WakeIdleCarriersLocked();
                 }
             }
         }
@@ -411,7 +439,7 @@ public static partial class RootTaskI64
             }
             Sleeping[sleepingCount++] = new SleepReservation(owner, deadline);
             owner.MarkTimerParked();
-            Monitor.PulseAll(Gate);
+            WakeIdleCarriersLocked();
         }
     }
 
@@ -449,7 +477,7 @@ public static partial class RootTaskI64
         if (index == sleepingCount) return false;
         Array.Copy(Sleeping, index + 1, Sleeping, index, sleepingCount - index - 1);
         Sleeping[--sleepingCount] = default;
-        Monitor.PulseAll(Gate);
+        WakeIdleCarriersLocked();
         return true;
     }
 
