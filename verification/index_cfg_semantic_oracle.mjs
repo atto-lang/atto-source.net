@@ -1,0 +1,219 @@
+// Independent bounded execution witness for public compiler CFG receipts.
+// Host-only; not dominance or arbitrary-source semantic refinement.
+// Execute: node verification/index_cfg_semantic_oracle.mjs [--compiler /path/oresnet.dll]
+import {execFileSync} from 'node:child_process';
+import {createHash} from 'node:crypto';
+import {mkdtempSync,writeFileSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join,resolve} from 'node:path';
+
+function executeScalarGraph(doc, limit=10000) {
+  const require=(ok,msg)=>{if(!ok)throw new Error(msg)};
+  const isValue=(type,v)=>type==="int"?typeof v==="bigint":type==="bool"&&typeof v==="boolean";
+  const min=-(2n**63n), max=2n**63n-1n;
+  const functions=new Map();
+  require(doc.schema==="atto-index-scalar-cfg-v1"&&doc.scope==="normal-flow-scalar-ssa","wrong scope");
+  require(Number.isSafeInteger(limit)&&limit>0&&limit<=100000,"invalid step limit");
+  require(Array.isArray(doc.functions)&&doc.functions.length>0&&doc.functions.length<=65,"function budget");
+  for(const f of doc.functions){
+    require(typeof f.name==="string"&&!functions.has(f.name)&&Array.isArray(f.params)&&Array.isArray(f.blocks)&&f.blocks.length>0&&f.blocks.length<=128,"invalid function");
+    const blocks=new Map(),ids=new Set();
+    for(const b of f.blocks){
+      require(!blocks.has(b.id)&&Array.isArray(b.params)&&Array.isArray(b.ops),"invalid block");
+      blocks.set(b.id,b);
+      for(const d of [...b.params,...b.ops]){
+        require(Number.isSafeInteger(d.id)&&d.id>=0&&d.id<65536&&!ids.has(d.id)&&["int","bool"].includes(d.type),"invalid SSA definition");
+        ids.add(d.id);
+      }
+    }
+    require(blocks.has(f.entry)&&blocks.get(f.entry).params.length===0,"invalid entry");
+    functions.set(f.name,{f,blocks});
+  }
+  let steps=0;
+  const tick=()=>require(++steps<=limit,"step budget");
+  const stack=new Set();
+  const trap=reason=>({status:"trap",reason});
+  function invoke(name,args){
+    const record=functions.get(name);
+    require(record&&!stack.has(name)&&stack.size<64,"unsupported call or recursion");
+    const {f,blocks}=record;
+    require(args.length===f.params.length&&args.every((v,i)=>isValue(f.params[i],v)),"argument type");
+    stack.add(name);
+    try{
+      const values=new Map();
+      const read=id=>{require(values.has(id),"undefined SSA use");return values.get(id)};
+      let current=f.entry, incoming=[];
+      for(;;){
+        tick();
+        const b=blocks.get(current);
+        require(b&&b.params.length===incoming.length,"invalid block edge");
+        for(let i=0;i<incoming.length;i++){
+          require(isValue(b.params[i].type,incoming[i]),"block parameter type");
+          values.set(b.params[i].id,incoming[i]);
+        }
+        for(const o of b.ops){
+          tick();
+          let v;
+          if(o.op==="ConstantI64"){
+            require(typeof o.integer==="string"&&/^(0|-?[1-9]\d*)$/.test(o.integer)&&o.integer.length<=20,"invalid integer");
+            v=BigInt(o.integer);require(v>=min&&v<=max,"constant out of range");
+          }else if(o.op==="ConstantBool"){
+            require(typeof o.boolean==="boolean","invalid boolean");v=o.boolean;
+          }else if(o.op==="Argument"){
+            require(typeof o.integer==="string"&&/^(0|[1-9]\d*)$/.test(o.integer)&&o.integer.length<=5,"argument index");
+            const i=Number(o.integer);require(i<args.length&&current===f.entry,"argument index");v=args[i];
+          }else if(o.op==="Call"){
+            const r=invoke(o.target,o.args.map(read));if(r.status==="trap")return r;v=r.value;
+          }else if(o.op==="BoolNot"){
+            const a=read(o.left);require(typeof a==="boolean","boolean operand");v=!a;
+          }else{
+            const a=read(o.left), z=read(o.right);
+            if(["EqualBool","NotEqualBool","XorBool"].includes(o.op)){
+              require(typeof a==="boolean"&&typeof z==="boolean","boolean operands");
+              v=o.op==="EqualBool"?a===z:a!==z;
+            }else{
+              require(typeof a==="bigint"&&typeof z==="bigint","integer operands");
+              switch(o.op){
+                case "CheckedAdd":v=a+z;break;
+                case "CheckedSubtract":v=a-z;break;
+                case "CheckedMultiply":v=a*z;break;
+                case "CheckedDivide":if(z===0n)return trap("divide-by-zero");v=a/z;break;
+                case "EqualI64":v=a===z;break;
+                case "NotEqualI64":v=a!==z;break;
+                case "LessThanI64":v=a<z;break;
+                case "GreaterThanI64":v=a>z;break;
+                case "LessThanOrEqualI64":v=a<=z;break;
+                case "GreaterThanOrEqualI64":v=a>=z;break;
+                default:throw Error("unsupported opcode "+o.op);
+              }
+              if(typeof v==="bigint"&&(v<min||v>max))return trap("overflow");
+            }
+          }
+          require(isValue(o.type,v),"result type");
+          values.set(o.id,v);
+        }
+        const t=b.term;
+        if(t.op==="return"){
+          const v=read(t.value);require(isValue(f.ret,v),"return type");return {status:"ok",value:v};
+        }
+        let edge;
+        if(t.op==="jump")edge=t.edge;
+        else if(t.op==="branch"){
+          const c=read(t.condition);require(typeof c==="boolean","branch condition");edge=c?t.yes:t.no;
+        }else throw Error("unsupported terminator");
+        require(edge&&blocks.has(edge.target)&&Array.isArray(edge.args),"invalid edge");
+        // Read every argument before changing any block parameter.
+        incoming=edge.args.map(read);
+        current=edge.target;
+      }
+    }finally{stack.delete(name)}
+  }
+  require(functions.has("main")&&functions.get("main").f.ret==="int","main return");
+  const r=invoke("main",[]);
+  return r.status==="ok"?{status:"ok",value:r.value.toString()}:r;
+}
+
+function verifyReference(evaluate){
+  const need=(p,m)=>{if(!p)throw Error(m)};
+  const c=(id,n)=>({id,type:"int",op:"ConstantI64",integer:String(n)});
+  const op=(id,name,left,right,type="int")=>({id,type,op:name,left,right});
+  const arg=(id,n)=>({id,type:"int",op:"Argument",integer:String(n)});
+  const block=(id,params,ops,term)=>({id,params,ops,term});
+  const fn=(name,params,blocks)=>({name,params,ret:"int",entry:"entry",blocks});
+  const doc=(functions)=>({schema:"atto-index-scalar-cfg-v1",scope:"normal-flow-scalar-ssa",functions});
+  const ret=value=>({op:"return",value});
+  const edge=(target,args)=>({target,args});
+  const jump=(target,args)=>({op:"jump",edge:edge(target,args)});
+  const param=id=>({id,type:"int"});
+  let branchCases=0,loopCases=0,mutationCases=0,denials=0;
+  for(let x=-16;x<=16;x++)for(let y=-16;y<=16;y++){
+    const d=doc([fn("main",[],[
+      block("entry",[],[c(0,x),c(1,y),op(2,"LessThanI64",0,1,"bool")],{op:"branch",condition:2,yes:edge("yes",[]),no:edge("no",[])}),
+      block("yes",[],[],ret(0)),block("no",[],[],ret(1))])]);
+    need(evaluate(d).value===String(Math.min(x,y)),"branch oracle");
+    branchCases++;
+    if(x!==y){
+      const e=d.functions[0].blocks[0].term;[e.yes,e.no]=[e.no,e.yes];
+      need(evaluate(d).value!==String(Math.min(x,y)),"branch swap undetected");mutationCases++;
+    }
+  }
+  for(let n=0;n<=32;n++)for(let x=-4;x<=4;x++)for(let y=-4;y<=4;y++){
+    const d=doc([fn("main",[],[
+      block("entry",[],[c(0,n),c(1,x),c(2,y),c(3,0),c(4,1)],jump("loop",[0,1,2])),
+      block("loop",[param(5),param(6),param(7)],[op(8,"GreaterThanI64",5,3,"bool")],{op:"branch",condition:8,yes:edge("body",[]),no:edge("done",[])}),
+      block("body",[],[op(9,"CheckedSubtract",5,4)],jump("loop",[9,7,6])),
+      block("done",[],[],ret(6))])]);
+    need(evaluate(d).value===String(n%2?y:x),"parallel edge assignment");
+    loopCases++;
+    if(n>0&&n%2===1&&x!==y){
+      // Observe the second output in both the control and mutant.
+      d.functions[0].blocks[3].term.value=7;
+      need(evaluate(d).value===String(x),"second parallel edge result");
+      d.functions[0].blocks[2].term.edge.args=[9,7,7];
+      need(evaluate(d).value!==String(x),"collapsed edge assignment undetected");mutationCases++;
+    }
+  }
+  const choose=fn("choose",["int","int"],[block("entry",[],[arg(0,0),arg(1,1),op(2,"CheckedSubtract",0,1)],ret(2))]);
+  const main=fn("main",[],[block("entry",[],[c(0,42),c(1,21),{id:2,type:"int",op:"Call",target:"choose",args:[0,1]}],ret(2))]);
+  need(evaluate(doc([choose,main])).value==="21","call order");
+  main.blocks[0].ops[2].args.reverse();
+  need(evaluate(doc([choose,main])).value==="-21","call mutation");mutationCases++;
+  for(const action of [()=>evaluate(doc([main]),1),()=>evaluate(doc([fn("main",[],[block("entry",[],[],jump("entry",[]))])]),100)]){
+    let denied=false;try{action()}catch{denied=true}need(denied,"budget not enforced");denials++;
+  }
+  return {branchCases,loopCases,mutationCases,denials};
+}
+
+console.log('MODEL_LEDGER '+JSON.stringify(verifyReference(executeScalarGraph)));
+if(process.argv.length>2){
+  if(process.argv.length!==4||process.argv[2]!=='--compiler')throw Error('usage: --compiler DLL');
+  const dll=resolve(process.argv[3]), root=mkdtempSync(join(tmpdir(),'atto-cfg-semantic-'));
+  const fixtures=[
+    ['chain','fnc increment(int input): int { return input + 1; }\nfnc twice(int input): int { return input + input; }\nfnc main(): int { return twice(increment(10)); }\n','22'],
+    ['order','fnc choose(int first, int second): int { return first - second; }\nfnc main(): int { return choose(42, 21); }\n','21'],
+    ['arithmetic','fnc main(): int { return 2 + 3 * 4; }\n','14'],
+    ['branch_yes','fnc main():int{if true{return 42;}else{return 7;}}','42'],
+    ['branch_no','fnc main():int{if false{return 42;}else{return 7;}}','7'],
+    ['loop','fnc main(): int { let int i = 0; while i != 10 { i = i + 1; } return i; }','10']
+  ];
+  let passed=0;
+  try{
+    for(const [name,source,expected] of fixtures){
+      const path=join(root,name+'.atto'),unit='logical/日本😀/'+name+'.atto';
+      writeFileSync(path,source);
+      const args=[dll,'--index-cfg-v1',path,unit];
+      const run=()=>execFileSync('dotnet',args,{timeout:60000,maxBuffer:16*1024*1024});
+      const a=run(),b=run();
+      if(!a.equals(b))throw Error('nondeterministic receipt '+name);
+      const cfg=JSON.parse(a.toString('utf8'));
+      if(cfg.producer!=='atto-source.net'||cfg.unit!==unit||cfg.source_sha256!==createHash('sha256').update(source).digest('hex'))throw Error('identity mismatch '+name);
+      const got=executeScalarGraph(cfg);
+      if(got.status!=='ok'||got.value!==expected)throw Error('semantic mismatch '+name+' '+JSON.stringify(got));
+      console.log('CFG_SEMANTIC_PASS '+name+' '+got.value+' '+createHash('sha256').update(a).digest('hex'));
+      passed++;
+    }
+    // Exercise the actual compiler CLI, including canonical suffix, byte
+    // length, control characters and empty components. Rejected units must
+    // not emit even a partial CFG document.
+    const path=join(root,'chain.atto');
+    const invalidUnits=['logical/日本😀/chain','main.ores','main.ATTO',
+      'src//main.atto','../main.atto','src/\u0085.atto',
+      'x'.repeat(1020)+'.atto','é'.repeat(510)+'.atto'];
+    let rejected=0;
+    for(const unit of invalidUnits){
+      try{
+        execFileSync('dotnet',[dll,'--index-cfg-v1',path,unit],
+          {timeout:60000,maxBuffer:16*1024*1024,stdio:['ignore','pipe','pipe']});
+      }catch(e){
+        if(e.status!==1||e.signal||e.stdout?.length!==0||
+          !e.stderr?.toString('utf8').includes('Invalid CFG logical unit'))throw e;
+        rejected++;continue;
+      }
+      throw Error('invalid CFG unit accepted '+JSON.stringify(unit));
+    }
+    if(rejected!==invalidUnits.length)throw Error('incomplete invalid unit inventory');
+    console.log('CFG_UNIT_NEGATIVE_LEDGER rejected='+rejected);
+    if(passed!==fixtures.length)throw Error('incomplete fixture inventory');
+    console.log('CFG_SEMANTIC_LEDGER passed='+passed+' required='+fixtures.length+' deterministic_replays='+passed);
+  }finally{rmSync(root,{recursive:true,force:true})}
+}

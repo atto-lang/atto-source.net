@@ -432,6 +432,10 @@ public sealed class ActorDispatchDomains : IDisposable
                 if (Interlocked.CompareExchange(ref _claim, 1, 0) != 0)
                     return false;
                 Interlocked.Increment(ref lane.Running);
+                // A steal is a successful non-home claim, not a completed callback.
+                // Publish it before guest work can signal observers or block.
+                if (!ReferenceEquals(lane, _assigned))
+                    Interlocked.Increment(ref _pool._steals);
                 Interlocked.Decrement(ref _assigned.Queued);
                 Interlocked.Decrement(ref _pool._queued);
                 try
@@ -478,8 +482,8 @@ public sealed class ActorDispatchDomains : IDisposable
                 {
                     Volatile.Write(ref lane.Probe, 0);
                 }
-                if (stillIdle && _target.TryRunOn(lane))
-                    Interlocked.Increment(ref pool._steals);
+                if (stillIdle)
+                    _target.TryRunOn(lane);
             }
         }
     }
