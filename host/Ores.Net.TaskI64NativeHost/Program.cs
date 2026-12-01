@@ -10,6 +10,8 @@ try
     await Console.Out.WriteLineAsync(channel.Value.ToString(CultureInfo.InvariantCulture));
     await Console.Error.WriteLineAsync(
         $"CHANNEL_I64_RECEIPT; read_parks={channel.ReadParks}; write_parks={channel.WriteParks}; join_parks={channel.JoinParks}; timer_parks={channel.TimerParks}; both_frames_retired={channel.BothFramesRetired}");
+    if (channel.RendezvousTransfers != 0)
+        await Console.Error.WriteLineAsync($"CHANNEL_I64_RENDEZVOUS_TRANSFERS={channel.RendezvousTransfers}");
 #else
 #if TIMED_TASK_I64
     var receipt = await RootTaskI64.RunTimedScheduledAsync(Oreslang.Generated.OresProgram.RunTimedTaskI64Step);

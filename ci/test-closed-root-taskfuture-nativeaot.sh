@@ -18,6 +18,8 @@ timed_source="$root/examples/task-i64-timer.atto"
 [[ ! -L "$timed_source" && "$(git hash-object --no-filters "$timed_source")" == "73c22de47fadbb93cead32d9d36f5d2ba19b6953" ]]
 channel_source="$root/examples/task-i64-channel.atto"
 [[ ! -L "$channel_source" && "$(git hash-object --no-filters "$channel_source")" == "5b41e19833748fb880fc1efa38c1d15988ed9618" ]]
+rendezvous_source="$root/examples/task-i64-rendezvous.atto"
+[[ ! -L "$rendezvous_source" && "$(git hash-object --no-filters "$rendezvous_source")" == "0364f80b630f17d9ca5759c1454429db366fb824" ]]
 work="$(mktemp -d)"
 trap 'rm -rf -- "$work"' EXIT
 # Require successful process termination, not merely expected stdout before a failure.
@@ -85,13 +87,14 @@ dotnet publish "$project" -c Release -r linux-x64 --self-contained true -p:Publi
 compiler="$work/compiler/oresnet"
 bash verification/assert-linux-native-release.sh "$compiler"
 compiler_sha="$(sha256sum "$compiler" | cut -d' ' -f1)"
-for name in taskfuture-int future-int taskfuture-cooperate-int task-i64-timer task-i64-channel; do
+for name in taskfuture-int future-int taskfuture-cooperate-int task-i64-timer task-i64-channel task-i64-rendezvous; do
   out="$work/$name"; mkdir "$out"
   source="$fixture_dir/$name.atto"
   action=task-i64
   case "$name" in
     task-i64-timer) source="$timed_source";;
     task-i64-channel) source="$channel_source"; action=channel-task-i64;;
+    task-i64-rendezvous) source="$rendezvous_source"; action=channel-task-i64;;
   esac
   fixture_sha="$(sha256sum "$source" | cut -d' ' -f1)"
   "$compiler" "check-$action" "$source"
@@ -101,7 +104,7 @@ for name in taskfuture-int future-int taskfuture-cooperate-int task-i64-timer ta
   case "$name" in
     taskfuture-cooperate-int) scheduled=true; handoffs=3;;
     task-i64-timer) timed=true; handoffs=1; timers=2;;
-    task-i64-channel) channel=true;;
+    task-i64-channel|task-i64-rendezvous) channel=true;;
   esac
   dotnet clean "$host" -p:ScheduledTaskI64="$scheduled" -p:TimedTaskI64="$timed" -p:ChannelTaskI64="$channel" -c Release -r linux-x64 "-p:GeneratedAssembly=$out/OresGenerated.dll"
   dotnet publish "$host" -p:ScheduledTaskI64="$scheduled" -p:TimedTaskI64="$timed" -p:ChannelTaskI64="$channel" -c Release -r linux-x64 --self-contained true -p:PublishAot=true "-p:GeneratedAssembly=$out/OresGenerated.dll" -o "$out/app" -warnaserror
@@ -110,7 +113,15 @@ for name in taskfuture-int future-int taskfuture-cooperate-int task-i64-timer ta
   if [[ "$channel" == true ]]; then
     timeout 15s "$app" >"$out/guest.out" 2>"$out/guest.err"
     printf '42\n' | cmp -s - "$out/guest.out"
-    printf '%s\n' 'CHANNEL_I64_RECEIPT; read_parks=2; write_parks=1; join_parks=1; timer_parks=1; both_frames_retired=True' | cmp -s - "$out/guest.err"
+    case "$name" in
+      task-i64-channel)
+        printf '%s\n' 'CHANNEL_I64_RECEIPT; read_parks=2; write_parks=1; join_parks=1; timer_parks=1; both_frames_retired=True'
+        ;;
+      task-i64-rendezvous)
+        printf '%s\n' 'CHANNEL_I64_RECEIPT; read_parks=1; write_parks=1; join_parks=1; timer_parks=1; both_frames_retired=True'
+        printf '%s\n' 'CHANNEL_I64_RENDEZVOUS_TRANSFERS=2'
+        ;;
+    esac | cmp -s - "$out/guest.err"
     cat "$out/guest.err"
   else
     run_guest "$app" "$out" "$handoffs" "$timers"

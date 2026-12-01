@@ -81,8 +81,8 @@ public static class ChannelTaskI64Source
         Expect("="); Expect("Channel"); Expect("."); Expect("new"); Expect("<"); Expect("int");
         Expect(">"); Expect("(");
         if (!int.TryParse(Current(), NumberStyles.None, CultureInfo.InvariantCulture, out int capacity) ||
-            capacity is < 1 or > RootTaskI64.MaxChannelCapacity)
-            throw Error($"channel capacity must be in 1..{RootTaskI64.MaxChannelCapacity}");
+            capacity is < 0 or > RootTaskI64.MaxChannelCapacity)
+            throw Error($"channel capacity must be in 0..{RootTaskI64.MaxChannelCapacity}");
         at++;
         Expect(")"); Expect(";"); Expect("val"); Expect("TaskFuture");
         Expect("<"); Expect("int"); Expect(">");

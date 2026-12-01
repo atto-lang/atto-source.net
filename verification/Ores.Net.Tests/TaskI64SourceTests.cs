@@ -79,9 +79,12 @@ internal static class TaskI64SourceTests
 
         string channelSource = File.ReadAllText("examples/task-i64-channel.atto");
         var channel = ChannelTaskI64Source.Check(channelSource);
+        string rendezvousSource = File.ReadAllText("examples/task-i64-rendezvous.atto");
+        _ = ChannelTaskI64Source.Check(rendezvousSource);
         foreach (var rejected in new[]
         {
-            channelSource.Replace("new<int>(1)", "new<int>(0)", StringComparison.Ordinal),
+            channelSource.Replace("new<int>(1)", "new<int>(-1)", StringComparison.Ordinal),
+            channelSource.Replace("new<int>(1)", "new<int>(65)", StringComparison.Ordinal),
             channelSource.Replace("writech values, 22;", "writech foreign, 22;", StringComparison.Ordinal),
             channelSource.Replace("values >> val first;", "", StringComparison.Ordinal),
             channelSource.Replace("return first +", "return unknown +", StringComparison.Ordinal),

@@ -194,57 +194,88 @@ internal static class RootTaskI64Tests
         Require(simultaneousResults.All(r => r.Value == 42 && r.TimerHandoffs == 1 &&
             r.ProducerExecutions == 1 && r.ProducerBodyRetired), "zero-duration timer burst lost a wake");
 
-        var channelRuns = Enumerable.Range(1, 8).Select(seed =>
-            RootTaskI64.RunChannelAsync((int pc, long[] slots, out ulong operand) =>
-            {
-                operand = 0;
-                switch (pc)
-                {
-                    case -1: return 1;
-                    case 0: operand = 1; return RootTaskI64.StepReadChannel;
-                    case 1: operand = 2; return RootTaskI64.StepReadChannel;
-                    case 2: operand = 3; return RootTaskI64.StepJoinChannelProducer;
-                    case 3:
-                        slots[0] = checked(slots[1] + slots[2] + slots[3]);
-                        return RootTaskI64.StepComplete;
-                    case RootTaskI64.ChannelSenderPcBase:
-                        slots[0] = seed;
-                        return RootTaskI64.StepWriteChannel;
-                    case RootTaskI64.ChannelSenderPcBase + 1:
-                        slots[0] = 2 * seed;
-                        return RootTaskI64.StepWriteChannel;
-                    case RootTaskI64.ChannelSenderPcBase + 2: return RootTaskI64.StepCooperate;
-                    case RootTaskI64.ChannelSenderPcBase + 3:
-                        slots[0] = 10;
-                        return RootTaskI64.StepComplete;
-                    default: throw new InvalidOperationException("channel test entered a stale PC");
-                }
-            })).ToArray();
-        var channels = await Task.WhenAll(channelRuns).WaitAsync(TimeSpan.FromSeconds(10));
-        for (int i = 0; i < channels.Length; i++)
+        foreach (int capacity in new[] { 0, 1 })
         {
-            var channel = channels[i];
-            Require(channel.Value == 3 * (i + 1) + 10 && channel.ReadParks == 2 &&
-                channel.WriteParks == 1 && channel.JoinParks == 1 && channel.BothFramesRetired,
-                "channel replayed a turn, crossed a scope, or failed to release its worker");
+            var channelRuns = Enumerable.Range(1, 8).Select(seed =>
+                RootTaskI64.RunChannelAsync((int pc, long[] slots, out ulong operand) =>
+                {
+                    operand = 0;
+                    switch (pc)
+                    {
+                        case -1: return capacity;
+                        case 0: operand = 1; return RootTaskI64.StepReadChannel;
+                        case 1: operand = 2; return RootTaskI64.StepReadChannel;
+                        case 2: operand = 3; return RootTaskI64.StepJoinChannelProducer;
+                        case 3:
+                            slots[0] = checked(2 * slots[1] + slots[2] + slots[3]);
+                            return RootTaskI64.StepComplete;
+                        case RootTaskI64.ChannelSenderPcBase:
+                            slots[0] = seed;
+                            return RootTaskI64.StepWriteChannel;
+                        case RootTaskI64.ChannelSenderPcBase + 1:
+                            slots[0] = 2 * seed;
+                            return RootTaskI64.StepWriteChannel;
+                        case RootTaskI64.ChannelSenderPcBase + 2: return RootTaskI64.StepCooperate;
+                        case RootTaskI64.ChannelSenderPcBase + 3:
+                            slots[0] = 10;
+                            return RootTaskI64.StepComplete;
+                        default: throw new InvalidOperationException("channel test entered a stale PC");
+                    }
+                })).ToArray();
+            var channels = await Task.WhenAll(channelRuns).WaitAsync(TimeSpan.FromSeconds(10));
+            for (int i = 0; i < channels.Length; i++)
+            {
+                var channel = channels[i];
+                Require(channel.Value == 4 * (i + 1) + 10 &&
+                    channel.ReadParks == (capacity == 0 ? 1 : 2) &&
+                    channel.RendezvousTransfers == (capacity == 0 ? 2 : 0) &&
+                    channel.WriteParks == 1 && channel.JoinParks == 1 && channel.BothFramesRetired,
+                    "channel replayed a turn, crossed a scope, or failed to release its worker");
+            }
+
+            var producerFailure = new OverflowException("channel producer overflow");
+            var brokenChannel = RootTaskI64.RunChannelAsync((int pc, long[] slots, out ulong operand) =>
+            {
+                operand = 1;
+                return pc switch
+                {
+                    -1 => capacity,
+                    0 => RootTaskI64.StepReadChannel,
+                    RootTaskI64.ChannelSenderPcBase => throw producerFailure,
+                    _ => throw new InvalidOperationException("failed channel replayed its receiver")
+                };
+            });
+            try { await brokenChannel.WaitAsync(TimeSpan.FromSeconds(10)); }
+            catch (OverflowException error) { Require(ReferenceEquals(error, producerFailure),
+                "channel closed-read failure hid the original producer error"); }
+            Require(brokenChannel.IsFaulted, "channel failure succeeded or stranded its peer");
         }
 
-        var producerFailure = new OverflowException("channel producer overflow");
-        var brokenChannel = RootTaskI64.RunChannelAsync((int pc, long[] slots, out ulong operand) =>
+        // With a receiver-side failure, a parked writer must be revoked
+        // without running its continuation or transferring the retained offer.
+        var failedRendezvousRead = new InvalidOperationException("receiver fault with parked writer");
+        int staleWriterDispatches = 0;
+        var abandonedWrite = RootTaskI64.RunChannelAsync((int pc, long[] slots, out ulong operand) =>
         {
-            operand = 1;
-            return pc switch
+            operand = 0;
+            switch (pc)
             {
-                -1 => 1,
-                0 => RootTaskI64.StepReadChannel,
-                RootTaskI64.ChannelSenderPcBase => throw producerFailure,
-                _ => throw new InvalidOperationException("failed channel replayed its receiver")
-            };
+                case -1: return 0;
+                case 0: return RootTaskI64.StepCooperate;
+                case 1: throw failedRendezvousRead;
+                case RootTaskI64.ChannelSenderPcBase:
+                    slots[0] = 41;
+                    return RootTaskI64.StepWriteChannel;
+                default:
+                    staleWriterDispatches++;
+                    throw new InvalidOperationException("revoked rendezvous writer was dispatched");
+            }
         });
-        try { await brokenChannel.WaitAsync(TimeSpan.FromSeconds(10)); }
-        catch (OverflowException error) { Require(ReferenceEquals(error, producerFailure),
-            "channel closed-read failure hid the original producer error"); }
-        Require(brokenChannel.IsFaulted, "channel failure succeeded or stranded its peer");
+        try { await abandonedWrite.WaitAsync(TimeSpan.FromSeconds(10)); }
+        catch (InvalidOperationException error) { Require(ReferenceEquals(error, failedRendezvousRead),
+            "rendezvous close hid the original receiver failure"); }
+        Require(abandonedWrite.IsFaulted && staleWriterDispatches == 0,
+            "closing a rendezvous failed to revoke its unmatched writer");
 
         var receiverFailure = new InvalidOperationException("receiver fault with sleeping sender");
         var brokenReceiver = RootTaskI64.RunChannelAsync((int pc, long[] slots, out ulong operand) =>
