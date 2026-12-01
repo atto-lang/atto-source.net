@@ -3,11 +3,20 @@ using System.Globalization;
 
 try
 {
+#if SCHEDULED_TASK_I64
+    var receipt = await RootTaskI64.RunScheduledAsync(Oreslang.Generated.OresProgram.RunTaskI64Step);
+    if (receipt.CooperativeHandoffs <= 0)
+        throw new InvalidOperationException("Scheduled producer did not return its carrier");
+#else
     var receipt = await RootTaskI64.RunAsync(Oreslang.Generated.OresProgram.RunTaskI64Producer);
+#endif
     if (receipt.ProducerExecutions != 1 || !receipt.ObserverDistinct || !receipt.ProducerBodyRetired)
         throw new InvalidOperationException("Task-i64 root lifecycle receipt failed");
     await Console.Out.WriteLineAsync(receipt.Value.ToString(CultureInfo.InvariantCulture));
     await Console.Error.WriteLineAsync($"TASK_I64_RECEIPT; producers={receipt.ProducerExecutions}; observer_distinct={receipt.ObserverDistinct}; producer_body_retired={receipt.ProducerBodyRetired}");
+#if SCHEDULED_TASK_I64
+    await Console.Error.WriteLineAsync($"TASK_I64_COOPERATE_HANDOFFS={receipt.CooperativeHandoffs}");
+#endif
     return 0;
 }
 catch (OverflowException)

@@ -1,12 +1,16 @@
 namespace Ores.Net.Runtime;
 
 /// <summary>
-/// Soft-RT root-only executor for closed, capture-free, non-suspending i64
-/// producers. Shared bounded admission; no actor lane or hard-RT claim.
+/// Soft-RT root-only executor for closed scalar producers. Generated
+/// resumable producers retain one scalar slot across cooperative handoffs.
 /// </summary>
 public static class RootTaskI64
 {
     private const int Capacity = 64;
+    public const int MaxCooperativeHandoffs = 16;
+    public const int StepComplete = 0;
+    public const int StepCooperate = 1;
+    public delegate int ScheduledProducer(int pc, ref long slot);
     private static readonly object Gate = new();
     private static readonly Owner?[] Queue = new Owner[Capacity];
     private static int head, count, active;
@@ -16,6 +20,9 @@ public static class RootTaskI64
     {
         private readonly object stateGate = new();
         private Func<long>? producer;
+        private ScheduledProducer? scheduled;
+        private long slot;
+        private int pc;
         private bool claimed, cancelled;
         private int executions;
         private int observed;
@@ -24,13 +31,18 @@ public static class RootTaskI64
         private readonly TaskCompletionSource retired =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        internal Owner(Func<long> producer) => this.producer = producer;
+        internal Owner(Func<long>? producer, ScheduledProducer? scheduled)
+        {
+            this.producer = producer;
+            this.scheduled = scheduled;
+        }
         public Task PhysicalDone => retired.Task;
         public int ProducerExecutions => Volatile.Read(ref executions);
+        public int CooperativeHandoffs => Volatile.Read(ref pc);
 
         // Only the owning root scope receives Owner. Views never receive it.
-        // The finite source producer cannot suspend: cancellation before claim
-        // prevents execution; a running producer runs to its bounded return.
+        // A pre-claim cancellation prevents execution. After the first
+        // claim, the fixed admitted producer owns its frame until retirement.
         public bool CancelBeforeClaim()
         {
             lock (stateGate)
@@ -48,32 +60,58 @@ public static class RootTaskI64
             return new Future(result.Task);
         }
 
-        internal void Execute()
+        // False means the generated activation returned at a cooperative
+        // boundary. Its stack has unwound and the pump must requeue it.
+        internal bool Execute()
         {
-            Func<long>? work;
+            bool first;
             lock (stateGate)
             {
+                first = !claimed;
                 claimed = true;
-                work = cancelled ? null : producer;
+                if (cancelled)
+                {
+                    result.TrySetCanceled();
+                    return true;
+                }
             }
-            if (work is null) { result.TrySetCanceled(); return; }
             try
             {
-                Interlocked.Increment(ref executions);
-                result.TrySetResult(work());
+                if (first) Interlocked.Increment(ref executions);
+                if (scheduled is null)
+                {
+                    result.TrySetResult(producer!());
+                    return true;
+                }
+                switch (scheduled(pc, ref slot))
+                {
+                    case StepCooperate when pc < MaxCooperativeHandoffs:
+                        Volatile.Write(ref pc, pc + 1);
+                        return false;
+                    case StepComplete:
+                        result.TrySetResult(slot);
+                        return true;
+                    default:
+                        throw new InvalidOperationException("Invalid compiled Task-i64 transition");
+                }
             }
             catch (Exception error)
             {
-                // A producer throwing OperationCanceledException is FAILED.
-                // Cancellation can only originate from CancelBeforeClaim.
+                // A user OperationCanceledException is a fault, not cancellation.
                 result.TrySetException(error);
+                return true;
             }
         }
 
         internal void Retire()
         {
             // Called only AFTER Execute returned: no producer stack remains.
-            lock (stateGate) producer = null;
+            lock (stateGate)
+            {
+                producer = null;
+                scheduled = null;
+                slot = 0;
+            }
             retired.TrySetResult();
         }
     }
@@ -106,11 +144,22 @@ public static class RootTaskI64
     public static Owner Start(Func<long> producer)
     {
         ArgumentNullException.ThrowIfNull(producer);
+        return StartCore(producer, null);
+    }
+
+    public static Owner StartScheduled(ScheduledProducer producer)
+    {
+        ArgumentNullException.ThrowIfNull(producer);
+        return StartCore(null, producer);
+    }
+
+    private static Owner StartCore(Func<long>? producer, ScheduledProducer? scheduled)
+    {
         lock (Gate)
         {
             if (active >= Capacity)
                 throw new InvalidOperationException("Root Task-i64 admission quota exhausted");
-            var owner = new Owner(producer);
+            var owner = new Owner(producer, scheduled);
             Queue[(head + count) % Capacity] = owner;
             count++; active++;
             if (!pumping)
@@ -150,17 +199,24 @@ public static class RootTaskI64
                 head = (head + 1) % Capacity;
                 count--;
             }
-            try { owner.Execute(); }
-            finally
+            if (owner.Execute())
             {
-                // Result settlement may precede this physical body-return
-                // receipt. No producer can execute after this point.
+                // Result settlement can precede this physical body-return
+                // receipt. No producer executes again after this point.
                 lock (Gate) active--;
                 owner.Retire();
             }
-            // Return the carrier after a bounded batch rather than allowing a
-            // continuously replenished root queue to monopolize one callback.
-            // No producer stack/borrow crosses this cooperative boundary.
+            else
+            {
+                lock (Gate)
+                {
+                    // Its admission credit remains live across cooperation;
+                    // there is room to requeue even under saturated admission.
+                    Queue[(head + count) % Capacity] = owner;
+                    count++;
+                }
+            }
+            // Bounded batches release the underlying CLR carrier to its pool.
             if (++turns == 8)
             {
                 lock (Gate)
@@ -175,14 +231,22 @@ public static class RootTaskI64
     }
 
     public sealed record Receipt(long Value, int ProducerExecutions,
-        bool ObserverDistinct, bool ProducerBodyRetired);
+        bool ObserverDistinct, bool ProducerBodyRetired)
+    {
+        public int CooperativeHandoffs { get; init; }
+    }
 
     // Static native entry shim for the exact source profile. The emitted CIL
     // method supplies the verified producer, never source text or an evaluator.
-    public static Task<Receipt> RunAsync(Func<long> compiledProducer)
+    public static Task<Receipt> RunAsync(Func<long> compiledProducer) =>
+        ObserveRoot(Start(compiledProducer));
+
+    public static Task<Receipt> RunScheduledAsync(ScheduledProducer compiledProducer) =>
+        ObserveRoot(StartScheduled(compiledProducer));
+
+    private static Task<Receipt> ObserveRoot(Owner owner)
     {
         var completion = new TaskCompletionSource<Receipt>(TaskCreationOptions.RunContinuationsAsynchronously);
-        Owner owner = Start(compiledProducer);
         _ = CompleteRoot(owner, completion);
         return completion.Task;
     }
@@ -205,6 +269,7 @@ public static class RootTaskI64
         }
         if (failure is not null) completion.TrySetException(failure);
         else completion.TrySetResult(new Receipt(value, owner.ProducerExecutions,
-            future!.IsDistinctProjection, owner.PhysicalDone.IsCompletedSuccessfully));
+            future!.IsDistinctProjection, owner.PhysicalDone.IsCompletedSuccessfully)
+            { CooperativeHandoffs = owner.CooperativeHandoffs });
     }
 }

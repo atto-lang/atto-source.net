@@ -13,17 +13,21 @@ fixture_dir="$root/tests/fixtures/portable-task-v2-pilot"
 [[ ! -L "$fixture_dir/taskfuture-string.atto" && "$(git hash-object --no-filters "$fixture_dir/taskfuture-string.atto")" == "29eea1fc75ae3bd79a7156a06efa3318a94a4c63" ]]
 [[ ! -L "$fixture_dir/reject-double-await.atto" && "$(git hash-object --no-filters "$fixture_dir/reject-double-await.atto")" == "bb866b2baf700a85e1c105b623c485aaa4189bbe" ]]
 [[ ! -L "$fixture_dir/reject-const-taskfuture.atto" && "$(git hash-object --no-filters "$fixture_dir/reject-const-taskfuture.atto")" == "34eb2855945e9196f522fdb7e34ad609cd971d43" ]]
+[[ ! -L "$fixture_dir/taskfuture-cooperate-int.atto" && "$(git hash-object --no-filters "$fixture_dir/taskfuture-cooperate-int.atto")" == "1eb520cb2648b631b08a346ddfb043667bd8dfad" ]]
 work="$(mktemp -d)"
 trap 'rm -rf -- "$work"' EXIT
 # Require successful process termination, not merely expected stdout before a failure.
 run_guest() {
-  local app="$1" out="$2" status=0
+  local app="$1" out="$2" handoffs="${3:-0}" status=0
   timeout 15s "$app" >"$out/guest.out" 2>"$out/guest.err" || status=$?
   [[ "$status" == 0 ]] || return 1
   # This closed Linux host emits exactly one value and one lifecycle line.
   # Reject duplicate/contradictory receipts and extra or incomplete output.
   printf '42\n' | cmp -s - "$out/guest.out" || return 1
-  printf '%s\n' 'TASK_I64_RECEIPT; producers=1; observer_distinct=True; producer_body_retired=True' | cmp -s - "$out/guest.err" || return 1
+  {
+    printf '%s\n' 'TASK_I64_RECEIPT; producers=1; observer_distinct=True; producer_body_retired=True'
+    if [[ "$handoffs" != 0 ]]; then printf 'TASK_I64_COOPERATE_HANDOFFS=%s\n' "$handoffs"; fi
+  } | cmp -s - "$out/guest.err" || return 1
   cat "$out/guest.err"
 }
 # Synthetic gate regression only; never counts as a compiled guest.
@@ -76,18 +80,20 @@ dotnet publish "$project" -c Release -r linux-x64 --self-contained true -p:Publi
 compiler="$work/compiler/oresnet"
 bash verification/assert-linux-native-release.sh "$compiler"
 compiler_sha="$(sha256sum "$compiler" | cut -d' ' -f1)"
-for name in taskfuture-int future-int; do
+for name in taskfuture-int future-int taskfuture-cooperate-int; do
   out="$work/$name"; mkdir "$out"
   source="$fixture_dir/$name.atto"
   fixture_sha="$(sha256sum "$source" | cut -d' ' -f1)"
   "$compiler" check-task-i64 "$source"
   "$compiler" compile-task-i64 "$source" --out "$out/OresGenerated.dll"
   [[ -s "$out/OresGenerated.dll" && ! -L "$out/OresGenerated.dll" ]]
-  dotnet clean "$host" -c Release -r linux-x64 "-p:GeneratedAssembly=$out/OresGenerated.dll"
-  dotnet publish "$host" -c Release -r linux-x64 --self-contained true -p:PublishAot=true "-p:GeneratedAssembly=$out/OresGenerated.dll" -o "$out/app" -warnaserror
+  scheduled=false; handoffs=0
+  if [[ "$name" == taskfuture-cooperate-int ]]; then scheduled=true; handoffs=3; fi
+  dotnet clean "$host" -p:ScheduledTaskI64="$scheduled" -c Release -r linux-x64 "-p:GeneratedAssembly=$out/OresGenerated.dll"
+  dotnet publish "$host" -p:ScheduledTaskI64="$scheduled" -c Release -r linux-x64 --self-contained true -p:PublishAot=true "-p:GeneratedAssembly=$out/OresGenerated.dll" -o "$out/app" -warnaserror
   app="$out/app/oreslang-task-i64"
   bash verification/assert-linux-native-release.sh "$app"
-  run_guest "$app" "$out"
+  run_guest "$app" "$out" "$handoffs"
   [[ "$(sha256sum "$source" | cut -d' ' -f1)" == "$fixture_sha" ]]
   [[ "$(sha256sum "$compiler" | cut -d' ' -f1)" == "$compiler_sha" ]]
   printf 'CLOSED_TASK_NATIVEAOT_PASS|head=%s|case=%s|value=42|compiler_sha256=%s|fixture_sha256=%s|cil_sha256=%s|artifact_sha256=%s\n' "$EXPECTED_HEAD" "$name" "$compiler_sha" "$fixture_sha" "$(sha256sum "$out/OresGenerated.dll" | cut -d' ' -f1)" "$(sha256sum "$app" | cut -d' ' -f1)"

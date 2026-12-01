@@ -1,4 +1,5 @@
 using System.Text;
+using Ores.Net.Runtime;
 
 namespace Ores.Net.Compiler;
 
@@ -6,12 +7,20 @@ namespace Ores.Net.Compiler;
 public sealed class VerifiedTaskI64Program
 {
     public VerifiedIrFunction Producer { get; }
-    internal VerifiedTaskI64Program(VerifiedIrFunction producer) => Producer = producer;
+    public int CooperativeHandoffs { get; }
+    internal int ValueStep { get; }
+
+    internal VerifiedTaskI64Program(VerifiedIrFunction producer, int handoffs, int valueStep)
+    {
+        Producer = producer;
+        CooperativeHandoffs = handoffs;
+        ValueStep = valueStep;
+    }
 }
 
 /// <summary>
 /// Experimental, explicitly selected source profile. This is not the general
-/// Task/Observable binder. No actors, captures, nested tasks or producer await.
+/// Task/Observable binder. The scheduled form retains one scalar result slot.
 /// </summary>
 public static class TaskI64Source
 {
@@ -50,12 +59,7 @@ public static class TaskI64Source
         if (taskFuture) Expect("TaskFuture"); else Expect("Future");
         Expect("<"); Expect("int"); Expect(">");
         string name = Current();
-        if (name.Length is < 1 or > 128 || !IdentifierStart(name[0]) ||
-            !name.All(IdentifierPart) || name is "task" or "await" or "return" or "susp" or "suspends" or "val" or "sync" or
-                "Future" or "TaskFuture" or "Task" or "self" or "main" or "int" or "let" or "const" or
-                "throw" or "raise" or "panic" or "async" or "suspend" or "spawn" or
-                "actor" or "class" or "if" or "else" or "while" or "for" or "end" or
-                "true" or "false" or "fnc" or "pub" or "define" or "rt")
+        if (!IsBinding(name))
             throw new FormatException("Task-i64 Future binding needs an ordinary identifier");
         at++;
         Expect("=");
@@ -71,26 +75,64 @@ public static class TaskI64Source
         Expect("task");
         if (canonical) { Expect("<"); Expect("int"); Expect(">"); }
         Expect("{");
-        if (Current() == "^") at++;
-        else Expect("return");
-        var body = new List<string>();
-        while (Current() != ";")
+        var handoffs = 0;
+        void Cooperate()
         {
-            if (Current().Length == 0)
-                throw new FormatException("Task-i64 producer return is unterminated");
-            string token = Current();
-            if (!(token.All(c => char.IsAsciiDigit(c) || c == '_') && char.IsAsciiDigit(token[0])) &&
-                token is not ("+" or "-" or "*" or "(" or ")"))
-                throw new FormatException("Task-i64 producer only supports capture-free checked int arithmetic; captures, effects and suspension require general Task lowering");
-            body.Add(token); at++;
+            while (Current() == "rt")
+            {
+                if (!canonical || ++handoffs > RootTaskI64.MaxCooperativeHandoffs)
+                    throw new FormatException("Task-i64 cooperation requires a bounded scheduled producer");
+                Expect("rt"); Expect("cooperate"); Expect(";");
+            }
         }
-        // Existing parser + SSA verifier establish checked i64 arithmetic, AST
-        // depth, digit separators, stack/local limits and no ambient captures.
-        var expression = OresParser.Parse("fnc main():int{return " + string.Join(' ', body) + ";}");
-        var producer = OresIrLowering.Lower(expression);
+        void ReturnMarker()
+        {
+            if (Current() == "^") at++; else Expect("return");
+        }
+        VerifiedIrFunction ReadScalar()
+        {
+            var body = new List<string>();
+            while (Current() != ";")
+            {
+                string token = Current();
+                if (token.Length == 0)
+                    throw new FormatException("Task-i64 producer scalar is unterminated");
+                if (!(token.All(c => char.IsAsciiDigit(c) || c == '_') && char.IsAsciiDigit(token[0])) &&
+                    token is not ("+" or "-" or "*" or "(" or ")"))
+                    throw new FormatException("Task-i64 producer only supports capture-free checked int arithmetic");
+                body.Add(token); at++;
+            }
+            Expect(";");
+            // Use the ordinary scalar parser and verified CIL arithmetic.
+            return OresIrLowering.Lower(OresParser.Parse(
+                "fnc main():int{return " + string.Join(' ', body) + ";}"));
+        }
+
+        Cooperate();
+        int valueStep = handoffs;
+        VerifiedIrFunction producer;
+        if (canonical && Current() == "val")
+        {
+            Expect("val"); Expect("int");
+            string local = Current();
+            if (!IsBinding(local) || local == name)
+                throw new FormatException("Task-i64 scalar slot needs a distinct ordinary identifier");
+            Expect(local); Expect("=");
+            producer = ReadScalar();
+            int before = handoffs;
+            Cooperate();
+            if (before == handoffs)
+                throw new FormatException("Task-i64 retained scalar requires a following rt cooperate");
+            ReturnMarker(); Expect(local); Expect(";");
+        }
+        else
+        {
+            ReturnMarker();
+            producer = ReadScalar();
+        }
         if (producer.Instructions.Count > 4096)
             throw new FormatException("Task-i64 producer exceeds 4096 verified operations");
-        Expect(";"); Expect("}");
+        Expect("}");
         if (!canonical) Expect(")");
         Expect(";");
         // The closed profile admits exactly one observation. Parse a local
@@ -141,7 +183,7 @@ public static class TaskI64Source
         }
         Expect(";"); Expect("}");
         if (at != tokens.Count) throw new FormatException("Task-i64 root has trailing source");
-        return new VerifiedTaskI64Program(producer);
+        return new VerifiedTaskI64Program(producer, handoffs, valueStep);
     }
 
     private static List<string> Lex(string source)
@@ -190,6 +232,13 @@ public static class TaskI64Source
         }
         return tokens;
     }
+
+    private static bool IsBinding(string name) => !(name.Length is < 1 or > 128 || !IdentifierStart(name[0]) ||
+            !name.All(IdentifierPart) || name is "task" or "await" or "return" or "susp" or "suspends" or "val" or "sync" or
+                "Future" or "TaskFuture" or "Task" or "self" or "main" or "int" or "let" or "const" or
+                "throw" or "raise" or "panic" or "async" or "suspend" or "spawn" or
+                "actor" or "class" or "if" or "else" or "while" or "for" or "end" or
+                "true" or "false" or "fnc" or "pub" or "define" or "rt" or "cooperate" or "yield");
 
     private static bool IdentifierStart(char c) => char.IsAsciiLetter(c) || c == '_';
     private static bool IdentifierPart(char c) => char.IsAsciiLetterOrDigit(c) || c == '_';

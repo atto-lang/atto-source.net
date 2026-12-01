@@ -3,6 +3,7 @@ using System.Reflection.Metadata;
 using System.Reflection.Metadata.Ecma335;
 using System.Reflection.PortableExecutable;
 using System.Security.Cryptography;
+using Ores.Net.Runtime;
 
 namespace Ores.Net.Compiler;
 
@@ -49,11 +50,14 @@ public static class CilEmitter
     public static void EmitTaskI64Library(VerifiedTaskI64Program program, string outputFile)
     {
         ArgumentNullException.ThrowIfNull(program);
-        EmitVerifiedLibrary(program.Producer, outputFile, "RunTaskI64Producer");
+        if (program.CooperativeHandoffs == 0)
+            EmitVerifiedLibrary(program.Producer, outputFile, "RunTaskI64Producer");
+        else
+            EmitVerifiedLibrary(program.Producer, outputFile, "RunTaskI64Step", scheduling: program);
     }
 
     private static void EmitVerifiedLibrary(VerifiedIrFunction program, string outputFile,
-        string entryName, bool unsignedResult = false)
+        string entryName, bool unsignedResult = false, VerifiedTaskI64Program? scheduling = null)
     {
         ArgumentNullException.ThrowIfNull(program);
         if (program.ResultType != (unsignedResult ? IrValueType.U64 : IrValueType.I64))
@@ -77,8 +81,15 @@ public static class CilEmitter
                 metadata.GetOrAddBlob(localsBlob));
 
             var methodCode = new BlobBuilder();
-            var il = new InstructionEncoder(methodCode);
-            int maxStack = WriteVerifiedIr(program, il, metadata);
+            var il = new InstructionEncoder(methodCode,
+                scheduling is null ? null : new ControlFlowBuilder());
+            int maxStack;
+            if (scheduling is null)
+            {
+                maxStack = WriteVerifiedIr(program, il, metadata);
+                il.OpCode(ILOpCode.Ret);
+            }
+            else maxStack = WriteTaskStep(scheduling, il, metadata);
             int bodyOffset = bodies.AddMethodBody(il, maxStack: maxStack,
                 localVariablesSignature: localSignature,
                 attributes: MethodBodyAttributes.InitLocals);
@@ -87,7 +98,47 @@ public static class CilEmitter
             .Where(op => op.Opcode is IrOpcode.DotnetMathAbsI64 or IrOpcode.DotnetMathMaxI64 or
                 IrOpcode.StrictRem or IrOpcode.StrictMod or IrOpcode.StrictPow)
             .Select(op => op.Opcode.ToString()).Distinct().Order(StringComparer.Ordinal)),
-            unsignedResult: unsignedResult);
+            unsignedResult: unsignedResult, taskStep: scheduling is not null);
+    }
+
+    private static int WriteTaskStep(VerifiedTaskI64Program plan, InstructionEncoder il,
+        MetadataBuilder metadata)
+    {
+        if (plan.CooperativeHandoffs is < 1 or > RootTaskI64.MaxCooperativeHandoffs ||
+            plan.ValueStep < 0 || plan.ValueStep > plan.CooperativeHandoffs)
+            throw new FormatException("Invalid verified Task-i64 activation plan");
+
+        var invalid = il.DefineLabel();
+        var afterValue = il.DefineLabel();
+        var terminal = il.DefineLabel();
+
+        // The unsigned comparison rejects a negative PC as well.
+        il.LoadArgument(0);
+        il.LoadConstantI4(plan.CooperativeHandoffs);
+        il.Branch(ILOpCode.Bgt_un, invalid);
+        il.LoadArgument(0);
+        il.LoadConstantI4(plan.ValueStep);
+        il.Branch(ILOpCode.Bne_un, afterValue);
+
+        // The borrowed address exists only during this call. Only its scalar
+        // value survives a scheduler handoff.
+        il.LoadArgument(1);
+        int stack = WriteVerifiedIr(plan.Producer, il, metadata) + 1;
+        il.OpCode(ILOpCode.Stind_i8);
+        il.MarkLabel(afterValue);
+
+        il.LoadArgument(0);
+        il.LoadConstantI4(plan.CooperativeHandoffs);
+        il.Branch(ILOpCode.Beq, terminal);
+        il.LoadConstantI4(RootTaskI64.StepCooperate);
+        il.OpCode(ILOpCode.Ret);
+        il.MarkLabel(terminal);
+        il.LoadConstantI4(RootTaskI64.StepComplete);
+        il.OpCode(ILOpCode.Ret);
+        il.MarkLabel(invalid);
+        il.LoadConstantI4(-1);
+        il.OpCode(ILOpCode.Ret);
+        return Math.Max(2, stack);
     }
 
     // Experimental CFG entry point. Only a verified function is accepted;
@@ -257,7 +308,6 @@ public static class CilEmitter
             il.StoreLocal(operation.ResultId);
         }
         il.LoadLocal(program.ReturnId);
-        il.OpCode(ILOpCode.Ret);
         return maxStack;
     }
 
@@ -265,7 +315,7 @@ public static class CilEmitter
         Func<MetadataBuilder, MethodBodyStreamEncoder,
             (int BodyOffset, BlobBuilder Code, BlobBuilder? Locals)> buildBody,
         string entryName = "Run",
-        string hostCallIdentity = "", bool unsignedResult = false)
+        string hostCallIdentity = "", bool unsignedResult = false, bool taskStep = false)
     {
         var ilStream = new BlobBuilder();
         var bodyStream = new MethodBodyStreamEncoder(ilStream);
@@ -326,13 +376,19 @@ public static class CilEmitter
 
         var signature = new BlobBuilder();
         new BlobEncoder(signature).MethodSignature().Parameters(
-            0,
+            taskStep ? 2 : 0,
             returnType =>
             {
-                if (unsignedResult) returnType.Type().UInt64();
+                if (taskStep) returnType.Type().Int32();
+                else if (unsignedResult) returnType.Type().UInt64();
                 else returnType.Type().Int64();
             },
-            parameters => { });
+            parameters =>
+            {
+                if (!taskStep) return;
+                parameters.AddParameter().Type().Int32();
+                parameters.AddParameter().Type(isByRef: true).Int64();
+            });
 
         // Method and type tables are ordered deliberately: <Module> owns zero
         // methods, and the public static OresProgram owns method row #1.
@@ -344,6 +400,11 @@ public static class CilEmitter
             bodyOffset,
             MetadataTokens.ParameterHandle(1));
 
+        if (taskStep)
+        {
+            metadata.AddParameter(ParameterAttributes.None, metadata.GetOrAddString("pc"), 1);
+            metadata.AddParameter(ParameterAttributes.None, metadata.GetOrAddString("slot"), 2);
+        }
         metadata.AddTypeDefinition(
             default, default, metadata.GetOrAddString("<Module>"),
             default, MetadataTokens.FieldDefinitionHandle(1), run);

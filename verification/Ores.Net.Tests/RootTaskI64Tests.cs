@@ -70,6 +70,49 @@ internal static class RootTaskI64Tests
         finally { release.Set(); await owner.PhysicalDone.WaitAsync(TimeSpan.FromSeconds(10)); }
         Require(owner.ProducerExecutions == 1, "observer replayed producer");
 
+        entered.Reset(); release.Reset();
+        var order = new List<int>();
+        var scheduled = RootTaskI64.StartScheduled((int pc, ref long slot) =>
+        {
+            if (pc == 0)
+            {
+                order.Add(0);
+                slot = 41;
+                entered.Set();
+                if (!release.Wait(TimeSpan.FromSeconds(10))) throw new TimeoutException();
+                return RootTaskI64.StepCooperate;
+            }
+            Require(pc == 1 && slot == 41, "resumed frame lost its program counter or scalar");
+            order.Add(2);
+            slot++;
+            return RootTaskI64.StepComplete;
+        });
+        try
+        {
+            Require(entered.Wait(TimeSpan.FromSeconds(10)), "scheduled producer did not enter");
+            var result = scheduled.Observe().AwaitAsync();
+            Require(!result.IsCompleted, "result became visible before the producer resumed");
+            var sibling = RootTaskI64.Start(() => { order.Add(1); return 0; });
+            release.Set();
+            Require(await result.WaitAsync(TimeSpan.FromSeconds(10)) == 42, "scheduled result");
+            await scheduled.PhysicalDone.WaitAsync(TimeSpan.FromSeconds(10));
+            await sibling.PhysicalDone.WaitAsync(TimeSpan.FromSeconds(10));
+            Require(order.SequenceEqual([0, 1, 2]) &&
+                scheduled.ProducerExecutions == 1 && scheduled.CooperativeHandoffs == 1,
+                "cooperation did not retire and requeue behind the sibling turn");
+        }
+        finally { release.Set(); await scheduled.PhysicalDone.WaitAsync(TimeSpan.FromSeconds(10)); }
+
+        var malformed = RootTaskI64.StartScheduled(
+            (int pc, ref long slot) => RootTaskI64.StepCooperate);
+        var malformedResult = malformed.Observe().AwaitAsync();
+        try { await malformedResult.WaitAsync(TimeSpan.FromSeconds(10)); }
+        catch (InvalidOperationException) { }
+        await malformed.PhysicalDone.WaitAsync(TimeSpan.FromSeconds(10));
+        Require(malformedResult.IsFaulted &&
+            malformed.CooperativeHandoffs == RootTaskI64.MaxCooperativeHandoffs,
+            "malformed generated transition stranded its admission credit");
+
         var userFailure = new OperationCanceledException("user failure");
         var failedOwner = RootTaskI64.Start(() => throw userFailure);
         Task<long> failedView = failedOwner.Observe().AwaitAsync();

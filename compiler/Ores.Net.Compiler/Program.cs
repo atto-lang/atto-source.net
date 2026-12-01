@@ -332,7 +332,9 @@ try
             if (!string.Equals(Path.GetFileName(args[3]), "OresGenerated.dll", StringComparison.OrdinalIgnoreCase))
                 throw new ArgumentException("Generated assembly must be named OresGenerated.dll");
             CilEmitter.EmitTaskI64Library(taskProgram, args[3]);
-            Console.WriteLine("Emitted closed Task-i64 producer CIL; requires TaskI64 native host");
+            Console.WriteLine(taskProgram.CooperativeHandoffs == 0
+                ? "Emitted closed Task-i64 producer CIL; requires TaskI64 native host"
+                : "Emitted scheduled Task-i64 step CIL; pass ScheduledTaskI64=true to the TaskI64 native host");
         }
         else Console.WriteLine("Closed root Task-i64 profile and verified producer IR: OK");
         return 0;

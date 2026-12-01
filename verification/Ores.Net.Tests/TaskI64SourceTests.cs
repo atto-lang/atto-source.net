@@ -41,6 +41,20 @@ internal static class TaskI64SourceTests
         if (!typed.Producer.Instructions.SequenceEqual(program.Producer.Instructions))
             throw new Exception("Canonical task<int> changed the checked Task-i64 producer IR");
 
+        var cooperative = TaskI64Source.Check("""
+            pub suspends fnc main(): int {
+              val TaskFuture<int> f = task<int> {
+                rt cooperate;
+                val int x = 6 * 7;
+                rt cooperate;
+                return x;
+              };
+              return await f;
+            }
+            """);
+        if (cooperative.CooperativeHandoffs != 2)
+            throw new Exception("Task-i64 cooperation lost source ordering");
+
         var dir = Path.Combine(Path.GetTempPath(), "ores-task-ir-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(dir);
         try
@@ -64,6 +78,16 @@ internal static class TaskI64SourceTests
             CilEmitter.EmitTaskI64Library(program, path);
             if (!File.ReadAllBytes(path).SequenceEqual(first))
                 throw new Exception("Task-i64 CIL is nondeterministic");
+            string scheduledPath = Path.Combine(dir, "scheduled.dll");
+            CilEmitter.EmitTaskI64Library(cooperative, scheduledPath);
+            using var scheduled = AssemblyDefinition.ReadAssembly(scheduledPath);
+            var step = scheduled.MainModule.Types.Single(t => t.Name == "OresProgram").Methods.Single();
+            if (step.Name != "RunTaskI64Step" ||
+                step.Parameters.Count != 2 ||
+                step.Parameters[1].ParameterType is not ByReferenceType ||
+                !step.Body.Instructions.Any(i => i.OpCode.Code == Mono.Cecil.Cil.Code.Stind_I8))
+                throw new Exception("Cooperative Task-i64 did not emit its scalar-frame step ABI");
+
         }
         finally { Directory.Delete(dir, recursive: true); }
 
@@ -86,6 +110,11 @@ internal static class TaskI64SourceTests
             StdAwaitSource.Replace("f |> std.await", "f |> evil.await", StringComparison.Ordinal),
 
             Source.Replace("Future<int>", "Future<bool>", StringComparison.Ordinal),
+            Source.Replace("return 6 * 7;", "rt cooperate; return 6 * 7;", StringComparison.Ordinal),
+            CanonicalSource.Replace("^ 6 * 7;", "val int x = 42; return x;", StringComparison.Ordinal),
+            CanonicalSource.Replace("^ 6 * 7;",
+                string.Concat(Enumerable.Repeat("rt cooperate; ", 17)) + "return 42;",
+                StringComparison.Ordinal),
             Source.Replace("6 * 7", "captured", StringComparison.Ordinal),
             Source.Replace("6 * 7", "await other", StringComparison.Ordinal),
             Source.Replace("6 * 7", "task {return 42;}", StringComparison.Ordinal),
