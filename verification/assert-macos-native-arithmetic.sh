@@ -24,7 +24,8 @@ for name in division-by-zero division-overflow; do
   else
     code=$?
   fi
-  [[ $code -eq 1 && "$diagnostic" == *"float result lowering"* && ! -e "$denied" && ! -L "$denied" ]] || {
+  # Integer division currently fails closed at source admission, not at runtime.
+  [[ $code -eq 1 && "$diagnostic" == *"Checked integer division requires typed guest error lowering; unsupported in the i64 source subset"* && ! -e "$denied" && ! -L "$denied" ]] || {
     echo "$name did not fail closed: code=$code diagnostic=$diagnostic" >&2
     exit 1
   }
