@@ -23,7 +23,17 @@ public static class IndexCfgV1
         if (unit.Length == 0 || unit.Any(c => char.IsControl(c) || c == ':' || c == '\\') ||
             unit.Split('/').Any(p => p is "" or "." or ".."))
             throw new FormatException("Invalid CFG logical unit");
-        _ = utf8.GetByteCount(unit);
+        // Match the bounded logical-unit profile of Java, JS and Cranelift
+        // CFG exporters, without changing declaration-facts path semantics.
+        try
+        {
+            if (!unit.EndsWith(".atto", StringComparison.Ordinal) || utf8.GetByteCount(unit) > 1024)
+                throw new FormatException("Invalid CFG logical unit");
+        }
+        catch (EncoderFallbackException ex)
+        {
+            throw new FormatException("Invalid CFG logical unit encoding", ex);
+        }
         if (source.Length > 1_048_576 || source.StartsWith('\uFEFF') || source.Contains('\0'))
             throw new FormatException("Invalid CFG source");
         var bytes = utf8.GetBytes(source);
