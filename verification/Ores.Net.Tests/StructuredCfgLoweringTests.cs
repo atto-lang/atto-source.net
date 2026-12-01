@@ -75,7 +75,7 @@ internal static class StructuredCfgLoweringTests
         }
     }
 
-    private static void Check(string source, long expected, string label, bool executeClr = false)
+    private static void Check(string source, long expected, string label, bool executeClr = false, bool requireScalarOnly = false)
     {
         var graph = OresStructuredCfgLowering.Lower(source);
         if (CfgReferenceEvaluator.Evaluate(graph) != expected)
@@ -92,6 +92,25 @@ internal static class StructuredCfgLoweringTests
             var entry = assembly.MainModule.Types.Single(t =>
                 t.FullName == "Oreslang.Generated.OresProgram")
                 .Methods.Single(m => m.Name == "Run");
+            // Closed call-free scalar CIL profile, including unexecuted blocks.
+            // This structural check is not a native allocation measurement.
+            if (requireScalarOnly)
+            {
+                foreach (var v in entry.Body.Variables)
+                    if (v.VariableType.MetadataType is not (MetadataType.Int64 or MetadataType.Boolean))
+                        throw new Exception("Unexpected non-scalar CIL local: " + label);
+                foreach (var ins in entry.Body.Instructions)
+                    if (ins.OpCode.Code is not (
+                        Code.Nop or Code.Ldc_I8 or Code.Ldc_I4 or Code.Ldc_I4_S or
+                        Code.Ldc_I4_M1 or Code.Ldc_I4_0 or Code.Ldc_I4_1 or Code.Ldc_I4_2 or
+                        Code.Ldc_I4_3 or Code.Ldc_I4_4 or Code.Ldc_I4_5 or Code.Ldc_I4_6 or
+                        Code.Ldc_I4_7 or Code.Ldc_I4_8 or
+                        Code.Ldloc or Code.Ldloc_S or Code.Ldloc_0 or Code.Ldloc_1 or Code.Ldloc_2 or Code.Ldloc_3 or
+                        Code.Stloc or Code.Stloc_S or Code.Stloc_0 or Code.Stloc_1 or Code.Stloc_2 or Code.Stloc_3 or
+                        Code.Add_Ovf or Code.Sub_Ovf or Code.Mul_Ovf or Code.Ceq or Code.Clt or Code.Cgt or
+                        Code.Br or Code.Br_S or Code.Brtrue or Code.Brtrue_S or Code.Brfalse or Code.Brfalse_S or Code.Ret))
+                        throw new Exception("Unexpected scalar CIL opcode " + ins.OpCode.Code + ": " + label);
+            }
             if (CfgCilTestInterpreter.Evaluate(entry) != expected)
                 throw new Exception("Structured CIL mismatch: " + label);
             if (executeClr)
@@ -530,6 +549,28 @@ internal static class StructuredCfgLoweringTests
             catch (FormatException) { continue; }
             throw new Exception("Expected scalar binding transfer rejection: "+body);
         }
+
+        // Loop-carried scalar transfer targets; distinct values expose clobbering.
+        foreach (var body in new[]{
+            "let a=1; let b=42; let i=0; while i<3 { let t <- a; set a <- b; set b <- t; set i=i+1; } return a;",
+            "let a=42; let b=1; let i=0; while i<2 { let t <- a; set a <- b; set b <- t; set i=i+1; } return a;",
+            "let a=1; let b=42; let i=0; while i<3 { let t <- a; set a <- b; set b <- t; set i=i+1; } return a+b-1;",
+            "let a=42; let b=1; let i=0; while i<0 { let t <- a; set a <- b; set b <- t; set i=i+1; } return a;"})
+            Check("fnc main():int{"+body+"}",42,"scalar arrow loop edge "+body,executeClr:true,requireScalarOnly:true);
+
+        // Arrow self-transfer must compare the resolved storage identity,
+        // not the spelling which is replaced by a fresh name on shadowing.
+        foreach (var body in new[]{
+            "let a=21; let a <- a; return a+a;",
+            "let a=0; let a <- 21; let b=21; set a <- b; return a+b;",
+            "let a=21; let b <- a; let a <- 0; set a <- b; return a+b;"})
+            Check("fnc main():int{"+body+"}",42,"scalar arrow shadow "+body,executeClr:true);
+        foreach (var body in new[]{
+            "let a=21; let a <- a; set a <- a; return a;",
+            "let a=0; let a=1; let a=42; set a <- a; return a;",
+            "let a=false; let a <- true; set a <- a; return 42;"})
+            RejectWithDiagnostic("fnc main():int{"+body+"}",
+                "E_OWNERSHIP: cannot transfer a binding into itself", "shadow self-transfer "+body);
 
         foreach (var body in new[]{
             "let int x=40; set x++; set ++x; return x;",
