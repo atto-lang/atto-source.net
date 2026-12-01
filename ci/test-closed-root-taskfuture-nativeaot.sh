@@ -133,7 +133,7 @@ for name in taskfuture-int future-int taskfuture-cooperate-int task-i64-timer ta
   bash verification/assert-linux-native-release.sh "$app"
   if [[ "$udp" == true ]]; then
     python3 ci/test-udp-task-i64-loopback.py "$app" --include-timeout
-    ATTO_ROOT_CARRIERS=10 python3 ci/test-udp-task-i64-loopback.py "$app" --include-timeout --single-threaded
+    ATTO_ROOT_CARRIERS=10 python3 ci/test-udp-task-i64-loopback.py "$app" --include-timeout --single-threaded --round-robin
   elif [[ "$critical" == true ]]; then
     ATTO_ROOT_CARRIERS=1 timeout 15s "$app" >"$out/single.out" 2>"$out/single.err"
     ATTO_ROOT_CARRIERS=2 timeout 15s "$app" --prove-contended >"$out/contended.out" 2>"$out/contended.err"
@@ -203,9 +203,10 @@ for name in taskfuture-int future-int taskfuture-cooperate-int task-i64-timer ta
     run_guest "$app" "$out" "$handoffs" "$timers"
   fi
   if [[ "$udp" != true ]]; then
-    ATTO_ROOT_CARRIERS=10 timeout 15s "$app" --single-threaded >"$out/caller.out" 2>"$out/caller.err"
+    ATTO_ROOT_CARRIERS=10 timeout 15s "$app" --single-threaded --scheduler-mode=2 >"$out/caller.out" 2>"$out/caller.err"
     printf '42\n' | cmp -s - "$out/caller.out"
     grep -Fxq 'ROOT_I64_CALLER; carriers=1; spawned=0' "$out/caller.err"
+    grep -Fxq 'ROOT_I64_SCHEDULER=round-robin' "$out/caller.err"
     printf 'ROOT_I64_CALLER_PASS|case=%s\n' "$name"
   fi
   [[ "$(sha256sum "$source" | cut -d' ' -f1)" == "$fixture_sha" ]]

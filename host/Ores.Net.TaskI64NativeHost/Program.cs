@@ -2,6 +2,14 @@ using Ores.Net.Runtime;
 using System.Collections.Concurrent;
 using System.Globalization;
 
+string? effectiveScheduler;
+try { effectiveScheduler = ConfigureScheduler(ref args); }
+catch (ArgumentException error)
+{
+    Console.Error.WriteLine(error.Message);
+    return 64;
+}
+
 #if UDP_TASK_I64
 bool callerDriven = args is ["--single-threaded", "--peer-port", _];
 #else
@@ -111,6 +119,8 @@ try
 #endif
     if (callerDriven)
         Console.Error.WriteLine($"ROOT_I64_CALLER; carriers=1; spawned={RootTaskI64.SpawnedCarrierCount}");
+    if (effectiveScheduler is not null)
+        Console.Error.WriteLine($"ROOT_I64_SCHEDULER={effectiveScheduler}");
     return 0;
 }
 catch (OverflowException)
@@ -135,6 +145,23 @@ catch (Exception error) when (error is ArgumentException or UnauthorizedAccessEx
     return 70;
 }
 #endif
+
+static string? ConfigureScheduler(ref string[] arguments)
+{
+    const string option = "--scheduler-mode";
+    int index = -1;
+    for (int i = 0; i < arguments.Length; i++)
+    {
+        if (arguments[i] == option) throw new ArgumentException("Expected --scheduler-mode=VALUE");
+        if (!arguments[i].StartsWith(option + "=", StringComparison.Ordinal)) continue;
+        if (index != -1) throw new ArgumentException("Duplicate --scheduler-mode");
+        index = i;
+    }
+    if (index == -1) return null;
+    string effective = RootTaskI64.ConfigureScheduler(arguments[index][(option.Length + 1)..]);
+    arguments = [.. arguments.AsSpan(0, index), .. arguments.AsSpan(index + 1)];
+    return effective;
+}
 
 #if !UDP_TASK_I64
 static Task<T> RunGuest<T>(bool callerDriven, Func<Task<T>> admit) =>

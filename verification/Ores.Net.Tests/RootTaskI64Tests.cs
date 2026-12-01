@@ -82,6 +82,33 @@ internal static class RootTaskI64Tests
         catch (InvalidOperationException error) when (ReferenceEquals(error, failure)) { }
         Require(admitted is { ProducerExecutions: 1 } && admitted.PhysicalDone.IsCompletedSuccessfully &&
             RootTaskI64.SpawnedCarrierCount == 0, "failed admission left work behind");
+
+        VerifySchedulerPolicy("1", "fifo", "A0,B,A1,C");
+        VerifySchedulerPolicy("2", "round-robin", "A0,B,C,A1");
+        VerifySchedulerPolicy("0", "fifo", "A0,B,A1,C");
+    }
+
+    private static void VerifySchedulerPolicy(string requested, string effective, string expected)
+    {
+        Require(RootTaskI64.ConfigureScheduler(requested) == effective, "scheduler alias mismatch");
+        var turns = new List<string>();
+        RootTaskI64.RunOnCaller(() =>
+        {
+            RootTaskI64.StartScheduled((int pc, ref long _) =>
+            {
+                turns.Add($"A{pc}");
+                return pc == 0 ? RootTaskI64.StepCooperate : RootTaskI64.StepComplete;
+            });
+            RootTaskI64.Start(() =>
+            {
+                turns.Add("B");
+                RootTaskI64.Start(() => { turns.Add("C"); return 0; });
+                return 0;
+            });
+            return Task.FromResult(true);
+        });
+        Require(string.Join(",", turns) == expected,
+            $"scheduler {effective} selected {string.Join(",", turns)}");
     }
 
     private static async Task VerifyPairClaimAndIndependentTimer()

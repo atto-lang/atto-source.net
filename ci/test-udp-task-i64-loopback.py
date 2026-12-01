@@ -12,6 +12,7 @@ parser = argparse.ArgumentParser()
 parser.add_argument("guest")
 parser.add_argument("--include-timeout", action="store_true")
 parser.add_argument("--single-threaded", action="store_true")
+parser.add_argument("--round-robin", action="store_true")
 args = parser.parse_args()
 
 
@@ -22,6 +23,8 @@ def check(payload, expected_code=0, error="", *, wrong_peer=False):
         other.bind(("127.0.0.1", 0))
         peer.settimeout(3)
         mode = ["--single-threaded"] if args.single_threaded else []
+        if args.round_robin:
+            mode.append("--scheduler-mode=2")
         child = subprocess.Popen([args.guest, *mode, "--peer-port", str(peer.getsockname()[1])],
                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         pending = bytearray()
@@ -80,6 +83,8 @@ receipt = (f"UDP_I64_RECEIPT read_parks=1 io_wakes={wakes} timer_parks=1 "
            "both_frames_retired=True socket_closed=True\n")
 if args.single_threaded:
     receipt += "ROOT_I64_CALLER; carriers=1; spawned=0\n"
+if args.round_robin:
+    receipt += "ROOT_I64_SCHEDULER=round-robin\n"
 check(bytes([0, 255, 81, 42]), error=receipt)
 check(b"", error=receipt)
 check(b"12345", 70, "UDP Task-i64 FAILED InvalidDataException\n")

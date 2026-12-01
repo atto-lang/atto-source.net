@@ -27,6 +27,10 @@ public static partial class RootTaskI64
     private static int head, count, active, sleepingCount;
     private static int startedCarriers;
     private static bool timerKeeper;
+    private enum ReadyPolicy { Fifo, RoundRobin }
+    private static ReadyPolicy readyPolicy;
+    private static readonly byte[] ReadyGroupUsers = new byte[Capacity];
+    private static int readyCursor = Capacity - 1;
     private static Carrier? callerCarrier;
     [ThreadStatic] private static Carrier? currentCaller;
 
@@ -57,6 +61,25 @@ public static partial class RootTaskI64
         Volatile.Read(ref callerCarrier) is null ? Configuration.CarrierCount : 1;
 
     public static int SpawnedCarrierCount => Volatile.Read(ref startedCarriers);
+
+    /// <summary>Configure the trusted root ready queue before admission.</summary>
+    public static string ConfigureScheduler(string requested)
+    {
+        ReadyPolicy selected = requested switch
+        {
+            "0" or "auto" or "1" or "fifo" => ReadyPolicy.Fifo,
+            "2" or "round-robin" => ReadyPolicy.RoundRobin,
+            _ => throw new ArgumentException($"Unsupported .NET root scheduler mode: {requested}")
+        };
+        lock (Gate)
+        {
+            if (startedCarriers != 0 || active != 0 || callerCarrier is not null)
+                throw new InvalidOperationException("Configure the root scheduler before admission");
+            readyPolicy = selected;
+            readyCursor = Capacity - 1;
+        }
+        return selected == ReadyPolicy.Fifo ? "fifo" : "round-robin";
+    }
 
     /// <summary>
     /// Drive an exclusive root session on the calling thread. The entry
@@ -122,6 +145,7 @@ public static partial class RootTaskI64
         internal Owner? DispatchLeader { get; set; }
         internal Owner DispatchClaim => DispatchLeader ?? this;
         internal bool DispatchClaimed { get; set; }
+        internal int ReadyGroup { get; set; }
         private readonly TaskCompletionSource<long> result =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly TaskCompletionSource retired =
@@ -307,6 +331,7 @@ public static partial class RootTaskI64
                 throw new InvalidOperationException("Root Task-i64 admission quota exhausted");
             EnsureCarriersLocked();
             var owner = new Owner(producer, scheduled, timed);
+            owner.ReadyGroup = ReserveReadyGroupLocked(1);
             EnqueueLocked(owner);
             active++;
             return owner;
@@ -329,11 +354,22 @@ public static partial class RootTaskI64
             if (active > Capacity - 2)
                 throw new InvalidOperationException("Root Task-i64 admission quota exhausted");
             EnsureCarriersLocked();
+            consumer.ReadyGroup = ReserveReadyGroupLocked(serialize ? (byte)2 : (byte)1);
             if (serialize) producer.DispatchLeader = consumer;
+            producer.ReadyGroup = serialize ? consumer.ReadyGroup : ReserveReadyGroupLocked(1);
             EnqueueLocked(consumer);
             if (startProducer) EnqueueLocked(producer);
             active += 2;
         }
+    }
+
+    private static int ReserveReadyGroupLocked(byte users)
+    {
+        // Every group owns at least one of the same bounded admission credits
+        // as its frames. Serial siblings share one slot until both retire.
+        int group = Array.IndexOf(ReadyGroupUsers, (byte)0);
+        ReadyGroupUsers[group] = users;
+        return group;
     }
 
     private static void EnqueueLocked(Owner owner)
@@ -356,27 +392,42 @@ public static partial class RootTaskI64
 
     private static Owner? ClaimReadyLocked()
     {
+        int selectedOffset = -1;
+        int selectedGroup = -1, selectedDistance = Capacity;
         for (int offset = 0; offset < count; offset++)
         {
             int index = (head + offset) % Capacity;
             Owner owner = Queue[index]!;
             if (owner.DispatchClaim.DispatchClaimed) continue;
-            owner.DispatchClaim.DispatchClaimed = true;
-            if (offset == 0)
+            int group = owner.ReadyGroup;
+            // Visit every eligible slot before returning to the current one.
+            // Equal slots retain their order in the ready ring.
+            int distance = (group - readyCursor + Capacity - 1) % Capacity;
+            if (distance < selectedDistance)
             {
-                Queue[head] = null;
-                head = (head + 1) % Capacity;
-                count--;
+                selectedOffset = offset;
+                selectedGroup = group;
+                selectedDistance = distance;
             }
-            else
-            {
-                for (int following = offset + 1; following < count; following++)
-                    Queue[(head + following - 1) % Capacity] = Queue[(head + following) % Capacity];
-                Queue[(head + --count) % Capacity] = null;
-            }
-            return owner;
+            if (readyPolicy == ReadyPolicy.Fifo) break;
         }
-        return null;
+        if (selectedOffset < 0) return null;
+        Owner selected = Queue[(head + selectedOffset) % Capacity]!;
+        selected.DispatchClaim.DispatchClaimed = true;
+        readyCursor = selectedGroup;
+        if (selectedOffset == 0)
+        {
+            Queue[head] = null;
+            head = (head + 1) % Capacity;
+            count--;
+        }
+        else
+        {
+            for (int following = selectedOffset + 1; following < count; following++)
+                Queue[(head + following - 1) % Capacity] = Queue[(head + following) % Capacity];
+            Queue[(head + --count) % Capacity] = null;
+        }
+        return selected;
     }
 
     private static void EnsureCarriersLocked()
@@ -484,11 +535,14 @@ public static partial class RootTaskI64
 
     private static void Retire(Owner owner)
     {
-        lock (Gate)
-        {
-            owner.Retire();
-            active--;
-        }
+        lock (Gate) RetireLocked(owner);
+    }
+
+    private static void RetireLocked(Owner owner)
+    {
+        owner.Retire();
+        ReadyGroupUsers[owner.ReadyGroup]--;
+        active--;
     }
 
     private static UInt128 RoundUp(UInt128 numerator, ulong denominator) =>
@@ -559,8 +613,7 @@ public static partial class RootTaskI64
             if (!RemoveSleepLocked(owner)) return false;
             // Once removed, expiry has no authority to enqueue this frame.
             owner.SetCancelled();
-            owner.Retire();
-            active--;
+            RetireLocked(owner);
             return true;
         }
     }
