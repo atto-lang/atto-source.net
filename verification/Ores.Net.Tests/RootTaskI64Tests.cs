@@ -113,6 +113,87 @@ internal static class RootTaskI64Tests
             malformed.CooperativeHandoffs == RootTaskI64.MaxCooperativeHandoffs,
             "malformed generated transition stranded its admission credit");
 
+        entered.Reset(); release.Reset(); order.Clear();
+        long armedAt = 0;
+        var timed = RootTaskI64.StartTimedScheduled((int pc, ref long slot, out ulong delay) =>
+        {
+            delay = 0;
+            if (pc == 0)
+            {
+                order.Add(0);
+                slot = 41;
+                entered.Set();
+                if (!release.Wait(TimeSpan.FromSeconds(10))) throw new TimeoutException();
+                delay = 30_000_000;
+                armedAt = System.Diagnostics.Stopwatch.GetTimestamp();
+                return RootTaskI64.StepSleep;
+            }
+            Require(pc == 1 && slot == 41, "timer resume lost the frame");
+            Require(System.Diagnostics.Stopwatch.GetElapsedTime(armedAt) >= TimeSpan.FromMilliseconds(30),
+                "timer resumed before its monotonic deadline");
+            order.Add(2);
+            slot++;
+            return RootTaskI64.StepComplete;
+        });
+        try
+        {
+            Require(entered.Wait(TimeSpan.FromSeconds(10)), "timed producer did not start");
+            var result = timed.Observe().AwaitAsync();
+            var sibling = RootTaskI64.Start(() =>
+            {
+                // This runs on the only root pump after the sleeper's frame
+                // returned and before the sleeper's next dispatch.
+                Require(timed.TimerHandoffs == 1 && !result.IsCompleted,
+                    "timer did not leave the carrier available to a sibling");
+                order.Add(1);
+                return 0;
+            });
+            var siblingResult = sibling.Observe().AwaitAsync();
+            release.Set();
+            Require(await siblingResult.WaitAsync(TimeSpan.FromSeconds(10)) == 0, "sibling result");
+            Require(await result.WaitAsync(TimeSpan.FromSeconds(10)) == 42, "timed result");
+            await timed.PhysicalDone.WaitAsync(TimeSpan.FromSeconds(10));
+            Require(order.SequenceEqual([0, 1, 2]) && timed.ProducerExecutions == 1 &&
+                timed.CooperativeHandoffs == 0 && !timed.CancelPendingTimer(),
+                "timed producer resumed more than once or misclassified its wait");
+        }
+        finally
+        {
+            release.Set();
+            await timed.PhysicalDone.WaitAsync(TimeSpan.FromSeconds(10));
+        }
+
+        var parked = RootTaskI64.StartTimedScheduled((int pc, ref long slot, out ulong delay) =>
+        {
+            Require(pc == 0, "cancelled timer replayed guest code");
+            delay = 30_000_000_000;
+            return RootTaskI64.StepSleep;
+        });
+        var parkedResult = parked.Observe().AwaitAsync();
+        var barrier = RootTaskI64.Start(() => 0);
+        await barrier.PhysicalDone.WaitAsync(TimeSpan.FromSeconds(10));
+        Require(parked.TimerHandoffs == 1 && !parked.PhysicalDone.IsCompleted &&
+            parked.CancelPendingTimer() && !parked.CancelPendingTimer(),
+            "queued timer could not be revoked exactly once");
+        try { await parkedResult.WaitAsync(TimeSpan.FromSeconds(10)); }
+        catch (OperationCanceledException) when (parkedResult.IsCanceled) { }
+        await parked.PhysicalDone.WaitAsync(TimeSpan.FromSeconds(10));
+        Require(parkedResult.IsCanceled && parked.ProducerExecutions == 1,
+            "timer cancellation did not publish terminal cancellation after detachment");
+
+        var simultaneous = Enumerable.Range(0, 32).Select(_ =>
+            RootTaskI64.RunTimedScheduledAsync((int pc, ref long slot, out ulong delay) =>
+            {
+                delay = 0;
+                if (pc == 0) { slot = 41; return RootTaskI64.StepSleep; }
+                Require(pc == 1 && slot == 41, "zero timer lost its dispatch identity");
+                slot++;
+                return RootTaskI64.StepComplete;
+            })).ToArray();
+        var simultaneousResults = await Task.WhenAll(simultaneous).WaitAsync(TimeSpan.FromSeconds(10));
+        Require(simultaneousResults.All(r => r.Value == 42 && r.TimerHandoffs == 1 &&
+            r.ProducerExecutions == 1 && r.ProducerBodyRetired), "zero-duration timer burst lost a wake");
+
         var userFailure = new OperationCanceledException("user failure");
         var failedOwner = RootTaskI64.Start(() => throw userFailure);
         Task<long> failedView = failedOwner.Observe().AwaitAsync();

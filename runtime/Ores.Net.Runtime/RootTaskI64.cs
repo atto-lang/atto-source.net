@@ -1,28 +1,39 @@
+using System.Diagnostics;
+
 namespace Ores.Net.Runtime;
 
 /// <summary>
 /// Soft-RT root-only executor for closed scalar producers. Generated
-/// resumable producers retain one scalar slot across cooperative handoffs.
+/// resumable producers retain one scalar slot across scheduler waits.
 /// </summary>
 public static class RootTaskI64
 {
     private const int Capacity = 64;
-    public const int MaxCooperativeHandoffs = 16;
+    public const int MaxSuspensionSteps = 16;
+    public const int MaxCooperativeHandoffs = MaxSuspensionSteps;
     public const int StepComplete = 0;
     public const int StepCooperate = 1;
+    public const int StepSleep = 2;
     public delegate int ScheduledProducer(int pc, ref long slot);
+    public delegate int TimedScheduledProducer(int pc, ref long slot, out ulong nanoseconds);
+
+    private readonly record struct SleepReservation(Owner Owner, long Deadline);
     private static readonly object Gate = new();
     private static readonly Owner?[] Queue = new Owner[Capacity];
-    private static int head, count, active;
+    private static readonly SleepReservation[] Sleeping = new SleepReservation[Capacity];
+    private static int head, count, active, sleepingCount;
     private static bool pumping;
+    // Lazily created on a scheduler carrier, with no caller ExecutionContext.
+    private static Timer? timer;
 
     public sealed class Owner
     {
         private readonly object stateGate = new();
         private Func<long>? producer;
         private ScheduledProducer? scheduled;
+        private TimedScheduledProducer? timed;
         private long slot;
-        private int pc;
+        private int pc, cooperativeHandoffs, timerHandoffs;
         private bool claimed, cancelled;
         private int executions;
         private int observed;
@@ -31,14 +42,19 @@ public static class RootTaskI64
         private readonly TaskCompletionSource retired =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        internal Owner(Func<long>? producer, ScheduledProducer? scheduled)
+        internal Owner(Func<long>? producer, ScheduledProducer? scheduled, TimedScheduledProducer? timed)
         {
             this.producer = producer;
             this.scheduled = scheduled;
+            this.timed = timed;
         }
         public Task PhysicalDone => retired.Task;
         public int ProducerExecutions => Volatile.Read(ref executions);
-        public int CooperativeHandoffs => Volatile.Read(ref pc);
+        public int CooperativeHandoffs => Volatile.Read(ref cooperativeHandoffs);
+        public int TimerHandoffs => Volatile.Read(ref timerHandoffs);
+
+        /// <summary>Cancel an owned timer before expiry claims its reservation.</summary>
+        public bool CancelPendingTimer() => CancelSleep(this);
 
         // Only the owning root scope receives Owner. Views never receive it.
         // A pre-claim cancellation prevents execution. After the first
@@ -60,10 +76,11 @@ public static class RootTaskI64
             return new Future(result.Task);
         }
 
-        // False means the generated activation returned at a cooperative
-        // boundary. Its stack has unwound and the pump must requeue it.
-        internal bool Execute()
+        // The return describes the next scheduler action after this frame
+        // has left the carrier. The borrowed out slot never survives the call.
+        internal int Execute(out ulong nanoseconds)
         {
+            nanoseconds = 0;
             bool first;
             lock (stateGate)
             {
@@ -71,26 +88,33 @@ public static class RootTaskI64
                 claimed = true;
                 if (cancelled)
                 {
-                    result.TrySetCanceled();
-                    return true;
+                    SetCancelled();
+                    return StepComplete;
                 }
             }
             try
             {
                 if (first) Interlocked.Increment(ref executions);
-                if (scheduled is null)
+                if (scheduled is null && timed is null)
                 {
                     result.TrySetResult(producer!());
-                    return true;
+                    return StepComplete;
                 }
-                switch (scheduled(pc, ref slot))
+                int step = timed is not null
+                    ? timed(pc, ref slot, out nanoseconds)
+                    : scheduled!(pc, ref slot);
+                switch (step)
                 {
-                    case StepCooperate when pc < MaxCooperativeHandoffs:
-                        Volatile.Write(ref pc, pc + 1);
-                        return false;
+                    case StepCooperate when pc < MaxSuspensionSteps:
+                        pc++;
+                        Interlocked.Increment(ref cooperativeHandoffs);
+                        return StepCooperate;
+                    case StepSleep when timed is not null && pc < MaxSuspensionSteps:
+                        pc++;
+                        return StepSleep;
                     case StepComplete:
                         result.TrySetResult(slot);
-                        return true;
+                        return StepComplete;
                     default:
                         throw new InvalidOperationException("Invalid compiled Task-i64 transition");
                 }
@@ -98,10 +122,15 @@ public static class RootTaskI64
             catch (Exception error)
             {
                 // A user OperationCanceledException is a fault, not cancellation.
-                result.TrySetException(error);
-                return true;
+                Fail(error);
+                return StepComplete;
             }
         }
+
+        internal void MarkTimerParked() => Interlocked.Increment(ref timerHandoffs);
+
+        internal void Fail(Exception error) => result.TrySetException(error);
+        internal void SetCancelled() => result.TrySetCanceled();
 
         internal void Retire()
         {
@@ -110,6 +139,7 @@ public static class RootTaskI64
             {
                 producer = null;
                 scheduled = null;
+                timed = null;
                 slot = 0;
             }
             retired.TrySetResult();
@@ -144,45 +174,70 @@ public static class RootTaskI64
     public static Owner Start(Func<long> producer)
     {
         ArgumentNullException.ThrowIfNull(producer);
-        return StartCore(producer, null);
+        return StartCore(producer, null, null);
     }
 
     public static Owner StartScheduled(ScheduledProducer producer)
     {
         ArgumentNullException.ThrowIfNull(producer);
-        return StartCore(null, producer);
+        return StartCore(null, producer, null);
     }
 
-    private static Owner StartCore(Func<long>? producer, ScheduledProducer? scheduled)
+    public static Owner StartTimedScheduled(TimedScheduledProducer producer)
+    {
+        ArgumentNullException.ThrowIfNull(producer);
+        return StartCore(null, null, producer);
+    }
+
+    private static Owner StartCore(Func<long>? producer, ScheduledProducer? scheduled,
+        TimedScheduledProducer? timed)
     {
         lock (Gate)
         {
             if (active >= Capacity)
                 throw new InvalidOperationException("Root Task-i64 admission quota exhausted");
-            var owner = new Owner(producer, scheduled);
-            Queue[(head + count) % Capacity] = owner;
-            count++; active++;
-            if (!pumping)
+            var owner = new Owner(producer, scheduled, timed);
+            EnqueueLocked(owner);
+            active++;
+            try
             {
-                pumping = true;
-                try
-                {
-                    // Runtime carrier only; no ExecutionContext/actor authority
-                    // flows into this root producer. Never invoke guest work in
-                    // registration or under the admission lock.
-                    if (!ThreadPool.UnsafeQueueUserWorkItem(static _ => Pump(), null))
-                        throw new InvalidOperationException("Root Task-i64 carrier rejected admission");
-                }
-                catch
-                {
-                    pumping = false;
-                    Queue[(head + --count) % Capacity] = null;
-                    active--;
-                    throw;
-                }
+                EnsurePumpLocked();
+            }
+            catch
+            {
+                Queue[(head + --count) % Capacity] = null;
+                active--;
+                throw;
             }
             return owner;
         }
+    }
+
+    private static void EnqueueLocked(Owner owner)
+    {
+        Queue[(head + count) % Capacity] = owner;
+        count++;
+    }
+
+    private static Owner DequeueLocked()
+    {
+        Owner owner = Queue[head]!;
+        Queue[head] = null;
+        head = (head + 1) % Capacity;
+        count--;
+        return owner;
+    }
+
+    private static bool QueuePump() =>
+        ThreadPool.UnsafeQueueUserWorkItem(static _ => Pump(), null);
+
+    private static void EnsurePumpLocked()
+    {
+        if (pumping) return;
+        // Runtime carrier only. No caller ExecutionContext flows into guest work.
+        if (!QueuePump())
+            throw new InvalidOperationException("Root Task-i64 carrier rejected admission");
+        pumping = true;
     }
 
     private static void Pump()
@@ -194,35 +249,34 @@ public static class RootTaskI64
             lock (Gate)
             {
                 if (count == 0) { pumping = false; return; }
-                owner = Queue[head]!;
-                Queue[head] = null;
-                head = (head + 1) % Capacity;
-                count--;
+                owner = DequeueLocked();
             }
-            if (owner.Execute())
+            int step = owner.Execute(out ulong nanoseconds);
+            if (step == StepCooperate)
             {
-                // Result settlement can precede this physical body-return
-                // receipt. No producer executes again after this point.
-                lock (Gate) active--;
-                owner.Retire();
+                lock (Gate) EnqueueLocked(owner);
+            }
+            else if (step == StepSleep)
+            {
+                try { Park(owner, nanoseconds); }
+                catch (Exception error)
+                {
+                    owner.Fail(error);
+                    Retire(owner);
+                }
             }
             else
             {
-                lock (Gate)
-                {
-                    // Its admission credit remains live across cooperation;
-                    // there is room to requeue even under saturated admission.
-                    Queue[(head + count) % Capacity] = owner;
-                    count++;
-                }
+                Retire(owner);
             }
+
             // Bounded batches release the underlying CLR carrier to its pool.
             if (++turns == 8)
             {
                 lock (Gate)
                 {
                     if (count == 0) { pumping = false; return; }
-                    if (ThreadPool.UnsafeQueueUserWorkItem(static _ => Pump(), null)) return;
+                    if (QueuePump()) return;
                 }
                 // A rejected reschedule must not strand already-owned work.
                 turns = 0;
@@ -230,10 +284,115 @@ public static class RootTaskI64
         }
     }
 
+    private static void Retire(Owner owner)
+    {
+        lock (Gate) active--;
+        owner.Retire();
+    }
+
+    private static UInt128 RoundUp(UInt128 numerator, ulong denominator) =>
+        (numerator + denominator - 1) / denominator;
+
+    private static void Park(Owner owner, ulong nanoseconds)
+    {
+        long ticks = checked((long)RoundUp((UInt128)nanoseconds * (ulong)Stopwatch.Frequency,
+            1_000_000_000));
+        long deadline = checked(Stopwatch.GetTimestamp() + ticks);
+        lock (Gate)
+        {
+            // The same admission credit covers ready, executing and sleeping
+            // owners, so parking or publishing a due entry cannot fill its table.
+            timer ??= new Timer(static _ => WakeTimers(), null, Timeout.Infinite, Timeout.Infinite);
+            Sleeping[sleepingCount++] = new SleepReservation(owner, deadline);
+            try { ArmTimerLocked(); }
+            catch
+            {
+                Sleeping[--sleepingCount] = default;
+                throw;
+            }
+            owner.MarkTimerParked();
+        }
+    }
+
+    private static void ArmTimerLocked()
+    {
+        if (sleepingCount == 0)
+        {
+            timer!.Change(Timeout.Infinite, Timeout.Infinite);
+            return;
+        }
+
+        long earliest = Sleeping[0].Deadline;
+        for (int i = 1; i < sleepingCount; i++)
+            earliest = Math.Min(earliest, Sleeping[i].Deadline);
+        long now = Stopwatch.GetTimestamp();
+        int milliseconds = 0;
+        if (earliest > now)
+        {
+            UInt128 remaining = (UInt128)((Int128)earliest - now);
+            UInt128 delay = RoundUp(remaining * 1000, (ulong)Stopwatch.Frequency);
+            milliseconds = delay > int.MaxValue ? int.MaxValue : (int)delay;
+        }
+        timer!.Change(milliseconds, Timeout.Infinite);
+    }
+
+    private static void WakeTimers()
+    {
+        lock (Gate)
+        {
+            long now = Stopwatch.GetTimestamp();
+            int live = 0;
+            for (int i = 0; i < sleepingCount; i++)
+            {
+                SleepReservation sleeping = Sleeping[i];
+                if (sleeping.Deadline <= now) EnqueueLocked(sleeping.Owner);
+                else Sleeping[live++] = sleeping;
+            }
+            Array.Clear(Sleeping, live, sleepingCount - live);
+            sleepingCount = live;
+            ArmTimerLocked();
+            if (count == 0) return;
+            // The timer callback can publish readiness. Only a scheduler
+            // dispatch can call a guest continuation.
+            try { EnsurePumpLocked(); }
+            catch (Exception error)
+            {
+                while (count != 0)
+                {
+                    Owner rejected = DequeueLocked();
+                    active--;
+                    rejected.Fail(error);
+                    rejected.Retire();
+                }
+            }
+        }
+    }
+
+    private static bool CancelSleep(Owner owner)
+    {
+        lock (Gate)
+        {
+            int index = 0;
+            while (index < sleepingCount && !ReferenceEquals(Sleeping[index].Owner, owner))
+                index++;
+            if (index == sleepingCount) return false;
+            Array.Copy(Sleeping, index + 1, Sleeping, index, sleepingCount - index - 1);
+            Sleeping[--sleepingCount] = default;
+            active--;
+            ArmTimerLocked();
+        }
+
+        // Once removed, expiry has no authority to enqueue this frame.
+        owner.SetCancelled();
+        owner.Retire();
+        return true;
+    }
+
     public sealed record Receipt(long Value, int ProducerExecutions,
         bool ObserverDistinct, bool ProducerBodyRetired)
     {
         public int CooperativeHandoffs { get; init; }
+        public int TimerHandoffs { get; init; }
     }
 
     // Static native entry shim for the exact source profile. The emitted CIL
@@ -243,6 +402,9 @@ public static class RootTaskI64
 
     public static Task<Receipt> RunScheduledAsync(ScheduledProducer compiledProducer) =>
         ObserveRoot(StartScheduled(compiledProducer));
+
+    public static Task<Receipt> RunTimedScheduledAsync(TimedScheduledProducer compiledProducer) =>
+        ObserveRoot(StartTimedScheduled(compiledProducer));
 
     private static Task<Receipt> ObserveRoot(Owner owner)
     {
@@ -270,6 +432,9 @@ public static class RootTaskI64
         if (failure is not null) completion.TrySetException(failure);
         else completion.TrySetResult(new Receipt(value, owner.ProducerExecutions,
             future!.IsDistinctProjection, owner.PhysicalDone.IsCompletedSuccessfully)
-            { CooperativeHandoffs = owner.CooperativeHandoffs });
+            {
+                CooperativeHandoffs = owner.CooperativeHandoffs,
+                TimerHandoffs = owner.TimerHandoffs
+            });
     }
 }

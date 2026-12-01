@@ -7,6 +7,7 @@
     <InvariantGlobalization>true</InvariantGlobalization>
     <IsAotCompatible>true</IsAotCompatible>
     <DefineConstants Condition="'$(ScheduledTaskI64)' == 'true'">$(DefineConstants);SCHEDULED_TASK_I64</DefineConstants>
+    <DefineConstants Condition="'$(TimedTaskI64)' == 'true'">$(DefineConstants);TIMED_TASK_I64</DefineConstants>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../../runtime/Ores.Net.Runtime/Ores.Net.Runtime.csproj" />

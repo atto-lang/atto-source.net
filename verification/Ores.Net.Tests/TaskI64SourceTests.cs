@@ -55,6 +55,28 @@ internal static class TaskI64SourceTests
         if (cooperative.CooperativeHandoffs != 2)
             throw new Exception("Task-i64 cooperation lost source ordering");
 
+        string timedSource = File.ReadAllText("examples/task-i64-timer.atto");
+        var timed = TaskI64Source.Check(timedSource);
+        if (timed.TimerHandoffs != 2 || timed.CooperativeHandoffs != 1)
+            throw new Exception("Task-i64 parser lost a timer or cooperative handoff");
+        _ = TaskI64Source.Check(timedSource.Replace("await std.time.sleep(15ms)",
+            "std.time.sleep_blocking(15ms)", StringComparison.Ordinal));
+        _ = TaskI64Source.Check(timedSource.Replace("15ms", "18_446_744_073_709_551_615ns",
+            StringComparison.Ordinal));
+        foreach (var (literal, code) in new[]
+        {
+            ("-15ms", "E_DURATION_LITERAL"), ("15 ms", "E_DURATION_TYPE"),
+            ("15", "E_DURATION_TYPE"), ("15__0ms", "E_DURATION_LITERAL"),
+            ("18_446_744_073_709_551_616ns", "E_DURATION_RANGE"),
+            ("18_446_744_073_710ms", "E_DURATION_RANGE")
+        })
+        {
+            try { _ = TaskI64Source.Check(timedSource.Replace("15ms", literal, StringComparison.Ordinal)); }
+            catch (FormatException error) when (error.Message.Contains(code, StringComparison.Ordinal))
+            { continue; }
+            throw new Exception("Task-i64 timer validation accepted " + literal);
+        }
+
         var dir = Path.Combine(Path.GetTempPath(), "ores-task-ir-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(dir);
         try
@@ -88,6 +110,16 @@ internal static class TaskI64SourceTests
                 !step.Body.Instructions.Any(i => i.OpCode.Code == Mono.Cecil.Cil.Code.Stind_I8))
                 throw new Exception("Cooperative Task-i64 did not emit its scalar-frame step ABI");
 
+            string timedPath = Path.Combine(dir, "timed.dll");
+            CilEmitter.EmitTaskI64Library(timed, timedPath);
+            using var timedAssembly = AssemblyDefinition.ReadAssembly(timedPath);
+            var timedStep = timedAssembly.MainModule.Types.Single(t => t.Name == "OresProgram").Methods.Single();
+            if (timedStep.Name != "RunTimedTaskI64Step" || timedStep.Parameters.Count != 3 ||
+                !timedStep.Parameters[2].IsOut ||
+                timedStep.Parameters[2].ParameterType is not ByReferenceType { ElementType.MetadataType: MetadataType.UInt64 } ||
+                !timedStep.Body.Instructions.Any(i =>
+                    i.OpCode.Code == Mono.Cecil.Cil.Code.Ldc_I8 && (long)i.Operand == 15_000_000L))
+                throw new Exception("Timed Task-i64 did not emit its exact unsigned delay ABI");
         }
         finally { Directory.Delete(dir, recursive: true); }
 

@@ -50,10 +50,12 @@ public static class CilEmitter
     public static void EmitTaskI64Library(VerifiedTaskI64Program program, string outputFile)
     {
         ArgumentNullException.ThrowIfNull(program);
-        if (program.CooperativeHandoffs == 0)
+        if (program.Handoffs.Count == 0)
             EmitVerifiedLibrary(program.Producer, outputFile, "RunTaskI64Producer");
         else
-            EmitVerifiedLibrary(program.Producer, outputFile, "RunTaskI64Step", scheduling: program);
+            EmitVerifiedLibrary(program.Producer, outputFile,
+                program.TimerHandoffs == 0 ? "RunTaskI64Step" : "RunTimedTaskI64Step",
+                scheduling: program);
     }
 
     private static void EmitVerifiedLibrary(VerifiedIrFunction program, string outputFile,
@@ -98,23 +100,32 @@ public static class CilEmitter
             .Where(op => op.Opcode is IrOpcode.DotnetMathAbsI64 or IrOpcode.DotnetMathMaxI64 or
                 IrOpcode.StrictRem or IrOpcode.StrictMod or IrOpcode.StrictPow)
             .Select(op => op.Opcode.ToString()).Distinct().Order(StringComparer.Ordinal)),
-            unsignedResult: unsignedResult, taskStep: scheduling is not null);
+            unsignedResult: unsignedResult, taskStep: scheduling is not null,
+            timedTaskStep: scheduling is { TimerHandoffs: > 0 });
     }
 
     private static int WriteTaskStep(VerifiedTaskI64Program plan, InstructionEncoder il,
         MetadataBuilder metadata)
     {
-        if (plan.CooperativeHandoffs is < 1 or > RootTaskI64.MaxCooperativeHandoffs ||
-            plan.ValueStep < 0 || plan.ValueStep > plan.CooperativeHandoffs)
+        int stepCount = plan.Handoffs.Count;
+        if (stepCount is < 1 or > RootTaskI64.MaxSuspensionSteps ||
+            plan.ValueStep < 0 || plan.ValueStep > stepCount)
             throw new FormatException("Invalid verified Task-i64 activation plan");
 
         var invalid = il.DefineLabel();
         var afterValue = il.DefineLabel();
         var terminal = il.DefineLabel();
 
+        if (plan.TimerHandoffs != 0)
+        {
+            il.LoadArgument(2);
+            il.LoadConstantI8(0);
+            il.OpCode(ILOpCode.Stind_i8);
+        }
+
         // The unsigned comparison rejects a negative PC as well.
         il.LoadArgument(0);
-        il.LoadConstantI4(plan.CooperativeHandoffs);
+        il.LoadConstantI4(stepCount);
         il.Branch(ILOpCode.Bgt_un, invalid);
         il.LoadArgument(0);
         il.LoadConstantI4(plan.ValueStep);
@@ -128,8 +139,22 @@ public static class CilEmitter
         il.MarkLabel(afterValue);
 
         il.LoadArgument(0);
-        il.LoadConstantI4(plan.CooperativeHandoffs);
+        il.LoadConstantI4(stepCount);
         il.Branch(ILOpCode.Beq, terminal);
+        for (int pc = 0; pc < stepCount; pc++)
+        {
+            if (plan.Handoffs[pc] is not ulong delay) continue;
+            var next = il.DefineLabel();
+            il.LoadArgument(0);
+            il.LoadConstantI4(pc);
+            il.Branch(ILOpCode.Bne_un, next);
+            il.LoadArgument(2);
+            il.LoadConstantI8(unchecked((long)delay));
+            il.OpCode(ILOpCode.Stind_i8);
+            il.LoadConstantI4(RootTaskI64.StepSleep);
+            il.OpCode(ILOpCode.Ret);
+            il.MarkLabel(next);
+        }
         il.LoadConstantI4(RootTaskI64.StepCooperate);
         il.OpCode(ILOpCode.Ret);
         il.MarkLabel(terminal);
@@ -315,7 +340,8 @@ public static class CilEmitter
         Func<MetadataBuilder, MethodBodyStreamEncoder,
             (int BodyOffset, BlobBuilder Code, BlobBuilder? Locals)> buildBody,
         string entryName = "Run",
-        string hostCallIdentity = "", bool unsignedResult = false, bool taskStep = false)
+        string hostCallIdentity = "", bool unsignedResult = false, bool taskStep = false,
+        bool timedTaskStep = false)
     {
         var ilStream = new BlobBuilder();
         var bodyStream = new MethodBodyStreamEncoder(ilStream);
@@ -376,7 +402,7 @@ public static class CilEmitter
 
         var signature = new BlobBuilder();
         new BlobEncoder(signature).MethodSignature().Parameters(
-            taskStep ? 2 : 0,
+            timedTaskStep ? 3 : taskStep ? 2 : 0,
             returnType =>
             {
                 if (taskStep) returnType.Type().Int32();
@@ -388,6 +414,8 @@ public static class CilEmitter
                 if (!taskStep) return;
                 parameters.AddParameter().Type().Int32();
                 parameters.AddParameter().Type(isByRef: true).Int64();
+                if (timedTaskStep)
+                    parameters.AddParameter().Type(isByRef: true).UInt64();
             });
 
         // Method and type tables are ordered deliberately: <Module> owns zero
@@ -404,6 +432,8 @@ public static class CilEmitter
         {
             metadata.AddParameter(ParameterAttributes.None, metadata.GetOrAddString("pc"), 1);
             metadata.AddParameter(ParameterAttributes.None, metadata.GetOrAddString("slot"), 2);
+            if (timedTaskStep)
+                metadata.AddParameter(ParameterAttributes.Out, metadata.GetOrAddString("nanoseconds"), 3);
         }
         metadata.AddTypeDefinition(
             default, default, metadata.GetOrAddString("<Module>"),

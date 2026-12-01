@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text;
 using Ores.Net.Runtime;
 
@@ -8,12 +9,18 @@ public sealed class VerifiedTaskI64Program
 {
     public VerifiedIrFunction Producer { get; }
     public int CooperativeHandoffs { get; }
+    public int TimerHandoffs { get; }
+    // Null represents an immediately runnable cooperative handoff, while
+    // zero is a timer request that still crosses a dispatch boundary.
+    internal IReadOnlyList<ulong?> Handoffs { get; }
     internal int ValueStep { get; }
 
-    internal VerifiedTaskI64Program(VerifiedIrFunction producer, int handoffs, int valueStep)
+    internal VerifiedTaskI64Program(VerifiedIrFunction producer, List<ulong?> handoffs, int valueStep)
     {
         Producer = producer;
-        CooperativeHandoffs = handoffs;
+        Handoffs = Array.AsReadOnly(handoffs.ToArray());
+        TimerHandoffs = Handoffs.Count(step => step.HasValue);
+        CooperativeHandoffs = Handoffs.Count - TimerHandoffs;
         ValueStep = valueStep;
     }
 }
@@ -75,14 +82,42 @@ public static class TaskI64Source
         Expect("task");
         if (canonical) { Expect("<"); Expect("int"); Expect(">"); }
         Expect("{");
-        var handoffs = 0;
-        void Cooperate()
+        var handoffs = new List<ulong?>();
+        void ReadHandoffs(string? local = null)
         {
-            while (Current() == "rt")
+            while (Current() is "rt" or "await" or "sleep_blocking" or "std")
             {
-                if (!canonical || ++handoffs > RootTaskI64.MaxCooperativeHandoffs)
-                    throw new FormatException("Task-i64 cooperation requires a bounded scheduled producer");
-                Expect("rt"); Expect("cooperate"); Expect(";");
+                if (!canonical || handoffs.Count >= RootTaskI64.MaxSuspensionSteps)
+                    throw new FormatException("Task-i64 suspension requires a bounded scheduled producer");
+                if (Current() == "rt")
+                {
+                    Expect("rt"); Expect("cooperate"); Expect(";");
+                    handoffs.Add(null);
+                    continue;
+                }
+
+                bool explicitAwait = Current() == "await";
+                if (explicitAwait) Expect("await");
+                string intrinsic = explicitAwait ? "sleep" : "sleep_blocking";
+                if (Current() == "std")
+                {
+                    if (name == "std" || local == "std")
+                        throw new FormatException("Task-i64 std.time timer intrinsic is shadowed");
+                    Expect("std"); Expect("."); Expect("time"); Expect(".");
+                }
+                else if (name == intrinsic || local == intrinsic)
+                {
+                    throw new FormatException("Task-i64 timer intrinsic is shadowed");
+                }
+
+                Expect(intrinsic); Expect("(");
+                string literal = Current();
+                ulong delay = ParseDuration(literal);
+                at++;
+                if (Current() != ")")
+                    throw new FormatException("E_DURATION_LITERAL: expected one contiguous duration literal");
+                Expect(")"); Expect(";");
+                handoffs.Add(delay);
             }
         }
         void ReturnMarker()
@@ -108,8 +143,8 @@ public static class TaskI64Source
                 "fnc main():int{return " + string.Join(' ', body) + ";}"));
         }
 
-        Cooperate();
-        int valueStep = handoffs;
+        ReadHandoffs();
+        int valueStep = handoffs.Count;
         VerifiedIrFunction producer;
         if (canonical && Current() == "val")
         {
@@ -119,10 +154,10 @@ public static class TaskI64Source
                 throw new FormatException("Task-i64 scalar slot needs a distinct ordinary identifier");
             Expect(local); Expect("=");
             producer = ReadScalar();
-            int before = handoffs;
-            Cooperate();
-            if (before == handoffs)
-                throw new FormatException("Task-i64 retained scalar requires a following rt cooperate");
+            int before = handoffs.Count;
+            ReadHandoffs(local);
+            if (before == handoffs.Count)
+                throw new FormatException("Task-i64 retained scalar requires a following suspension step");
             ReturnMarker(); Expect(local); Expect(";");
         }
         else
@@ -184,6 +219,40 @@ public static class TaskI64Source
         Expect(";"); Expect("}");
         if (at != tokens.Count) throw new FormatException("Task-i64 root has trailing source");
         return new VerifiedTaskI64Program(producer, handoffs, valueStep);
+    }
+
+    private static ulong ParseDuration(string literal)
+    {
+        if (literal.Length == 0 || !char.IsAsciiDigit(literal[0]))
+            throw new FormatException(literal == "-"
+                ? "E_DURATION_LITERAL: duration cannot be negative"
+                : "E_DURATION_TYPE: timer requires an unsigned duration literal");
+
+        int suffix = 0;
+        while (suffix < literal.Length &&
+            (char.IsAsciiDigit(literal[suffix]) || literal[suffix] == '_'))
+            suffix++;
+        var digits = literal[..suffix];
+        for (int i = 1; i < digits.Length; i++)
+            if (digits[i] == '_' &&
+                (i + 1 == digits.Length || !char.IsAsciiDigit(digits[i + 1])))
+                throw new FormatException("E_DURATION_LITERAL: invalid duration digit separator");
+        ulong scale = literal[suffix..] switch
+        {
+            "ns" => 1,
+            "us" => 1_000,
+            "ms" => 1_000_000,
+            "s" => 1_000_000_000,
+            "min" => 60_000_000_000,
+            "h" => 3_600_000_000_000,
+            "" => throw new FormatException("E_DURATION_TYPE: timer duration needs an adjacent unit"),
+            _ => throw new FormatException("E_DURATION_LITERAL: unknown duration unit")
+        };
+        if (!ulong.TryParse(digits.Replace("_", "", StringComparison.Ordinal),
+                NumberStyles.None, CultureInfo.InvariantCulture, out ulong magnitude) ||
+            magnitude > ulong.MaxValue / scale)
+            throw new FormatException("E_DURATION_RANGE: duration exceeds unsigned 64-bit nanoseconds");
+        return magnitude * scale;
     }
 
     private static List<string> Lex(string source)

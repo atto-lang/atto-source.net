@@ -14,11 +14,13 @@ fixture_dir="$root/tests/fixtures/portable-task-v2-pilot"
 [[ ! -L "$fixture_dir/reject-double-await.atto" && "$(git hash-object --no-filters "$fixture_dir/reject-double-await.atto")" == "bb866b2baf700a85e1c105b623c485aaa4189bbe" ]]
 [[ ! -L "$fixture_dir/reject-const-taskfuture.atto" && "$(git hash-object --no-filters "$fixture_dir/reject-const-taskfuture.atto")" == "34eb2855945e9196f522fdb7e34ad609cd971d43" ]]
 [[ ! -L "$fixture_dir/taskfuture-cooperate-int.atto" && "$(git hash-object --no-filters "$fixture_dir/taskfuture-cooperate-int.atto")" == "1eb520cb2648b631b08a346ddfb043667bd8dfad" ]]
+timed_source="$root/examples/task-i64-timer.atto"
+[[ ! -L "$timed_source" && "$(git hash-object --no-filters "$timed_source")" == "73c22de47fadbb93cead32d9d36f5d2ba19b6953" ]]
 work="$(mktemp -d)"
 trap 'rm -rf -- "$work"' EXIT
 # Require successful process termination, not merely expected stdout before a failure.
 run_guest() {
-  local app="$1" out="$2" handoffs="${3:-0}" status=0
+  local app="$1" out="$2" handoffs="${3:-0}" timers="${4:-0}" status=0
   timeout 15s "$app" >"$out/guest.out" 2>"$out/guest.err" || status=$?
   [[ "$status" == 0 ]] || return 1
   # This closed Linux host emits exactly one value and one lifecycle line.
@@ -26,7 +28,8 @@ run_guest() {
   printf '42\n' | cmp -s - "$out/guest.out" || return 1
   {
     printf '%s\n' 'TASK_I64_RECEIPT; producers=1; observer_distinct=True; producer_body_retired=True'
-    if [[ "$handoffs" != 0 ]]; then printf 'TASK_I64_COOPERATE_HANDOFFS=%s\n' "$handoffs"; fi
+    if [[ "$handoffs" != 0 || "$timers" != 0 ]]; then printf 'TASK_I64_COOPERATE_HANDOFFS=%s\n' "$handoffs"; fi
+    if [[ "$timers" != 0 ]]; then printf 'TASK_I64_TIMER_HANDOFFS=%s\n' "$timers"; fi
   } | cmp -s - "$out/guest.err" || return 1
   cat "$out/guest.err"
 }
@@ -80,20 +83,24 @@ dotnet publish "$project" -c Release -r linux-x64 --self-contained true -p:Publi
 compiler="$work/compiler/oresnet"
 bash verification/assert-linux-native-release.sh "$compiler"
 compiler_sha="$(sha256sum "$compiler" | cut -d' ' -f1)"
-for name in taskfuture-int future-int taskfuture-cooperate-int; do
+for name in taskfuture-int future-int taskfuture-cooperate-int task-i64-timer; do
   out="$work/$name"; mkdir "$out"
   source="$fixture_dir/$name.atto"
+  if [[ "$name" == task-i64-timer ]]; then source="$timed_source"; fi
   fixture_sha="$(sha256sum "$source" | cut -d' ' -f1)"
   "$compiler" check-task-i64 "$source"
   "$compiler" compile-task-i64 "$source" --out "$out/OresGenerated.dll"
   [[ -s "$out/OresGenerated.dll" && ! -L "$out/OresGenerated.dll" ]]
-  scheduled=false; handoffs=0
-  if [[ "$name" == taskfuture-cooperate-int ]]; then scheduled=true; handoffs=3; fi
-  dotnet clean "$host" -p:ScheduledTaskI64="$scheduled" -c Release -r linux-x64 "-p:GeneratedAssembly=$out/OresGenerated.dll"
-  dotnet publish "$host" -p:ScheduledTaskI64="$scheduled" -c Release -r linux-x64 --self-contained true -p:PublishAot=true "-p:GeneratedAssembly=$out/OresGenerated.dll" -o "$out/app" -warnaserror
+  scheduled=false; timed=false; handoffs=0; timers=0
+  case "$name" in
+    taskfuture-cooperate-int) scheduled=true; handoffs=3;;
+    task-i64-timer) timed=true; handoffs=1; timers=2;;
+  esac
+  dotnet clean "$host" -p:ScheduledTaskI64="$scheduled" -p:TimedTaskI64="$timed" -c Release -r linux-x64 "-p:GeneratedAssembly=$out/OresGenerated.dll"
+  dotnet publish "$host" -p:ScheduledTaskI64="$scheduled" -p:TimedTaskI64="$timed" -c Release -r linux-x64 --self-contained true -p:PublishAot=true "-p:GeneratedAssembly=$out/OresGenerated.dll" -o "$out/app" -warnaserror
   app="$out/app/oreslang-task-i64"
   bash verification/assert-linux-native-release.sh "$app"
-  run_guest "$app" "$out" "$handoffs"
+  run_guest "$app" "$out" "$handoffs" "$timers"
   [[ "$(sha256sum "$source" | cut -d' ' -f1)" == "$fixture_sha" ]]
   [[ "$(sha256sum "$compiler" | cut -d' ' -f1)" == "$compiler_sha" ]]
   printf 'CLOSED_TASK_NATIVEAOT_PASS|head=%s|case=%s|value=42|compiler_sha256=%s|fixture_sha256=%s|cil_sha256=%s|artifact_sha256=%s\n' "$EXPECTED_HEAD" "$name" "$compiler_sha" "$fixture_sha" "$(sha256sum "$out/OresGenerated.dll" | cut -d' ' -f1)" "$(sha256sum "$app" | cut -d' ' -f1)"
