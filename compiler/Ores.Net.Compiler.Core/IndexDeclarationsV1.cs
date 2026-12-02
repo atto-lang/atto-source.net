@@ -9,7 +9,7 @@ public static partial class OresStructuredParser
 {
     // Use the existing lexer only as a conservative profile gate. The
     // declaration table and types below come from the checked parser.
-    internal static StructuredProgram ParseIndexDeclarationProfile(string source)
+    internal static StructuredProgram ParseIndexDeclarationProfile(string source, bool allowScalarComparisons = false)
     {
         ValidateSourceInput(source);
         var lexer = new Lexer(source, moduleMode: false);
@@ -19,7 +19,9 @@ public static partial class OresStructuredParser
                 or "class" or "actor" or "struct" or "type" or "denote" or "enum"
                 or "gen" or "generator" or "routine" or "task" or "sync" or "async"
                 or "susp" or "suspends" or "trap" or "trap!" or "throw" or "throw!"
-                or "raises" or "throws" or "panics" or "<" or ">" or "@" or "->")
+                or "raises" or "throws" or "panics" or "@" or "->" ||
+                (!allowScalarComparisons && token.Text is ("<" or ">")) ||
+                (allowScalarComparisons && token.Text is ("Option" or "Result" or "Some" or "None" or "Ok" or "Err")) )
                 throw new FormatException("Unsupported index declaration profile");
         }
         return Parse(source);

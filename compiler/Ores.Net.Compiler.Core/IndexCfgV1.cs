@@ -38,7 +38,7 @@ public static class IndexCfgV1
             throw new FormatException("Invalid CFG source");
         var bytes = utf8.GetBytes(source);
         if (bytes.Length > 1_048_576) throw new FormatException("CFG source exceeds byte limit");
-        var program = OresStructuredParser.ParseIndexDeclarationProfile(source);
+        var program = OresStructuredParser.ParseIndexDeclarationProfile(source, allowScalarComparisons: true);
         var module = OresStructuredCfgLowering.LowerModule(program);
         using var stream = new MemoryStream();
         using var j = new Utf8JsonWriter(stream);
