@@ -2104,14 +2104,14 @@ internal sealed class CIL(List<Function> functions, bool allowStdio)
                 if (b.Op is "&&" or "||")
                 {
                     var shortCircuit = il.DefineLabel();
-                    var done = il.DefineLabel();
+                    var logicalJoin = il.DefineLabel();
                     Generate(b.Left, f, il, bindings, matchDepth, callDepth);
                     il.Branch(b.Op == "&&" ? ILOpCode.Brfalse : ILOpCode.Brtrue, shortCircuit);
                     Generate(b.Right, f, il, bindings, matchDepth, callDepth);
-                    il.Branch(ILOpCode.Br, done);
+                    il.Branch(ILOpCode.Br, logicalJoin);
                     il.MarkLabel(shortCircuit);
                     il.LoadConstantI4(b.Op == "&&" ? 0 : 1);
-                    il.MarkLabel(done);
+                    il.MarkLabel(logicalJoin);
                     return;
                 }
                 if (b.Op == "/") CheckIntegerDivision(b);
