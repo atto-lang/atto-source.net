@@ -65,3 +65,13 @@ finish_guest "$name"
 test "$cases" = 103
 test "$executions" = 11
 echo "VRTL_NET_DSP profile=$profile fixture_checks=12 matrix_cases=$cases executions=$executions failures=0"
+
+# Canonical shared loop guest: no source rewrite or CFG budget relaxation.
+if [[ "$profile" = canonical ]]; then
+  test "$(git hash-object --no-filters contracts/atto-parity-v1/vrtl_dsp_complete_main.atto)" = "112a45fd94235f5bb98481e3259ed1320d777981"
+  cat "$fixture" > "$work/complete-counts.atto"
+  printf '\n' >> "$work/complete-counts.atto"
+  cat contracts/atto-parity-v1/vrtl_dsp_complete_main.atto >> "$work/complete-counts.atto"
+  run_guest complete-counts
+  echo 'DSP_COMPLETE_COUNT_BOUNDARIES|classes=32769|counts=65536|cases=524288'
+fi
