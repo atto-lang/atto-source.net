@@ -241,7 +241,8 @@ public static partial class OresStructuredParser
             {
                 if (token.Text == "guard") return true;
                 if (guardOnly) continue;
-                if (token.Text is "/" or "Option" or "Some" or "None" or "Result" or "trap" or "trap!" or "throw" or "throw!" or
+                if (token.Text is "^?" or "return?" or "^?=" or "return?=" or
+                    "/" or "Option" or "Some" or "None" or "Result" or "trap" or "trap!" or "throw" or "throw!" or
                     "panic" or "panic!" or "raise" or "raise!" or "match" or "if" or "ifnot" or "unless" ||
                     (previous == "sync" && token.Text == "task") ||
                     (beforePrevious == "fnc" && token.Text == "<") ||
@@ -4621,8 +4622,11 @@ public static partial class OresStructuredParser
             else
             {
                 // Canonical order gives deterministic artifacts; predicates
-                // read only the already-evaluated operand. Balanced OR keeps
-                // expression depth logarithmic without a separate backend.
+                // read only the already-evaluated operand. Because admission
+                // rejects duplicate typed keys, equality leaves are mutually
+                // exclusive. Eager XOR is therefore union membership, without
+                // two short-circuit CFG blocks per internal OR node. All leaves
+                // are nonfaulting comparisons of the saved scalar and literals.
                 var ordered = selectors.OrderBy(s => s.Bits).ToArray();
                 StructuredExpr Membership(int start, int count)
                 {
@@ -4636,7 +4640,7 @@ public static partial class OresStructuredParser
                             read, constant, IrValueType.Bool);
                     }
                     int left = count / 2;
-                    return CheckedBinary(at, StructuredOperator.LogicalOr,
+                    return CheckedBinary(at, StructuredOperator.LogicalXor,
                         Membership(start, left), Membership(start + left, count - left),
                         IrValueType.Bool);
                 }
