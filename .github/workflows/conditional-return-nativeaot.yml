@@ -59,7 +59,7 @@ jobs:
           git rev-parse HEAD HEAD^{tree}
           source="$PWD/tests/fixtures/conditional-return/$FIXTURE.atto"
           output="$PWD/verification/IfnotNativeAot/generated/OresGenerated.dll"
-          dotnet run -c Release --project verification/IfnotNativeAot/Emitter/Emitter.csproj -- "$source" "$output"
+          dotnet run -c Release --project verification/IfnotNativeAot/Emitter/Emitter.csproj -- "$source" "$output" --conditional-return
           test -s "$output"
           dotnet publish verification/IfnotNativeAot/Host/Host.csproj -c Release -r linux-x64 -p:PublishAot=true -o "$RUNNER_TEMP/conditional-native"
           sha256sum "$output" "$RUNNER_TEMP/conditional-native/Host"
@@ -93,12 +93,12 @@ jobs:
           git rev-parse HEAD HEAD^{tree}
           project=verification/IfnotNativeAot/Emitter/Emitter.csproj
           dotnet build "$project" -c Release
-          dotnet run --no-build -c Release --project "$project" -- "$PWD/tests/fixtures/conditional-return/aliases.atto" "$RUNNER_TEMP/control.dll"
+          dotnet run --no-build -c Release --project "$project" -- "$PWD/tests/fixtures/conditional-return/aliases.atto" "$RUNNER_TEMP/control.dll" --conditional-return
           test -s "$RUNNER_TEMP/control.dll"
           for input in "$PWD/tests/fixtures/conditional-return"/negative-*.atto; do
             output="$RUNNER_TEMP/$(basename "$input").dll"
             test ! -e "$output"
-            if dotnet run --no-build -c Release --project "$project" -- "$input" "$output" >"$RUNNER_TEMP/diagnostic" 2>&1; then
+            if dotnet run --no-build -c Release --project "$project" -- "$input" "$output" --conditional-return >"$RUNNER_TEMP/diagnostic" 2>&1; then
               echo "Unexpected acceptance: $input"; exit 1
             fi
             test ! -e "$output"
