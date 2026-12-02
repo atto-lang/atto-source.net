@@ -35,6 +35,14 @@ jobs:
             expected: 42
           - fixture: option-local
             expected: 42
+          - fixture: result-zero
+            expected: 0
+          - fixture: result-err-text
+            expected: 42
+          - fixture: result-err-error
+            expected: 42
+          - fixture: result-local
+            expected: 42
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -91,6 +99,7 @@ jobs:
           test "$(git write-tree)" = "$(git rev-parse HEAD^{tree})"
           test -z "$(git status --porcelain)"
           git rev-parse HEAD HEAD^{tree}
+          dotnet run -c Release --project verification/ConditionalReturn/CfgProbe/CfgProbe.csproj
           project=verification/IfnotNativeAot/Emitter/Emitter.csproj
           dotnet build "$project" -c Release
           dotnet run --no-build -c Release --project "$project" -- "$PWD/tests/fixtures/conditional-return/aliases.atto" "$RUNNER_TEMP/control.dll" --conditional-return

@@ -616,7 +616,7 @@ public static partial class OresStructuredParser
             // Standalone task/guard/match support is not an imported ABI grant.
             if (frozenNamespace is not null && word == "suspends")
                 throw new FormatException($"E_SUSPENDS_UNSUPPORTED: frozen provider requires closed scalar lowering at offset {tokens[i].Offset}");
-            if (frozenNamespace is not null && word is ("guard" or "match"))
+            if (frozenNamespace is not null && word is ("guard" or "match" or "^?" or "return?" or "^?=" or "return?="))
                 throw new FormatException($"E_UNSUPPORTED: frozen provider requires closed scalar lowering at offset {tokens[i].Offset}");
             // Compiler-owned lexical recognition: the Java/LLVM canonical
             // telemetry scope must not accidentally become an ordinary scalar
@@ -4579,7 +4579,8 @@ public static partial class OresStructuredParser
         // Do not admit local task/match exits or cleanup-bearing scopes here.
         private (StructuredStmt Statement, bool Returns) ConditionalScalarReturn(int depth, int at)
         {
-            if (localReturn is not null || inlineTaskDepth != 0 || guardFailureDepth != 0)
+            if (localReturn is not null || inlineTaskDepth != 0 || guardFailureDepth != 0 ||
+                trapOperandDepth != 0 || lexicalDeferScope is not null)
                 throw Error("E_CONDITIONAL_RETURN_SCOPE_UNSUPPORTED");
             bool explicitSelector = Current.Text is "^?=" or "return?=";
             index++;
@@ -4608,9 +4609,10 @@ public static partial class OresStructuredParser
             }
             var value = Expr(depth + 1);
             bool option = value.Type == IrValueType.OptionI64;
-            if (option && (explicitSelector || activeReturnType != IrValueType.I64))
-                throw Error("E_CONDITIONAL_OPTION_RETURN_TYPE");
-            if (!option && (value.Type is not (IrValueType.I64 or IrValueType.Bool) ||
+            bool result = value.Type is IrValueType.ResultI64 or IrValueType.ResultI64Text;
+            if ((option || result) && (explicitSelector || activeReturnType != IrValueType.I64))
+                throw Error("E_CONDITIONAL_TAGGED_RETURN_TYPE");
+            if (!option && !result && (value.Type is not (IrValueType.I64 or IrValueType.Bool) ||
                 value.Type != activeReturnType))
                 throw Error("E_CONDITIONAL_RETURN_TYPE");
             if (selectors.Any(s => s.Type != value.Type))
@@ -4624,6 +4626,8 @@ public static partial class OresStructuredParser
             StructuredExpr approval;
             if (option)
                 approval = new StructuredOptionPresent(at, read);
+            else if (result)
+                approval = new StructuredResultInspect(at, read, CfgOpcode.ResultIsOk, IrValueType.Bool);
             else if (!explicitSelector)
                 approval = value.Type == IrValueType.Bool ? read :
                     CheckedBinary(at, StructuredOperator.NotEqualI64, read,
@@ -4631,8 +4635,11 @@ public static partial class OresStructuredParser
             else
             {
                 // Canonical order gives deterministic artifacts; predicates
-                // read only the already-evaluated operand. Balanced OR keeps
-                // expression depth logarithmic without a separate backend.
+                // read only the already-evaluated operand. Because admission
+                // rejects duplicate typed keys, equality leaves are mutually
+                // exclusive. Eager XOR is therefore union membership, without
+                // two short-circuit CFG blocks per internal OR node. All leaves
+                // are nonfaulting comparisons of the saved scalar and literals.
                 var ordered = selectors.OrderBy(s => s.Bits).ToArray();
                 StructuredExpr Membership(int start, int count)
                 {
@@ -4646,7 +4653,7 @@ public static partial class OresStructuredParser
                             read, constant, IrValueType.Bool);
                     }
                     int left = count / 2;
-                    return CheckedBinary(at, StructuredOperator.LogicalOr,
+                    return CheckedBinary(at, StructuredOperator.LogicalXor,
                         Membership(start, left), Membership(start + left, count - left),
                         IrValueType.Bool);
                 }
@@ -4654,7 +4661,8 @@ public static partial class OresStructuredParser
             }
             // Only the true tag edge may project the payload. Some(0)
             // returns zero; None never reaches the checked unwrap.
-            StructuredExpr returned = option ? new StructuredOptionUnwrap(at, read) : read;
+            StructuredExpr returned = option ? new StructuredOptionUnwrap(at, read) :
+                result ? new StructuredResultInspect(at, read, CfgOpcode.ResultUnwrap, IrValueType.I64) : read;
             var gated = new StructuredIf(at, approval,
                 new StructuredStmt[] { new StructuredReturn(at, returned) }, null);
             return (new StructuredIf(at, new StructuredBool(at, true),
