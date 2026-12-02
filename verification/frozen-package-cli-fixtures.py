@@ -59,6 +59,9 @@ for label, provider in {
     "match-provider": b"use namespace network; pub fnc answer(int x):int { return match x over on _ -> 42; end; }",
     "sync-provider": b"use namespace network; pub fnc answer(int x):int { return sync task<int> { return x + 2; }; }",
     "suspends-provider": b"use namespace network; pub suspends fnc answer(int x):int { return x + 2; }",
+    "susp-provider": b"use namespace network; pub susp fnc answer(int x):int { return x + 2; }",
+    "hourglass-provider": "use namespace network; pub ⧖ fnc answer(int x):int { return x + 2; }".encode("utf-8"),
+    "partial-provider": "use namespace network; pub ∂ fnc answer(int x):int { return x + 2; }".encode("utf-8"),
     "trap-provider": b"use namespace network; pub fnc answer(int x):int { val int value = trap x; return value + 2; }",
 }.items():
     provider_lock = ('[lock]\nmanifest_sha256 = "' + sha(manifest) + '"\n[files]\n"' +

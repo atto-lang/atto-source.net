@@ -71,6 +71,8 @@ public static class OresSourceModuleCompiler
             ["core/num"] = ("core", "Atto.Lib.Core.Num", "42b0adc66e34c44918538e71b3b6de935ee2c48e0b047ac443191db35614e1e3"),
             ["core/cmp"] = ("core", "Atto.Lib.Core.Cmp", "bf5c656df7e539e077f6bd7cfbe4f80d0b4980c539b57e11c79414cb05501d3a"),
             ["core/mem"] = ("core", "Atto.Lib.Core.Mem", "8450235b9d7194f44910423738dfb395ab15753860e78bb7abee36d51b094fe4"),
+            ["alloc/capacity_plan"] = ("alloc", "Atto.Lib.Alloc.CapacityPlan", "1091afb10d0438ff19cbdde38c1a643543f45fe6dec275819063a12f09a2e428"),
+            ["std/stream_watermarks"] = ("std", "Atto.Lib.Std.StreamWatermarks", "70884bad65374bafe649eb7a99e3a9e45ec7149a22c9ebf164309d6a34f55edb"),
         };
     private static readonly HashSet<string> V1Catalog = new(StringComparer.Ordinal)
     {
