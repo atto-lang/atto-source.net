@@ -3,6 +3,7 @@ on:
   pull_request:
     paths:
       - 'verification/formal/root-scheduler-claims-model.mjs'
+      - 'verification/formal/root-scheduler-claims-generalized-model.mjs'
       - '.github/workflows/root-scheduler-claims-model.yml'
       - 'runtime/Ores.Net.Runtime/RootTaskI64*.cs'
 permissions:
@@ -24,4 +25,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           node verification/formal/root-scheduler-claims-model.mjs
+          node verification/formal/root-scheduler-claims-generalized-model.mjs
+          test "$(git write-tree)" = "$(git rev-parse 'HEAD^{tree}')"
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'
           test -z "$(git status --porcelain --untracked-files=all)"
