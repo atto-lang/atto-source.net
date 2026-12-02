@@ -4,6 +4,7 @@ on:
     paths:
       - 'contracts/atto-parity-v1/vrtl_dsp.atto'
       - 'contracts/atto-parity-v1/vrtl_dsp_const_set.atto'
+      - 'contracts/atto-parity-v1/vrtl_dsp_complete_main.atto'
       - 'scripts/test_vrtl_dsp_native.sh'
       - '.github/workflows/vrtl-dsp-native.yml'
 permissions:
