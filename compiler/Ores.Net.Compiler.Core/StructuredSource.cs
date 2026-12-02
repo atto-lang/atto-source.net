@@ -241,8 +241,8 @@ public static partial class OresStructuredParser
             {
                 if (token.Text == "guard") return true;
                 if (guardOnly) continue;
-                if (token.Text is "^?" or "return?" or "^?=" or "return?=" or
-                    "/" or "Option" or "Some" or "None" or "Result" or "trap" or "trap!" or "throw" or "throw!" or
+                if (token.Text is "^?" or "return?" or "^?=" or "return?=") return true;
+                if (token.Text is "/" or "Option" or "Some" or "None" or "Result" or "trap" or "trap!" or "throw" or "throw!" or
                     "panic" or "panic!" or "raise" or "raise!" or "match" or "if" or "ifnot" or "unless" ||
                     (previous == "sync" && token.Text == "task") ||
                     (beforePrevious == "fnc" && token.Text == "<") ||
@@ -614,7 +614,9 @@ public static partial class OresStructuredParser
             string next = tokens[i + 1].Text;
             // Frozen package providers retain the prior closed scalar boundary.
             // Standalone task/guard/match support is not an imported ABI grant.
-            if (frozenNamespace is not null && word is ("guard" or "match" or "suspends"))
+            if (frozenNamespace is not null && word == "suspends")
+                throw new FormatException($"E_SUSPENDS_UNSUPPORTED: frozen provider requires closed scalar lowering at offset {tokens[i].Offset}");
+            if (frozenNamespace is not null && word is ("guard" or "match" or "^?" or "return?" or "^?=" or "return?="))
                 throw new FormatException($"E_UNSUPPORTED: frozen provider requires closed scalar lowering at offset {tokens[i].Offset}");
             // Compiler-owned lexical recognition: the Java/LLVM canonical
             // telemetry scope must not accidentally become an ordinary scalar
@@ -1452,6 +1454,7 @@ public static partial class OresStructuredParser
         }
         private readonly HashSet<int> verifiedTupleBrackets = new();
         private readonly HashSet<int> verifiedBooleanPackBrackets = new();
+        private readonly HashSet<int> verifiedConditionalSelectorBrackets = new();
         public StructuredProgram ReadProgram()
         {
             // Preserve existing standalone scalar denotations unless the file
@@ -1472,7 +1475,8 @@ public static partial class OresStructuredParser
             foreach (var token in tokens)
             {
                 if (token.Text is "[" or "]" && !verifiedTupleBrackets.Contains(token.Offset) &&
-                    !verifiedBooleanPackBrackets.Contains(token.Offset) && !verifiedPatternBrackets.Contains(token.Offset))
+                    !verifiedBooleanPackBrackets.Contains(token.Offset) && !verifiedPatternBrackets.Contains(token.Offset) &&
+                    !verifiedConditionalSelectorBrackets.Contains(token.Offset))
                     SafeCollectionSourceAdmission.RejectUnverifiedBracket(token.Text[0], token.Offset);
                 if (patternTypeAliases.ContainsKey(token.Text) && !patternAliasUses.Contains(token.Offset))
                     throw new FormatException($"PATTERN_TYPE: alias requires a resolved pattern type position at offset {token.Offset}");
@@ -4583,6 +4587,7 @@ public static partial class OresStructuredParser
             var selectors = new HashSet<(IrValueType Type, long Bits)>();
             if (explicitSelector)
             {
+                int openingOffset = Current.Offset;
                 bool list = Take("[");
                 do
                 {
@@ -4592,7 +4597,15 @@ public static partial class OresStructuredParser
                     if (!selectors.Add(item))
                         throw Error("E_CONDITIONAL_SELECTOR_DUPLICATE");
                 } while (list && Take(","));
-                if (list) Expect("]");
+                if (list)
+                {
+                    int closingOffset = Current.Offset;
+                    Expect("]");
+                    // Only this successfully parsed selector pair is exempted.
+                    // The full-program collection gate still rejects every unrelated bracket.
+                    verifiedConditionalSelectorBrackets.Add(openingOffset);
+                    verifiedConditionalSelectorBrackets.Add(closingOffset);
+                }
             }
             var value = Expr(depth + 1);
             bool option = value.Type == IrValueType.OptionI64;

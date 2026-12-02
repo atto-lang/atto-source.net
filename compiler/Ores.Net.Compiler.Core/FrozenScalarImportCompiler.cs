@@ -35,6 +35,20 @@ public static partial class OresStructuredParser
                 return result;
             }
         }
+        // CIL publication is a separate success boundary: do not commit
+        // provider state until complete current CFG and emission succeed.
+        internal (byte[] Cil,int Reparsed,int Reused) CompileCil(string consumer,IReadOnlyList<FrozenImportSnapshot> packages,bool cold)
+        {
+            lock(gate) {
+                var result=CompileFrozenScalarCore(consumer,packages,cold?null:previous,
+                    cold?new():cache,out var nextGraph,out var next);
+                var bytes=CilEmitter.BuildLibrary(result.Module);
+                if(bytes.Length>4*1024*1024)
+                    throw new FormatException("E_CACHE_OUTPUT: CIL artifact exceeds budget");
+                previous=nextGraph;cache=next;
+                return (bytes,result.ReparsedProviders.Count,result.ReusedProviders.Count);
+            }
+        }
         public void Clear() {lock(gate){previous=null;cache=new();}}
     }
 
