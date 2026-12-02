@@ -4,6 +4,8 @@ from pathlib import Path
 import subprocess
 
 MODELS = {
+    "selector-all-cardinalities": (64, [f"size-{n}" for n in range(1, 65)] +
+        ["duplicate-leaf-mutation", "complete-miss-control", "single-hit-control"]),
     "option-gate": (6, ["no-absent-projection", "fault-no-normal-edge",
         "exclusive-normal-edge", "present-preserves-bits", "absent-fallback",
         "zero-present-approves", "zero-sentinel-mutation",
