@@ -4,6 +4,7 @@ on:
     paths:
       - 'verification/formal/dsp-*.smt2'
       - 'contracts/atto-parity-v1/vrtl_dsp_const_set.atto'
+      - 'contracts/atto-parity-v1/vrtl_dsp_complete_main.atto'
       - '.github/workflows/dsp-formal-parity.yml'
 permissions:
   contents: read
@@ -42,6 +43,9 @@ jobs:
           echo 'DSP_ABSTRACT_PARITY_PASS models=4 unsat=19 sat=8'
           check_model dsp-loop-inventory-v1 c623df4b55ba6279274cb68a27dd3c8008eef091 'unsat unsat unsat unsat unsat unsat unsat unsat sat sat'
           echo 'DSP_LOOP_INVENTORY_PASS unsat=8 sat=2 scope=abstract-normal-completion'
+          test "$(git hash-object contracts/atto-parity-v1/vrtl_dsp_complete_main.atto)" = 112a45fd94235f5bb98481e3259ed1320d777981
+          check_model dsp-loop-progress-v1 86159df21bdf5d814271f7659b20a2d4a97b7fbe 'unsat unsat unsat unsat unsat unsat unsat sat sat sat'
+          echo 'DSP_LOOP_PROGRESS_PASS unsat=7 sat=3 scope=abstract-normal-iteration'
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'
           test -z "$(git status --porcelain --untracked-files=all)"
