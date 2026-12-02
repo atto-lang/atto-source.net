@@ -2140,19 +2140,22 @@ public static partial class OresStructuredParser
             return (Array.AsReadOnly(body.ToArray()), true);
         }
 
-        private (IReadOnlyList<StructuredStmt> Body, bool Returns) Block(int depth)
+        private (IReadOnlyList<StructuredStmt> Body, bool Returns) Block(int depth,
+            string opening = "{", string closing = "}")
         {
             Budget(depth);
-            Expect("{");
+            Expect(opening);
             scopes.Add(new Dictionary<string, LocalBinding>(StringComparer.Ordinal));
             localTypeScopes.Add(new HashSet<string>(StringComparer.Ordinal));
             aggregateScopes.Add(new Dictionary<string, StaticAggregate>(StringComparer.Ordinal));
             namedAggregateScopes.Add(new Dictionary<string, NamedAggregateType>(StringComparer.Ordinal));
             var body = new List<StructuredStmt>();
             bool terminated = false;
-            while (Current.Text != "}")
+            while (Current.Text != closing)
             {
                 if (Current.Text.Length == 0) throw Error("Unterminated block");
+                if (closing == "done" && Current.Text is ("}" or "else" or "fi" or "end"))
+                    throw Error("Unterminated keyword while: expected 'done'");
                 if (terminated) throw Error("Unreachable statement");
                 if (++statements > MaxStatements)
                     throw Error("Structured statement budget exceeded");
@@ -2160,7 +2163,7 @@ public static partial class OresStructuredParser
                 body.Add(statement);
                 terminated = returns;
             }
-            Expect("}");
+            Expect(closing);
             scopes.RemoveAt(scopes.Count - 1);
             localTypeScopes.RemoveAt(localTypeScopes.Count - 1);
             aggregateScopes.RemoveAt(aggregateScopes.Count - 1);
@@ -3398,7 +3401,15 @@ public static partial class OresStructuredParser
                 if (loopDepth >= MaxDepth) throw Error("Loop nesting limit exceeded");
                 loopDepth++;
                 IReadOnlyList<StructuredStmt> body;
-                try { (body, _) = Block(depth + 1); }
+                try
+                {
+                    // The canonical while ... do ... done spelling shares the
+                    // exact braced-loop scope, statement budget and typed CFG.
+                    // Do not expand the unconditional loop or for grammar here.
+                    (body, _) = !unconditional && Current.Text == "do"
+                        ? Block(depth + 1, "do", "done")
+                        : Block(depth + 1);
+                }
                 finally { loopDepth--; }
                 // Even a constant-true loop is not accepted as a return proof.
                 return (new StructuredWhile(at, condition, body), false);

@@ -72,6 +72,42 @@ if [[ "$profile" = canonical ]]; then
   cat "$fixture" > "$work/complete-counts.atto"
   printf '\n' >> "$work/complete-counts.atto"
   cat contracts/atto-parity-v1/vrtl_dsp_complete_main.atto >> "$work/complete-counts.atto"
+  # A nested keyword/braced loop exercises lexical scopes and the same CFG.
+  cat > "$work/keyword-while.atto" <<'ATTO'
+pub fnc main(): int {
+    let int x = 0;
+    let int total = 0;
+    while x < 3 do
+        let int y = 0;
+        while y < 2 {
+            set total = total + 7;
+            set y = y + 1;
+        }
+        set x = x + 1;
+    done
+    return total;
+}
+ATTO
+  run_guest keyword-while
+  compiler=artifacts/compiler/linux-x64/oresnet
+  cat > "$work/missing-done.atto" <<'ATTO'
+pub fnc main(): int { while false do return 1; }
+ATTO
+  cat > "$work/nonbool-while.atto" <<'ATTO'
+pub fnc main(): int { while 1 do return 1; done return 42; }
+ATTO
+  for reject in missing-done nonbool-while; do
+    status=0
+    "$compiler" compile "$work/$reject.atto" --out "$work/$reject.dll" > "$work/$reject.stdout" 2> "$work/$reject.stderr" || status=$?
+    test "$status" = 1
+    test ! -e "$work/$reject.dll" && test ! -L "$work/$reject.dll"
+    test ! -s "$work/$reject.stdout"
+    case "$reject" in
+      missing-done) grep -F "Unterminated keyword while" "$work/$reject.stderr" ;;
+      nonbool-while) grep -F "While condition must be bool" "$work/$reject.stderr" ;;
+    esac
+  done
+  echo 'DSP_KEYWORD_WHILE_NEGATIVE_NO_ARTIFACT cases=2'
   run_guest complete-counts
   echo 'DSP_COMPLETE_COUNT_BOUNDARIES|classes=32769|counts=65536|cases=524288'
 fi
