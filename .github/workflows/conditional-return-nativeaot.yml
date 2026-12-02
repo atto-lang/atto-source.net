@@ -4,6 +4,7 @@ on:
     paths:
       - 'compiler/Ores.Net.Compiler.Core/**'
       - 'tests/fixtures/conditional-return/**'
+      - 'verification/ConditionalReturn/**'
       - '.github/workflows/conditional-return-nativeaot.yml'
 permissions:
   contents: read
@@ -90,6 +91,13 @@ jobs:
           dotnet-version: |
             8.0.x
             10.0.x
+      - name: Install and execute abstract SMT proof controls
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq z3
+          z3 --version
+          python3 verification/ConditionalReturn/check-proofs.py
       - name: Reject invalid source before artifact publication
         env:
           EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
