@@ -1647,10 +1647,10 @@ internal sealed class CIL(List<Function> functions, bool allowStdio)
                         throw new CompilerError("E_TYPE", "boolean negation requires bool");
                     return CheckedType.Bool;
                 case Arg a:
-                    int index = owner.Args.IndexOf(a.Name);
+                    int parameterIndex = owner.Args.IndexOf(a.Name);
                     if (bound.Contains(a.Name)) return CheckedType.Int;
-                    if (index < 0) throw new CompilerError("E_SYMBOL", a.Name);
-                    return owner.ParameterType(index);
+                    if (parameterIndex < 0) throw new CompilerError("E_SYMBOL", a.Name);
+                    return owner.ParameterType(parameterIndex);
                 case Binary b:
                 {
                     int next = owner.ParameterTypes is null ? depth : depth + 1;
@@ -1692,7 +1692,7 @@ internal sealed class CIL(List<Function> functions, bool allowStdio)
                     for (int argIndex = 0; argIndex < callPlan.Values.Length; argIndex++)
                         if (WalkExpr(callPlan.Values[argIndex], owner, bound, owner.ParameterTypes is null ? depth : depth + 1)
                             != _functions[target].ParameterType(callPlan.Slots[argIndex]))
-                            throw new CompilerError("E_TYPE", "function argument type mismatch");
+                            throw new CompilerError("E_TYPE", owner.ParameterTypes is null ? "function expects int arguments" : "function argument type mismatch");
                     if (!(namedStage && owner.Name == NamedStage.Identity && c.Name == NamedStage.Identity))
                         WalkFunction(target);
                     return _functions[target].ReturnType;
@@ -1991,7 +1991,7 @@ internal sealed class CIL(List<Function> functions, bool allowStdio)
                         throw new CompilerError("E_INTERNAL", "unchecked statement");
                 }
             }
-            bodyOffsets.Add(bodyStream.AddMethodBody(il, maxStack: 64,
+            bodyOffsets.Add(bodyStream.AddMethodBody(il, maxStack: f.ParameterTypes is null ? 64 : 256,
                 localVariablesSignature: _reorderedOwners.Contains(f.Name) ? callSigHandle :
                     f.Body.Any(StatementLoop) ? loopSigHandle : localSigHandle));
         }
@@ -2267,7 +2267,7 @@ internal static class Program
             !args[1].EndsWith(".dll", StringComparison.Ordinal) ||
             (args.Length == 3 && args[2] != "--allow-stdio"))
         {
-            Console.Error.WriteLine("usage: atto-cil input.atto output.dll [--allow-stdio]");
+            Console.Error.WriteLine("usage: atto-cil input.atto output.dll [--allow-stdio] | atto-cil --typed-scalar-v1 input.atto output.dll");
             return 64;
         }
         try
