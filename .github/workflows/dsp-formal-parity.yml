@@ -40,6 +40,8 @@ jobs:
           check_model dsp-product-comparison-v1 678a308d5d7e6f9fd8892e09ef9dba3a750b3aad 'unsat unsat unsat unsat sat sat'
           check_model dsp-signed-bits-v1 ed654e30386c31f45295578ff618f1cb6917f8a5 'unsat unsat unsat unsat unsat unsat sat sat'
           echo 'DSP_ABSTRACT_PARITY_PASS models=4 unsat=19 sat=8'
+          check_model dsp-loop-inventory-v1 c623df4b55ba6279274cb68a27dd3c8008eef091 'unsat unsat unsat unsat unsat unsat unsat unsat sat sat'
+          echo 'DSP_LOOP_INVENTORY_PASS unsat=8 sat=2 scope=abstract-normal-completion'
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'
           test -z "$(git status --porcelain --untracked-files=all)"
