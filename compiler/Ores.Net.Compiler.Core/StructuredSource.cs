@@ -237,11 +237,17 @@ public static partial class OresStructuredParser
         try
         {
             string previous = "", beforePrevious = "";
+            bool inOrdinaryReturn = false;
             while (lexer.Read() is { Text.Length: > 0 } token)
             {
                 if (token.Text == "guard") return true;
                 if (guardOnly) continue;
                 if (token.Text is "^?" or "return?" or "^?=" or "return?=") return true;
+                // An ordinary return with a ternary must also take the checked CFG
+                // route. Do not classify optional type punctuation outside returns.
+                if (token.Text is ";" or "{" or "}") inOrdinaryReturn = false;
+                if (token.Text is "return" or "^") inOrdinaryReturn = true;
+                else if (inOrdinaryReturn && token.Text == "?") return true;
                 if (token.Text is "/" or "Option" or "Some" or "None" or "Result" or "trap" or "trap!" or "throw" or "throw!" or
                     "panic" or "panic!" or "raise" or "raise!" or "match" or "if" or "ifnot" or "unless" ||
                     (previous == "sync" && token.Text == "task") ||

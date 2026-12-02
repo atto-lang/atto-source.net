@@ -13,6 +13,10 @@ foreach (string marker in new[] { "^?", "return?", "^?=42", "return?=42" })
     _ = Lower("pub fnc main(): int { " + marker + " 42; return 1; }");
 Require(OresStructuredCfgLowering.TryLowerProductionModule(
     "pub fnc main(): int { /* return? */ return 42; }") is null, "Comment routed as marker");
+_ = Lower("pub fnc main(): int { return true ? 42 : 7; }");
+_ = Lower("pub fnc main(): int { ^ true ? 0 : 42; }");
+Require(OresStructuredCfgLowering.TryLowerProductionModule(
+    "pub fnc main(): int { return /* ? */ 42; }") is null, "Comment punctuation routed as ternary");
 
 for (int count = 1; count <= 64; ++count)
 {
