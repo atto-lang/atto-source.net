@@ -249,7 +249,7 @@ public static partial class OresStructuredParser
                 if (token.Text is "return" or "^") inOrdinaryReturn = true;
                 else if (inOrdinaryReturn && token.Text == "?") return true;
                 if (token.Text is "/" or "Option" or "Some" or "None" or "Result" or "trap" or "trap!" or "throw" or "throw!" or
-                    "panic" or "panic!" or "raise" or "raise!" or "match" or "if" or "ifnot" or "unless" ||
+                    "panic" or "panic!" or "raise" or "raise!" or "match" or "if" or "ifnot" or "unless" or "while" ||
                     (previous == "sync" && token.Text == "task") ||
                     (beforePrevious == "fnc" && token.Text == "<") ||
                     (beforePrevious == "Integer" && previous == "." && token.Text is "rem" or "mod"))
