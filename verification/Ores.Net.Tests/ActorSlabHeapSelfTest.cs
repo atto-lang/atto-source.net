@@ -18,6 +18,7 @@ internal static class ActorSlabHeapSelfTest
         HandleTableLifecycleMatchesNativeBackends();
         StressIntegrity();
         SmallClassSteadyStateAllocatesNoManagedBytes();
+        HandleAndLargeSteadyStateAllocatesNoManagedBytes();
         GoldenMatchesCppAndRust();
         GoldenV2MatchesCppAndRust();
         Console.WriteLine("ActorSlabHeapSelfTest: PASS (Offset32/Handle32, golden v1 + v2)");
@@ -216,6 +217,48 @@ internal static class ActorSlabHeapSelfTest
         var delta = GC.GetAllocatedBytesForCurrentThread() - before;
         Check(delta == 0, $"steady-state slab operations allocated {delta} managed bytes");
         Check(h.Stats.LiveObjects == 0 && h.Stats.LivePages == 0, "allocation probe reclaimed all objects");
+    }
+
+    private static void HandleAndLargeSteadyStateAllocatesNoManagedBytes()
+    {
+        // Separate the measured operations from heap construction, warmup,
+        // formatting, fixture parsing, and other managed host setup.
+        using var heap = new ActorSlabHeap(new ActorSlabHeapConfig(2 << 20, 2 << 20)
+        { HandleCapacity = 32 });
+        static void Cycle(ActorSlabHeap h, int rounds)
+        {
+            for (int pass = 0; pass < rounds; ++pass)
+            {
+                foreach (ushort size in ActorSlabHeap.ClassBytes)
+                {
+                    Check(h.AllocateHandle(size, 8, out uint handle) == SlabStatus.Ok, "handle alloc");
+                    Check(h.ResolveHandle(handle, out uint word) == SlabStatus.Ok, "handle resolve");
+                    Check(h.Bytes(word, size, out var bytes) == SlabStatus.Ok, "handle payload");
+                    Check(!bytes.ContainsAnyExcept((byte)0), "handle allocation zeroed");
+                    bytes.Fill(0x2A);
+                    Check(h.FreeHandle(handle) == SlabStatus.Ok, "handle free");
+                    Check(h.ResolveHandle(handle, out _) == SlabStatus.StaleHandle, "retired handle");
+                }
+                for (int pages = 1; pages <= 4; ++pages)
+                {
+                    int size = pages * ActorSlabHeap.PageBytes;
+                    Check(h.Allocate((nuint)size, 64, out uint word) == SlabStatus.Ok, "large alloc");
+                    Check(h.Bytes(word, size, out var bytes) == SlabStatus.Ok, "large payload");
+                    Check(!bytes.ContainsAnyExcept((byte)0), "large allocation zeroed");
+                    bytes.Fill(0x5A);
+                    Check(h.Free(word) == SlabStatus.Ok, "large free");
+                }
+            }
+        }
+        Cycle(heap, 32);
+        _ = GC.GetAllocatedBytesForCurrentThread();
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        Cycle(heap, 256);
+        long delta = GC.GetAllocatedBytesForCurrentThread() - before;
+        Check(delta == 0, $"handle/large steady-state operations allocated {delta} managed bytes");
+        Check(heap.Stats.LiveObjects == 0, "handle and large allocations reclaimed");
+        Check(heap.Stats.QuarantinedHandles == 0, "generation budget retained");
+        Console.WriteLine($"SLAB_STEADY_STATE_PASS handles=6144 large=1024 current_thread_managed_bytes={delta}");
     }
 
     private static void GoldenMatchesCppAndRust()
