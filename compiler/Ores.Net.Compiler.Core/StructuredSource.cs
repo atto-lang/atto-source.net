@@ -2648,9 +2648,8 @@ public static partial class OresStructuredParser
             return (new StructuredAggregateRuntimeLet(at, Array.AsReadOnly(writes.ToArray())), false);
         }
 
-        // Closed scalar profile: only literal operands; arbitrary expressions
-        // require a once-evaluated typed temporary and tagged approval needs
-        // checked ownership lowering. Keep both branches statically checked.
+        // Explicit selectors are closed typed scalar literals; operand evaluation
+        // is handled by the existing structured typed CFG.
         private (IrValueType Type, long Value) ConditionalLiteral()
         {
             if (Take("true")) return (IrValueType.Bool, 1);
@@ -2667,7 +2666,7 @@ public static partial class OresStructuredParser
             return (IrValueType.I64, negative ? -value : value);
         }
 
-        private (StructuredStmt Statement, bool Returns) ConditionalReturn(int at)
+        private (StructuredStmt Statement, bool Returns) ConditionalReturn(int at, int depth)
         {
             if (localReturn is not null || inlineTaskDepth != 0)
                 throw Error("conditional return in local result scope requires checked return-target lowering");
@@ -2695,18 +2694,51 @@ public static partial class OresStructuredParser
                     verifiedConditionalSelectorBrackets.Add(close);
                 }
             }
-            var operand = ConditionalLiteral();
+            var operand = Expr(depth + 1);
             Expect(";");
-            if (operand.Type != activeReturnType)
-                throw Error("conditional return operand type does not match function return");
+            bool option = !explicitSelector && operand.Type == IrValueType.OptionI64;
+            var resultType = option ? IrValueType.I64 : operand.Type;
+            if (resultType != activeReturnType ||
+                resultType is not (IrValueType.I64 or IrValueType.Bool))
+                throw Error("conditional return operand type does not match supported function return");
             if (explicitSelector && selectors[0].Type != operand.Type)
                 throw Error("conditional return selector type mismatch");
-            bool approved = explicitSelector ? selectors.Contains(operand) : operand.Value != 0;
-            StructuredExpr value = operand.Type == IrValueType.Bool
-                ? new StructuredBool(at, operand.Value != 0)
-                : new StructuredInt(at, operand.Value);
-            return (new StructuredIf(at, new StructuredBool(at, approved),
-                new StructuredStmt[] { new StructuredReturn(at, value) }, null), false);
+            string slot = "$conditional_return_" + at.ToString(CultureInfo.InvariantCulture);
+            StructuredExpr Read() => new StructuredRead(at, slot, operand.Type);
+            StructuredExpr predicate;
+            StructuredExpr returned = Read();
+            if (option)
+            {
+                predicate = new StructuredOptionPresent(at, Read());
+                returned = new StructuredOptionUnwrap(at, Read());
+            }
+            else if (!explicitSelector)
+                predicate = operand.Type == IrValueType.Bool ? Read() :
+                    CheckedBinary(at, StructuredOperator.NotEqualI64, Read(), new StructuredInt(at, 0), IrValueType.Bool);
+            else
+            {
+                StructuredExpr? combined = null;
+                foreach (var selector in selectors)
+                {
+                    StructuredExpr literal = selector.Type == IrValueType.Bool
+                        ? new StructuredBool(at, selector.Value != 0)
+                        : new StructuredInt(at, selector.Value);
+                    var equal = CheckedBinary(at, selector.Type == IrValueType.Bool
+                        ? StructuredOperator.EqualBool : StructuredOperator.EqualI64, Read(), literal, IrValueType.Bool);
+                    combined = combined is null ? equal :
+                        CheckedBinary(at, StructuredOperator.LogicalOr, combined, equal, IrValueType.Bool);
+                }
+                predicate = combined ?? throw Error("empty conditional return selector");
+            }
+            // A true lexical scope keeps the hidden snapshot local. The
+            // existing typed CFG lowers Option to separate tag/payload SSA
+            // values and only unwraps on the present edge.
+            return (new StructuredIf(at, new StructuredBool(at, true),
+                new StructuredStmt[] {
+                    new StructuredLet(at, slot, operand.Type, operand, StructuredBindingKind.Val),
+                    new StructuredIf(at, predicate,
+                        new StructuredStmt[] { new StructuredReturn(at, returned) }, null)
+                }, null), false);
         }
 
         private (StructuredStmt Statement, bool Returns) Statement(int depth, bool outerElse = false, bool keywordArm = false)
@@ -2714,7 +2746,7 @@ public static partial class OresStructuredParser
             Budget(depth);
             int at = Current.Offset;
             if (Current.Text is "^?" or "return?" or "^?=" or "return?=")
-                return ConditionalReturn(at);
+                return ConditionalReturn(at, depth);
             if (StartsLocalPair()) return LocalPair(depth, at);
             if (Current.Text == "const" && index + 1 < tokens.Count &&
                 tokens[index + 1].Text is ("(" or "{"))
