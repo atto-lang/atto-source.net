@@ -14,6 +14,8 @@ internal sealed class CompilerError(string code, string message) : Exception(mes
 }
 internal abstract record Expression;
 internal sealed record Literal(long Number) : Expression;
+internal sealed record BoolLiteral(bool Value) : Expression;
+internal sealed record BooleanNot(Expression Value) : Expression;
 internal sealed record Sequence(List<Expression> Items) : Expression;
 internal sealed record Arg(string Name) : Expression;
 internal sealed record Binary(string Op, Expression Left, Expression Right) : Expression;
@@ -34,10 +36,14 @@ internal sealed record LocalBinding(string Name, Expression Initializer) : State
 internal sealed record PrintLine(Expression Value) : Statement;
 internal sealed record MutablePointerCall(string Helper, string Storage, Expression? Scalar = null) : Statement;
 internal sealed record ReturnStmt(Expression Value) : Statement;
+internal sealed record ConditionalReturnStmt(Expression Condition, Expression Value) : Statement;
 // Signed i64 guest results; bool is internal to guards.
 internal enum CheckedType { Int, Bool, Void }
 internal sealed record Function(string Name, List<string> Args,
-    CheckedType ReturnType, List<Statement> Body, long? MutableWrite = null, bool MutableScalar = false, bool CompilerGenerated = false, PointPlacement? Placement = null);
+    CheckedType ReturnType, List<Statement> Body, long? MutableWrite = null, bool MutableScalar = false, bool CompilerGenerated = false, PointPlacement? Placement = null, IReadOnlyList<CheckedType>? ParameterTypes = null)
+{
+    internal CheckedType ParameterType(int index) => ParameterTypes?[index] ?? CheckedType.Int;
+}
 
 // Typed, local-only read lease. Source pointer authority is verified and
 // erased before ordinary CIL lowering; it is never represented as a raw
@@ -196,7 +202,7 @@ internal sealed class Parser
         return name;
     }
     internal IReadOnlyList<string> CountedTokens => _tokens;
-    internal Parser(string source, bool countedReady = false)
+    internal Parser(string source, bool countedReady = false, bool typedScalar = false)
     {
         _source = source;
         if (Encoding.UTF8.GetByteCount(source) > 65536)
@@ -222,7 +228,7 @@ internal sealed class Parser
                 while (i < source.Length && source[i] is >= '0' and <= '9') i++;
             else if (c == '-' && i < source.Length && source[i] == '>') i++;
             else if (c is '=' or '>' && i < source.Length && source[i] == '=') i++;
-            else if (countedReady && i < source.Length && ((c == '&' && source[i] == '&') || (c == '|' && source[i] == '|') || (c is '<' or '>' or '!' && source[i] == '='))) i++;
+            else if ((countedReady || typedScalar) && i < source.Length && ((c == '&' && source[i] == '&') || (c == '|' && source[i] == '|') || (c is '<' or '>' or '!' && source[i] == '='))) i++;
             else if (countedReady && c is '[' or ']') { }
             else if (c == '|' && i < source.Length && source[i] == '>') i++;
             else if (c == '<' && i < source.Length && source[i] == '|') i++;
@@ -278,6 +284,99 @@ internal sealed class Parser
     }
 
     internal List<Function> Parse() => ParseCore(false);
+
+    // Explicit bounded, side-effect-free typed scalar profile. It neither
+    // invokes the legacy rewrite adapters nor extends their admission.
+    internal List<Function> ParseTypedScalar()
+    {
+        CheckedType Type()
+        {
+            if (Eat("int")) return CheckedType.Int;
+            if (Eat("bool")) return CheckedType.Bool;
+            throw new CompilerError("E_TYPE", "expected int or bool");
+        }
+        string Identifier()
+        {
+            string n = Name();
+            if (n is "if" or "then" or "fi" or "else" or "eq" or "neq" or "and" or "or" or "not" or "loop" or "while" or "do" or "done")
+                throw new CompilerError("E_NAME", "reserved typed scalar token");
+            return n;
+        }
+        Expression Expr(int min, int depth)
+        {
+            if (depth > 16) throw new CompilerError("E_LIMIT", "typed expression nesting");
+            Expression left;
+            if (Eat("(")) { left = Expr(0, depth + 1); Require(")"); }
+            else if (Eat("!")) left = new BooleanNot(Expr(50, depth + 1));
+            else if (Eat("-"))
+            {
+                if (Eat("9223372036854775808")) left = new Literal(long.MinValue);
+                else left = new Binary("-", new Literal(0), Expr(50, depth + 1));
+            }
+            else if (Eat("true")) left = new BoolLiteral(true);
+            else if (Eat("false")) left = new BoolLiteral(false);
+            else if (Peek.Length != 0 && Peek[0] is >= '0' and <= '9')
+            {
+                string raw = Peek; _position++;
+                if (!long.TryParse(raw, NumberStyles.None, CultureInfo.InvariantCulture, out long value))
+                    throw new CompilerError("E_LITERAL", "64-bit signed literal overflow");
+                left = new Literal(value);
+            }
+            else
+            {
+                string name = Identifier();
+                if (!Eat("(")) left = new Arg(name);
+                else
+                {
+                    List<Expression> args = [];
+                    if (Peek != ")") do
+                    {
+                        if (args.Count == 8) throw new CompilerError("E_LIMIT", "8 arguments");
+                        args.Add(Expr(0, depth + 1));
+                    } while (Eat(","));
+                    Require(")");
+                    left = new Call(name, args);
+                }
+            }
+            while (true)
+            {
+                int precedence = Peek switch
+                {
+                    "||" => 1, "&&" => 2, "eq" or "==" or "neq" or "!=" => 3,
+                    "<" or "<=" or ">" or ">=" => 4, "+" or "-" => 10, "*" or "/" => 20, _ => -1
+                };
+                if (precedence < min) return left;
+                string op = Peek; _position++;
+                left = new Binary(op, left, Expr(precedence + 1, depth + 1));
+            }
+        }
+        List<Function> result = [];
+        while (Peek != "<eof>")
+        {
+            Eat("pub"); Require("fnc"); string name = Identifier(); Require("(");
+            List<string> args = []; List<CheckedType> types = [];
+            if (Peek != ")") do
+            {
+                if (args.Count == 8) throw new CompilerError("E_LIMIT", "8 parameters");
+                types.Add(Type()); string arg = Identifier();
+                if (args.Contains(arg)) throw new CompilerError("E_DUP_PARAM", arg);
+                args.Add(arg);
+            } while (Eat(","));
+            Require(")"); Require(":"); var ret = Type(); Require("{");
+            List<Statement> body = [];
+            while (Eat("if"))
+            {
+                if (body.Count >= 63) throw new CompilerError("E_LIMIT", "64 statements");
+                var condition = Expr(0, 0); Require("then"); Require("return");
+                var value = Expr(0, 0); Require(";"); Require("fi");
+                body.Add(new ConditionalReturnStmt(condition, value));
+            }
+            Require("return"); body.Add(new ReturnStmt(Expr(0, 0))); Require(";"); Require("}");
+            result.Add(new Function(name,args,ret,body,ParameterTypes:types.AsReadOnly()));
+            if (result.Count > 64) throw new CompilerError("E_LIMIT", "64 functions");
+        }
+        return result;
+    }
 
     // Preserve declaration identity: never project an erased namespace or
     // source-synthesized helper as if it were a user callable.
@@ -1500,6 +1599,12 @@ internal sealed class CIL(List<Function> functions, bool allowStdio)
                             scope, 0) != CheckedType.Int)
                             throw new CompilerError("E_TYPE", "stdio.println expects int");
                         break;
+                    case ConditionalReturnStmt conditional:
+                        if (function.ParameterTypes is null ||
+                            WalkExpr(conditional.Condition, function, scope, 0) != CheckedType.Bool ||
+                            WalkExpr(conditional.Value, function, scope, 0) != function.ReturnType)
+                            throw new CompilerError("E_TYPE", "conditional return requires bool condition and declared result type");
+                        break;
                     case ReturnStmt r:
                     {
                         CheckedType resultType = WalkExpr(r.Value, _functions[id],
@@ -1536,19 +1641,38 @@ internal sealed class CIL(List<Function> functions, bool allowStdio)
             switch (e)
             {
                 case Literal: return CheckedType.Int;
+                case BoolLiteral when owner.ParameterTypes != null: return CheckedType.Bool;
+                case BooleanNot n when owner.ParameterTypes != null:
+                    if (WalkExpr(n.Value, owner, bound, depth + 1) != CheckedType.Bool)
+                        throw new CompilerError("E_TYPE", "boolean negation requires bool");
+                    return CheckedType.Bool;
                 case Arg a:
-                    if (!owner.Args.Contains(a.Name) && !bound.Contains(a.Name))
-                        throw new CompilerError("E_SYMBOL", a.Name);
-                    return CheckedType.Int;
+                    int index = owner.Args.IndexOf(a.Name);
+                    if (bound.Contains(a.Name)) return CheckedType.Int;
+                    if (index < 0) throw new CompilerError("E_SYMBOL", a.Name);
+                    return owner.ParameterType(index);
                 case Binary b:
                 {
-                    CheckedType lhs = WalkExpr(b.Left, owner, bound, depth);
-                    CheckedType rhs = WalkExpr(b.Right, owner, bound, depth);
+                    int next = owner.ParameterTypes is null ? depth : depth + 1;
+                    CheckedType lhs = WalkExpr(b.Left, owner, bound, next);
+                    CheckedType rhs = WalkExpr(b.Right, owner, bound, next);
+                    if (owner.ParameterTypes != null && b.Op is "&&" or "||")
+                    {
+                        if (lhs != CheckedType.Bool || rhs != CheckedType.Bool)
+                            throw new CompilerError("E_TYPE", "logical operator requires bool operands");
+                        return CheckedType.Bool;
+                    }
+                    if (owner.ParameterTypes != null && b.Op is "eq" or "==" or "neq" or "!=")
+                    {
+                        if (lhs != rhs || lhs == CheckedType.Void)
+                            throw new CompilerError("E_TYPE", "equality requires matching scalar types");
+                        return CheckedType.Bool;
+                    }
                     if (lhs != CheckedType.Int || rhs != CheckedType.Int)
                         throw new CompilerError("E_TYPE",
                             "integer operator requires two signed int64 operands");
                     if (b.Op == "/") CheckIntegerDivision(b);
-                    return b.Op is ">" or ">=" or "eq" or "==" ? CheckedType.Bool : CheckedType.Int;
+                    return b.Op is ">" or ">=" or "<" or "<=" or "eq" or "==" or "neq" or "!=" ? CheckedType.Bool : CheckedType.Int;
                 }
                 case Call c:
                     if (c.Intrinsic && (owner.Args.Contains(c.Name) || bound.Contains(c.Name)))
@@ -1563,9 +1687,12 @@ internal sealed class CIL(List<Function> functions, bool allowStdio)
                         throw new CompilerError("E_POINTER_AUTHORITY", "named scalar call cannot bind mutable pointer ABI");
                     var callPlan = BindCall(c, _functions[target]);
                     if (Reordered(callPlan.Slots)) _reorderedOwners.Add(owner.Name);
-                    foreach (var arg in callPlan.Values)
-                        if (WalkExpr(arg, owner, bound, depth) != CheckedType.Int)
-                            throw new CompilerError("E_TYPE", "function expects int arguments");
+                    if (Reordered(callPlan.Slots) && _functions[target].ParameterTypes?.Contains(CheckedType.Bool) == true)
+                        throw new CompilerError("E_TYPE", "reordered bool arguments outside typed profile");
+                    for (int argIndex = 0; argIndex < callPlan.Values.Length; argIndex++)
+                        if (WalkExpr(callPlan.Values[argIndex], owner, bound, owner.ParameterTypes is null ? depth : depth + 1)
+                            != _functions[target].ParameterType(callPlan.Slots[argIndex]))
+                            throw new CompilerError("E_TYPE", "function argument type mismatch");
                     if (!(namedStage && owner.Name == NamedStage.Identity && c.Name == NamedStage.Identity))
                         WalkFunction(target);
                     return _functions[target].ReturnType;
@@ -1848,6 +1975,14 @@ internal sealed class CIL(List<Function> functions, bool allowStdio)
                         Generate(p.Value, f, il, bindings, 0);
                         il.Call(consoleWriteLine);
                         break;
+                    case ConditionalReturnStmt conditional:
+                        var skip = il.DefineLabel();
+                        Generate(conditional.Condition, f, il, bindings, 0);
+                        il.Branch(ILOpCode.Brfalse, skip);
+                        Generate(conditional.Value, f, il, bindings, 0);
+                        il.OpCode(ILOpCode.Ret);
+                        il.MarkLabel(skip);
+                        break;
                     case ReturnStmt r:
                         Generate(r.Value, f, il, bindings, 0);
                         il.OpCode(ILOpCode.Ret);
@@ -1867,9 +2002,13 @@ internal sealed class CIL(List<Function> functions, bool allowStdio)
             var signature = new BlobBuilder();
             new BlobEncoder(signature).MethodSignature().Parameters(
                 f.Args.Count + (f.Name == NamedStage.Identity ? 1 : 0),
-                r => { if (f.MutableWrite != null) r.Void(); else r.Type().Int64(); },
+                r => { if (f.MutableWrite != null) r.Void(); else if (f.ReturnType == CheckedType.Bool) r.Type().Boolean(); else r.Type().Int64(); },
                 p => {
-                    foreach (var arg in f.Args) p.AddParameter().Type(isByRef: f.MutableWrite != null && arg == "$exclusive_slot").Int64();
+                    for (int argIndex = 0; argIndex < f.Args.Count; argIndex++)
+                    {
+                        var type = p.AddParameter().Type(isByRef: f.MutableWrite != null && f.Args[argIndex] == "$exclusive_slot");
+                        if (f.ParameterType(argIndex) == CheckedType.Bool) type.Boolean(); else type.Int64();
+                    }
                     if (f.Name == NamedStage.Identity) p.AddParameter().Type().Int64();
                 });
             metadata.AddMethodDefinition((f.MutableWrite != null || f.CompilerGenerated ? MethodAttributes.Private : MethodAttributes.Public) |
@@ -1953,17 +2092,34 @@ internal sealed class CIL(List<Function> functions, bool allowStdio)
         switch (e)
         {
             case Literal c: il.LoadConstantI8(c.Number); return;
+            case BoolLiteral b: il.LoadConstantI4(b.Value ? 1 : 0); return;
+            case BooleanNot n:
+                Generate(n.Value, f, il, bindings, matchDepth, callDepth);
+                il.LoadConstantI4(0); il.OpCode(ILOpCode.Ceq); return;
             case Arg a:
                 if (bindings.TryGetValue(a.Name, out var slot)) il.LoadLocal(slot);
                 else il.LoadArgument(f.Args.IndexOf(a.Name));
                 return;
             case Binary b:
+                if (b.Op is "&&" or "||")
+                {
+                    var shortCircuit = il.DefineLabel();
+                    var done = il.DefineLabel();
+                    Generate(b.Left, f, il, bindings, matchDepth, callDepth);
+                    il.Branch(b.Op == "&&" ? ILOpCode.Brfalse : ILOpCode.Brtrue, shortCircuit);
+                    Generate(b.Right, f, il, bindings, matchDepth, callDepth);
+                    il.Branch(ILOpCode.Br, done);
+                    il.MarkLabel(shortCircuit);
+                    il.LoadConstantI4(b.Op == "&&" ? 0 : 1);
+                    il.MarkLabel(done);
+                    return;
+                }
                 if (b.Op == "/") CheckIntegerDivision(b);
                 Generate(b.Left, f, il, bindings, matchDepth, callDepth);
                 Generate(b.Right, f, il, bindings, matchDepth, callDepth);
-                if (b.Op == ">=")
+                if (b.Op is ">=" or "<=" or "neq" or "!=")
                 {
-                    il.OpCode(ILOpCode.Clt);
+                    il.OpCode(b.Op == ">=" ? ILOpCode.Clt : b.Op == "<=" ? ILOpCode.Cgt : ILOpCode.Ceq);
                     il.LoadConstantI4(0);
                     il.OpCode(ILOpCode.Ceq);
                     return;
@@ -1975,6 +2131,7 @@ internal sealed class CIL(List<Function> functions, bool allowStdio)
                     "*" => ILOpCode.Mul_ovf,
                     "/" => ILOpCode.Div,
                     ">" => ILOpCode.Cgt,
+                    "<" => ILOpCode.Clt,
                     "eq" or "==" => ILOpCode.Ceq,
                     _ => throw new CompilerError("E_PARSE", b.Op)
                 });
@@ -2103,6 +2260,8 @@ internal static class Program
         if (args.Length > 0 && args[0] == "--index-facts-v1")
             return IndexDeclarationsV1.Run(args);
         if (args.Length == 3 && args[0] == "--counted-ready-v1") return CountedReadyCompiler.Run(args[1], args[2]);
+        bool typedScalar = args.Length == 3 && args[0] == "--typed-scalar-v1";
+        if (typedScalar) args = args[1..];
         if ((args.Length != 2 && args.Length != 3) ||
             !args[0].EndsWith(".atto", StringComparison.Ordinal) ||
             !args[1].EndsWith(".dll", StringComparison.Ordinal) ||
@@ -2122,8 +2281,8 @@ internal static class Program
             if (ActorStateAdmission.Inspect(source) is not null)
                 throw new CompilerError("E_UNSUPPORTED_ACTOR_STATE",
                     "attached actor state parsed, but guarded CIL lowering and actor lifecycle are unavailable");
-            var parser = new Parser(source);
-            var fns = parser.Parse();
+            var parser = new Parser(source, typedScalar: typedScalar);
+            var fns = typedScalar ? parser.ParseTypedScalar() : parser.Parse();
             new CIL(fns, allowStdio: args.Length == 3).Emit(args[1], source);
             foreach (int offset in parser.RedundantReturnOffsets)
                 Console.Error.WriteLine($"W_REDUNDANT_RETURN: redundant caret after return at source offset {offset}");
