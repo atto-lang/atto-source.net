@@ -174,7 +174,13 @@ if(process.argv.length>2){
     ['arithmetic','fnc main(): int { return 2 + 3 * 4; }\n','14'],
     ['branch_yes','fnc main():int{if true{return 42;}else{return 7;}}','42'],
     ['branch_no','fnc main():int{if false{return 42;}else{return 7;}}','7'],
-    ['loop','fnc main(): int { let int i = 0; while i != 10 { i = i + 1; } return i; }','10']
+    ['loop','fnc main(): int { let int i = 0; while i != 10 { i = i + 1; } return i; }','10'],
+    ["signed-less","pub fnc main(): int { if -9223372036854775808 < 0 { return 42; } else { return 1; } }","42"],
+    ["signed-greater","pub fnc main(): int { if 9223372036854775807 > -1 { return 42; } else { return 1; } }","42"],
+    ["signed-less-equal","pub fnc main(): int { if -1 <= -1 { return 42; } else { return 1; } }","42"],
+    ["signed-greater-equal","pub fnc main(): int { if 0 >= 1 { return 1; } else { return 42; } }","42"],
+    ["keyword-loop","pub fnc main(): int { let int i = 0; while i < 6 do set i = i + 7; done return i; }","7"],
+    ["branch-join","pub fnc main(): int { let int x = 1; if x < 2 { set x = 42; } else { set x = 3; } return x; }","42"]
   ];
   let passed=0;
   try{
@@ -213,6 +219,25 @@ if(process.argv.length>2){
     }
     if(rejected!==invalidUnits.length)throw Error('incomplete invalid unit inventory');
     console.log('CFG_UNIT_NEGATIVE_LEDGER rejected='+rejected);
+    const unsupported=[
+      'pub fnc main(): int { val Option<int> x = Some(42); return x.unwrap_or(0); }',
+      'pub fnc main(): int { val Result<int, string> x = Ok(42); return 42; }',
+      'pub fnc main(): int { return missing; }',
+    ];
+    let rejectedSources=0;
+    for(let i=0;i<unsupported.length;i++){
+      const p=join(root,'unsupported-'+i+'.atto');writeFileSync(p,unsupported[i]);
+      try{
+        execFileSync('dotnet',[dll,'--index-cfg-v1',p,'src/unsupported.atto'],
+          {timeout:60000,maxBuffer:16*1024*1024,stdio:['ignore','pipe','pipe']});
+      }catch(e){
+        if(e.status!==1||e.signal||e.stdout?.length!==0||!e.stderr?.length)throw e;
+        rejectedSources++;continue;
+      }
+      throw Error('unsupported CFG source accepted '+i);
+    }
+    if(rejectedSources!==unsupported.length)throw Error('incomplete source rejection inventory');
+    console.log('CFG_SOURCE_NEGATIVE_LEDGER rejected='+rejectedSources);
     if(passed!==fixtures.length)throw Error('incomplete fixture inventory');
     console.log('CFG_SEMANTIC_LEDGER passed='+passed+' required='+fixtures.length+' deterministic_replays='+passed);
   }finally{rmSync(root,{recursive:true,force:true})}
