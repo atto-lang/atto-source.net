@@ -35,6 +35,14 @@ jobs:
             expected: 42
           - fixture: option-local
             expected: 42
+          - fixture: result-zero
+            expected: 0
+          - fixture: result-err-text
+            expected: 42
+          - fixture: result-err-error
+            expected: 42
+          - fixture: result-local
+            expected: 42
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:

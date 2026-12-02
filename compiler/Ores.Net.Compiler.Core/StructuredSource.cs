@@ -4574,7 +4574,8 @@ public static partial class OresStructuredParser
         // Do not admit local task/match exits or cleanup-bearing scopes here.
         private (StructuredStmt Statement, bool Returns) ConditionalScalarReturn(int depth, int at)
         {
-            if (localReturn is not null || inlineTaskDepth != 0 || guardFailureDepth != 0)
+            if (localReturn is not null || inlineTaskDepth != 0 || guardFailureDepth != 0 ||
+                trapOperandDepth != 0 || lexicalDeferScope is not null)
                 throw Error("E_CONDITIONAL_RETURN_SCOPE_UNSUPPORTED");
             bool explicitSelector = Current.Text is "^?=" or "return?=";
             index++;
@@ -4594,9 +4595,10 @@ public static partial class OresStructuredParser
             }
             var value = Expr(depth + 1);
             bool option = value.Type == IrValueType.OptionI64;
-            if (option && (explicitSelector || activeReturnType != IrValueType.I64))
-                throw Error("E_CONDITIONAL_OPTION_RETURN_TYPE");
-            if (!option && (value.Type is not (IrValueType.I64 or IrValueType.Bool) ||
+            bool result = value.Type is IrValueType.ResultI64 or IrValueType.ResultI64Text;
+            if ((option || result) && (explicitSelector || activeReturnType != IrValueType.I64))
+                throw Error("E_CONDITIONAL_TAGGED_RETURN_TYPE");
+            if (!option && !result && (value.Type is not (IrValueType.I64 or IrValueType.Bool) ||
                 value.Type != activeReturnType))
                 throw Error("E_CONDITIONAL_RETURN_TYPE");
             if (selectors.Any(s => s.Type != value.Type))
@@ -4610,6 +4612,8 @@ public static partial class OresStructuredParser
             StructuredExpr approval;
             if (option)
                 approval = new StructuredOptionPresent(at, read);
+            else if (result)
+                approval = new StructuredResultInspect(at, read, CfgOpcode.ResultIsOk, IrValueType.Bool);
             else if (!explicitSelector)
                 approval = value.Type == IrValueType.Bool ? read :
                     CheckedBinary(at, StructuredOperator.NotEqualI64, read,
@@ -4640,7 +4644,8 @@ public static partial class OresStructuredParser
             }
             // Only the true tag edge may project the payload. Some(0)
             // returns zero; None never reaches the checked unwrap.
-            StructuredExpr returned = option ? new StructuredOptionUnwrap(at, read) : read;
+            StructuredExpr returned = option ? new StructuredOptionUnwrap(at, read) :
+                result ? new StructuredResultInspect(at, read, CfgOpcode.ResultUnwrap, IrValueType.I64) : read;
             var gated = new StructuredIf(at, approval,
                 new StructuredStmt[] { new StructuredReturn(at, returned) }, null);
             return (new StructuredIf(at, new StructuredBool(at, true),
