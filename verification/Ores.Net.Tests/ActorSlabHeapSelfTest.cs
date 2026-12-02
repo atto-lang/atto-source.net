@@ -241,8 +241,8 @@ internal static class ActorSlabHeapSelfTest
                 }
                 for (int pages = 1; pages <= 4; ++pages)
                 {
-                    nuint size = (nuint)(pages * ActorSlabHeap.PageBytes);
-                    Check(h.Allocate(size, 64, out uint word) == SlabStatus.Ok, "large alloc");
+                    int size = pages * ActorSlabHeap.PageBytes;
+                    Check(h.Allocate((nuint)size, 64, out uint word) == SlabStatus.Ok, "large alloc");
                     Check(h.Bytes(word, size, out var bytes) == SlabStatus.Ok, "large payload");
                     Check(!bytes.ContainsAnyExcept((byte)0), "large allocation zeroed");
                     bytes.Fill(0x5A);
