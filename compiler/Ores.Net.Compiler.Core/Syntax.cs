@@ -1297,8 +1297,24 @@ public static partial class OresParser
                 Expect("int");
             }
             bool braced = Take("{");
+            bool beginBody = !braced && prefixReturn && Current.Text == "begin";
+            if (beginBody)
+            {
+                var begin = Current;
+                var previous = tokens[_index - 1];
+                Expect("begin");
+                bool LineBreak(int from, int to)
+                {
+                    for (int i = from; i < to; ++i)
+                        if (source[i] is '\n' or '\r' or '\u0085' or '\u2028' or '\u2029') return true;
+                    return false;
+                }
+                if (!LineBreak(previous.Offset + previous.Text.Length, begin.Offset) ||
+                    !LineBreak(begin.Offset + begin.Text.Length, Current.Offset))
+                    throw new FormatException($"E_RETURN_FIRST_BEGIN: standalone begin required at offset {begin.Offset}");
+            }
             bool explicitSeparator = false;
-            if (!braced)
+            if (!braced && !beginBody)
             {
                 if (!arrowReturn)
                     throw new FormatException($"End-delimited main requires '-> int' at offset {Current.Offset}");
@@ -1324,7 +1340,7 @@ public static partial class OresParser
             // unversioned admission and diagnostics. The restricted i64
             // executable slice accepts pure comma expressions, not arbitrary
             // effectful steps, locals, actor boundaries or implicit casts.
-            if (!braced && languageVersion is 1 or 2 &&
+            if (!braced && !beginBody && languageVersion is 1 or 2 &&
                 (explicitSeparator || languageVersion == 1))
             {
                 if (Current.Text == "return" || Current.Text == "^")
@@ -1361,6 +1377,7 @@ public static partial class OresParser
                 throw new FormatException("E_LANGUAGE_VERSION: v2 comma body requires '::'");
             Expect(";");
             Expect(braced ? "}" : "end");
+            if (beginBody && !Take(".")) Take(";");
             SkipFileExports();
             if (Current.Text.Length != 0)
                 throw new FormatException($"Unexpected token at offset {Current.Offset}");

@@ -242,7 +242,7 @@ public static partial class OresStructuredParser
             {
                 if (token.Text == "guard") return true;
                 if (guardOnly) continue;
-                if (token.Text is "^?" or "return?" or "^?=" or "return?=") return true;
+                if (token.Text is "^?" or "return?" or "^?=" or "return?=" or "begin") return true;
                 // An ordinary return with a ternary must also take the checked CFG
                 // route. Do not classify optional type punctuation outside returns.
                 if (token.Text is ";" or "{" or "}") inOrdinaryReturn = false;
@@ -698,7 +698,7 @@ public static partial class OresStructuredParser
                     $"Tuple-v2 explicit spread requires single-evaluation checked lowering at offset {tokens[i].Offset}");
         }
         RejectUnsupportedMacros(tokens);
-        var reader = new Reader(tokens, linking, productionGuard: productionGuard,
+        var reader = new Reader(tokens, linking, sourceText: source, productionGuard: productionGuard,
             strictConditionals: strictConditionals, allowDeferredStdout: allowDeferredStdout);
         if (frozenNamespace is not null)
             return reader.ReadFrozenNamespace(frozenNamespace, frozenExports!, frozenMethodPrefix, frozenResolve, frozenNamespaceResolve);
@@ -1359,7 +1359,7 @@ public static partial class OresStructuredParser
 
     private sealed partial class Reader(List<Token> tokens, LinkedModuleContext? linking = null,
         bool allowCoreNamespace = false, bool productionGuard = false,
-        bool strictConditionals = false, bool allowDeferredStdout = false)
+        bool strictConditionals = false, bool allowDeferredStdout = false, string? sourceText = null)
     {
         private sealed record LocalBinding(IrValueType Type, StructuredBindingKind Kind,
             long? ConstantValue, string? StorageName = null);
@@ -2011,7 +2011,7 @@ public static partial class OresStructuredParser
                     if (trapped || parameters.Count != 0 || resultType != IrValueType.I64)
                         throw new FormatException($"main must have signature ():int at offset {at}");
                     var (body, returns) = arrowReturn && Current.Text == "::"
-                        ? CommaBody(0) : Block(0);
+                        ? CommaBody(0) : CallableBlock(prefixResult.HasValue);
                     if (!returns) throw Error("RETURN_EXPLICIT_REQUIRED: not every main path returns int");
                     return Finish("main", body);
                 }
@@ -2026,7 +2026,7 @@ public static partial class OresStructuredParser
                 activeReturnType = resultType;
                 scopes.Add(parameterTypes);
                 var (helperBody, helperReturns) = arrowReturn && Current.Text == "::"
-                    ? CommaBody(0) : Block(0);
+                    ? CommaBody(0) : CallableBlock(prefixResult.HasValue);
                 scopes.RemoveAt(scopes.Count - 1);
                 if (!helperReturns && resultType != IrValueType.Void)
                     throw Error("RETURN_EXPLICIT_REQUIRED: not every non-void helper path returns");
@@ -2138,6 +2138,30 @@ public static partial class OresStructuredParser
             namedAggregateScopes.RemoveAt(namedAggregateScopes.Count - 1);
             if (!terminated) throw Error("Non-void comma body requires terminal expression");
             return (Array.AsReadOnly(body.ToArray()), true);
+        }
+
+        private (IReadOnlyList<StructuredStmt> Body, bool Returns) CallableBlock(bool prefixResult)
+        {
+            if (Current.Text != "begin") return Block(0);
+            string text = sourceText ?? throw Error("E_RETURN_FIRST_BEGIN: source text required");
+            if (!prefixResult || linking is not null || frozenProvider)
+                throw Error("E_RETURN_FIRST_BEGIN: standalone typed prefix required");
+            var begin = Current;
+            var preceding = tokens[index - 1];
+            bool LineBreak(int from, int to)
+            {
+                for (int i = from; i < to; ++i)
+                    if (text[i] is '\n' or '\r' or '\u0085' or '\u2028' or '\u2029') return true;
+                return false;
+            }
+            if (!LineBreak(preceding.Offset + preceding.Text.Length, begin.Offset))
+                throw Error("E_RETURN_FIRST_BEGIN: begin must start on the next line");
+            if (index + 1 >= tokens.Count ||
+                !LineBreak(begin.Offset + begin.Text.Length, tokens[index + 1].Offset))
+                throw Error("E_RETURN_FIRST_BEGIN: begin must be alone on its line");
+            var result = Block(0, "begin", "end");
+            if (!Take(".")) Take(";");
+            return result;
         }
 
         private (IReadOnlyList<StructuredStmt> Body, bool Returns) Block(int depth,
