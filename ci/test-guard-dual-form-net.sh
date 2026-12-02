@@ -10,15 +10,29 @@ trap 'rm -rf -- "$tmp"' EXIT
 
 mode=${1:-coreclr}
 case "$mode" in
+  linux-x64|macos-arm64) native_rid="$mode" ;;
+  coreclr) native_rid='' ;;
+  *) exit 2 ;;
+esac
+case "$mode" in
   coreclr)
     dotnet build "$compiler" -c Release
     command=(dotnet run --project "$compiler" -c Release --no-build --)
     ;;
-  macos-arm64)
-    test "$(uname -s)" = Darwin
-    test "$(uname -m)" = arm64
-    dotnet publish "$compiler" -c Release -r osx-arm64 --self-contained true -p:PublishAot=true -o "$tmp/compiler"
-    bash verification/assert-macos-native-release.sh "$tmp/compiler/oresnet"
+  linux-x64|macos-arm64)
+    if [[ "$mode" == macos-arm64 ]]; then
+      test "$(uname -s)" = Darwin
+      test "$(uname -m)" = arm64
+      native_rid=osx-arm64
+      release_guard=verification/assert-macos-native-release.sh
+    else
+      test "$(uname -s)" = Linux
+      test "$(uname -m)" = x86_64
+      native_rid=linux-x64
+      release_guard=verification/assert-linux-native-release.sh
+    fi
+    dotnet publish "$compiler" -c Release -r "$native_rid" --self-contained true -p:PublishAot=true -o "$tmp/compiler"
+    bash "$release_guard" "$tmp/compiler/oresnet"
     command=("$tmp/compiler/oresnet")
     ;;
   *) exit 2 ;;
@@ -35,23 +49,24 @@ for case in brace-continue:42 keyword-continue:42 keyword-failure:0 short-circui
   source="$fixtures/$fixture.atto"
   oresnet check "$source" | grep -F "verified CFG"
   oresnet compile "$source" --out "$output/OresGenerated.dll"
+  test -s "$output/OresGenerated.dll"
+  cil_digest="$(git hash-object --no-filters "$output/OresGenerated.dll")"
   if [[ "$mode" == coreclr ]]; then
     dotnet build "$host" -c Release --no-incremental -o "$output/app" \
       -p:PublishAot=false -p:SelfContained=false -p:PublishTrimmed=false \
       "-p:GeneratedAssembly=$output/OresGenerated.dll"
     runner=(dotnet "$output/app/oreslang-app.dll")
   else
-    dotnet publish "$host" -c Release -r osx-arm64 --self-contained true -p:PublishAot=true -o "$output/app" "-p:GeneratedAssembly=$output/OresGenerated.dll"
-    bash verification/assert-macos-native-release.sh "$output/app/oreslang-app"
+    dotnet publish "$host" -c Release -r "$native_rid" --self-contained true -p:PublishAot=true -t:Rebuild -o "$output/app" "-p:GeneratedAssembly=$output/OresGenerated.dll"
+    bash "$release_guard" "$output/app/oreslang-app"
     runner=(env -i PATH=/usr/bin:/bin "$output/app/oreslang-app")
   fi
-  actual="$("${runner[@]}")"
-  if [[ "$actual" != "$expected" ]]; then
-    printf 'Unexpected guard result for %s (expected %s, got %s)\n' \
-      "$fixture" "$expected" "$actual" >&2
-    exit 1
-  fi
-  printf 'GUARD_FORWARD_PORT %s %s value=%s source_blob=%s\n' "$mode" "$fixture" "$actual" "$(git hash-object "$source")"
+  test "$(git hash-object --no-filters "$output/OresGenerated.dll")" = "$cil_digest"
+  "${runner[@]}" > "$output/stdout" 2> "$output/stderr"
+  printf '%s\n' "$expected" > "$output/expected"
+  cmp "$output/expected" "$output/stdout"
+  test ! -s "$output/stderr"
+  printf 'GUARD_FORWARD_PORT %s %s value=%s source_blob=%s cil_blob=%s\n' "$mode" "$fixture" "$expected" "$(git hash-object "$source")" "$cil_digest"
 done
 
 for case in reject-fallthrough:E_GUARD reject-mixed:E_GUARD reject-nonbool:E_GUARD \
@@ -68,7 +83,7 @@ for case in reject-fallthrough:E_GUARD reject-mixed:E_GUARD reject-nonbool:E_GUA
     if [[ "$action" == compile ]]; then args+=(--out "$rejected"); fi
     status=0
     oresnet "${args[@]}" > "$tmp/stdout" 2> "$tmp/stderr" || status=$?
-    if [[ "$status" != 1 || -e "$rejected" ]] ||
+    if [[ "$status" != 1 || -e "$rejected" || -L "$rejected" || -s "$tmp/stdout" ]] ||
         ! grep -Fq "$diagnostic" "$tmp/stderr"; then
       cat "$tmp/stdout" "$tmp/stderr" >&2
       printf 'Unexpected guard rejection for %s %s (exit %s)\n' "$fixture" "$action" "$status" >&2
