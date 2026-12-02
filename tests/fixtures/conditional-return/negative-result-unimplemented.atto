@@ -1,0 +1,1 @@
+pub fnc main(): int { ^? Ok(42); return 1; }
