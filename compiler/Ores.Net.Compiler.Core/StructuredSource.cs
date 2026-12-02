@@ -1449,6 +1449,7 @@ public static partial class OresStructuredParser
         }
         private readonly HashSet<int> verifiedTupleBrackets = new();
         private readonly HashSet<int> verifiedBooleanPackBrackets = new();
+        private readonly HashSet<int> verifiedConditionalSelectorBrackets = new();
         public StructuredProgram ReadProgram()
         {
             // Preserve existing standalone scalar denotations unless the file
@@ -1469,7 +1470,8 @@ public static partial class OresStructuredParser
             foreach (var token in tokens)
             {
                 if (token.Text is "[" or "]" && !verifiedTupleBrackets.Contains(token.Offset) &&
-                    !verifiedBooleanPackBrackets.Contains(token.Offset) && !verifiedPatternBrackets.Contains(token.Offset))
+                    !verifiedBooleanPackBrackets.Contains(token.Offset) && !verifiedPatternBrackets.Contains(token.Offset) &&
+                    !verifiedConditionalSelectorBrackets.Contains(token.Offset))
                     SafeCollectionSourceAdmission.RejectUnverifiedBracket(token.Text[0], token.Offset);
                 if (patternTypeAliases.ContainsKey(token.Text) && !patternAliasUses.Contains(token.Offset))
                     throw new FormatException($"PATTERN_TYPE: alias requires a resolved pattern type position at offset {token.Offset}");
@@ -2672,6 +2674,7 @@ public static partial class OresStructuredParser
             var selectors = new List<(IrValueType Type, long Value)>();
             if (explicitSelector)
             {
+                int open = Current.Offset;
                 bool list = Take("[");
                 do
                 {
@@ -2682,7 +2685,13 @@ public static partial class OresStructuredParser
                         throw Error("conditional return mixed selectors require union lowering");
                     selectors.Add(selector);
                 } while (list && Take(","));
-                if (list) Expect("]");
+                if (list)
+                {
+                    int close = Current.Offset;
+                    Expect("]");
+                    verifiedConditionalSelectorBrackets.Add(open);
+                    verifiedConditionalSelectorBrackets.Add(close);
+                }
             }
             var operand = ConditionalLiteral();
             Expect(";");
