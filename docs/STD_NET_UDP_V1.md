@@ -59,3 +59,26 @@ The backend-owned `stdlib/net/udp.atto` now includes `udp_stream_can_enqueue`, `
 An initial source-model evaluation returned 42 on both 41-assertion fixtures for each of nine independently owned `atto-source.*` repositories; the differential oracle also reported 10,240/10,240 checks against the Java branch's concrete UDP policy source. This is not evidence that the nine backends have executable guest parity. In particular `atto-source.hdl` does NOT offer real UDP sockets.
 
 Java, LLVM and .NET host-specific tests cover physical socket pathways in their own source trees; JS/Node and Wasm/Node host adapters also have additional negative tests for close cancellation, receive permission revocation and denied-destination ordering before inspecting untrusted data. All new host tests need exact-head executed runner receipts before being called passed.
+
+
+## Compiled UDP Task-i64 profile
+
+The opt-in `compile-udp-task-i64` path statically links one root-owned
+IPv4 loopback exchange and a child Task. The child can await timers and
+cooperate while the socket receive is pending. The NativeAOT host takes
+`--peer-port PORT` and grants the socket a single ephemeral bind and
+one authorized peer. Receive checks the actual source port, and the
+guest may only reply with the received datagram to that peer.
+
+The host adapter settles its descriptor lease before the socket
+completion posts the saved frame to the root scheduler. The root
+consumes the completion on a later dispatch. Scope failure cancels an
+outstanding socket await or child timer. The host receives completion
+after socket close and both frames retire.
+
+`examples/task-i64-udp.atto` is the executable guest. The wire test
+withholds the peer datagram until the guest's child retires, then checks
+the exact binary echo, result, and lifecycle receipt. It also covers
+empty datagrams, oversize rejection, rejected source ports, and a
+cancelled receive. The general `std.net.udp` import and actor-owned
+socket lowering are separate capabilities.

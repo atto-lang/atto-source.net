@@ -18,10 +18,9 @@ public readonly record struct NativeTraceParentV1(string TraceId, string SpanId,
             raw[35] != '-' || raw[52] != '-') return false;
         ReadOnlySpan<char> trace = raw.AsSpan(3, 32);
         ReadOnlySpan<char> span = raw.AsSpan(36, 16);
-        if (!ValidHex(trace) || !ValidHex(span) ||
-            !ValidHex(raw.AsSpan(53, 2)) ||
-            trace.IndexOfAnyExcept('0') < 0 ||
-            span.IndexOfAnyExcept('0') < 0) return false;
+        if (!ValidHex(trace, requireNonzero: true) ||
+            !ValidHex(span, requireNonzero: true) ||
+            !ValidHex(raw.AsSpan(53, 2))) return false;
         // Reject invalid network input before allocating either identifier.
         value = new NativeTraceParentV1(raw.Substring(3, 32), raw.Substring(36, 16),
             (byte)((Hex(raw[53]) << 4) | Hex(raw[54])));
@@ -32,15 +31,20 @@ public readonly record struct NativeTraceParentV1(string TraceId, string SpanId,
     // then parse a temporary W3C string on every admitted trace scope.
     internal bool IsValid() =>
         TraceId is { Length: 32 } && SpanId is { Length: 16 } &&
-        ValidHex(TraceId.AsSpan()) && ValidHex(SpanId.AsSpan()) &&
-        TraceId.AsSpan().IndexOfAnyExcept('0') >= 0 &&
-        SpanId.AsSpan().IndexOfAnyExcept('0') >= 0;
+        ValidHex(TraceId.AsSpan(), requireNonzero: true) &&
+        ValidHex(SpanId.AsSpan(), requireNonzero: true);
 
-    private static bool ValidHex(ReadOnlySpan<char> value)
+    // One bounded scalar scan, with no generic search helper or allocation.
+    // Flags may be zero; trace and span identities must not be all zero.
+    private static bool ValidHex(ReadOnlySpan<char> value, bool requireNonzero = false)
     {
+        bool nonzero = false;
         foreach (char ch in value)
+        {
             if (!((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f'))) return false;
-        return true;
+            nonzero |= ch != '0';
+        }
+        return !requireNonzero || nonzero;
     }
 
     private static int Hex(char ch) => ch <= '9' ? ch - '0' : ch - 'a' + 10;

@@ -64,6 +64,18 @@ public static class StaticFactsV0Exporter
     // Canonical partial AttoIndex declaration profile. Reuse the exact
     // verified scalar compiler gate; the structured parser-only route is
     // deliberately excluded. No reflection serializer or guest execution.
+    /// <summary>Identity evidence for the existing checked scalar main/0 path.
+    /// Caller supplies resolved package instance and logical file. No namespace
+    /// discovery, overload selection, or semantic-cache admission is implied.
+    /// </summary>
+    public static byte[] VerifiedMainDeclarationIdentity(string source, string packageInstance, string unit)
+    {
+        if (!ValidIndexUnit(unit)) throw new FormatException("Invalid index logical unit");
+        _ = FromCompiledScalarSource(source);
+        return IncrementalDeclarationIdentity.Encode(packageInstance, "file", unit,
+            Array.Empty<string>(), "function", "main", Array.Empty<string>());
+    }
+
     public static string IndexFactsV1(string source, string unit)
     {
         if (!ValidIndexUnit(unit)) throw new FormatException("Invalid index logical unit");
