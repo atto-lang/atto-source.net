@@ -1,0 +1,84 @@
+name: Shared virtual-device direct CIL and NativeAOT
+on:
+  pull_request:
+    paths:
+      - 'contracts/atto-parity-v1/vrtl_admission.atto'
+      - 'contracts/atto-parity-v1/reject-unknown.atto'
+      - 'compiler/Atto.Cil.Compiler/**'
+      - 'tests/Atto.Cil.Guest.Host/**'
+      - '.github/workflows/vrtl-shared-scalar.yml'
+      - 'verification/assert-linux-native-release.sh'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  direct-cil-and-native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
+        with:
+          dotnet-version: |
+            8.0.x
+            10.0.x
+      - name: Install native toolchain
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq clang zlib1g-dev binutils file
+      - name: Verify source and compile identical canonical admission guest
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git write-tree)" = "$(git rev-parse 'HEAD^{tree}')"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          fixture=contracts/atto-parity-v1/vrtl_admission.atto
+          negative=contracts/atto-parity-v1/reject-unknown.atto
+          test "$(git hash-object --no-filters "$fixture")" = 87cbbdcabc55fb25ffda29c54519769fd7f0a339
+          test "$(git hash-object --no-filters "$negative")" = 1c3ff45f58168c3f992c3666b7e216112b5fd64c
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          dotnet --info
+          work=$(mktemp -d)
+          trap 'rm -rf -- "$work"' EXIT
+          cp "$fixture" "$work/main.atto"
+          printf '\n%s\n' 'pub fnc main(): int { return vrtl_fixture(); }' >> "$work/main.atto"
+          compiler=compiler/Atto.Cil.Compiler/Atto.Cil.Compiler.csproj
+          host=tests/Atto.Cil.Guest.Host/Atto.Cil.Guest.Host.csproj
+          mkdir -p artifacts
+          test ! -e artifacts/AttoGuest.dll && test ! -L artifacts/AttoGuest.dll
+          dotnet build "$compiler" -c Release
+          rc=0
+          dotnet run --no-build -c Release --project "$compiler" -- "$negative" "$work/rejected.dll" >"$work/reject.stdout" 2>"$work/reject.stderr" || rc=$?
+          test "$rc" = 2
+          test ! -e "$work/rejected.dll" && test ! -L "$work/rejected.dll"
+          test ! -s "$work/reject.stdout"
+          grep -E '^E_[A-Z_]+:' "$work/reject.stderr"
+          echo 'VRTL_DIRECT_CIL_NEGATIVE_NO_ARTIFACT'
+          dotnet run --no-build -c Release --project "$compiler" -- "$work/main.atto" artifacts/AttoGuest.dll
+          test -s artifacts/AttoGuest.dll
+          cil_hash=$(sha256sum artifacts/AttoGuest.dll)
+          dotnet build "$host" -c Release -t:Rebuild
+          run_guest() {
+            local status=0
+            timeout --signal=TERM --kill-after=2s 30s "$@" >"$work/guest.stdout" 2>"$work/guest.stderr" || status=$?
+            test "$status" = 42
+            test ! -s "$work/guest.stdout"
+            test ! -s "$work/guest.stderr"
+          }
+          run_guest dotnet "tests/Atto.Cil.Guest.Host/bin/Release/net8.0/Atto.Cil.Guest.Host.dll"
+          echo 'VRTL_GUEST_EXECUTED backend=direct-cil-coreclr result=42'
+          test ! -e "$work/native"
+          dotnet publish "$host" -c Release -r linux-x64 -p:PublishAot=true --self-contained true -o "$work/native"
+          app="$work/native/Atto.Cil.Guest.Host"
+          bash verification/assert-linux-native-release.sh "$app"
+          run_guest "$app"
+          test "$(sha256sum artifacts/AttoGuest.dll)" = "$cil_hash"
+          sha256sum "$work/main.atto" artifacts/AttoGuest.dll "$app"
+          echo 'VRTL_GUEST_EXECUTED backend=direct-cil-nativeaot result=42'
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git write-tree)" = "$(git rev-parse 'HEAD^{tree}')"
+          git diff --quiet
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'
