@@ -14,7 +14,8 @@ namespace Ores.Net.Runtime;
 /// <list type="bullet">
 /// <item><b>Offset32</b> = <c>offset / 8 + 1</c> (the cross-backend word): no
 /// per-object metadata, for compiler-proven actor-local lifetimes. Rejects
-/// null, foreign, interior, unallocated and freed words, not ABA.</item>
+/// null, interior, unallocated and freed words, not ABA or foreign heap identity.
+/// Raw release is denied for Handle32-owned allocations.</item>
 /// <item><b>Handle32</b> = <c>(generation &lt;&lt; slotBits) | (slot + 1)</c>
 /// through an 8-byte table entry: capacity-sized slot bits, FIFO reuse,
 /// exhausted slots quarantined, never wrapped.</item>
@@ -60,6 +61,8 @@ public unsafe sealed class ActorSlabHeap : IDisposable
     private byte* _mem;
     private nuint _committed;
     private Page* _pages;
+    // Optional native sidecar, allocated once for mixed-mode heaps.
+    private ulong* _handleOwned;
     private uint _pageSlots;
     private readonly nuint _reserve, _budget, _granule;
     private readonly uint _maxPages;
@@ -89,10 +92,17 @@ public unsafe sealed class ActorSlabHeap : IDisposable
         _granule = Math.Min(Math.Max(config.CommitGranule, (nuint)PageBytes) / PageBytes * PageBytes, reserve);
         _maxPages = (uint)(reserve / PageBytes);
         _stats = new SlabStats { ReservedBytes = reserve, MetadataBytes = _maxPages };
-        if (config.HandleCapacity != 0 && InitHandles(config.HandleCapacity, config.HandleGenerationBits) is { } error)
+        if (config.HandleCapacity != 0)
         {
-            Dispose();
-            throw new ArgumentException($"invalid Handle32 profile: {error}", nameof(config));
+            // Page count times bitmap bytes is bounded by the reserved span.
+            _handleOwned = (ulong*)NativeMemory.AllocZeroed((nuint)_maxPages * (BitmapBits / 64), (nuint)sizeof(ulong));
+            if (_handleOwned == null) throw new OutOfMemoryException("handle ownership bitmap");
+            try
+            {
+                if (InitHandles(config.HandleCapacity, config.HandleGenerationBits) is { } error)
+                    throw new ArgumentException($"invalid Handle32 profile: {error}", nameof(config));
+            }
+            catch { Dispose(); throw; }
         }
     }
 
@@ -354,10 +364,29 @@ public unsafe sealed class ActorSlabHeap : IDisposable
         }
     }
 
-    public SlabStatus Free(uint word)
+    private bool IsHandleOwned(uint page, int block)
+    {
+        if (_handleOwned == null) return false;
+        return (_handleOwned[(nuint)page * (BitmapBits / 64) + (uint)(block >> 6)] & (1UL << (block & 63))) != 0;
+    }
+
+    private void SetHandleOwned(uint page, int block, bool owned)
+    {
+        var at = _handleOwned + (nuint)page * (BitmapBits / 64) + (uint)(block >> 6);
+        var mask = 1UL << (block & 63);
+        if (owned) *at |= mask;
+        else *at &= ~mask;
+    }
+
+    public SlabStatus Free(uint word) => FreeInternal(word, false);
+
+    private SlabStatus FreeInternal(uint word, bool viaHandle)
     {
         var s = Locate(word, out var index, out var block, out var usable, out var large);
         if (s != SlabStatus.Ok) return s;
+        var ownershipBlock = large ? 0 : block;
+        if (IsHandleOwned(index, ownershipBlock) != viaHandle) return SlabStatus.InvalidRef;
+        if (viaHandle) SetHandleOwned(index, ownershipBlock, false);
         if (large)
         {
             var run = (uint)block;
@@ -429,6 +458,9 @@ public unsafe sealed class ActorSlabHeap : IDisposable
         var (next, gen) = Entry(slot);
         _freeSlotHead = next;
         if (next == None) _freeSlotTail = None;
+        if (Locate(word, out var page, out var block, out _, out var large) != SlabStatus.Ok)
+            throw new InvalidOperationException("fresh slab allocation must resolve");
+        SetHandleOwned(page, large ? 0 : block, true);
         WriteEntry(slot, word, gen | HandleLive);
         handle = (gen << (int)_slotBits) | (slot + 1);
         return SlabStatus.Ok;
@@ -443,6 +475,8 @@ public unsafe sealed class ActorSlabHeap : IDisposable
         var (w, gen) = Entry(slot1 - 1);
         if ((gen & HandleLive) == 0 || (handle >> (int)_slotBits) != (gen & ~HandleLive) || w == 0)
             return SlabStatus.StaleHandle;
+        if (Locate(w, out var page, out var block, out _, out var large) != SlabStatus.Ok ||
+                !IsHandleOwned(page, large ? 0 : block)) return SlabStatus.StaleHandle;
         word = w;
         return SlabStatus.Ok;
     }
@@ -451,7 +485,7 @@ public unsafe sealed class ActorSlabHeap : IDisposable
     {
         var s = ResolveHandle(handle, out var word);
         if (s != SlabStatus.Ok) return s;
-        s = Free(word);
+        s = FreeInternal(word, true);
         if (s != SlabStatus.Ok) return s;
         var slot = (handle & ((1u << (int)_slotBits) - 1)) - 1;
         var (_, encodedGeneration) = Entry(slot);
@@ -489,6 +523,11 @@ public unsafe sealed class ActorSlabHeap : IDisposable
         {
             NativeMemory.Free(_pages);
             _pages = null;
+        }
+        if (_handleOwned != null)
+        {
+            NativeMemory.Free(_handleOwned);
+            _handleOwned = null;
         }
         _committed = 0;
         _partial = default;
