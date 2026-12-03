@@ -1136,13 +1136,15 @@ public static partial class OresParser
             try
             {
                 Expect("||");
+                bool annotated = false;
                 if (Take("("))
                 {
+                    annotated = true;
                     if (!Take(":")) Expect("=>");
                     Expect("int");
                     Expect(")");
                 }
-                else if (Take(":") || Take("=>")) Expect("int");
+                else if (Take(":") || Take("=>")) { annotated = true; Expect("int"); }
                 Expect("->");
                 bool braced = Take("{");
                 if (braced) Expect("return");
@@ -1150,7 +1152,7 @@ public static partial class OresParser
                 for (int j = _index; j < tokens.Count; j++)
                 {
                     string t = tokens[j].Text;
-                    if (nesting == 0 && t == (braced ? ";" : ")")) break;
+                    if (nesting == 0 && (t == (braced ? ";" : ")") || (!braced && t == "as"))) break;
                     if (t == "(") nesting++;
                     else if (t == ")") nesting--;
                     else if (t is not ("+" or "-" or "*") &&
@@ -1160,6 +1162,11 @@ public static partial class OresParser
                 }
                 var body = ParseAdd(depth + 1);
                 if (braced) { Expect(";"); Expect("}"); }
+                if (Take("as"))
+                {
+                    if (annotated) throw new FormatException("duplicate lambda result annotation");
+                    Expect("<"); Expect("int"); Expect(">");
+                }
                 Expect(")");
                 Expect("(");
                 Expect(")");
