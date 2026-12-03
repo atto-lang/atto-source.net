@@ -306,6 +306,9 @@ internal static class ActorSlabHeapSelfTest
         // Retain the historical fixture; do not rewrite it.
         var actual = ActorSlabHeap.GoldenScriptV2();
         Check(actual.Count == 2672, "golden v3 length");
+        var expected = File.ReadAllText(FindGolden("actor_slab_heap_golden_v3.txt", "v3"))
+            .Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Select(uint.Parse).ToList();
+        Check(actual.SequenceEqual(expected), "golden v3 fixture words");
         var transcript = string.Concat(actual.Select(w => w.ToString(System.Globalization.CultureInfo.InvariantCulture) + "\n"));
         var digest = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
             System.Text.Encoding.UTF8.GetBytes(transcript))).ToLowerInvariant();
@@ -313,13 +316,13 @@ internal static class ActorSlabHeapSelfTest
         Console.WriteLine("GOLDEN_V3_PASS words=2672 sha256=" + digest);
     }
 
-    private static string FindGolden(string name)
+    private static string FindGolden(string name, string version = "v1")
     {
         for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir != null; dir = dir.Parent)
         {
-            var candidate = Path.Combine(dir.FullName, "contracts", "actor-slab-heap", "v1", name);
+            var candidate = Path.Combine(dir.FullName, "contracts", "actor-slab-heap", version, name);
             if (File.Exists(candidate)) return candidate;
         }
-        throw new FileNotFoundException("contracts/actor-slab-heap/v1/" + name);
+        throw new FileNotFoundException("contracts/actor-slab-heap/" + version + "/" + name);
     }
 }
