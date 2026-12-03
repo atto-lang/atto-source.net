@@ -13,7 +13,8 @@ positive() {
   printf 'pub fnc main(): int { %s }\n' "$body" > "$work/$id.atto"
   timeout 30 dotnet "$compiler" "$work/$id.atto" "$work/$id.dll"
   test -s "$work/$id.dll"
-  "$host" "$work/$id.dll" > "$work/$id.actual"
+  timeout 600 "$host" "$work/$id.dll" > "$work/$id.actual"
+  echo "DIRECT_CIL_LAMBDA_GUEST_PASS id=$id expected=$expected cil_sha256=$(sha256sum "$work/$id.dll" | cut -d' ' -f1)"
   cmp -s "$work/$id.actual" <(printf '%s\n' "$expected")
   pass=$((pass+1))
 }
@@ -42,5 +43,19 @@ negative duplicate 'const f = int • |int x| : int -> x; return f(42);' 'E_PARS
 negative wrong 'const f = <bool> |int x| -> x; return f(42);' 'E_PARSE: expected int; got bool'
 negative arity 'const f = <int> |int x| -> x; return f();' 'E_LEADING_LAMBDA: arguments must be closed scalar arithmetic'
 negative escape 'const f = <int> |int x| -> x; return f;' 'E_PARSE: expected (; got ;'
-test "$pass" = 7; test "$reject" = 6
+positive exact_bullet 'const f = int • |int x| -> x*2; return f(21);' 42
+positive repeat 'const f = <int> |int x| -> x*2; return f(10)+f(11);' 42
+positive repeat_capture 'const offset = 2; const f = int • |int x| -> x+offset; return f(17)+f(21);' 42
+positive mixed 'const f = <int> |int x,y: int| -> x-y; return f(3*7,1+3);' 17
+positive nullary_bullet 'const f = int • || -> 31; return f();' 31
+positive nullary_repeat 'const f = <int> || -> 21; return f()+f();' 42
+positive terminal_order 'const f = int • |int x| -> x; return f(20)-f(3);' 17
+positive terminal_group 'const f = <int> |int x| -> x; return (f(3)+f(2))*f(13);' 65
+negative nested 'const f = <int> |int x| -> x; return f(f(42));' 'E_LEADING_LAMBDA: arguments must be closed scalar arithmetic'
+negative unused 'const f = int • || -> 42; return 42;' 'E_LEADING_LAMBDA: unused callable'
+negative terminal_capture 'const offset = 2; const f = <int> |int x| -> x+offset; return f(40)+offset;' 'E_LEADING_LAMBDA: terminal direct call required'
+negative duplicate_param 'const f = <int> |int x,int x| -> x; return f(1,2);' 'E_LEADING_LAMBDA: duplicate or excess formal'
+negative missing_pipe 'const f = int • (int x) -> x; return f(42);' 'E_PARSE: expected |; got ('
+negative postfix 'const f = <int> |int x| -> x as <int>; return f(42);' 'E_PARSE: expected ;; got as'
+test "$pass" = 15; test "$reject" = 12
 echo "DIRECT_CIL_LEADING_SCALAR_PASS guests=$pass rejected=$reject"
