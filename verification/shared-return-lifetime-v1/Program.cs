@@ -7,8 +7,41 @@ static class SharedReturnProof
 {
     static bool Bit(int v,int i)=>(v&(1<<i))!=0;
     static void Require(bool value){if(!value)throw new Exception("independent oracle mismatch");}
+
+    static void FullWidth()
+    {
+        var slots=Enumerable.Range(0,64).ToArray();
+        var chain=Enumerable.Range(0,63).Select(i=>(i,i+1)).ToArray();
+        var reverse=chain.Reverse().ToArray();
+        var cut=chain.Where((_,i)=>i!=31).ToArray();
+        var zero=new ulong[64];var allowed=Enumerable.Repeat(ulong.MaxValue,64).ToArray();
+        int cases=0;
+        for(int p=0;p<64;p++){
+            ulong uses=1UL<<p;
+            foreach(var edges in new[]{chain,reverse}){
+                var a=SharedReturnLifetimeV1.Instantiate(64,64,slots,63,slots,edges,zero,allowed,uses);
+                Require(a.Outcome==Status.Accepted&&a.OriginSlots==ulong.MaxValue&&a.Regions.SequenceEqual(Enumerable.Repeat(uses,64)));cases++;
+            }
+            var b=SharedReturnLifetimeV1.Instantiate(64,64,slots,63,slots,cut,zero,allowed,uses);
+            Require(b.Outcome==Status.UnprovenOrigin&&b.OriginSlots==0&&b.Regions.Length==0);cases++;
+            allowed[0]=~uses;
+            var c=SharedReturnLifetimeV1.Instantiate(64,64,slots,63,slots,chain,zero,allowed,uses);
+            Require(c.Outcome==Status.Infeasible&&c.OriginSlots==0&&c.Regions.Length==0);cases++;
+            allowed[0]=ulong.MaxValue;
+        }
+        var dense=slots.SelectMany(a=>slots.Select(b=>(a,b))).ToArray();
+        Require(dense.Length==4096);
+        var full=SharedReturnLifetimeV1.Instantiate(64,64,slots,63,slots,dense,zero,allowed,ulong.MaxValue);
+        Require(full.Outcome==Status.Accepted&&full.OriginSlots==ulong.MaxValue&&full.Regions.SequenceEqual(allowed));cases++;
+        var duplicate=(int[])slots.Clone();duplicate[63]=0;
+        try{SharedReturnLifetimeV1.Instantiate(64,64,slots,63,slots,dense.Append((0,0)).ToArray(),zero,allowed,ulong.MaxValue);throw new Exception("oversized accepted");}catch(ArgumentException){cases++;}
+        try{SharedReturnLifetimeV1.Instantiate(64,64,slots,63,duplicate,chain,zero,allowed,ulong.MaxValue);throw new Exception("duplicate accepted");}catch(ArgumentException){cases++;}
+        Require(cases==259);
+        Console.WriteLine("SHARED_RETURN_FULL_WIDTH_PASS cases=259 accepted=129 unproven=64 infeasible=64 malformed=2");
+    }
     static void Main()
     {
+        FullWidth();
         (int,int)[] pairs={(0,1),(0,2),(1,0),(1,2),(2,0),(2,1)};
         int[][] originSets={new[]{0},new[]{1},new[]{0,1}};
         long cases=0,accepted=0,infeasible=0,unproven=0,coincident=0;
