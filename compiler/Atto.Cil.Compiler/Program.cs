@@ -2417,6 +2417,22 @@ internal static class Program
 {
     private static int Main(string[] args)
     {
+        if (args.Contains("--venv-compiler-facts-v1", StringComparer.Ordinal))
+        {
+            if (args.Length != 1) { Console.Error.WriteLine("--venv-compiler-facts-v1 must be used alone"); return 64; }
+            var arch = System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture switch
+            {
+                System.Runtime.InteropServices.Architecture.X64 => "x86_64",
+                System.Runtime.InteropServices.Architecture.Arm64 => "aarch64",
+                System.Runtime.InteropServices.Architecture.X86 => "x86",
+                _ => "unknown"
+            };
+            string os = OperatingSystem.IsLinux() ? "linux" : OperatingSystem.IsWindows() ? "windows" :
+                OperatingSystem.IsMacOS() ? "macos" : "unknown";
+            string version = typeof(Program).Assembly.GetName().Version?.ToString() ?? "unverified";
+            Console.Write($"atto-compiler-facts-v1\nbackend=net\nversion={version}\ncompiler_host_arch={arch}\ncompiler_host_os={os}\noutput_family=cil-subset\nsource_commit=unverified\nartifact_sha256=unverified\nruntime_abi=unverified\nmemory_abi=unverified\nmemory_enforcement=unverified\nguest_aot=unverified\nguest_zero_gc=unverified\ncompiler_execution=not-authorized\n");
+            return 0;
+        }
         if (args.Length > 0 && args[0] == "--sequence-cil-v1") return SequenceCompiler.Run(args);
         if (args.Length > 0 && args[0] == "--index-facts-v1")
             return IndexDeclarationsV1.Run(args);
