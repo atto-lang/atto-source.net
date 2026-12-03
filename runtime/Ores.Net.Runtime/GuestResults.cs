@@ -50,6 +50,11 @@ public static class GuestResults
 
     public static GuestResultI64 Ok(long value) => new(value, false, null);
     public static GuestResultI64 OkOption(bool hasValue, long value) => new(value, hasValue, null);
+    // Direct outer Option trap success only. Absence is data, never a throw.
+    // No numeric public Error ABI is assigned; each escaping None gets its
+    // own nominal Error object. Some carries the original scalar bits.
+    public static GuestResultI64 NormalizeTrapOption(bool hasValue, long value) =>
+        hasValue ? Ok(value) : Err(new GuestError("OptionAbsentError", "optional success is absent"));
     public static GuestResultI64 Err(GuestError error) => new(0, false, error);
     public static GuestResultI64 ErrText(string error) => new(0, false, null, error);
     public static GuestResultI64 FromThrow(GuestThrowSignal signal) => Err(signal.Error);
