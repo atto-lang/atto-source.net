@@ -2433,7 +2433,7 @@ internal static class Program
             Console.Write($"atto-compiler-facts-v1\nbackend=net\nversion={version}\ncompiler_host_arch={arch}\ncompiler_host_os={os}\noutput_family=cil-subset\nsource_commit=unverified\nartifact_sha256=unverified\nruntime_abi=unverified\nmemory_abi=unverified\nmemory_enforcement=unverified\nguest_aot=unverified\nguest_zero_gc=unverified\ncompiler_execution=not-authorized\n");
             return 0;
         }
-        if (args.Length > 0 && args[0] == "--sequence-cil-v1") return SequenceCompiler.Run(args);
+        if (args.Length > 0 && (args[0] == "--sequence-cil-v1" || args[0] == "--sequence-heap32-cil-v1")) return SequenceCompiler.Run(args);
         if (args.Length > 0 && args[0] == "--index-facts-v1")
             return IndexDeclarationsV1.Run(args);
         if (args.Length == 3 && args[0] == "--counted-ready-v1") return CountedReadyCompiler.Run(args[1], args[2]);
