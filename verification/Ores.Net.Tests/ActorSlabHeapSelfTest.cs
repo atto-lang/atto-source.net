@@ -19,6 +19,7 @@ internal static class ActorSlabHeapSelfTest
         StressIntegrity();
         SmallClassSteadyStateAllocatesNoManagedBytes();
         HandleAndLargeSteadyStateAllocatesNoManagedBytes();
+        StoragePlacementParity();
         GoldenMatchesCppAndRust();
         GoldenV2MatchesCppAndRust();
         Console.WriteLine("ActorSlabHeapSelfTest: PASS (Offset32/Handle32, golden v1 + v2)");
@@ -30,6 +31,37 @@ internal static class ActorSlabHeapSelfTest
     }
 
     private static ActorSlabHeap Heap(nuint reserve, nuint budget) => new(new ActorSlabHeapConfig(reserve, budget));
+
+
+    private static void StoragePlacementParity()
+    {
+        using var a = Heap(65536,65536);
+        using var b = Heap(65536,65536);
+        Check(a.Allocate(16,8,out uint x)==SlabStatus.Ok,"placement a");
+        Check(b.Allocate(16,8,out uint y)==SlabStatus.Ok,"placement b");
+        Check(sizeof(uint)==4 && x==y && x!=0,"four-byte actor-relative words");
+        Check(a.Bytes(x,8,out var first)==SlabStatus.Ok,"placement first");
+        Check(b.Bytes(y,8,out var second)==SlabStatus.Ok,"placement second");
+        System.Buffers.Binary.BinaryPrimitives.WriteInt64LittleEndian(first,17);
+        System.Buffers.Binary.BinaryPrimitives.WriteInt64LittleEndian(second,29);
+        Check(System.Buffers.Binary.BinaryPrimitives.ReadInt64LittleEndian(first)==17,"first independent");
+        Check(System.Buffers.Binary.BinaryPrimitives.ReadInt64LittleEndian(second)==29,"second independent");
+        using var h = new ActorSlabHeap(new ActorSlabHeapConfig(65536,65536)
+            { CommitGranule=4096, HandleCapacity=1, HandleGenerationBits=3 });
+        Check(h.Allocate(16,8,out uint anchor)==SlabStatus.Ok,"anchor");
+        Check(h.Allocate(16,8,out uint old)==SlabStatus.Ok,"old");
+        Check(h.Free(old)==SlabStatus.Ok,"free old");
+        Check(h.Allocate(16,8,out uint reused)==SlabStatus.Ok && reused==old,"offset reuse requires lifetime proof");
+        Check(h.Free(reused)==SlabStatus.Ok,"free reuse");
+        Check(h.AllocateHandle(16,8,out uint initial)==SlabStatus.Ok,"handle");
+        Check(h.FreeHandle(initial)==SlabStatus.Ok,"free handle");
+        Check(h.AllocateHandle(16,8,out uint next)==SlabStatus.Ok && next!=initial,"next generation");
+        Check(h.ResolveHandle(initial,out _)==SlabStatus.StaleHandle,"old generation rejected");
+        Check(h.ResolveHandle(next,out _)==SlabStatus.Ok,"live generation");
+        Check(h.FreeHandle(next)==SlabStatus.Ok && h.Free(anchor)==SlabStatus.Ok,"cleanup");
+        Check(h.Stats.LiveObjects==0,"all reclaimed");
+        Console.WriteLine("SLAB_STORAGE_PLACEMENT_PARITY_PASS cases=2");
+    }
 
     private static void AllocateZeroedResolveAndDoubleFree()
     {
