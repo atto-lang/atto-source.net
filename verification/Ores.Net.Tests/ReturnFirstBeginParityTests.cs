@@ -85,6 +85,30 @@ internal static class ReturnFirstBeginParityTests
             }
         }
         Require(closedCases == 15, "partial closed nullary matrix");
+        foreach (var (expression, expected) in new[] {
+            ("(|| -> 20 - 3 as <int>)()", 17L),
+            ("(|| -> { return 3 + 2 * 13; } as <int>)()", 29L),
+            ("(|| -> (3 + 2) * 13 as <int>)()", 65L)
+        })
+        {
+            string source = "pub fnc main(): int { return " + expression + "; }";
+            var typed = OresIrLowering.Lower(OresParser.Parse(source));
+            Require(OresStructuredParser.Parse(source).Body.Count == 1, "postfix structured CFG");
+            Require(OresIrReferenceEvaluator.Evaluate(typed) == expected, "postfix typed result");
+            string dll = Path.Combine(temporary.Path, "postfix-" + closedCases + ".dll");
+            CilEmitter.EmitLibrary(typed, dll);
+            using var assembly = AssemblyDefinition.ReadAssembly(dll);
+            var method = assembly.MainModule.Types.Single(t =>
+                t.FullName == "Oreslang.Generated.OresProgram").Methods.Single(m => m.Name == "Run");
+            Require(CilReferenceEvaluator.Evaluate(method) == expected, "postfix emitted CIL");
+            closedCases++;
+        }
+        Require(closedCases == 18, "partial postfix matrix");
+        foreach (string expression in new[] {
+            "(|| -> 42 as <bool>)()", "(|| (: int) -> 42 as <int>)()",
+            "(|| -> 42 as <int> as <int>)()", "(|| -> (42 as <int>))()",
+            "(|| -> 42 as <int)()", "(|| -> { return; } as <int>)()"
+        }) RejectBoth("pub fnc main(): int { return " + expression + "; }");
         string block = "pub fnc main(): int { return (|| (=> int) -> { return 42; })(); }";
         Require(OresIrReferenceEvaluator.Evaluate(OresIrLowering.Lower(OresParser.Parse(block))) == 42,
             "closed braced body");
@@ -105,7 +129,7 @@ internal static class ReturnFirstBeginParityTests
         }
         catch (FormatException ex) { captureRejected = ex.Message.Contains("NET_CLOSED_NULLARY"); }
         Require(captureRejected, "caller parameter capture must reject before CIL");
-        Console.WriteLine("closed nullary: 15 production IR/emitted CIL reference checks; NOT NativeAOT executable proof");
+        Console.WriteLine("closed nullary: 18 production IR/emitted CIL reference checks; NOT NativeAOT executable proof");
 
         Console.WriteLine("return-first: 12 production IR and emitted CIL scalar checks; NOT NativeAOT executable proof");
         Require(OresStructuredParser.Parse(
