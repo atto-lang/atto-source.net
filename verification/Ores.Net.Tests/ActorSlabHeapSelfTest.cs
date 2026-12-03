@@ -16,6 +16,7 @@ internal static class ActorSlabHeapSelfTest
         LargeRequestsAndGranuleRespectNativeWidth();
         HandlesFifoStaleAndQuarantine();
         HandleTableLifecycleMatchesNativeBackends();
+        OwnershipMetadataBudget();
         MixedReleaseAuthority();
         StressIntegrity();
         SmallClassSteadyStateAllocatesNoManagedBytes();
@@ -162,6 +163,32 @@ internal static class ActorSlabHeapSelfTest
         }
         Check(h.Stats.QuarantinedHandles == 3 && h.Stats.LiveObjects == 0, "quarantine without leaks");
         Check(h.AllocateHandle(32, 8, out _) == SlabStatus.HandleTableFull, "no generation wrap");
+    }
+
+    private static void OwnershipMetadataBudget()
+    {
+        const int reserve = 1 << 20;
+        const int charge = reserve / 4096 * 48;
+        using var raw = new ActorSlabHeap(new ActorSlabHeapConfig(reserve, reserve) { OwnershipMetadataBudget = 0 });
+        Check(raw.OwnershipMetadataBytes == 0 && raw.OwnershipMetadataReservationBytes == 0, "offset-only sidecar absent");
+        bool denied = false;
+        try
+        {
+            using var unexpected = new ActorSlabHeap(new ActorSlabHeapConfig(reserve, reserve)
+                { HandleCapacity = 4, HandleGenerationBits = 2, OwnershipMetadataBudget = charge - 1 });
+            throw new InvalidOperationException("underfunded sidecar admitted");
+        }
+        catch (ArgumentException) { denied = true; }
+        Check(denied, "underfunded sidecar denied");
+        using var mixed = new ActorSlabHeap(new ActorSlabHeapConfig(reserve, reserve)
+            { HandleCapacity = 4, HandleGenerationBits = 2, OwnershipMetadataBudget = charge });
+        Check(mixed.OwnershipMetadataBytes == charge && mixed.OwnershipMetadataReservationBytes == charge, "exact native sidecar");
+        Check(mixed.AllocateHandle(8192, 8, out var handle) == SlabStatus.Ok, "mixed allocation");
+        Check(mixed.OwnershipMetadataBytes == charge, "no sidecar growth");
+        Check(mixed.FreeHandle(handle) == SlabStatus.Ok, "mixed release");
+        mixed.Dispose();
+        Check(mixed.OwnershipMetadataBytes == 0 && mixed.OwnershipMetadataReservationBytes == 0, "retired sidecar released");
+        Console.WriteLine("OWNERSHIP_METADATA_BUDGET_PASS");
     }
 
     private static void MixedReleaseAuthority()

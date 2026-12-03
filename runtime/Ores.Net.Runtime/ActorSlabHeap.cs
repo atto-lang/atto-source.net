@@ -94,6 +94,9 @@ public unsafe sealed class ActorSlabHeap : IDisposable
         _stats = new SlabStats { ReservedBytes = reserve, MetadataBytes = _maxPages };
         if (config.HandleCapacity != 0)
         {
+            nuint charge = (nuint)_maxPages * (BitmapBits / 8);
+            if (config.OwnershipMetadataBudget is { } cap && charge > cap)
+                throw new ArgumentException("handle ownership metadata budget exceeded", nameof(config));
             // Page count times bitmap bytes is bounded by the reserved span.
             _handleOwned = (ulong*)NativeMemory.AllocZeroed((nuint)_maxPages * (BitmapBits / 64), (nuint)sizeof(ulong));
             if (_handleOwned == null) throw new OutOfMemoryException("handle ownership bitmap");
@@ -107,6 +110,9 @@ public unsafe sealed class ActorSlabHeap : IDisposable
     }
 
     public SlabStats Stats => _stats;
+    /// <summary>Native sidecar payload only, excluding allocator overhead and other metadata.</summary>
+    public nuint OwnershipMetadataBytes => _handleOwned == null ? 0 : (nuint)_maxPages * (BitmapBits / 8);
+    public nuint OwnershipMetadataReservationBytes => OwnershipMetadataBytes;
     public uint HandleSlotBits => _slotBits;
     public uint HandleMaxGeneration => _maxGen;
 
@@ -700,6 +706,8 @@ public sealed record ActorSlabHeapConfig(nuint ReserveBytes, nuint BudgetBytes)
     public uint HandleCapacity { get; init; }
     /// <summary>0 = every bit not needed for the slot.</summary>
     public uint HandleGenerationBits { get; init; }
+    // Null preserves the legacy unbounded sidecar profile. Zero denies any mixed sidecar.
+    public nuint? OwnershipMetadataBudget { get; init; }
 }
 
 public struct SlabStats
