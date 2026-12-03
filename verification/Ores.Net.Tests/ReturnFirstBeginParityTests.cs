@@ -57,6 +57,56 @@ internal static class ReturnFirstBeginParityTests
             }
         }
         Require(compiledCases == 12, "partial return-first typed IR/CIL matrix");
+        // Closed immediate scalar lambda bodies use the existing production
+        // typed IR and checked CIL, not a runtime closure or a cast.
+        int closedCases = 0;
+        foreach (var (body, expected) in new[] {
+            ("20 - 3", 17L), ("3 + 2 * 13", 29L), ("(3 + 2) * 13", 65L)
+        })
+        {
+            foreach (string clause in new[] { "", ": int", "=> int", "(: int)", "(=> int)" })
+            {
+                string source = "pub fnc main(): int { return (|| " + clause +
+                    " -> " + body + ")(); }";
+                var typed = OresIrLowering.Lower(OresParser.Parse(source));
+                Require(OresStructuredParser.Parse(source).Body.Count == 1,
+                    "closed structured main CFG: " + source);
+                Require(OresIrReferenceEvaluator.Evaluate(typed) == expected,
+                    "closed typed IR result: " + source);
+                string dll = Path.Combine(temporary.Path, "closed-" + closedCases + ".dll");
+                CilEmitter.EmitLibrary(typed, dll);
+                using var assembly = AssemblyDefinition.ReadAssembly(dll);
+                var method = assembly.MainModule.Types.Single(t =>
+                    t.FullName == "Oreslang.Generated.OresProgram")
+                    .Methods.Single(m => m.Name == "Run");
+                Require(CilReferenceEvaluator.Evaluate(method) == expected,
+                    "closed emitted CIL result: " + source);
+                closedCases++;
+            }
+        }
+        Require(closedCases == 15, "partial closed nullary matrix");
+        string block = "pub fnc main(): int { return (|| (=> int) -> { return 42; })(); }";
+        Require(OresIrReferenceEvaluator.Evaluate(OresIrLowering.Lower(OresParser.Parse(block))) == 42,
+            "closed braced body");
+        Require(OresStructuredParser.Parse(block).Body.Count == 1, "closed structured block");
+        foreach (string expression in new[] {
+            "(|| (: bool) -> 42)()", "(|| (: ) -> 42)()",
+            "(|| (=> int -> 42)()", "(|| (: int) => int -> 42)()",
+            "(|| (: int) -> true)()", "(|| (: int) -> { return; })()",
+            "(|| (: int) -> 42)(1)", "(|| (: int) -> 42)",
+            "(|| (: int) -> missing)()", "(|| (= > int) -> 42)()"
+        }) RejectBoth("pub fnc main(): int { return " + expression + "; }");
+        // A structured helper's parameter is not a legal implicit capture.
+        bool captureRejected = false;
+        try
+        {
+            _ = OresStructuredParser.Parse("fnc f(int x): int { return (|| (: int) -> x)(); } " +
+                "pub fnc main(): int { return f(42); }");
+        }
+        catch (FormatException ex) { captureRejected = ex.Message.Contains("NET_CLOSED_NULLARY"); }
+        Require(captureRejected, "caller parameter capture must reject before CIL");
+        Console.WriteLine("closed nullary: 15 production IR/emitted CIL reference checks; NOT NativeAOT executable proof");
+
         Console.WriteLine("return-first: 12 production IR and emitted CIL scalar checks; NOT NativeAOT executable proof");
         Require(OresStructuredParser.Parse(
             "fnc int <- add(int a, int b)\nbegin\n  return a + b;\nend;\n" +
