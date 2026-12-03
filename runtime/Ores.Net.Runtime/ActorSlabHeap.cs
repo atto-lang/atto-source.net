@@ -14,7 +14,8 @@ namespace Ores.Net.Runtime;
 /// <list type="bullet">
 /// <item><b>Offset32</b> = <c>offset / 8 + 1</c> (the cross-backend word): no
 /// per-object metadata, for compiler-proven actor-local lifetimes. Rejects
-/// null, foreign, interior, unallocated and freed words, not ABA.</item>
+/// null, interior, unallocated and freed words, not ABA or foreign heap identity.
+/// Raw views cannot release Handle32-owned objects.</item>
 /// <item><b>Handle32</b> = <c>(generation &lt;&lt; slotBits) | (slot + 1)</c>
 /// through an 8-byte table entry: capacity-sized slot bits, FIFO reuse,
 /// exhausted slots quarantined, never wrapped.</item>
@@ -60,6 +61,10 @@ public unsafe sealed class ActorSlabHeap : IDisposable
     private byte* _mem;
     private nuint _committed;
     private Page* _pages;
+    // Native ownership sidecar, allocated once only for mixed heaps.
+    // Maximum small blocks per page (252) fit in four ulong words.
+    private const int OwnershipWords = ((PageBytes - HeaderBytes) / 16 + 63) / 64;
+    private ulong* _handleOwned;
     private uint _pageSlots;
     private readonly nuint _reserve, _budget, _granule;
     private readonly uint _maxPages;
@@ -89,10 +94,25 @@ public unsafe sealed class ActorSlabHeap : IDisposable
         _granule = Math.Min(Math.Max(config.CommitGranule, (nuint)PageBytes) / PageBytes * PageBytes, reserve);
         _maxPages = (uint)(reserve / PageBytes);
         _stats = new SlabStats { ReservedBytes = reserve, MetadataBytes = _maxPages };
-        if (config.HandleCapacity != 0 && InitHandles(config.HandleCapacity, config.HandleGenerationBits) is { } error)
+        if (config.HandleCapacity != 0)
         {
-            Dispose();
-            throw new ArgumentException($"invalid Handle32 profile: {error}", nameof(config));
+            try
+            {
+                if (InitHandles(config.HandleCapacity, config.HandleGenerationBits) is { } error)
+                    throw new ArgumentException($"invalid Handle32 profile: {error}", nameof(config));
+                // Only full pages admitted by the commit budget can hold an object.
+                // Checked arithmetic protects host metadata sizing on narrower hosts.
+                var words = checked((_budget / PageBytes) * (nuint)OwnershipWords);
+                var bytes = checked(words * (nuint)sizeof(ulong));
+                _handleOwned = (ulong*)NativeMemory.AllocZeroed(bytes);
+                if (_handleOwned == null) throw new OutOfMemoryException("Handle32 ownership metadata");
+                _stats.HandleOwnershipBytes = bytes;
+            }
+            catch
+            {
+                Dispose();
+                throw;
+            }
         }
     }
 
@@ -354,10 +374,30 @@ public unsafe sealed class ActorSlabHeap : IDisposable
         }
     }
 
-    public SlabStatus Free(uint word)
+    private bool IsHandleOwned(uint page, int block)
+    {
+        if (_handleOwned == null) return false;
+        var at = (nuint)page * OwnershipWords + (nuint)(block >> 6);
+        return (_handleOwned[at] & (1UL << (block & 63))) != 0;
+    }
+
+    private void SetHandleOwned(uint page, int block, bool owned)
+    {
+        var at = (nuint)page * OwnershipWords + (nuint)(block >> 6);
+        var mask = 1UL << (block & 63);
+        if (owned) _handleOwned[at] |= mask;
+        else _handleOwned[at] &= ~mask;
+    }
+
+    public SlabStatus Free(uint word) => FreeInternal(word, false);
+
+    private SlabStatus FreeInternal(uint word, bool viaHandle)
     {
         var s = Locate(word, out var index, out var block, out var usable, out var large);
         if (s != SlabStatus.Ok) return s;
+        var ownershipBlock = large ? 0 : block;
+        if (IsHandleOwned(index, ownershipBlock) != viaHandle) return SlabStatus.InvalidRef;
+        if (viaHandle) SetHandleOwned(index, ownershipBlock, false);
         if (large)
         {
             var run = (uint)block;
@@ -425,6 +465,13 @@ public unsafe sealed class ActorSlabHeap : IDisposable
         if (_handleCapacity == 0 || _freeSlotHead == None) return SlabStatus.HandleTableFull;
         var s = Allocate(bytes, align, out var word);
         if (s != SlabStatus.Ok) return s;
+        if (Locate(word, out var page, out var block, out _, out var large) != SlabStatus.Ok)
+        {
+            // An impossible fresh-allocation invariant violation must fail closed.
+            Dispose();
+            return SlabStatus.Retired;
+        }
+        SetHandleOwned(page, large ? 0 : block, true);
         var slot = _freeSlotHead - 1;
         var (next, gen) = Entry(slot);
         _freeSlotHead = next;
@@ -443,6 +490,8 @@ public unsafe sealed class ActorSlabHeap : IDisposable
         var (w, gen) = Entry(slot1 - 1);
         if ((gen & HandleLive) == 0 || (handle >> (int)_slotBits) != (gen & ~HandleLive) || w == 0)
             return SlabStatus.StaleHandle;
+        if (Locate(w, out var page, out var block, out _, out var large) != SlabStatus.Ok
+            || !IsHandleOwned(page, large ? 0 : block)) return SlabStatus.StaleHandle;
         word = w;
         return SlabStatus.Ok;
     }
@@ -451,7 +500,7 @@ public unsafe sealed class ActorSlabHeap : IDisposable
     {
         var s = ResolveHandle(handle, out var word);
         if (s != SlabStatus.Ok) return s;
-        s = Free(word);
+        s = FreeInternal(word, true);
         if (s != SlabStatus.Ok) return s;
         var slot = (handle & ((1u << (int)_slotBits) - 1)) - 1;
         var (_, encodedGeneration) = Entry(slot);
@@ -489,6 +538,11 @@ public unsafe sealed class ActorSlabHeap : IDisposable
         {
             NativeMemory.Free(_pages);
             _pages = null;
+        }
+        if (_handleOwned != null)
+        {
+            NativeMemory.Free(_handleOwned);
+            _handleOwned = null;
         }
         _committed = 0;
         _partial = default;
@@ -668,4 +722,6 @@ public struct SlabStats
     public nuint ReservedBytes, CommittedBytes, MetadataBytes, LiveBlockBytes;
     public nuint LiveObjects, LivePages, FreePages;
     public uint QuarantinedHandles;
+    // Host-only sidecar bytes, not part of the guest commitment budget.
+    public nuint HandleOwnershipBytes;
 }
