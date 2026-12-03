@@ -220,7 +220,8 @@ internal sealed class Parser
                 while (i < source.Length && source[i] != '\n') i++;
                 continue;
             }
-            if (c > 127) throw new CompilerError("E_SOURCE", "non-ASCII program token");
+            if (c > 127 && !(c == '•' && !typedScalar && !countedReady))
+                throw new CompilerError("E_SOURCE", "non-ASCII program token");
             int start = i++;
             if (c is >= 'a' and <= 'z' or >= 'A' and <= 'Z' or '_')
                 while (i < source.Length && (source[i] is >= 'a' and <= 'z' or >= 'A' and <= 'Z' or >= '0' and <= '9' or '_')) i++;
@@ -234,7 +235,8 @@ internal sealed class Parser
             else if (c == '<' && i < source.Length && source[i] == '|') i++;
             // Tokenize < so unsupported nominal ADT patterns reach the
             // typed E_UNSUPPORTED_TYPE gate; it is not a scalar operator.
-            else if (!"(){}:;,+-*/^<>=.!".Contains(c))
+            else if (!"(){}:;,+-*/^<>=.!".Contains(c) &&
+                !(!typedScalar && !countedReady && (c == '|' || c == '•')))
                 throw new CompilerError("E_LEX", $"unsupported source character at {start}");
             // Only the contiguous seq! spelling is a sequence marker.
             // Do not absorb the start of != or turn separated bangs into keywords.
@@ -281,6 +283,157 @@ internal sealed class Parser
             throw new CompilerError("E_NAMED_STAGE_TRAILING", "standalone main required");
         return [new Function("main",[],CheckedType.Int,[new ReturnStmt(new Call(NamedStage.Identity,[upstream]))]),
             new Function(NamedStage.Identity,[param],CheckedType.Int,[new ReturnStmt(expression)], CompilerGenerated:true)];
+    }
+
+    // Token-only admission for one nonescaping standalone scalar callable.
+    // New punctuation is not a general expression operator.
+    private bool LeadingLambdaAhead() => Enumerable.Range(0, Math.Max(0, _tokens.Count-4))
+        .Any(i => _tokens[i] == "const" && _tokens[i+2] == "=" &&
+            (_tokens[i+3] == "<" || _tokens[i+4] == "•"));
+
+    private List<Function> ParseLeadingLambda()
+    {
+        const string target = "$leading_scalar_lambda";
+        CompilerError Deny(string why) => new("E_LEADING_LAMBDA", why);
+        Require("pub"); Require("fnc"); Require("main"); Require("("); Require(")");
+        if (!Eat(":")) Require("->");
+        Require("int"); Require("{");
+        HashSet<string> locals = new(StringComparer.Ordinal);
+        List<Statement> body = [];
+        string BindingName()
+        {
+            string n = Name();
+            if (n is "main" or "_" or "self" or "arguments" or "match" or "end")
+                throw Deny("invalid binding name");
+            return n;
+        }
+        Literal SignedLiteral()
+        {
+            bool negative = Eat("-");
+            string raw = Peek;
+            if (raw.Length == 0 || !raw.All(char.IsAsciiDigit) ||
+                !long.TryParse((negative ? "-" : "")+raw, NumberStyles.AllowLeadingSign,
+                    CultureInfo.InvariantCulture, out long n))
+                throw Deny("expected signed i64 literal");
+            _position++;
+            return new Literal(n);
+        }
+        string callable;
+        while (true)
+        {
+            Require("const");
+            string n = BindingName();
+            if (locals.Contains(n)) throw Deny("duplicate local");
+            Require("=");
+            if (Peek == "<" || Peek == "int")
+            {
+                callable = n;
+                if (Eat("<")) { Require("int"); Require(">"); }
+                else { Require("int"); Require("•"); }
+                break;
+            }
+            if (locals.Count >= 4) throw Deny("capture local limit");
+            var literal = SignedLiteral(); Require(";");
+            locals.Add(n);
+            body.Add(new LocalBinding(n,literal));
+        }
+        List<string> formals = [];
+        Require("|");
+        if (!Eat("|"))
+        {
+            do
+            {
+                string n;
+                if (Eat("int")) n = BindingName();
+                else { n = BindingName(); Require(":"); Require("int"); }
+                if (formals.Count >= 8 || formals.Contains(n))
+                    throw Deny("duplicate or excess formal");
+                formals.Add(n);
+            } while (Eat(","));
+            Require("|");
+        }
+        Require("->");
+        bool block = Eat("{"); if (block) Require("return");
+        List<string> captures = [];
+        int budget = 0;
+        Expression Scalar(bool allowNames, int min=0, int depth=0)
+        {
+            if (++budget > 128 || depth > 16) throw Deny("scalar expression budget");
+            Expression left;
+            if (Eat("(")) { left=Scalar(allowNames,0,depth+1); Require(")"); }
+            else if (Peek == "-" && _position+1 < _tokens.Count &&
+                _tokens[_position+1] == "9223372036854775808")
+                left=SignedLiteral();
+            else if (Eat("-")) left=new Binary("-",new Literal(0),Scalar(allowNames,30,depth+1));
+            else if (Peek.Length > 0 && char.IsAsciiDigit(Peek[0])) left=SignedLiteral();
+            else if (allowNames)
+            {
+                string n=BindingName();
+                if (!formals.Contains(n))
+                {
+                    if (!locals.Contains(n)) throw Deny("unknown capture");
+                    if (!captures.Contains(n)) captures.Add(n);
+                }
+                left=new Arg(n);
+            }
+            else throw Deny("arguments must be closed scalar arithmetic");
+            while (true)
+            {
+                int precedence=Peek=="*" ? 20 : Peek is "+" or "-" ? 10 : -1;
+                if (precedence<min) return left;
+                if (++budget>128) throw Deny("scalar expression budget");
+                string op=Peek; _position++;
+                left=new Binary(op,left,Scalar(allowNames,precedence+1,depth+1));
+            }
+        }
+        var result=Scalar(true);
+        if (block) { Require(";"); Require("}"); }
+        Require(";"); Require("return");
+        budget=0;
+        int calls=0;
+        Expression Terminal(int min=0, int depth=0)
+        {
+            if (++budget>128 || depth>16) throw Deny("terminal expression budget");
+            Expression left;
+            if (Eat("(")) { left=Terminal(0,depth+1); Require(")"); }
+            else if (Peek=="-" && _position+1<_tokens.Count &&
+                _tokens[_position+1]=="9223372036854775808") left=SignedLiteral();
+            else if (Eat("-")) left=new Binary("-",new Literal(0),Terminal(30,depth+1));
+            else if (Peek.Length>0 && char.IsAsciiDigit(Peek[0])) left=SignedLiteral();
+            else
+            {
+                if (Name()!=callable) throw Deny("terminal direct call required");
+                if (++calls>16) throw Deny("call count limit");
+                Require("(");
+                List<Expression> args=[];
+                for (int i=0;i<formals.Count;i++)
+                {
+                    if (i>0) Require(",");
+                    // No nested callable calls in argument expressions.
+                    args.Add(Scalar(false));
+                }
+                Require(")");
+                args.AddRange(captures.Select(n=>(Expression)new Arg(n)));
+                left=new Call(target,args);
+            }
+            while (true)
+            {
+                int precedence=Peek=="*" ? 20 : Peek is "+" or "-" ? 10 : -1;
+                if (precedence<min) return left;
+                if (++budget>128) throw Deny("terminal expression budget");
+                string op=Peek; _position++;
+                left=new Binary(op,left,Terminal(precedence+1,depth+1));
+            }
+        }
+        var answer=Terminal();
+        Require(";"); Require("}");
+        if (calls==0) throw Deny("unused callable");
+        if (Peek!="<eof>" || formals.Count+captures.Count>8)
+            throw Deny("standalone main and bounded scalar signature required");
+        body.Add(new ReturnStmt(answer));
+        return [new Function("main",[],CheckedType.Int,body),
+            new Function(target,formals.Concat(captures).ToList(),CheckedType.Int,
+                [new ReturnStmt(result)],CompilerGenerated:true)];
     }
 
     internal List<Function> Parse() => ParseCore(false);
@@ -384,6 +537,13 @@ internal sealed class Parser
 
     private List<Function> ParseCore(bool indexDeclarations)
     {
+        if (LeadingLambdaAhead())
+        {
+            if (indexDeclarations) throw new CompilerError("E_INDEX_PROFILE", "generated callable identity");
+            return ParseLeadingLambda();
+        }
+        if (_tokens.Any(t => t is "|" or "•"))
+            throw new CompilerError("E_LEX", "lambda punctuation outside leading scalar profile");
         if (indexDeclarations && (_tokens.Any(t => t is "use" or "namespace" or "Pointer" or "RawPointer") ||
             Enumerable.Range(0, _tokens.Count - 1).Any(i => _tokens[i] == "|>" && _tokens[i + 1] == "fnc")))
             throw new CompilerError("E_INDEX_PROFILE", "expected unrewritten root scalar declarations");
