@@ -340,13 +340,22 @@ public unsafe sealed class ActorSlabHeap : IDisposable
         return Encode(offset, out word) ? SlabStatus.Ok : SlabStatus.InvalidRef;
     }
 
+    /// <summary>Scaled reference geometry only; not allocation or dereference authority.</summary>
+    public static bool TryRegionOffset(uint word, ulong regionBytes, ulong accessBytes, out ulong offset)
+    {
+        offset = 0;
+        if (word == 0 || regionBytes > MaxSpan || accessBytes == 0) return false;
+        ulong decoded = ((ulong)word - 1) * 8;
+        if (decoded >= regionBytes || accessBytes > regionBytes - decoded) return false;
+        offset = decoded;
+        return true;
+    }
+
     private SlabStatus Locate(uint word, out uint index, out int block, out nuint usable, out bool large)
     {
         index = 0; block = 0; usable = 0; large = false;
         if (_retired) return SlabStatus.Retired;
-        if (word == 0) return SlabStatus.InvalidRef;
-        var offset = ((ulong)word - 1) * 8;
-        if (offset >= _reserve) return SlabStatus.InvalidRef;
+        if (!TryRegionOffset(word, (ulong)_reserve, 1, out var offset)) return SlabStatus.InvalidRef;
         index = (uint)(offset / PageBytes);
         var within = (int)(offset % PageBytes);
         if (index >= _highWater || within < HeaderBytes) return SlabStatus.InvalidRef;

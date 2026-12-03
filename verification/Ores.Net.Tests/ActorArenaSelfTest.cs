@@ -8,6 +8,7 @@ internal static class ActorArenaSelfTest
         CheckedFourByteRefsRejectForeignAndStaleTargets();
         CheckedRef32SurvivesDynamicBackingGrowth();
         DemandBackedGrowthPreservesActorRootsAndBudget();
+        DemandBackedPeakChargeDeniesNetOnlyGrowth();
         DemandBackedGrowthDeniedDuringFfiPin();
         DemandBackedScratchAndQuiescentPin();
         PersistentAndScratchLifetimes();
@@ -178,7 +179,7 @@ internal static class ActorArenaSelfTest
 
     private static void DemandBackedGrowthPreservesActorRootsAndBudget()
     {
-        var budget = new ActorArenaBudget(10 * 1024);
+        var budget = new ActorArenaBudget(12 * 1024);
         long processBefore = ActorArenaBudget.Process.ReservedBytes;
         using var a = new ActorArena(81001, 1, 16 * 1024, 4096, 8, 2, 2,
             budget: budget, demandBacked: true);
@@ -211,7 +212,7 @@ internal static class ActorArenaSelfTest
                 budget.ReservedBytes == 8192,
             "tenant charge matches two physical slabs rather than both maxima");
         using (var turnC = c.EnterTurn(81003, 1))
-            ExpectInvalid(() => c.AllocatePersistent(turnC, 8),
+            ExpectInvalid(() => c.AllocatePersistent(turnC, 5000),
                 "aggregate quota denies third actor before native backing allocation");
         Require(c.ReservedNativeBytes == 0 && budget.ReservedBytes == 8192,
             "denied third actor leaves native accounting and contents unchanged");
@@ -219,7 +220,7 @@ internal static class ActorArenaSelfTest
         using (var turnA = a.EnterTurn(81001, 1))
         {
             ExpectInvalid(() => a.AllocatePersistent(turnA, 6000),
-                "growth rejects if physical delta cannot be charged");
+                "growth rejects if full replacement cannot be charged");
             var unchanged = new byte[1];
             a.Read(turnA, rootA, 0, unchanged);
             Require(unchanged[0] == 81 && a.ReservedNativeBytes == 4096,
@@ -251,6 +252,56 @@ internal static class ActorArenaSelfTest
             "physical retirement refunds tenant and process exactly once");
         Require(c.Retire() && c.IsReclaimed && c.ReservedNativeBytes == 0,
             "never-allocated actor also retires without a phantom refund");
+    }
+
+    // The final slab fits an 8 KiB budget, but old + replacement do not.
+    // Both persistent and scratch growth must reject before allocating.
+    private static void DemandBackedPeakChargeDeniesNetOnlyGrowth()
+    {
+        foreach (bool scratch in new[] { false, true })
+        {
+            var budget = new ActorArenaBudget(8192);
+            long processBefore = ActorArenaBudget.Process.ReservedBytes;
+            using var arena = new ActorArena(81004, 1, 8192, 8192, 4, 2, 2,
+                budget: budget, demandBacked: true);
+            using (var turn = arena.EnterTurn(81004, 1))
+            {
+                if (scratch)
+                {
+                    var root = arena.AllocateScratch(turn, 8);
+                    arena.WriteScratch(turn, root, 0, new byte[] { 61 });
+                    for (int i = 0; i < 8; i++)
+                        ExpectInvalid(() => arena.AllocateScratch(turn, 5000), "scratch peak exceeds cap");
+                    var tail = arena.AllocateScratch(turn, 4088);
+                    var bytes = new byte[1];
+                    arena.ReadScratch(turn, root, 0, bytes);
+                    Require(bytes[0] == 61, "denied scratch growth preserves root");
+                    arena.ReadScratch(turn, tail, 0, bytes);
+                    Require(bytes[0] == 0, "denied scratch growth preserves tail");
+                }
+                else
+                {
+                    var root = arena.AllocatePersistent(turn, 8);
+                    arena.Write(turn, root, 0, new byte[] { 62 });
+                    for (int i = 0; i < 8; i++)
+                        ExpectInvalid(() => arena.AllocatePersistent(turn, 5000), "persistent peak exceeds cap");
+                    Require(arena.LiveAllocations == 1, "denied growth publishes no slot");
+                    var tail = arena.AllocatePersistent(turn, 4088);
+                    var bytes = new byte[1];
+                    arena.Read(turn, root, 0, bytes);
+                    Require(bytes[0] == 62, "denied persistent growth preserves root");
+                    arena.Read(turn, tail, 0, bytes);
+                    Require(bytes[0] == 0, "denied persistent growth preserves tail");
+                }
+                Require(arena.ReservedNativeBytes == 4096 && budget.ReservedBytes == 4096 &&
+                    ActorArenaBudget.Process.ReservedBytes == processBefore + 4096,
+                    "failed peak admission preserves tenant and process charge");
+            }
+            Require(arena.Retire() && budget.ReservedBytes == 0 &&
+                ActorArenaBudget.Process.ReservedBytes == processBefore,
+                "retirement refunds exactly the surviving slab");
+        }
+        Console.WriteLine("ACTOR_ARENA_PEAK_CHARGE_PASS persistent_and_scratch=2 repeated_denials=16");
     }
 
     private static void DemandBackedGrowthDeniedDuringFfiPin()

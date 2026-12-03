@@ -81,6 +81,21 @@ public sealed class ActorSlabTemporalHeap : IDisposable
             var l=new Lease(this,s,mode);if(mode==Mode.Write)s.Writer=true;else s.Readers++;_loans++;return l;
         }
     }
+    // Trusted synchronous host scope. A retained view cannot keep the lease
+    // alive or use it after return/unwind. No async completion contract.
+    public sealed class LoanView
+    {
+        private readonly Lease _lease;
+        internal LoanView(Lease lease) { _lease=lease; }
+        public void Read(Span<byte> destination) => _lease.Read(destination);
+        public void Write(ReadOnlySpan<byte> source) => _lease.Write(source);
+    }
+    public T WithLoan<T>(ActorSlabHeap.ScopedHandle h,Mode mode,Func<LoanView,T> body)
+    {
+        ArgumentNullException.ThrowIfNull(body);
+        using var lease=Acquire(h,mode);
+        return body(new LoanView(lease));
+    }
     public void Destroy(ActorSlabHeap.ScopedHandle h){lock(_gate){Check(_open,"closed");var s=Live(h);s.Draining=true;Settle(s);}}
     private void Settle(Slot s)
     {

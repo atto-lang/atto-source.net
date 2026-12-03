@@ -23,8 +23,10 @@ an integration may otherwise retain an undisclosed physical pointer. All
 operations and slab replacements are serialized under the arena gate. No
 pointer or native-backed span escapes through this arena API.
 
-Before new native backing is installed, its *delta* is reserved against the
-runtime/tenant and process budgets. Failure to reserve or allocate is neutral:
+Before new native backing is installed, the **entire replacement slab** is reserved against the runtime/tenant and
+process budgets. The old slab remains charged during copying; only after it is
+scrubbed and physically freed is its charge refunded. A final-size fit is not
+enough if the transient physical peak exceeds the budget. Failure to reserve or allocate is neutral:
 existing backing, published slot identities and charges remain unchanged.
 Replacement memory is zeroed; superseded memory is scrubbed before physical
 free. Physical shutdown waits for the actor turn, immutable read loans and
