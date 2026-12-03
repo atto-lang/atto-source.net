@@ -389,20 +389,48 @@ internal sealed class Parser
         var result=Scalar(true);
         if (block) { Require(";"); Require("}"); }
         Require(";"); Require("return");
-        if (Name()!=callable) throw Deny("terminal direct call required");
-        Require("(");
-        List<Expression> args=[];
         budget=0;
-        for (int i=0;i<formals.Count;i++)
+        int calls=0;
+        Expression Terminal(int min=0, int depth=0)
         {
-            if (i>0) Require(",");
-            args.Add(Scalar(false));
+            if (++budget>128 || depth>16) throw Deny("terminal expression budget");
+            Expression left;
+            if (Eat("(")) { left=Terminal(0,depth+1); Require(")"); }
+            else if (Peek=="-" && _position+1<_tokens.Count &&
+                _tokens[_position+1]=="9223372036854775808") left=SignedLiteral();
+            else if (Eat("-")) left=new Binary("-",new Literal(0),Terminal(30,depth+1));
+            else if (Peek.Length>0 && char.IsAsciiDigit(Peek[0])) left=SignedLiteral();
+            else
+            {
+                if (Name()!=callable) throw Deny("terminal direct call required");
+                if (++calls>16) throw Deny("call count limit");
+                Require("(");
+                List<Expression> args=[];
+                for (int i=0;i<formals.Count;i++)
+                {
+                    if (i>0) Require(",");
+                    // No nested callable calls in argument expressions.
+                    args.Add(Scalar(false));
+                }
+                Require(")");
+                args.AddRange(captures.Select(n=>(Expression)new Arg(n)));
+                left=new Call(target,args);
+            }
+            while (true)
+            {
+                int precedence=Peek=="*" ? 20 : Peek is "+" or "-" ? 10 : -1;
+                if (precedence<min) return left;
+                if (++budget>128) throw Deny("terminal expression budget");
+                string op=Peek; _position++;
+                left=new Binary(op,left,Terminal(precedence+1,depth+1));
+            }
         }
-        Require(")"); Require(";"); Require("}");
+        var answer=Terminal();
+        Require(";"); Require("}");
+        if (calls==0) throw Deny("unused callable");
         if (Peek!="<eof>" || formals.Count+captures.Count>8)
             throw Deny("standalone main and bounded scalar signature required");
-        args.AddRange(captures.Select(n=>(Expression)new Arg(n)));
-        body.Add(new ReturnStmt(new Call(target,args)));
+        body.Add(new ReturnStmt(answer));
         return [new Function("main",[],CheckedType.Int,body),
             new Function(target,formals.Concat(captures).ToList(),CheckedType.Int,
                 [new ReturnStmt(result)],CompilerGenerated:true)];
