@@ -28,6 +28,14 @@ internal static class MutableShareAdmission
         new(DiagnosticPrefix + offset);
 }
 
+// One fail-closed diagnostic shared by both native source frontends. Static
+// F64 host layout metadata does NOT authorize source inverted-class lowering.
+internal static class InvertedClassNativeAotAdmission
+{
+    internal static FormatException Unsupported(int offset) =>
+        new($"Inverted class requires checked bracket-row and ownership lowering in the .NET backend at offset {offset}");
+}
+
 public static partial class OresParser
 {
     private const int MaxDepth = 128;
@@ -48,10 +56,14 @@ public static partial class OresParser
             "Source must contain a canonical isolated actor state declaration");
     }
 
-    public static Expression Parse(string source, DotnetHostImportPolicy? policy = null)
+    public static Expression Parse(string source, DotnetHostImportPolicy? policy = null,
+                                   int? languageVersion = null)
     {
-        var tokens = StripFileExports(Tokenize(source), source);
+        if (languageVersion.HasValue && languageVersion.Value is not (1 or 2))
+            throw new FormatException("E_LANGUAGE_VERSION: expected language version 1 or 2");
+        var tokens = StripFileExports(Tokenize(source, allowCaretReturn: languageVersion.HasValue), source);
         RejectUnsupportedSourceActors(tokens);
+        RejectUnsupportedInvertedClasses(tokens);
         RejectUnsupportedScalarTokens(tokens);
         for (int i = 0; i + 1 < tokens.Count; i++)
         {
@@ -59,7 +71,7 @@ public static partial class OresParser
                 StaticSelectAdmission.IsStaticSelectFollower(tokens[i + 1].Text))
                 throw StaticSelectAdmission.Unsupported(tokens[i].Offset);
         }
-        return new Reader(tokens, policy ?? DotnetHostImportPolicy.DenyAll, source).ParseProgram();
+        return new Reader(tokens, policy ?? DotnetHostImportPolicy.DenyAll, source, languageVersion).ParseProgram();
     }
 
     /// Parse file-root exports using the shared explicit-export grammar.
@@ -105,7 +117,7 @@ public static partial class OresParser
         return stripped;
     }
 
-    private static List<Token> Tokenize(string source)
+    private static List<Token> Tokenize(string source, bool allowCaretReturn = false)
     {
         ArgumentNullException.ThrowIfNull(source);
         if (source.Length > 1_048_576)
@@ -137,7 +149,7 @@ public static partial class OresParser
         ActorPubSubSourceAdmission.RejectUnsupported(source);
         // No structural match lowering or readonly shape metadata in scalar CIL yet.
         StructuralShapeAdmission.RejectUnsupportedPatterns(source);
-        var lexer = new Lexer(source);
+        var lexer = new Lexer(source, allowCaretReturn);
         var tokens = new List<Token>();
         for (;;)
         {
@@ -278,7 +290,7 @@ public static partial class OresParser
                 i > 1 ? tokens[i - 2].Text : "",
                 i > 0 ? tokens[i - 1].Text : "",
                 tokens[i].Text, tokens[i + 1].Text))
-                throw ActorPipeAdmission.Unsupported(tokens[i].Offset);
+                throw ActorPipeAdmission.Unsupported(tokens[i].Offset, tokens[i].Text);
             // Both shipped scalar and structured frontends must reject a
             // nominal supervisor BEFORE source/IR lowering. Check tokens,
             // not substrings: nested comments and lookalike identifiers do
@@ -326,6 +338,24 @@ public static partial class OresParser
             if (word is "suspends" or "await")
                 throw new FormatException(
                     $"E_SUSPENDS_UNSUPPORTED: suspension requires .NET continuation/effect lowering at offset {tokens[i].Offset}");
+        }
+    }
+
+    private static void RejectUnsupportedInvertedClasses(List<Token> tokens)
+    {
+        // Match source declaration tokens, not raw comments or string text.
+        // Both define inverted class and define pub inverted class are denied
+        // until typed source HIR, per-field loans and native CIL exist.
+        for (int i = 1; i + 1 < tokens.Count; ++i)
+        {
+            if (tokens[i].Text != "inverted" ||
+                tokens[i + 1].Text != "class")
+                continue;
+            bool declared = tokens[i - 1].Text == "define" ||
+                (tokens[i - 1].Text == "pub" && i >= 2 &&
+                 tokens[i - 2].Text == "define");
+            if (declared)
+                throw InvertedClassNativeAotAdmission.Unsupported(tokens[i].Offset);
         }
     }
 
@@ -486,7 +516,7 @@ public static partial class OresParser
     }
     private readonly record struct Token(string Text, int Offset);
 
-    private sealed class Lexer(string text)
+    private sealed class Lexer(string text, bool allowCaretReturn)
     {
         private int _i;
         private bool previousWasWith;
@@ -728,10 +758,12 @@ public static partial class OresParser
                 _i += 2;
                 return new Token(text[start.._i], start);
             }
-            if (ch == '|' && _i + 1 < text.Length && text[_i + 1] == '>')
+            if (_i + 1 < text.Length &&
+                ((ch == '|' && text[_i + 1] == '>') ||
+                 (ch == '<' && text[_i + 1] == '|')))
             {
                 _i += 2;
-                return new Token("|>", start);
+                return new Token(text[start.._i], start);
             }
             if (ch == '-' && _i + 1 < text.Length && text[_i + 1] == '>')
             {
@@ -761,6 +793,14 @@ public static partial class OresParser
                 throw new FormatException($"noncanonical '%' source operator; use named Integer.rem/mod at offset {start}");
             if (ch == '^')
             {
+                // Explicitly versioned Atto source has caret-return token.
+                // The production parser must still require its use at a
+                // statement-return boundary; never reinterpret it as XOR.
+                if (allowCaretReturn && !(_i + 1 < text.Length && text[_i + 1] == '^'))
+                {
+                    _i++;
+                    return new Token("^", start);
+                }
                 // Rejected after lexical trivia and before any scalar instruction
                 // reaches typed IR or CIL. `^^` is the canonical boolean XOR
                 // (spec ch.16), but this frontend only types int scalars, so any
@@ -776,7 +816,7 @@ public static partial class OresParser
         }
     }
 
-    private sealed class Reader(List<Token> tokens, DotnetHostImportPolicy policy, string source)
+    private sealed class Reader(List<Token> tokens, DotnetHostImportPolicy policy, string source, int? languageVersion)
     {
         // Macro definitions are compiler-only. Neither these declarations nor
         // their arguments appear in OresIR/CIL, and no runtime expansion exists.
@@ -1046,6 +1086,7 @@ public static partial class OresParser
                 Expect("int");
             }
             bool braced = !returnFirst && Take("{");
+            bool explicitSeparator = false;
             if (returnFirst)
             {
                 var begin = Current;
@@ -1059,7 +1100,7 @@ public static partial class OresParser
             {
                 if (!arrowReturn)
                     throw new FormatException($"End-delimited main requires '-> int' at offset {Current.Offset}");
-                bool explicitSeparator = Take("::");
+                explicitSeparator = Take("::");
                 if (!explicitSeparator)
                 {
                     var previous = tokens[_index - 1];
@@ -1073,15 +1114,48 @@ public static partial class OresParser
                             break;
                         }
                     }
-                    if (!hasLineBreak)
+                    if (!hasLineBreak && !languageVersion.HasValue)
                         throw new FormatException($"Compact end-delimited main requires '::' at offset {Current.Offset}");
                 }
             }
+            // Explicit v1/v2 mode ONLY; legacy callers keep their current
+            // unversioned admission and diagnostics. The restricted i64
+            // executable slice accepts pure comma expressions, not arbitrary
+            // effectful steps, locals, actor boundaries or implicit casts.
+            if (!braced && languageVersion is 1 or 2 &&
+                (explicitSeparator || languageVersion == 1))
+            {
+                if (Current.Text == "return" || Current.Text == "^")
+                    throw new FormatException("E_SYNTAX: comma body uses expression-tail syntax");
+                Expression last = ParseAdd(0);
+                int steps = 0;
+                while (Take(","))
+                {
+                    if (++steps > 1024)
+                        throw new FormatException("E_SOURCE_LIMIT: comma body exceeds 1024 items");
+                    if (!VersionedPureScalar(last))
+                        throw new FormatException("E_UNSUPPORTED: discarded comma-body value requires effect-safe lowering");
+                    if (Current.Text is "," or "end" or ";" or "")
+                        throw new FormatException("E_SYNTAX: empty comma-body item");
+                    last = ParseAdd(0);
+                }
+                if (Current.Text == ";")
+                    throw new FormatException("E_SYNTAX: comma body requires ',' not ';'");
+                Expect("end");
+                if (Current.Text.Length != 0)
+                    throw new FormatException($"Unexpected token at offset {Current.Offset}");
+                return last;
+            }
+            if (!braced && languageVersion == 2 && Current.Text is not ("return" or "^"))
+                throw new FormatException("E_LANGUAGE_VERSION: v2 unmarked body requires explicit return; comma tails require '::'");
             if (Current.Text == "guard")
                 throw new FormatException(
                     $"GUARD_BACKEND_UNSUPPORTED: early-exit CFG and ownership lowering required at offset {Current.Offset}");
-            Expect("return");
+            if (!(languageVersion.HasValue && Take("^")))
+                Expect("return");
             var expression = ParseAdd(0);
+            if (!braced && languageVersion == 2 && Current.Text == ",")
+                throw new FormatException("E_LANGUAGE_VERSION: v2 comma body requires '::'");
             Expect(";");
             Expect(braced ? "}" : "end");
             if (returnFirst && !Take(".")) Take(";");
@@ -1089,6 +1163,14 @@ public static partial class OresParser
                 throw new FormatException($"Unexpected token at offset {Current.Offset}");
             return expression;
         }
+
+        private static bool VersionedPureScalar(Expression expression) => expression switch
+        {
+            Literal => true,
+            Unary unary => VersionedPureScalar(unary.Value),
+            Binary binary => VersionedPureScalar(binary.Left) && VersionedPureScalar(binary.Right),
+            _ => false
+        };
 
         private Expression ParseAdd(int depth)
         {
@@ -1100,7 +1182,7 @@ public static partial class OresParser
                 _index++;
                 left = new Binary(op, left, ParseMul(depth + 1));
             }
-            if (Current.Text == "|>")
+            if (Current.Text is "|>" or "<|")
                 throw new FormatException(
                     $"Value pipeline requires named callable lowering; unsupported in .NET i64 bootstrap at offset {Current.Offset}");
             if (Current.Text == "?")

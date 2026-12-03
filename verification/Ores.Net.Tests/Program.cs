@@ -8,6 +8,7 @@ ReadonlyShapeProjectionV1Tests.Run();
 NativeSourceIdentityV1SelfTest.Run();
 ActorTypedReplySlotsSelfTest.Run(); // NativeAOT-safe host ledger, NOT guest request() lowering
 DeclaredActorReceiveSyntaxTests.Run();
+AttoCallableLanguageVersionTests.Run();
 MtdReceiverAdmissionTests.Run();
 ActorForwardNamespaceAdmissionTests.Run();
 
@@ -653,6 +654,8 @@ CapabilityIoLifecycleV1SelfTest.Run();
 ActorStateSchemaAdmissionTests.Run();
 ActorStateLayoutIntegrationTests.Run();
 ActorGeneratedCounterTests.Run();
+VmActorStateCellsTests.Run(); // compiled but never executed before 2026-11-20
+VmActorHeapModelTests.Run(); // atto-spec ch. 27 actor heap model for OresVmHost actors
 DeclaredActorCounterV2Tests.Run();
 CounterMainV2Tests.Run();
 SourceByteBudgetTests.Run();
@@ -685,6 +688,7 @@ HeapContainerSourceBoundaryTests.Run(); // actual scalar compiler fail-closed he
 StructuralPatternAdmissionTests.Run();
 QuotedTemplateSourceTests.Run(); // real source lexers and single-quote import graph
 AdtSourceAdmissionTests.Run();
+AdtGuardParityAdmissionTests.Run(); // 24 exact canonical fixtures, not an unsupported-source parity pass
 NumericSeparatorParityTests.Run();
 ExplicitExportSyntaxTests.Run();
 CrossBackendCheckedI64ParityTests.Run();
@@ -837,6 +841,7 @@ ActorPubSubTurnAuthorityTests.Run();
 ActorPubSubByteQuotaTests.Run();
 ActorPubSubSourceAdmissionTests.Run();
 ActorPipeAdmissionTests.Run(); // compiler gate only; no executable actor guest yet
+DirectionalValuePipeStructuredTests.Run(); // real typed scalar CFG/CIL, not Native AOT actor graph
 ActorPipeSourcePlanV1SelfTest.Run(); // checked scalar CIL oracle, not actor delivery
 ActorEmitPipeContractV3SelfTest.Run(); // compiled-type contract ONLY, no source-emitted actor guest
 NativeTraceContinuationV1SelfTest.Run(); // host-owned W3C scopes; not guest CIL instrumentation
@@ -852,6 +857,7 @@ ProjectRootSourceTests.Run(); // host-only resolver, not linked .NET source impo
 ActorNativeArenaSelfTest.Run();
 ActorNativeAggregateStoreTests.Run(); // unmanaged per-actor aggregate values, not compiler guest parity
 NativeAggregateLayoutVerifierTests.Run(); // immutable checked HIR layout and native ABI tag matching
+NativeInvertedF64LayoutPlanV1Tests.Run(); // host-only checked F64 inverted geometry, NOT guest CIL
 
 // Import parity is deliberately not claimed for the .NET scalar compiler.
 // Each form must fail at lexical admission with a specific import diagnostic,

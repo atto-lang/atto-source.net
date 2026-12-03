@@ -221,7 +221,7 @@ public static partial class OresStructuredParser
                 i > 1 ? tokens[i - 2].Text : "",
                 i > 0 ? tokens[i - 1].Text : "",
                 tokens[i].Text, tokens[i + 1].Text))
-                throw ActorPipeAdmission.Unsupported(tokens[i].Offset);
+                throw ActorPipeAdmission.Unsupported(tokens[i].Offset, tokens[i].Text);
         }
     }
 
@@ -295,8 +295,7 @@ public static partial class OresStructuredParser
                 if (invertedKind.Text != "class")
                     throw new FormatException(
                         $"Inverted declaration requires class or struct kind in the .NET backend at offset {invertedKind.Offset}");
-                throw new FormatException(
-                    $"Inverted class requires checked bracket-row and ownership lowering in the .NET backend at offset {token.Offset}");
+                throw InvertedClassNativeAotAdmission.Unsupported(token.Offset);
             }
             // A supervisor is a distinct compiler-owned CONTROL authority,
             // not a class/actor or a scalar helper. Deny it before CFG/CIL
@@ -953,6 +952,12 @@ public static partial class OresStructuredParser
             else if (index + 1 < source.Length &&
                 (((ch == '<' || ch == '>') && source[index + 1] == '=') ||
                  source.Substring(index, 2) is "->" or "=>" or "::" or "&&" or "||"))
+                index += 2;
+            // Functional value application is a checked expression operator,
+            // never an actor graph or a general closure capability.
+            else if (index + 1 < source.Length &&
+                     ((ch == '|' && source[index + 1] == '>') ||
+                      (ch == '<' && source[index + 1] == '|')))
                 index += 2;
             else if (ch == '|' && !moduleMode)
                 throw new FormatException(
@@ -1839,27 +1844,39 @@ public static partial class OresStructuredParser
                 scopes[^1].Add(name, new LocalBinding(type, kind, constantValue));
                 return (new StructuredLet(at, name, type, initializer, kind), false);
             }
-            if (Take("if"))
+            if (Current.Text is "if" or "ifnot" or "unless")
             {
+                // All three forms use the same typed CFG. Negation is checked
+                // boolean equality to false, never arithmetic minus or truthiness.
+                bool inverted = Current.Text != "if";
+                index++;
                 var condition = Expr(depth + 1);
                 Require(condition, IrValueType.Bool, "If condition must be bool");
-                bool oresDoForm = Take(";");
-                IReadOnlyList<StructuredStmt> yes;
-                bool yesReturns;
-                if (oresDoForm)
+                if (inverted)
+                    condition = CheckedBinary(at, StructuredOperator.EqualBool,
+                        condition, new StructuredBool(at, false), IrValueType.Bool);
+                // Preserve the legacy '; do ... fi' and brace spellings;
+                // canonical 'then ... fi' may omit its optional semicolon.
+                bool semicolon = Take(";");
+                bool delimited = Take("then");
+                if (semicolon && !delimited)
                 {
                     Expect("do");
-                    (yes, yesReturns) = DelimitedArm(depth + 1);
+                    delimited = true;
                 }
+                IReadOnlyList<StructuredStmt> yes;
+                bool yesReturns;
+                if (delimited) (yes, yesReturns) = DelimitedArm(depth + 1);
                 else (yes, yesReturns) = Block(depth + 1);
                 IReadOnlyList<StructuredStmt>? no = null;
                 bool noReturns = false;
                 if (Take("else"))
                 {
-                    if (oresDoForm) (no, noReturns) = DelimitedArm(depth + 1);
+                    if (delimited) (no, noReturns) = DelimitedArm(depth + 1);
                     else (no, noReturns) = Block(depth + 1);
                 }
-                if (oresDoForm) Expect("fi");
+                if (delimited) Expect("fi");
+                else Take("fi"); // Legacy braced form remains valid without fi.
                 return (new StructuredIf(at, condition, yes, no),
                     yesReturns && noReturns);
             }
@@ -1928,7 +1945,7 @@ public static partial class OresStructuredParser
             if (name.Length is < 1 or > MaxIdentifier ||
                 !(Alpha(name[0]) || name[0] == '_') ||
                 !name.Skip(1).All(c => Alpha(c) || Digit(c) || c == '_') ||
-                name is "if" or "else" or "while" or "return" or "let"
+                name is "if" or "ifnot" or "unless" or "else" or "while" or "return" or "let"
                     or "int" or "bool" or "true" or "false" or "and" or "or" or "xor"
                     or "define" or "pub" or "fnc" or "const" or "val" or "final"
                     or "struct" or "record" or "class" or "actor"
@@ -2034,7 +2051,67 @@ public static partial class OresStructuredParser
             }
             throw Error("E_OPTION_METHOD_UNSUPPORTED: use is_some(), is_none(), or unwrap_or(int)");
         }
-        private StructuredExpr Expr(int depth) => Conditional(depth + 1);
+        // The structured NativeAOT subset admits only already-declared,
+        // statically bound unary named helper functions. It deliberately
+        // does NOT implement actor graphs, inline closures, partial calls,
+        // asynchronous flattening, or an implicit dynamic fallback.
+        // f <| g <| x is right associative and uses the same typed call CFG
+        // as x |> g |> f, with no repeated evaluation of x.
+        private StructuredExpr Expr(int depth)
+        {
+            Budget(depth);
+            var reverse = new List<(string Name, int Offset)>();
+            while (index + 1 < tokens.Count && tokens[index + 1].Text == "<|")
+            {
+                if (reverse.Count >= 64)
+                    throw Error("E_VALUE_PIPE_BUDGET: reverse application exceeds 64 stages");
+                int at = Current.Offset;
+                string stage = Name();
+                Expect("<|");
+                reverse.Add((stage, at));
+            }
+
+            var value = Conditional(depth + 1);
+            if (reverse.Count > 0 && Current.Text == "|>")
+                throw Error("E_VALUE_PIPE_DIRECTION: parenthesize mixed <| and |> applications");
+            for (int i = reverse.Count - 1; i >= 0; --i)
+                value = ApplyValueStage(reverse[i].Name, reverse[i].Offset, value);
+
+            int forwards = 0;
+            while (Current.Text == "|>")
+            {
+                int at = Current.Offset;
+                index++;
+                if (++forwards > 64)
+                    throw Error("E_VALUE_PIPE_BUDGET: forward application exceeds 64 stages");
+                string name = Name();
+                value = ApplyValueStage(name, at, value);
+            }
+            if (Current.Text == "<|")
+                throw Error("E_VALUE_PIPE_DIRECTION: parenthesize mixed |> and <| applications");
+            return value;
+        }
+
+        private StructuredExpr ApplyValueStage(string name, int at, StructuredExpr input)
+        {
+            if (scopes.Any(scope => scope.ContainsKey(name)))
+                throw new FormatException(
+                    $"E_VALUE_PIPE_STAGE: local '{name}' is not a proven callable at offset {at}");
+            if (!visible.TryGetValue(name, out var target))
+                throw new FormatException(
+                    $"E_VALUE_PIPE_STAGE: named helper '{name}' is undefined or not visible at offset {at}");
+            if (target.Parameters.Count != 1)
+                throw new FormatException(
+                    $"E_VALUE_PIPE_ARITY: '{name}' must have exactly one typed parameter at offset {at}");
+            Require(input, target.Parameters[0].Type, "Value-pipeline stage input type mismatch");
+            int height = Height(input) + 1;
+            if (height > MaxDepth)
+                throw new FormatException($"Value-pipeline AST depth exceeds limit at offset {at}");
+            var call = new StructuredCall(at, target.Name,
+                Array.AsReadOnly(new StructuredExpr[] { input }), target.ResultType);
+            expressionHeights.Add(call, height);
+            return call;
+        }
         private StructuredExpr Conditional(int depth)
         {
             Budget(depth);
