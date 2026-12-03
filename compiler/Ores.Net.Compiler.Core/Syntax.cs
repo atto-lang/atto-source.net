@@ -722,6 +722,12 @@ public static partial class OresParser
             }
             // Recognize the contiguous operator as one token, but never
             // attempt a scalar-only approximation of named-call lowering.
+            if (_i + 1 < text.Length &&
+                ((ch == '|' && text[_i + 1] == '|') || (ch == '=' && text[_i + 1] == '>')))
+            {
+                _i += 2;
+                return new Token(text[start.._i], start);
+            }
             if (ch == '|' && _i + 1 < text.Length && text[_i + 1] == '>')
             {
                 _i += 2;
@@ -1122,6 +1128,49 @@ public static partial class OresParser
             return left;
         }
 
+        // Immediate closed arithmetic only: the result type is checked, not
+        // a cast. No names, calls, captures, macro expansion or closure objects.
+        private Expression ParseClosedNullary(int depth)
+        {
+            CheckDepth(depth);
+            try
+            {
+                Expect("||");
+                if (Take("("))
+                {
+                    if (!Take(":")) Expect("=>");
+                    Expect("int");
+                    Expect(")");
+                }
+                else if (Take(":") || Take("=>")) Expect("int");
+                Expect("->");
+                bool braced = Take("{");
+                if (braced) Expect("return");
+                int nesting = 0;
+                for (int j = _index; j < tokens.Count; j++)
+                {
+                    string t = tokens[j].Text;
+                    if (nesting == 0 && t == (braced ? ";" : ")")) break;
+                    if (t == "(") nesting++;
+                    else if (t == ")") nesting--;
+                    else if (t is not ("+" or "-" or "*") &&
+                             (t.Length == 0 || t[0] is < '0' or > '9'))
+                        throw new FormatException("closed body requires literal i64 arithmetic");
+                    if (nesting < 0) throw new FormatException("unbalanced closed body");
+                }
+                var body = ParseAdd(depth + 1);
+                if (braced) { Expect(";"); Expect("}"); }
+                Expect(")");
+                Expect("(");
+                Expect(")");
+                return body;
+            }
+            catch (FormatException ex)
+            {
+                throw new FormatException("NET_CLOSED_NULLARY: " + ex.Message, ex);
+            }
+        }
+
         private Expression ParseUnary(int depth)
         {
             CheckDepth(depth);
@@ -1325,6 +1374,8 @@ public static partial class OresParser
             }
             if (Take("("))
             {
+                if (Current.Text == "||")
+                    return ParseClosedNullary(depth + 1);
                 var inner = ParseAdd(depth + 1);
                 Expect(")");
                 return inner;
