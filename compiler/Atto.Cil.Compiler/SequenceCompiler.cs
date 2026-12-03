@@ -49,7 +49,7 @@ internal sealed class SequenceCompiler
         }
         Need(";");Need("}");if(Peek!="<eof>"||ops.Count==0)throw Bad();
     }
-    private void Emit(string source,string destination){
+    private void Emit(string source,string destination,bool heap32){
         var md=new MetadataBuilder();var stream=new BlobBuilder();var bodies=new MethodBodyStreamEncoder(stream);
         md.AddModule(0,md.GetOrAddString("AttoGuest.dll"),md.GetOrAddGuid(new Guid(SHA256.HashData(Encoding.UTF8.GetBytes(source)).AsSpan(0,16))),default,default);
         md.AddAssembly(md.GetOrAddString("AttoGuest"),new Version(1,0,0,0),default,default,0,AssemblyHashAlgorithm.None);
@@ -59,12 +59,34 @@ internal sealed class SequenceCompiler
         var console=md.AddTypeReference(Ref("System.Console"),md.GetOrAddString("System"),md.GetOrAddString("Console"));
         var printSig=new BlobBuilder();new BlobEncoder(printSig).MethodSignature().Parameters(1,r=>r.Void(),p=>p.AddParameter().Type().Int64());
         var print=md.AddMemberReference(console,md.GetOrAddString("WriteLine"),md.GetOrAddBlob(printSig));
-        var ls=new BlobBuilder();var locals=new BlobEncoder(ls).LocalVariableSignature(cells.Count+1);
-        for(int i=0;i<=cells.Count;i++)locals.AddVariable().Type().Int64();
+        MemberReferenceHandle acquire=default,release=default,read=default,write=default;
+        if(heap32){
+            var host=md.AddAssemblyReference(md.GetOrAddString("AttoSequenceHeap32Host"),new Version(1,0,0,0),default,default,default,default);
+            var storage=md.AddTypeReference(host,md.GetOrAddString("AttoSequenceHeap32Host"),md.GetOrAddString("Storage"));
+            var a=new BlobBuilder();new BlobEncoder(a).MethodSignature().Parameters(1,r=>r.Type().Boolean(),p=>p.AddParameter().Type().Int32());
+            acquire=md.AddMemberReference(storage,md.GetOrAddString("Acquire"),md.GetOrAddBlob(a));
+            var f=new BlobBuilder();new BlobEncoder(f).MethodSignature().Parameters(0,r=>r.Void(),p=>{});
+            release=md.AddMemberReference(storage,md.GetOrAddString("Release"),md.GetOrAddBlob(f));
+            var rd=new BlobBuilder();new BlobEncoder(rd).MethodSignature().Parameters(1,r=>r.Type().Int64(),p=>p.AddParameter().Type().Int32());
+            read=md.AddMemberReference(storage,md.GetOrAddString("Read"),md.GetOrAddBlob(rd));
+            var wr=new BlobBuilder();new BlobEncoder(wr).MethodSignature().Parameters(2,r=>r.Void(),p=>{p.AddParameter().Type().Int32();p.AddParameter().Type().Int64();});
+            write=md.AddMemberReference(storage,md.GetOrAddString("Write"),md.GetOrAddBlob(wr));
+        }
+        var ls=new BlobBuilder();var locals=new BlobEncoder(ls).LocalVariableSignature(heap32?1:cells.Count+1);
+        for(int i=0;i<(heap32?1:cells.Count+1);i++)locals.AddVariable().Type().Int64();
         var localSig=md.AddStandaloneSignature(md.GetOrAddBlob(ls));
         var code=new BlobBuilder();var il=new InstructionEncoder(code,new ControlFlowBuilder());
-        var denied=il.DefineLabel();int scratch=cells.Count;
-        for(int i=0;i<cells.Count;i++){il.LoadConstantI8(cells[i]);il.StoreLocal(i);}
+        var denied=il.DefineLabel();int scratch=heap32?0:cells.Count;
+        if(heap32){
+            var admitted=il.DefineLabel();
+            il.LoadConstantI4(cells.Count*8);il.Call(acquire);il.Branch(ILOpCode.Brtrue,admitted);
+            il.LoadConstantI4(12);il.OpCode(ILOpCode.Ret);il.MarkLabel(admitted);
+        }
+        for(int i=0;i<cells.Count;i++){
+            if(heap32)il.LoadConstantI4(i);
+            il.LoadConstantI8(cells[i]);
+            if(heap32)il.Call(write);else il.StoreLocal(i);
+        }
         foreach(var op in ops){
             if(op.Index.Dynamic)il.LoadArgument(0);else il.LoadConstantI8(op.Index.Value);
             il.StoreLocal(scratch);
@@ -74,14 +96,22 @@ internal sealed class SequenceCompiler
             for(int i=0;i<cells.Count;i++){
                 var next=il.DefineLabel();
                 il.LoadLocal(scratch);il.LoadConstantI8(i);il.Branch(ILOpCode.Bne_un,next);
-                if(op.Write){il.LoadConstantI8(op.Value);il.StoreLocal(i);}
-                else{il.LoadLocal(i);il.Call(print);}
+                if(op.Write){
+                    if(heap32)il.LoadConstantI4(i);
+                    il.LoadConstantI8(op.Value);
+                    if(heap32)il.Call(write);else il.StoreLocal(i);
+                }else{
+                    if(heap32){il.LoadConstantI4(i);il.Call(read);}else il.LoadLocal(i);
+                    il.Call(print);
+                }
                 il.Branch(ILOpCode.Br,done);il.MarkLabel(next);
             }
             il.Branch(ILOpCode.Br,denied);il.MarkLabel(done);
         }
+        if(heap32)il.Call(release);
         il.LoadConstantI4(0);il.OpCode(ILOpCode.Ret);
-        il.MarkLabel(denied);il.LoadConstantI4(10);il.OpCode(ILOpCode.Ret);
+        il.MarkLabel(denied);if(heap32)il.Call(release);
+        il.LoadConstantI4(10);il.OpCode(ILOpCode.Ret);
         int runOffset=bodies.AddMethodBody(il,maxStack:2,localVariablesSignature:localSig);
         var entryCode=new BlobBuilder();var entry=new InstructionEncoder(entryCode,new ControlFlowBuilder());
         entry.LoadConstantI8(selected);entry.Call(MetadataTokens.MethodDefinitionHandle(1));entry.OpCode(ILOpCode.Ret);
@@ -115,7 +145,7 @@ internal sealed class SequenceCompiler
                 throw new CompilerError("E_PERMISSION","expected --sequence-cil-v1 input.atto output.dll --allow-stdio");
             if(new FileInfo(args[1]).Length>65536)throw Bad();
             var source=File.ReadAllText(args[1],new UTF8Encoding(false,true));
-            new SequenceCompiler(source).Emit(source,args[2]);return 0;
+            new SequenceCompiler(source).Emit(source,args[2],args[0]=="--sequence-heap32-cil-v1");return 0;
         }catch(CompilerError e){Console.Error.WriteLine(e.Code+": "+e.Message);return 2;}
         catch(Exception e)when(e is IOException or UnauthorizedAccessException or DecoderFallbackException){Console.Error.WriteLine("E_IO: "+e.Message);return 3;}
     }
