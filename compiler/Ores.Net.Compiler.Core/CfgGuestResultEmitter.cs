@@ -117,6 +117,7 @@ internal sealed class CfgGuestResultEmitter
             CfgOpcode.GuestTextEqual or CfgOpcode.GuestTextNotEqual => Method("TextEquals", Slot.Bool, Slot.Text, Slot.Text),
             CfgOpcode.ResultOk => Method("Ok", Slot.Result, Slot.I64),
             CfgOpcode.ResultOkOption => Method("OkOption", Slot.Result, Slot.Bool, Slot.I64),
+            CfgOpcode.TrapNormalizeOption => Method("NormalizeTrapOption", Slot.Result, Slot.Bool, Slot.I64),
             CfgOpcode.ResultErr => Method("Err", Slot.Result, Slot.Error),
             CfgOpcode.ResultErrText => Method("ErrText", Slot.Result, Slot.Text),
             CfgOpcode.ResultIsOk => Method("IsOk", Slot.Bool, Slot.Result),
