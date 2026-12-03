@@ -923,10 +923,11 @@ foreach (var operation in new[] { "copy", "share", "take", "borrow", "mut borrow
 try
 {
     _ = OresParser.Parse("fnc main():int{return rt borrow mut value;}");
-    throw new Exception("Legacy rt borrow mut spelling was admitted");
+    throw new Exception("Legacy rt borrow mut spelling bypassed unsupported ownership gate");
 }
 catch (FormatException ex) when
-    (ex.Message.Contains("use 'rt mut borrow'", StringComparison.Ordinal)) { }
+    (ex.Message.Contains("Ownership operation 'rt mut borrow' requires typed actor-arena lowering",
+        StringComparison.Ordinal)) { }
 
 
 foreach (var forbiddenSource in new[] {
