@@ -100,7 +100,9 @@ for name in "${negative[@]}"; do
       needle=NET_MACRO_CONST_OVERFLOW ;;
     macro-public-reject.atto|macro-wrong-kind-reject.atto|macro-unresolved-reject.atto|macro-template-twice-name-reject.atto|macro-template-twice-composite-reject.atto|macro-unused-template-mismatch-reject.atto)
       needle=NET_MACRO_EXPANDER_REQUIRED ;;
-    macro-runtime-const-reject.atto) needle="Expected integer" ;;
+    # Const<int> now parses checked expressions; dynamic names are rejected by
+    # scalar identifier admission, not by the old integer-token-only parser.
+    macro-runtime-const-reject.atto) needle="Unknown or unsupported scalar identifier" ;;
     *) exit 2 ;;
   esac
   for command in check compile emit-csharp emit-fsharp; do
