@@ -16,7 +16,11 @@ internal static class ActorSlabHeapSelfTest
         LargeRequestsAndGranuleRespectNativeWidth();
         HandlesFifoStaleAndQuarantine();
         HandleTableLifecycleMatchesNativeBackends();
+        OwnershipMetadataBudget();
+        ScopedHeapAuthority();
         MixedReleaseAuthority();
+        StoragePlacementParity();
+        ActualHandleHistoryRefinement();
         StressIntegrity();
         SmallClassSteadyStateAllocatesNoManagedBytes();
         HandleAndLargeSteadyStateAllocatesNoManagedBytes();
@@ -31,6 +35,147 @@ internal static class ActorSlabHeapSelfTest
     }
 
     private static ActorSlabHeap Heap(nuint reserve, nuint budget) => new(new ActorSlabHeapConfig(reserve, budget));
+
+    private static void StoragePlacementParity()
+    {
+        using var a = Heap(65536,65536);
+        using var b = Heap(65536,65536);
+        Check(a.Allocate(16,8,out uint x)==SlabStatus.Ok,"placement a");
+        Check(b.Allocate(16,8,out uint y)==SlabStatus.Ok,"placement b");
+        Check(sizeof(uint)==4 && x==y && x!=0,"four-byte actor-relative words");
+        Check(a.Bytes(x,8,out var first)==SlabStatus.Ok,"placement first");
+        Check(b.Bytes(y,8,out var second)==SlabStatus.Ok,"placement second");
+        System.Buffers.Binary.BinaryPrimitives.WriteInt64LittleEndian(first,17);
+        System.Buffers.Binary.BinaryPrimitives.WriteInt64LittleEndian(second,29);
+        Check(System.Buffers.Binary.BinaryPrimitives.ReadInt64LittleEndian(first)==17,"first independent");
+        Check(System.Buffers.Binary.BinaryPrimitives.ReadInt64LittleEndian(second)==29,"second independent");
+        using var h = new ActorSlabHeap(new ActorSlabHeapConfig(65536,65536)
+            { CommitGranule=4096, HandleCapacity=1, HandleGenerationBits=3 });
+        Check(h.Allocate(16,8,out uint anchor)==SlabStatus.Ok,"anchor");
+        Check(h.Allocate(16,8,out uint old)==SlabStatus.Ok,"old");
+        Check(h.Free(old)==SlabStatus.Ok,"free old");
+        Check(h.Allocate(16,8,out uint reused)==SlabStatus.Ok && reused==old,"offset reuse requires lifetime proof");
+        Check(h.Free(reused)==SlabStatus.Ok,"free reuse");
+        Check(h.AllocateHandle(16,8,out uint initial)==SlabStatus.Ok,"handle");
+        Check(h.FreeHandle(initial)==SlabStatus.Ok,"free handle");
+        Check(h.AllocateHandle(16,8,out uint next)==SlabStatus.Ok && next!=initial,"next generation");
+        Check(h.ResolveHandle(initial,out _)==SlabStatus.StaleHandle,"old generation rejected");
+        Check(h.ResolveHandle(next,out _)==SlabStatus.Ok,"live generation");
+        Check(h.FreeHandle(next)==SlabStatus.Ok && h.Free(anchor)==SlabStatus.Ok,"cleanup");
+        Check(h.Stats.LiveObjects==0,"all reclaimed");
+        Console.WriteLine("SLAB_STORAGE_PLACEMENT_PARITY_PASS cases=2");
+    }
+
+
+    // Same six operations and directed exhaustion as Java/Rust/LLVM.
+    // Test only: the oracle stores issuance history independently of the allocator.
+    private static void ActualHandleHistoryRefinement()
+    {
+        int comparisons = 0;
+        void History(int[] operations, bool exhaust)
+        {
+            using var heap = new ActorSlabHeap(new ActorSlabHeapConfig(16384, 16384)
+                { CommitGranule = 4096, HandleCapacity = 2, HandleGenerationBits = 2 });
+            Check(heap.HandleSlotBits == 2 && heap.HandleMaxGeneration == 3, "history geometry");
+            var queue = new Queue<uint>(new uint[] { 1, 2 });
+            var active = new List<uint>();
+            var issued = new uint[3];
+            bool retired = false;
+            var Snapshot = () => (heap.Stats.ReservedBytes, heap.Stats.CommittedBytes,
+                heap.Stats.MetadataBytes, heap.Stats.LiveBlockBytes, heap.Stats.LiveObjects,
+                heap.Stats.LivePages, heap.Stats.FreePages, heap.Stats.QuarantinedHandles,
+                heap.OwnershipMetadataBytes, heap.OwnershipMetadataReservationBytes);
+            foreach (var op in operations)
+            {
+                var before = Snapshot();
+                switch (op)
+                {
+                    case 0:
+                        var status = heap.AllocateHandle(16, 8, out var handle);
+                        if (retired || queue.Count == 0)
+                        {
+                            Check(status == (retired ? SlabStatus.Retired : SlabStatus.HandleTableFull)
+                                  && handle == 0 && Snapshot() == before, "denied allocation atomic");
+                        }
+                        else
+                        {
+                            var slot = queue.Dequeue();
+                            uint expected = 4 * (++issued[slot]) + slot;
+                            Check(status == SlabStatus.Ok && handle == expected, "FIFO issuance");
+                            active.Add(expected);
+                        }
+                        break;
+                    case 1:
+                    case 2:
+                        if (active.Count == 0)
+                        {
+                            Check(heap.FreeHandle(0) == (retired ? SlabStatus.Retired : SlabStatus.InvalidRef)
+                                  && Snapshot() == before, "empty release atomic");
+                        }
+                        else
+                        {
+                            int i = op == 1 ? 0 : active.Count - 1;
+                            var word = active[i];
+                            if (retired)
+                                Check(heap.FreeHandle(word) == SlabStatus.Retired && Snapshot() == before, "retired release");
+                            else
+                            {
+                                Check(heap.FreeHandle(word) == SlabStatus.Ok, "authorized release");
+                                active.RemoveAt(i);
+                                var slot = word % 4;
+                                if (issued[slot] < 3) queue.Enqueue(slot);
+                            }
+                        }
+                        break;
+                    case 3:
+                        Check(heap.FreeHandle(0) == (retired ? SlabStatus.Retired : SlabStatus.InvalidRef)
+                              && Snapshot() == before, "invalid release atomic");
+                        break;
+                    case 4:
+                        var expectedStatus = retired ? SlabStatus.Retired
+                            : queue.Count == 0 ? SlabStatus.HandleTableFull : SlabStatus.InvalidSize;
+                        Check(heap.AllocateHandle(0, 8, out var denied) == expectedStatus
+                              && denied == 0 && Snapshot() == before, "invalid allocation atomic");
+                        break;
+                    case 5:
+                        heap.Dispose();
+                        retired = true;
+                        break;
+                    default: throw new InvalidOperationException("unknown history operation");
+                }
+                uint first = 0;
+                for (uint generation = 1; generation <= 3; generation++)
+                    for (uint slot = 1; slot <= 2; slot++)
+                    {
+                        uint word = 4 * generation + slot;
+                        bool live = active.Contains(word);
+                        var actual = heap.ResolveHandle(word, out var resolved);
+                        Check(actual == (retired ? SlabStatus.Retired : live ? SlabStatus.Ok : SlabStatus.StaleHandle),
+                              "history resolution status");
+                        if (!retired && live)
+                        {
+                            Check(resolved != 0 && resolved != first, "distinct live storage");
+                            first = resolved;
+                        }
+                        else Check(resolved == 0, "denied output cleared");
+                        comparisons++;
+                    }
+                Check(heap.Stats.LiveObjects == (nuint)(retired ? 0 : active.Count), "history accounting");
+            }
+            if (exhaust)
+                Check(heap.Stats.QuarantinedHandles == 2 && heap.Stats.LiveObjects == 0, "generation exhaustion");
+        }
+        for (int n = 0; n < 7776; n++)
+        {
+            var value = n;
+            var operations = new int[5];
+            for (int i = 0; i < operations.Length; i++) { operations[i] = value % 6; value /= 6; }
+            History(operations, false);
+        }
+        History(new int[] { 0,1,0,1,0,1,0,1,0,1,0,1,0 }, true);
+        Check(comparisons == 233358, "history comparison count");
+        Console.WriteLine("HANDLE_HISTORY_PASS histories=7776 directed=1 comparisons=233358");
+    }
 
     private static void AllocateZeroedResolveAndDoubleFree()
     {
@@ -162,6 +307,60 @@ internal static class ActorSlabHeapSelfTest
         }
         Check(h.Stats.QuarantinedHandles == 3 && h.Stats.LiveObjects == 0, "quarantine without leaks");
         Check(h.AllocateHandle(32, 8, out _) == SlabStatus.HandleTableFull, "no generation wrap");
+    }
+
+    private static void OwnershipMetadataBudget()
+    {
+        const int reserve = 1 << 20;
+        const int charge = reserve / 4096 * 48;
+        using var raw = new ActorSlabHeap(new ActorSlabHeapConfig(reserve, reserve) { OwnershipMetadataBudget = 0 });
+        Check(raw.OwnershipMetadataBytes == 0 && raw.OwnershipMetadataReservationBytes == 0, "offset-only sidecar absent");
+        bool denied = false;
+        try
+        {
+            using var unexpected = new ActorSlabHeap(new ActorSlabHeapConfig(reserve, reserve)
+                { HandleCapacity = 4, HandleGenerationBits = 2, OwnershipMetadataBudget = charge - 1 });
+            throw new InvalidOperationException("underfunded sidecar admitted");
+        }
+        catch (ArgumentException) { denied = true; }
+        Check(denied, "underfunded sidecar denied");
+        using var mixed = new ActorSlabHeap(new ActorSlabHeapConfig(reserve, reserve)
+            { HandleCapacity = 4, HandleGenerationBits = 2, OwnershipMetadataBudget = charge });
+        Check(mixed.OwnershipMetadataBytes == charge && mixed.OwnershipMetadataReservationBytes == charge, "exact native sidecar");
+        Check(mixed.AllocateHandle(8192, 8, out var handle) == SlabStatus.Ok, "mixed allocation");
+        Check(mixed.OwnershipMetadataBytes == charge, "no sidecar growth");
+        Check(mixed.FreeHandle(handle) == SlabStatus.Ok, "mixed release");
+        mixed.Dispose();
+        Check(mixed.OwnershipMetadataBytes == 0 && mixed.OwnershipMetadataReservationBytes == 0, "retired sidecar released");
+        Console.WriteLine("OWNERSHIP_METADATA_BUDGET_PASS");
+    }
+
+    private static void ScopedHeapAuthority()
+    {
+        var c = new ActorSlabHeapConfig(1 << 20, 1 << 20) { HandleCapacity = 1, HandleGenerationBits = 2 };
+        using var a = new ActorSlabHeap(c);
+        using var b = new ActorSlabHeap(c);
+        Check(a.AllocateScopedHandle(16, 8, out var x) == SlabStatus.Ok, "issue a");
+        Check(b.AllocateScopedHandle(16, 8, out var y) == SlabStatus.Ok, "issue b");
+        Check(x.Word == y.Word, "equal bits");
+        var before = b.Stats;
+        Check(b.ResolveScopedHandle(x, out var denied) == SlabStatus.InvalidRef && denied == 0, "foreign resolve");
+        Check(b.FreeScopedHandle(x) == SlabStatus.InvalidRef, "foreign release");
+        Check(b.FreeScopedHandle(default) == SlabStatus.InvalidRef, "default rejected");
+        Check(b.Stats.Equals(before), "denial accounting");
+        Check(b.ResolveScopedHandle(y, out _) == SlabStatus.Ok, "valid b");
+        var alias = x;
+        Check(a.FreeScopedHandle(x) == SlabStatus.Ok, "release a");
+        Check(a.AllocateScopedHandle(16, 8, out var z) == SlabStatus.Ok, "reissue");
+        Check(a.FreeScopedHandle(alias) == SlabStatus.StaleHandle, "stale alias");
+        Check(a.ResolveScopedHandle(z, out _) == SlabStatus.Ok, "current z");
+        a.Dispose();
+        Check(a.ResolveScopedHandle(z, out _) == SlabStatus.Retired, "retired");
+        using var restarted = new ActorSlabHeap(c);
+        Check(restarted.AllocateScopedHandle(16, 8, out var fresh) == SlabStatus.Ok && fresh.Word == x.Word, "restart bits");
+        Check(restarted.FreeScopedHandle(x) == SlabStatus.InvalidRef, "restart rejects");
+        Check(restarted.ResolveScopedHandle(fresh, out _) == SlabStatus.Ok, "restart valid");
+        Console.WriteLine("SCOPED_HEAP_AUTHORITY_PASS");
     }
 
     private static void MixedReleaseAuthority()

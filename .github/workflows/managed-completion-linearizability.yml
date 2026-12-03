@@ -1,0 +1,32 @@
+name: Managed concurrent continuation histories
+on:
+  pull_request:
+    paths:
+      - 'runtime/Ores.Net.Runtime/SelectContinuationFence.cs'
+      - 'verification/CompletionLinearizability/**'
+      - '.github/workflows/managed-completion-linearizability.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  histories:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
+        with:
+          dotnet-version: '8.0.x'
+      - name: Execute actual managed fence concurrent histories
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE_BEFORE %H %T'
+          dotnet run --project verification/CompletionLinearizability/CompletionLinearizability.csproj -c Release
+          git diff --exit-code HEAD
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'
