@@ -14,8 +14,8 @@ positive() {
   timeout 30 dotnet "$compiler" "$work/$id.atto" "$work/$id.dll"
   test -s "$work/$id.dll"
   timeout 600 "$host" "$work/$id.dll" > "$work/$id.actual"
-  echo "DIRECT_CIL_LAMBDA_GUEST_PASS id=$id expected=$expected cil_sha256=$(sha256sum "$work/$id.dll" | cut -d' ' -f1)"
   cmp -s "$work/$id.actual" <(printf '%s\n' "$expected")
+  echo "DIRECT_CIL_LAMBDA_GUEST_PASS id=$id expected=$expected cil_sha256=$(sha256sum "$work/$id.dll" | cut -d' ' -f1)"
   pass=$((pass+1))
 }
 negative() {
