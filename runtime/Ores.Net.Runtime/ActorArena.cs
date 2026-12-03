@@ -1083,15 +1083,17 @@ public unsafe sealed class ActorArena : IDisposable
         while (next < required)
             next = next > maximumPhysicalBytes / 2 ? maximumPhysicalBytes : checked(next * 2);
 
-        int delta = checked(next - committed);
-        _budget.Reserve(delta);
+        // Old and replacement slabs coexist until copy and physical free.
+        // Reserve the entire replacement, not merely the net growth delta.
+        int oldCommitted = committed;
+        _budget.Reserve(next);
         bool processReserved = false;
         byte* replacement = null;
         try
         {
             if (!ReferenceEquals(_budget, ActorArenaBudget.Process))
             {
-                ActorArenaBudget.Process.Reserve(delta);
+                ActorArenaBudget.Process.Reserve(next);
                 processReserved = true;
             }
             replacement = (byte*)NativeMemory.AlignedAlloc((nuint)next, (nuint)SlabAlignment);
@@ -1099,13 +1101,7 @@ public unsafe sealed class ActorArena : IDisposable
                 throw new OutOfMemoryException("Unable to grow actor-private native backing");
             Zero(replacement, next);
             if (pointer != null)
-            {
                 Buffer.MemoryCopy(pointer, replacement, next, liveHighWater);
-                Zero(pointer, committed);
-                NativeMemory.AlignedFree(pointer);
-            }
-            pointer = replacement;
-            committed = next;
         }
         catch
         {
@@ -1115,9 +1111,25 @@ public unsafe sealed class ActorArena : IDisposable
                 NativeMemory.AlignedFree(replacement);
             }
             if (processReserved)
-                ActorArenaBudget.Process.Refund(delta);
-            _budget.Refund(delta);
+                ActorArenaBudget.Process.Refund(next);
+            _budget.Refund(next);
             throw;
+        }
+
+        // Preparation succeeded. No replacement rollback after publication.
+        // Scrub and release the old slab before refunding its physical charge.
+        if (pointer != null)
+        {
+            Zero(pointer, oldCommitted);
+            NativeMemory.AlignedFree(pointer);
+        }
+        pointer = replacement;
+        committed = next;
+        if (oldCommitted != 0)
+        {
+            _budget.Refund(oldCommitted);
+            if (processReserved)
+                ActorArenaBudget.Process.Refund(oldCommitted);
         }
     }
 
