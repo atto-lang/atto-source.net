@@ -17,6 +17,7 @@ internal static class ActorSlabHeapSelfTest
         HandlesFifoStaleAndQuarantine();
         HandleTableLifecycleMatchesNativeBackends();
         OwnershipMetadataBudget();
+        ScopedHeapAuthority();
         MixedReleaseAuthority();
         StressIntegrity();
         SmallClassSteadyStateAllocatesNoManagedBytes();
@@ -189,6 +190,34 @@ internal static class ActorSlabHeapSelfTest
         mixed.Dispose();
         Check(mixed.OwnershipMetadataBytes == 0 && mixed.OwnershipMetadataReservationBytes == 0, "retired sidecar released");
         Console.WriteLine("OWNERSHIP_METADATA_BUDGET_PASS");
+    }
+
+    private static void ScopedHeapAuthority()
+    {
+        var c = new ActorSlabHeapConfig(1 << 20, 1 << 20) { HandleCapacity = 1, HandleGenerationBits = 2 };
+        using var a = new ActorSlabHeap(c);
+        using var b = new ActorSlabHeap(c);
+        Check(a.AllocateScopedHandle(16, 8, out var x) == SlabStatus.Ok, "issue a");
+        Check(b.AllocateScopedHandle(16, 8, out var y) == SlabStatus.Ok, "issue b");
+        Check(x.Word == y.Word, "equal bits");
+        var before = b.Stats;
+        Check(b.ResolveScopedHandle(x, out var denied) == SlabStatus.InvalidRef && denied == 0, "foreign resolve");
+        Check(b.FreeScopedHandle(x) == SlabStatus.InvalidRef, "foreign release");
+        Check(b.FreeScopedHandle(default) == SlabStatus.InvalidRef, "default rejected");
+        Check(b.Stats.Equals(before), "denial accounting");
+        Check(b.ResolveScopedHandle(y, out _) == SlabStatus.Ok, "valid b");
+        var alias = x;
+        Check(a.FreeScopedHandle(x) == SlabStatus.Ok, "release a");
+        Check(a.AllocateScopedHandle(16, 8, out var z) == SlabStatus.Ok, "reissue");
+        Check(a.FreeScopedHandle(alias) == SlabStatus.StaleHandle, "stale alias");
+        Check(a.ResolveScopedHandle(z, out _) == SlabStatus.Ok, "current z");
+        a.Dispose();
+        Check(a.ResolveScopedHandle(z, out _) == SlabStatus.Retired, "retired");
+        using var restarted = new ActorSlabHeap(c);
+        Check(restarted.AllocateScopedHandle(16, 8, out var fresh) == SlabStatus.Ok && fresh.Word == x.Word, "restart bits");
+        Check(restarted.FreeScopedHandle(x) == SlabStatus.InvalidRef, "restart rejects");
+        Check(restarted.ResolveScopedHandle(fresh, out _) == SlabStatus.Ok, "restart valid");
+        Console.WriteLine("SCOPED_HEAP_AUTHORITY_PASS");
     }
 
     private static void MixedReleaseAuthority()

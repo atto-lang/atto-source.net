@@ -472,6 +472,39 @@ public unsafe sealed class ActorSlabHeap : IDisposable
         return SlabStatus.Ok;
     }
 
+    // Host envelope: identity is not encoded in, or reconstructible from, the word.
+    private readonly object _handleIssuer = new();
+    public readonly struct ScopedHandle
+    {
+        private readonly object? _issuer;
+        public uint Word { get; }
+        internal ScopedHandle(object issuer, uint word) { _issuer = issuer; Word = word; }
+        internal bool Matches(object issuer) => ReferenceEquals(_issuer, issuer);
+    }
+
+    public SlabStatus AllocateScopedHandle(nuint bytes, nuint align, out ScopedHandle handle)
+    {
+        handle = default;
+        var status = AllocateHandle(bytes, align, out var word);
+        if (status == SlabStatus.Ok) handle = new ScopedHandle(_handleIssuer, word);
+        return status;
+    }
+
+    public SlabStatus ResolveScopedHandle(ScopedHandle handle, out uint word)
+    {
+        word = 0;
+        if (_retired) return SlabStatus.Retired;
+        if (!handle.Matches(_handleIssuer)) return SlabStatus.InvalidRef;
+        return ResolveHandle(handle.Word, out word);
+    }
+
+    public SlabStatus FreeScopedHandle(ScopedHandle handle)
+    {
+        if (_retired) return SlabStatus.Retired;
+        if (!handle.Matches(_handleIssuer)) return SlabStatus.InvalidRef;
+        return FreeHandle(handle.Word);
+    }
+
     public SlabStatus ResolveHandle(uint handle, out uint word)
     {
         word = 0;
