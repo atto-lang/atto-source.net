@@ -16,12 +16,13 @@ internal static class ActorSlabHeapSelfTest
         LargeRequestsAndGranuleRespectNativeWidth();
         HandlesFifoStaleAndQuarantine();
         HandleTableLifecycleMatchesNativeBackends();
+        MixedReleaseAuthority();
         StressIntegrity();
         SmallClassSteadyStateAllocatesNoManagedBytes();
         HandleAndLargeSteadyStateAllocatesNoManagedBytes();
         GoldenMatchesCppAndRust();
-        GoldenV2MatchesCppAndRust();
-        Console.WriteLine("ActorSlabHeapSelfTest: PASS (Offset32/Handle32, golden v1 + v2)");
+        GoldenV3MatchesCppAndRust();
+        Console.WriteLine("ActorSlabHeapSelfTest: PASS (Offset32/Handle32, golden v1 + v3)");
     }
 
     private static void Check(bool ok, string what)
@@ -163,6 +164,34 @@ internal static class ActorSlabHeapSelfTest
         Check(h.AllocateHandle(32, 8, out _) == SlabStatus.HandleTableFull, "no generation wrap");
     }
 
+    private static void MixedReleaseAuthority()
+    {
+        foreach (nuint size in new nuint[] {16, 40, 2048, 3000, 8192})
+            foreach (uint capacity in new uint[] {1, 2, 4})
+            {
+                using var h = new ActorSlabHeap(new ActorSlabHeapConfig(1 << 20, 1 << 20)
+                    { CommitGranule = 4096, HandleCapacity = capacity, HandleGenerationBits = 2 });
+                Check(h.AllocateHandle(size, 8, out var handle) == SlabStatus.Ok, "handle");
+                Check(h.ResolveHandle(handle, out var raw) == SlabStatus.Ok, "resolve");
+                Check(h.Bytes(raw, 1, out var bytes) == SlabStatus.Ok, "payload");
+                bytes[0] = 42;
+                var before = h.Stats;
+                Check(h.Free(raw) == SlabStatus.InvalidRef, "raw release must deny handle-owned allocation");
+                Check(h.Stats.Equals(before), "denial accounting");
+                Check(h.ResolveHandle(handle, out _) == SlabStatus.Ok, "handle preserved");
+                Check(h.Bytes(raw, 1, out bytes) == SlabStatus.Ok && bytes[0] == 42, "payload preserved");
+                Check(h.Allocate(size, 8, out var ordinary) == SlabStatus.Ok && ordinary != raw, "ordinary allocation");
+                Check(h.Free(ordinary) == SlabStatus.Ok, "ordinary release");
+                Check(h.FreeHandle(handle) == SlabStatus.Ok, "authorized handle release");
+                Check(h.ResolveHandle(handle, out _) == SlabStatus.StaleHandle, "stale handle");
+                Check(h.Allocate(size, 8, out var replacement) == SlabStatus.Ok, "replacement");
+                Check(h.FreeHandle(handle) == SlabStatus.StaleHandle, "stale release");
+                Check(h.Bytes(replacement, 1, out bytes) == SlabStatus.Ok && bytes[0] == 0, "replacement preserved");
+                Check(h.Free(replacement) == SlabStatus.Ok && h.Stats.LiveObjects == 0, "no leak");
+            }
+        Console.WriteLine("MIXED_HANDLE_RELEASE_PASS scenarios=15");
+    }
+
     private static void StressIntegrity()
     {
         using var h = Heap(8 << 20, 8 << 20);
@@ -271,24 +300,29 @@ internal static class ActorSlabHeapSelfTest
             Check(actual[i] == expected[i], $"golden word {i}: {actual[i]} != {expected[i]}");
     }
 
-    private static void GoldenV2MatchesCppAndRust()
+    private static void GoldenV3MatchesCppAndRust()
     {
-        // v2 adds failure paths: canonical codes must agree across backends too.
-        var expected = File.ReadAllText(FindGolden("actor_slab_heap_golden_v2.txt"))
-            .Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Select(uint.Parse).ToList();
+        // Same 3000-op script as historical v2, corrected release authority.
+        // Retain the historical fixture; do not rewrite it.
         var actual = ActorSlabHeap.GoldenScriptV2();
-        Check(actual.Count == expected.Count, $"golden v2 length {actual.Count} != {expected.Count}");
-        for (var i = 0; i < actual.Count; i++)
-            Check(actual[i] == expected[i], $"golden v2 word {i}: {actual[i]} != {expected[i]}");
+        Check(actual.Count == 2672, "golden v3 length");
+        var expected = File.ReadAllText(FindGolden("actor_slab_heap_golden_v3.txt", "v3"))
+            .Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Select(uint.Parse).ToList();
+        Check(actual.SequenceEqual(expected), "golden v3 fixture words");
+        var transcript = string.Concat(actual.Select(w => w.ToString(System.Globalization.CultureInfo.InvariantCulture) + "\n"));
+        var digest = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+            System.Text.Encoding.UTF8.GetBytes(transcript))).ToLowerInvariant();
+        Check(digest == "cc245e3fa9c0342fdae5413f7c930ae8bcbd44454128ab5ee72b7ae2a2259dc2", "golden v3 digest " + digest);
+        Console.WriteLine("GOLDEN_V3_PASS words=2672 sha256=" + digest);
     }
 
-    private static string FindGolden(string name)
+    private static string FindGolden(string name, string version = "v1")
     {
         for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir != null; dir = dir.Parent)
         {
-            var candidate = Path.Combine(dir.FullName, "contracts", "actor-slab-heap", "v1", name);
+            var candidate = Path.Combine(dir.FullName, "contracts", "actor-slab-heap", version, name);
             if (File.Exists(candidate)) return candidate;
         }
-        throw new FileNotFoundException("contracts/actor-slab-heap/v1/" + name);
+        throw new FileNotFoundException("contracts/actor-slab-heap/" + version + "/" + name);
     }
 }
