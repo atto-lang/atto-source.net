@@ -35,6 +35,6 @@ jobs:
           chmod +x tests/direct-cil-nativeaot-host.sh
           bash tests/direct-cil-leading-lambda.sh "$RUNNER_TEMP/compiler/Atto.Cil.Compiler.dll" "$PWD/tests/direct-cil-nativeaot-host.sh" | tee "$RUNNER_TEMP/lambda.receipt"
           chmod -x tests/direct-cil-nativeaot-host.sh
-          grep -Fx 'DIRECT_CIL_LEADING_SCALAR_PASS guests=7 rejected=6' "$RUNNER_TEMP/lambda.receipt"
+          grep -Fx 'DIRECT_CIL_LEADING_SCALAR_PASS guests=15 rejected=12' "$RUNNER_TEMP/lambda.receipt"
           git diff --exit-code HEAD --
           git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'
