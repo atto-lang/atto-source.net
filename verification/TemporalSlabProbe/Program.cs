@@ -25,4 +25,25 @@ for(int i=0;i<100;i++){
     finally{stopped.Set();last.Set();Task.WaitAll(a,b);}
     Check(h.Counts()==((nuint)0,0));
 }
-Console.WriteLine("NET_TEMPORAL_PASS dual_reader_stop=100");
+for(int i=0;i<128;i++){
+    using var h=Heap();var a=h.Allocate(4);var b=h.Allocate(4);
+    H.LoanView? escaped=null;
+    Check(h.WithLoan(a,H.Mode.Write,v=>{escaped=v;v.Write(new byte[]{(byte)i});return 7;})==7);
+    Check(h.Counts()==((nuint)2,0));Deny(()=>escaped!.Read(new byte[1]));
+    var marker=new Exception("unwind");
+    try{
+        h.WithLoan(a,H.Mode.Write,x=>{
+            Deny(()=>h.WithLoan(a,H.Mode.Read,_=>0));
+            Check(h.Counts()==((nuint)2,1));
+            return h.WithLoan<int>(b,H.Mode.Read,y=>{
+                h.Dispose();Check(h.Counts()==((nuint)2,2));
+                var outA=new byte[1];var outB=new byte[1];x.Read(outA);y.Read(outB);
+                Check(outA[0]==i && outB[0]==0);
+                throw marker;
+            });
+        });
+        throw new Exception("missing unwind");
+    }catch(Exception e) when(ReferenceEquals(e,marker)){}
+    Check(h.Counts()==((nuint)0,0));Deny(()=>escaped!.Write(new byte[]{0}));
+}
+Console.WriteLine("NET_TEMPORAL_PASS dual_reader_stop=100 nested_stop_unwind=128");
