@@ -2417,6 +2417,7 @@ internal static class Program
 {
     private static int Main(string[] args)
     {
+        if (args.Length > 0 && args[0] == "--sequence-cil-v1") return SequenceCompiler.Run(args);
         if (args.Length > 0 && args[0] == "--index-facts-v1")
             return IndexDeclarationsV1.Run(args);
         if (args.Length == 3 && args[0] == "--counted-ready-v1") return CountedReadyCompiler.Run(args[1], args[2]);
