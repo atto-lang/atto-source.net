@@ -16,6 +16,7 @@ internal static class ActorSlabHeapSelfTest
         LargeRequestsAndGranuleRespectNativeWidth();
         HandlesFifoStaleAndQuarantine();
         HandleTableLifecycleMatchesNativeBackends();
+        MixedReleaseAuthority();
         StressIntegrity();
         SmallClassSteadyStateAllocatesNoManagedBytes();
         HandleAndLargeSteadyStateAllocatesNoManagedBytes();
@@ -161,6 +162,46 @@ internal static class ActorSlabHeapSelfTest
         }
         Check(h.Stats.QuarantinedHandles == 3 && h.Stats.LiveObjects == 0, "quarantine without leaks");
         Check(h.AllocateHandle(32, 8, out _) == SlabStatus.HandleTableFull, "no generation wrap");
+    }
+
+    private static void MixedReleaseAuthority()
+    {
+        foreach (nuint size in new nuint[] { 16, 40, 2048, 3000, 8192 })
+        foreach (uint capacity in new uint[] { 1, 2, 4 })
+        {
+            using var h = new ActorSlabHeap(new ActorSlabHeapConfig(1 << 20, 1 << 20)
+            { HandleCapacity = capacity, HandleGenerationBits = 2, CommitGranule = 4096 });
+            Check(h.Stats.HandleOwnershipBytes == (1u << 20) / 4096 * 32, "bounded ownership sidecar");
+            for (int generation = 0; generation < 3; generation++)
+            for (uint slot = 0; slot < capacity; slot++)
+            {
+                Check(h.AllocateHandle(size, 8, out var handle) == SlabStatus.Ok, "handle alloc");
+                Check(h.ResolveHandle(handle, out var raw) == SlabStatus.Ok, "handle raw view");
+                Check(h.Bytes(raw, 1, out var view) == SlabStatus.Ok, "view");
+                view[0] = 42;
+                var before = h.Stats;
+                Check(h.Free(raw) == SlabStatus.InvalidRef, "raw release denied");
+                Check(h.Stats.Equals(before), "denial atomic");
+                Check(h.ResolveHandle(handle, out var same) == SlabStatus.Ok && same == raw, "handle survives denial");
+                Check(h.Bytes(raw, 1, out var after) == SlabStatus.Ok && after[0] == 42, "bytes survive denial");
+                Check(h.Allocate(size, 8, out var ordinary) == SlabStatus.Ok && ordinary != raw, "disjoint raw object");
+                Check(h.Free(ordinary) == SlabStatus.Ok, "raw release");
+                Check(h.FreeHandle(handle) == SlabStatus.Ok, "authorized handle release");
+                Check(h.ResolveHandle(handle, out _) == SlabStatus.StaleHandle, "released handle stale");
+                Check(h.Allocate(size, 8, out var replacement) == SlabStatus.Ok, "raw reuse");
+                Check(h.FreeHandle(handle) == SlabStatus.StaleHandle, "stale release denied");
+                Check(h.Bytes(replacement, 1, out var fresh) == SlabStatus.Ok && fresh[0] == 0, "replacement intact");
+                Check(h.Free(replacement) == SlabStatus.Ok, "replacement raw release");
+                Check(h.Stats.LiveObjects == 0, "no object leak");
+            }
+            Check(h.Stats.QuarantinedHandles == capacity, "all slots quarantined");
+            Check(h.AllocateHandle(size, 8, out _) == SlabStatus.HandleTableFull, "no wrap after exhaustion");
+            Check(h.Allocate(32, 8, out var crossClass) == SlabStatus.Ok, "cross-class reuse");
+            Check(h.Free(crossClass) == SlabStatus.Ok, "cross-class release");
+        }
+        using var rawOnly = Heap(1 << 20, 1 << 20);
+        Check(rawOnly.Stats.HandleOwnershipBytes == 0, "raw-only sidecar absent");
+        Console.WriteLine("SLAB_RELEASE_AUTHORITY_PASS configurations=15 generations=3 handle_lifecycles=105");
     }
 
     private static void StressIntegrity()
