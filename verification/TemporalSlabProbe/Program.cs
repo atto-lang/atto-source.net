@@ -92,3 +92,24 @@ foreach(int action in new[]{0,1,2})foreach(bool unwind in new[]{false,true}){
 Check(matrixCases==144&&matrixDenied==84&&matrixUnwind==30&&staleViews==408);
 Console.WriteLine("TEMPORAL_NATIVE_MATRIX_PASS cases=144 denied=84 unwind=30");
 Console.WriteLine("TEMPORAL_REVOKED_VIEWS_PASS accesses=408");
+
+
+for(int v=0;v<64;v++){
+    using var h=Heap();byte[] value=Enumerable.Repeat((byte)v,16).ToArray();
+    byte[]? input=(byte[])value.Clone();var a=h.PromoteBytes(ref input);Check(input is null);
+    Deny(()=>h.PromoteBytes(ref input));
+    var peer=h.Allocate(16);byte[]? denied=(byte[])value.Clone();
+    Deny(()=>h.PromoteBytes(ref denied));Check(denied!.SequenceEqual(value)&&h.Counts()==((nuint)2,0));
+    using var r=h.Acquire(a,H.Mode.Read);var output=new byte[16];r.Read(output);Check(output.SequenceEqual(value));
+    h.Destroy(peer);var b=h.PromoteBytes(ref denied);Check(denied is null);
+    h.Dispose();Check(h.Counts()==((nuint)1,1));Deny(()=>h.Acquire(b,H.Mode.Read));
+    r.Read(output);Check(output.SequenceEqual(value));byte[]? closed=(byte[])value.Clone();
+    Deny(()=>h.PromoteBytes(ref closed));Check(closed!.SequenceEqual(value));
+    r.Dispose();Check(h.Counts()==((nuint)0,0));
+}
+using(var h=Heap()){
+    byte[]? big=Enumerable.Repeat((byte)91,65536).ToArray();
+    Deny(()=>h.PromoteBytes(ref big));Check(big!.Length==65536&&big.All(x=>x==91)&&h.Counts()==((nuint)0,0));
+    byte[]? empty=Array.Empty<byte>();Deny(()=>h.PromoteBytes(ref empty));Check(empty is {Length:0});
+}
+Console.WriteLine("NET_PROMOTE_BYTES_PASS success_retry=64 full_denials=64 closed_denials=64 size_budget_denial=1 empty_denial=1");

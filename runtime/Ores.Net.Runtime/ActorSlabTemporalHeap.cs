@@ -73,6 +73,28 @@ public sealed class ActorSlabTemporalHeap : IDisposable
             Check(_slots[i] is null,"occupied"); s.Handle=h;s.Extent=bytes;_slots[i]=s;return h;
         }
     }
+
+    // Trusted host copy-and-consume of a caller-owned array reference. The
+    // caller must exclude aliases and concurrent source mutation. This does
+    // not enforce uniqueness of managed arrays or physical stack residency.
+    public ActorSlabHeap.ScopedHandle PromoteBytes(ref byte[]? source)
+    {
+        lock(_gate){
+            Check(_open && source is { Length: >0 },"closed/source/size");
+            var input=source!;
+            var s=new Slot();
+            Ok(_slab.AllocateScopedHandle((nuint)input.Length,8,out var h));
+            int i=Index(h);
+            Check(_slots[i] is null,"occupied");
+            var status=_slab.ResolveScopedHandle(h,out uint word);
+            if(status!=SlabStatus.Ok){Ok(_slab.FreeScopedHandle(h));Ok(status);}
+            status=_slab.Bytes(word,input.Length,out var view);
+            if(status!=SlabStatus.Ok){Ok(_slab.FreeScopedHandle(h));Ok(status);}
+            input.AsSpan().CopyTo(view);
+            s.Handle=h;s.Extent=input.Length;_slots[i]=s;
+            source=null;return h;
+        }
+    }
     public Lease Acquire(ActorSlabHeap.ScopedHandle h,Mode mode)
     {
         lock(_gate){
