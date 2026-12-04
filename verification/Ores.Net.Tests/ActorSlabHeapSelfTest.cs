@@ -22,6 +22,7 @@ internal static class ActorSlabHeapSelfTest
         StoragePlacementParity();
         ActualHandleHistoryRefinement();
         StressIntegrity();
+        SizeClassLookupsDoNotAllocate();
         SmallClassSteadyStateAllocatesNoManagedBytes();
         HandleAndLargeSteadyStateAllocatesNoManagedBytes();
         GoldenMatchesCppAndRust();
@@ -442,6 +443,28 @@ internal static class ActorSlabHeapSelfTest
         }
         foreach (var (w, _, _) in live) Check(h.Free(w) == SlabStatus.Ok, "final free");
         Check(h.Stats.LiveObjects == 0 && h.Stats.LivePages == 0, "empty at end");
+    }
+
+    private static void SizeClassLookupsDoNotAllocate()
+    {
+        static long Lookup(int rounds)
+        {
+            long checksum = 0;
+            for (int i = 0; i < rounds; i++)
+            {
+                var classes = ActorSlabHeap.ClassBytes;
+                Check(classes.Length == 24, "size-class count");
+                foreach (var size in classes) checksum += size;
+            }
+            return checksum;
+        }
+        long warm = Lookup(32768);
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        long measured = Lookup(65536);
+        long delta = GC.GetAllocatedBytesForCurrentThread() - before;
+        Check(measured == warm * 2, "size-class checksum");
+        Check(delta == 0, $"size-class lookups allocated {delta} managed bytes");
+        Console.WriteLine("SLAB_CLASS_LOOKUP_PASS lookups=65536 managed_bytes=0");
     }
 
     private static void SmallClassSteadyStateAllocatesNoManagedBytes()
