@@ -5,7 +5,8 @@ cd "$(git rev-parse --show-toplevel)"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 src="$work/main.atto"
-printf '%s\n' 'fnc calc(int a, int b): int { return a - b; }' 'pub fnc main(): int { return calc(50, 8); }' > "$src"
+cp contracts/atto-parity-v1/add.atto "$src"
+test "$(git hash-object --no-filters "$src")" = 015f8b0f79aafa796a148d2adeff1574e8d6c491
 sha256sum "$src" > "$work/source.sha"
 app=artifacts/index-native-invariance/linux-x64/oreslang-app
 compiler=artifacts/compiler/linux-x64/oresnet
