@@ -7,6 +7,55 @@ import {mkdtempSync,writeFileSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 
+// Validate every static SSA use, even on untaken edges. A dynamic value map
+// alone is unsound: a prior loop iteration can leave a non-dominating value.
+function validateDominance(f,blocks) {
+  const need=(ok,msg)=>{if(!ok)throw Error(msg)};
+  const def=new Map(),succ=new Map();
+  for(const b of blocks.values()){
+    for(const [i,d] of b.params.entries())def.set(d.id,{block:b.id,pos:-1-i});
+    for(const [i,d] of b.ops.entries())def.set(d.id,{block:b.id,pos:i});
+    const t=b.term;
+    need(t&&['return','jump','branch'].includes(t.op),'invalid static terminator');
+    const edges=t.op==='return'?[]:t.op==='jump'?[t.edge]:[t.yes,t.no];
+    for(const e of edges)need(e&&blocks.has(e.target)&&Array.isArray(e.args)&&e.args.length===blocks.get(e.target).params.length,'invalid static edge');
+    succ.set(b.id,edges.map(e=>e.target));
+  }
+  function reach(avoid) {
+    const seen=new Set(),todo=[f.entry];
+    while(todo.length){
+      const b=todo.pop();
+      if(b===avoid||seen.has(b))continue;
+      seen.add(b);
+      todo.push(...succ.get(b));
+    }
+    return seen;
+  }
+  need(reach(null).size===blocks.size,'unreachable static block');
+  const without=new Map([...blocks.keys()].map(b=>[b,reach(b)]));
+  function use(id,block,pos) {
+    const d=def.get(id);
+    need(d&&(d.block===block?d.pos<pos:!without.get(d.block).has(block)),'invalid SSA dominance/order');
+  }
+  for(const b of blocks.values()){
+    for(const [i,o] of b.ops.entries()){
+      if(o.op==='Call'){
+        need(Array.isArray(o.args),'invalid call args');
+        o.args.forEach(x=>use(x,b.id,i));
+      }else if(o.op==='BoolNot')use(o.left,b.id,i);
+      else if(!['ConstantI64','ConstantBool','Argument'].includes(o.op)){
+        use(o.left,b.id,i);use(o.right,b.id,i);
+      }
+    }
+    const t=b.term,n=b.ops.length;
+    if(t.op==='return')use(t.value,b.id,n);
+    else {
+      if(t.op==='branch')use(t.condition,b.id,n);
+      for(const e of t.op==='jump'?[t.edge]:[t.yes,t.no])e.args.forEach(x=>use(x,b.id,n));
+    }
+  }
+}
+
 function executeScalarGraph(doc, limit=10000) {
   const require=(ok,msg)=>{if(!ok)throw new Error(msg)};
   const isValue=(type,v)=>type==="int"?typeof v==="bigint":type==="bool"&&typeof v==="boolean";
@@ -27,6 +76,7 @@ function executeScalarGraph(doc, limit=10000) {
       }
     }
     require(blocks.has(f.entry)&&blocks.get(f.entry).params.length===0,"invalid entry");
+    validateDominance(f,blocks);
     functions.set(f.name,{f,blocks});
   }
   let steps=0;
@@ -163,6 +213,33 @@ function verifyReference(evaluate){
   }
   return {branchCases,loopCases,mutationCases,denials};
 }
+
+
+function verifyStaticDenials(){
+  const c=(id,n)=>({id,type:'int',op:'ConstantI64',integer:String(n)});
+  const b=(id,ops,term)=>({id,params:[],ops,term});
+  const j=target=>({op:'jump',edge:{target,args:[]}});
+  const r=value=>({op:'return',value});
+  const branch={op:'branch',condition:1,yes:{target:'left',args:[]},no:{target:'right',args:[]}};
+  const build=()=>({schema:'atto-index-scalar-cfg-v1',scope:'normal-flow-scalar-ssa',functions:[
+    {name:'main',params:[],ret:'int',entry:'entry',blocks:[
+      b('entry',[c(0,42),{id:1,type:'bool',op:'ConstantBool',boolean:true}],branch),
+      b('left',[c(2,7)],j('join')),b('right',[c(3,9)],j('join')),b('join',[],r(0))]}]});
+  if(executeScalarGraph(build()).value!=='42')throw Error('control failed');
+  const mutations=[
+    d=>d.functions[0].blocks[3].term=r(2), // selected branch defines it, other does not
+    d=>d.functions[0].blocks[2].term=r(2), // untaken invalid use
+    d=>d.functions[0].blocks[1].ops.unshift({id:4,type:'int',op:'CheckedAdd',left:2,right:0}), // forward use
+    d=>d.functions[0].blocks[2].term=j('missing'), // untaken missing edge
+  ];
+  for(const mutate of mutations){
+    const d=structuredClone(build());mutate(d);
+    let denied=false;try{executeScalarGraph(d)}catch{denied=true}
+    if(!denied)throw Error('static mutant survived');
+  }
+  console.log('CFG_STATIC_DOMINANCE_PASS controls='+mutations.length);
+}
+verifyStaticDenials();
 
 console.log('MODEL_LEDGER '+JSON.stringify(verifyReference(executeScalarGraph)));
 if(process.argv.length>2){
