@@ -49,6 +49,21 @@ try{
       assert.equal(r.status,2,'normal CompilerError rejection required');assert.ok(r.stderr.length>0);assert.ok(!fs.existsSync(dll));negative++;
     }catch(e){failures++;console.error('NEGATIVE_FAILED',v.id,String(e));}
   }
+  // The supplementary scalar exception applies only inside quoted literals;
+  // program tokens, comments and raw supplementary format scalars remain denied.
+  let unicodeNegative=0;
+  for(const source of [
+    'pub fnc main(): int { 😀 return 7; }',
+    'pub fnc main(): int { // 😀\n return 7; }',
+    'pub fnc main(): int { stdio.print("'+String.fromCodePoint(0xE0001)+'"); return 7; }'
+  ]){
+    fs.writeFileSync(src,source,'utf8');fs.rmSync(dll,{force:true});
+    const r=compile(src,dll,'--allow-stdio');
+    assert.equal(r.status,2);assert.ok(r.stderr.toString().includes('E_SOURCE'));
+    assert.ok(!fs.existsSync(dll));unicodeNegative++;
+  }
+  assert.equal(unicodeNegative,3);
+  console.log('NET_UNICODE_NEGATIVE_RECEIPT',unicodeNegative);
   console.log('NET_SHARED_STDIO_RECEIPT',JSON.stringify({blob,jit,aot,negative,failures,scope:'exact source, CoreCLR and isolated NativeAOT stdout bytes and exit; record boundaries unobserved'}));
   assert.deepEqual([jit,aot,negative,failures],[41,41,3,0]);
 }finally{fs.rmSync(dir,{recursive:true,force:true});}
