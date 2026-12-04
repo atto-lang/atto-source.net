@@ -27,3 +27,31 @@ for(int round=0;round<64;round++){
     ledger.Reserve(7);Check(ledger.ReservedBytes==7);ledger.Refund(7);
 }
 Console.WriteLine($"NET_BUDGET_CONTENTION_PASS rounds=64 denied={denied} underflow_checks=64");
+
+// Independent signed-integer state oracle: enumerate every length-four
+// reserve/refund trace with charges 1..4, across limits 1..8.
+int histories=0, comparisons=0, refused=0, accepted=0;
+for(int limit=1;limit<=8;limit++)for(int trace=0;trace<4096;trace++){
+    var ledger=new ActorArenaBudget(limit);
+    long expected=0;int code=trace;
+    for(int step=0;step<4;step++){
+        int op=code%8;code/=8;
+        int size=op%4+1;bool reserve=op<4;
+        long next=expected+(reserve?size:-size);
+        bool allowed=next>=0&&next<=limit, actual=true;
+        try{if(reserve)ledger.Reserve(size);else ledger.Refund(size);}
+        catch(InvalidOperationException){actual=false;}
+        Check(actual==allowed);
+        if(allowed){expected=next;accepted++;}else refused++;
+        Check(ledger.ReservedBytes==expected);comparisons++;
+    }
+    histories++;
+}
+Check(histories==32768&&comparisons==131072&&accepted+refused==comparisons);
+foreach(int invalid in new[]{0,-1,int.MinValue}){
+    var ledger=new ActorArenaBudget(7);ledger.Reserve(4);
+    try{ledger.Reserve(invalid);throw new Exception("invalid reserve");}catch(ArgumentOutOfRangeException){}
+    try{ledger.Refund(invalid);throw new Exception("invalid refund");}catch(ArgumentOutOfRangeException){}
+    Check(ledger.ReservedBytes==4);ledger.Refund(4);
+}
+Console.WriteLine($"NET_BUDGET_ORACLE_PASS histories={histories} comparisons={comparisons} accepted={accepted} denied={refused} invalid_controls=6");
