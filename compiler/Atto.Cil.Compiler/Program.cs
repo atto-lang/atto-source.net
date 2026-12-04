@@ -716,6 +716,7 @@ internal sealed class Parser
                     _position++;
                     Require("(");
                     List<object> values = [];
+                    bool legacyDynamic = false;
                     if (!Eat(")"))
                     {
                         do
@@ -732,18 +733,31 @@ internal sealed class Parser
                                 { throw new CompilerError("E_STDIO_LITERAL", "invalid string escape"); }
                                 _position++;
                             }
-                            else values.Add(ParseExpr(0, 0));
+                            else if (Eat("true")) values.Add(new BoolLiteral(true));
+                            else if (Eat("false")) values.Add(new BoolLiteral(false));
+                            else
+                            {
+                                int start = _position;
+                                var expression = ParseExpr(0, 0);
+                                bool literal = (_position == start + 1 && _tokens[start].All(char.IsAsciiDigit))
+                                    || (_position == start + 2 && _tokens[start] == "-"
+                                        && _tokens[start + 1].All(char.IsAsciiDigit));
+                                if (!literal)
+                                {
+                                    // Only the legacy one-int println may accept runtime expressions.
+                                    if (mode != "println" || values.Count != 0 || Peek != ")")
+                                        throw new CompilerError("E_STDIO_LITERAL", "static scalar literal required");
+                                    statements.Add(new PrintLine(expression));
+                                    legacyDynamic = true;
+                                    break;
+                                }
+                                values.Add(expression);
+                            }
                         } while (Eat(","));
                         Require(")");
                     }
                     Require(";");
-                    if (mode == "println" && values.Count == 1 && values[0] is Expression dynamicValue
-                        && dynamicValue is not BoolLiteral && dynamicValue is not Literal
-                        && dynamicValue is not Binary("-", Literal { Number: 0 }, Literal { Number: >= 0 }))
-                    {
-                        statements.Add(new PrintLine(dynamicValue));
-                        continue;
-                    }
+                    if (legacyDynamic) continue;
                     List<string> parts = [];
                     foreach (object value in values)
                         parts.Add(value switch

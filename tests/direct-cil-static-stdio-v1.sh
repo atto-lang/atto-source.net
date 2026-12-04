@@ -22,7 +22,7 @@ ATTO
 compile "$work/guest.atto" "$work/AttoGuest.dll" --allow-stdio
 if compile "$work/guest.atto" "$work/denied.dll"; then exit 1; fi
 test ! -e "$work/denied.dll"
-for body in 'stdio.log(1+2);' 'stdio.log("a",);' 'stdio.log("\q");' 'stdio.log(9223372036854775808);' 'stdio.out.write("a");'; do
+for body in 'stdio.log(1+2);' 'stdio.log(0-2);' 'stdio.log((1));' 'stdio.log("a",);' 'stdio.log("\q");' 'stdio.log(9223372036854775808);' 'stdio.out.write("a");'; do
   printf 'pub fnc main(): int { %s return 42; }\n' "$body" > "$work/bad.atto"
   if compile "$work/bad.atto" "$work/bad.dll" --allow-stdio; then exit 1; fi
   test ! -e "$work/bad.dll"
@@ -45,7 +45,7 @@ set +e
 dotnet "$work/jit/Host.dll" > "$work/out"; status=$?
 set -e
 test "$status" = 42; cmp "$work/out" "$work/expected"
-echo 'PASS actual direct CIL CoreCLR guest and 6 negatives'
+echo 'PASS actual direct CIL CoreCLR guest and 8 negatives'
 dotnet publish "$work/host/Host.csproj" -c Release -r linux-x64 -p:PublishAot=true -o "$work/aot" >&2
 mkdir "$work/isolated"; cp "$work/aot/Host" "$work/isolated/"
 set +e
