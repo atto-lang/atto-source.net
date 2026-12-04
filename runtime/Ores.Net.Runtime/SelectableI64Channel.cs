@@ -109,17 +109,24 @@ public sealed class SelectableI64Channel
 
     public bool Close()
     {
-        var readers = CreateNotificationBatch();
-        var writers = CreateNotificationBatch();
+        NotificationBatch? readers = null, writers = null;
         lock (_gate)
         {
             if (_closed) return false;
-            Capture(_readers, readers);
-            Capture(_writers, writers);
+            if (ActiveCount(_readers) != 0)
+            {
+                readers = CreateNotificationBatch();
+                Capture(_readers, readers);
+            }
+            if (ActiveCount(_writers) != 0)
+            {
+                writers = CreateNotificationBatch();
+                Capture(_writers, writers);
+            }
             _closed = true;
         }
-        readers.Dispatch();
-        writers.Dispatch();
+        readers?.Dispatch();
+        writers?.Dispatch();
         return true;
     }
 
@@ -211,17 +218,21 @@ public sealed class SelectableI64Channel
     /// </summary>
     public WriteStatus TryWriteResult(long value)
     {
-        var notifications = CreateNotificationBatch();
+        NotificationBatch? notifications = null;
         lock (_gate)
         {
             if (_closed) return WriteStatus.Closed;
             if (_count == _values.Length) return WriteStatus.WouldBlock;
-            Capture(_readers, notifications);
+            if (ActiveCount(_readers) != 0)
+            {
+                notifications = CreateNotificationBatch();
+                Capture(_readers, notifications);
+            }
             _values[_tail] = value;
             _tail = (_tail + 1) % _values.Length;
             _count++;
         }
-        notifications.Dispatch();
+        notifications?.Dispatch();
         return WriteStatus.Written;
     }
 
@@ -267,7 +278,7 @@ public sealed class SelectableI64Channel
 
     public ReadResult TryReadResult()
     {
-        var notifications = CreateNotificationBatch();
+        NotificationBatch? notifications = null;
         ReadResult result;
         lock (_gate)
         {
@@ -275,17 +286,19 @@ public sealed class SelectableI64Channel
                 return new ReadResult(
                     _closed ? ReadStatus.Eof : ReadStatus.WouldBlock);
 
-            if (_closed && _count == 1)
-                Capture(_readers, notifications);
-            else
-                Capture(_writers, notifications);
+            var waiters = _closed && _count == 1 ? _readers : _writers;
+            if (ActiveCount(waiters) != 0)
+            {
+                notifications = CreateNotificationBatch();
+                Capture(waiters, notifications);
+            }
 
             var value = _values[_head];
             _head = (_head + 1) % _values.Length;
             _count--;
             result = new ReadResult(ReadStatus.Value, value);
         }
-        notifications.Dispatch();
+        notifications?.Dispatch();
         return result;
     }
 
