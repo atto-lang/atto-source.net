@@ -198,13 +198,23 @@ if(process.argv.length>2){
       console.log('CFG_SEMANTIC_PASS '+name+' '+got.value+' '+createHash('sha256').update(a).digest('hex'));
       passed++;
     }
-    // Exercise the actual compiler CLI, including canonical suffix, byte
-    // length, control characters and empty components. Rejected units must
-    // not emit even a partial CFG document.
+    // Canonical logical unit is not a physical filename. Preserve exact keys.
     const path=join(root,'chain.atto');
-    const invalidUnits=['logical/日本😀/chain','main.ores','main.ATTO',
-      'src//main.atto','../main.atto','src/\u0085.atto',
-      'x'.repeat(1020)+'.atto','é'.repeat(510)+'.atto'];
+    const validUnits=['logical/日本😀/chain','main.ores','main.ATTO','x'.repeat(4096),
+      'é'.repeat(600),'src/é','src/e\u0301','src/a"b'];
+    for(const unit of validUnits){
+      const raw=execFileSync('dotnet',[dll,'--index-cfg-v1',path,unit],
+        {timeout:60000,maxBuffer:16*1024*1024});
+      const facts=execFileSync('dotnet',[dll,'--index-facts-v1',path,unit],
+        {timeout:60000,maxBuffer:16*1024*1024});
+      const cfg=JSON.parse(raw.toString('utf8'));
+      const declaration=JSON.parse(facts.toString('utf8').split('\n')[0]);
+      if(cfg.unit!==unit||declaration.unit!==unit||cfg.source_sha256!==declaration.source_sha256
+        ||executeScalarGraph(cfg).value!=='22')throw Error('CFG/facts identity mismatch');
+    }
+    console.log('CFG_UNIT_POSITIVE_LEDGER accepted='+validUnits.length);
+    const invalidUnits=['src//main.atto','../main.atto','src/\u0085.atto',
+      '/root','a/','a/./b','a:b','a\\b',''];
     let rejected=0;
     for(const unit of invalidUnits){
       try{
