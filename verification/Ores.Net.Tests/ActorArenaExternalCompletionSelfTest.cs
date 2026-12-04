@@ -90,6 +90,7 @@ internal static class ActorArenaExternalCompletionSelfTest
         Require(immediate.Retire(), "no leaked pins after immediate and rejected operations");
         ConcurrentPhysicalCompletionQuiescence();
         RacePhysicalOwnersAndRetirement();
+        OverlappingIncarnationsAndDuplicateRelease();
         Console.WriteLine("ATTO_NET_EXTERNAL_COMPLETION_PIN_BEFORE_START_PASS");
     }
 
@@ -230,6 +231,103 @@ internal static class ActorArenaExternalCompletionSelfTest
                 "retirement retry remains idempotent");
         }
         Console.WriteLine("ATTO_NET_CONCURRENT_OWNER_RETIREMENT_PASS cycles=1024");
+    }
+
+    // A stale completion must settle its issuing arena, not the newest
+    // incarnation of the same logical actor. Race disposal of one pin object
+    // from two carriers while a second independently issued owner survives.
+    private static void OverlappingIncarnationsAndDuplicateRelease()
+    {
+        const int bytes = 1280;
+        var budget = new ActorArenaBudget(2 * bytes);
+        long processBefore = ActorArenaBudget.Process.ReservedBytes;
+        for (int cycle = 0; cycle < 64; ++cycle)
+        {
+            ulong firstIncarnation = (ulong)(2 * cycle + 1);
+            ulong secondIncarnation = firstIncarnation + 1;
+            using var first = new ActorArena(3012, firstIncarnation, 1024, 256,
+                4, 2, 2, budget);
+            var firstDone = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+            ActorArenaLifetimePin shared;
+            Task<int> firstReceipt;
+            using (var turn = first.EnterTurn(3012, firstIncarnation))
+            {
+                firstReceipt = first.TrackExternalCompletion<int>(turn, () => firstDone.Task);
+                shared = first.AcquireLifetimePin(turn);
+            }
+            using (shared)
+            {
+                Require(!first.Retire() && first.OutstandingLifetimePins == 2,
+                    "retired incarnation retains both physical owners");
+                using var second = new ActorArena(3012, secondIncarnation, 1024, 256,
+                    4, 1, 2, budget);
+                var secondDone = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+                Task<int> secondReceipt;
+                using (var turn = second.EnterTurn(3012, secondIncarnation))
+                    secondReceipt = second.TrackExternalCompletion<int>(turn, () => secondDone.Task);
+                Require(!second.Retire() && budget.ReservedBytes == 2 * bytes &&
+                    ActorArenaBudget.Process.ReservedBytes == processBefore + 2 * bytes,
+                    "overlapping incarnations retain independent reservations");
+
+                using var go = new ManualResetEventSlim(false);
+                var releaseA = Task.Run(() =>
+                {
+                    Require(go.Wait(TimeSpan.FromSeconds(5)), "duplicate release A barrier");
+                    shared.Dispose();
+                });
+                var releaseB = Task.Run(() =>
+                {
+                    Require(go.Wait(TimeSpan.FromSeconds(5)), "duplicate release B barrier");
+                    shared.Dispose();
+                });
+                go.Set();
+                Task.WhenAll(releaseA, releaseB).WaitAsync(TimeSpan.FromSeconds(10)).GetAwaiter().GetResult();
+                Require(first.OutstandingLifetimePins == 1 && second.OutstandingLifetimePins == 1 &&
+                    !first.IsReclaimed && !second.IsReclaimed && budget.ReservedBytes == 2 * bytes &&
+                    ActorArenaBudget.Process.ReservedBytes == processBefore + 2 * bytes,
+                    "duplicate release cannot consume another pin or incarnation");
+
+                if ((cycle & 1) == 0)
+                {
+                    firstDone.SetResult(41);
+                    Require(firstReceipt.WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult() == 41,
+                        "old receipt value");
+                    Require(first.IsReclaimed && first.OutstandingLifetimePins == 0 &&
+                        !second.IsReclaimed && second.OutstandingLifetimePins == 1 &&
+                        !secondReceipt.IsCompleted && budget.ReservedBytes == bytes &&
+                        ActorArenaBudget.Process.ReservedBytes == processBefore + bytes,
+                        "old completion cannot reclaim replacement");
+                    secondDone.SetResult(42);
+                    Require(secondReceipt.WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult() == 42,
+                        "replacement receipt value");
+                }
+                else
+                {
+                    secondDone.SetResult(42);
+                    Require(secondReceipt.WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult() == 42,
+                        "replacement receipt value");
+                    Require(second.IsReclaimed && second.OutstandingLifetimePins == 0 &&
+                        !first.IsReclaimed && first.OutstandingLifetimePins == 1 &&
+                        !firstReceipt.IsCompleted && budget.ReservedBytes == bytes &&
+                        ActorArenaBudget.Process.ReservedBytes == processBefore + bytes,
+                        "replacement completion cannot reclaim old incarnation");
+                    firstDone.SetResult(41);
+                    Require(firstReceipt.WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult() == 41,
+                        "old receipt value");
+                }
+                shared.Dispose();
+                Require(first.IsReclaimed && second.IsReclaimed &&
+                    first.OutstandingLifetimePins == 0 && second.OutstandingLifetimePins == 0 &&
+                    first.ReservedNativeBytes == 0 && second.ReservedNativeBytes == 0 &&
+                    budget.ReservedBytes == 0 &&
+                    ActorArenaBudget.Process.ReservedBytes == processBefore,
+                    "both incarnations refund exactly once");
+                Require(first.Retire() && second.Retire() &&
+                    budget.ReservedBytes == 0 && ActorArenaBudget.Process.ReservedBytes == processBefore,
+                    "retirement retries cannot double-refund");
+            }
+        }
+        Console.WriteLine("ATTO_NET_OVERLAPPING_INCARNATION_COMPLETION_PASS cycles=64");
     }
 
     private static void ExpectInvalid(Action action, string scenario)
