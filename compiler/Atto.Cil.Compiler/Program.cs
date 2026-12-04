@@ -177,6 +177,9 @@ internal sealed class Parser
     private readonly string _source;
     private int _position;
     private bool _originalTokenStream = true;
+    private bool _matcherProfile;
+    private readonly Dictionary<string, long[][]> _matcherArrays = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, long[]> _matcherConstants = new(StringComparer.Ordinal);
     internal List<int> RedundantReturnOffsets { get; } = [];
     private string Peek => _tokens[_position];
     private bool Eat(string s) { if (Peek != s) return false; _position++; return true; }
@@ -198,6 +201,8 @@ internal sealed class Parser
                 or "define" or "namespace" or "use" or "pipe" or "rpipe"
                 or "sync" or "task" or "yield" or "ref" or "deref" or "unref")
             throw new CompilerError("E_NAME", $"expected snake_case identifier, got {name}");
+        if (_matcherConstants.ContainsKey(name) || _matcherArrays.ContainsKey(name))
+            throw new CompilerError("E_PATTERN_NAME", "compile-time Pattern name cannot escape or be shadowed");
         _position++;
         return name;
     }
@@ -229,6 +234,9 @@ internal sealed class Parser
                 while (i < source.Length && source[i] is >= '0' and <= '9') i++;
             else if (c == '-' && i < source.Length && source[i] == '>') i++;
             else if (c is '=' or '>' && i < source.Length && source[i] == '=') i++;
+            else if (!typedScalar && !countedReady && _tokens.Count >= 2 && _tokens[0] == "const" && _tokens[1] == "Pattern" &&
+                c == '|' && i < source.Length && source[i] == '|') i++;
+            else if (!typedScalar && !countedReady && _tokens.Count >= 2 && _tokens[0] == "const" && _tokens[1] == "Pattern" && c is '[' or ']') { }
             else if ((countedReady || typedScalar) && i < source.Length && ((c == '&' && source[i] == '&') || (c == '|' && source[i] == '|') || (c is '<' or '>' or '!' && source[i] == '='))) i++;
             else if (countedReady && c is '[' or ']') { }
             else if (c == '|' && i < source.Length && source[i] == '>') i++;
@@ -537,12 +545,23 @@ internal sealed class Parser
 
     private List<Function> ParseCore(bool indexDeclarations)
     {
-        if (LeadingLambdaAhead())
+        _matcherProfile = _tokens.Count >= 3 && _tokens[0] == "const" && _tokens[1] == "Pattern";
+        if (_matcherProfile)
+        {
+            if (indexDeclarations) throw new CompilerError("E_INDEX_PROFILE", "matcher descriptor profile changes declaration identity");
+            ReadMatcherPrelude();
+            // Other specialized source adapters do not share this descriptor environment.
+            // Reject their tokens instead of silently dispatching into a different parser.
+            if (_tokens.Skip(_position).Any(t => t is "|" or "||" or "•" or "Pointer" or "RawPointer"
+                    or "Storage" or "use" or "namespace" or "record" or "struct" or "define" or "|>" or "<|"))
+                throw new CompilerError("E_PATTERN_PROFILE", "unsupported syntax outside closed matcher prelude");
+        }
+        if (!_matcherProfile && LeadingLambdaAhead())
         {
             if (indexDeclarations) throw new CompilerError("E_INDEX_PROFILE", "generated callable identity");
             return ParseLeadingLambda();
         }
-        if (_tokens.Any(t => t is "|" or "•"))
+        if (!_matcherProfile && _tokens.Any(t => t is "|" or "•"))
             throw new CompilerError("E_LEX", "lambda punctuation outside leading scalar profile");
         if (indexDeclarations && (_tokens.Any(t => t is "use" or "namespace" or "Pointer" or "RawPointer") ||
             Enumerable.Range(0, _tokens.Count - 1).Any(i => _tokens[i] == "|>" && _tokens[i + 1] == "fnc")))
@@ -555,11 +574,11 @@ internal sealed class Parser
             return ParsePointPlacement();
         if (_tokens.Contains("RawPointer", StringComparer.Ordinal))
             return ParseReusableSlot();
-        var records = NominalRecordSource.Lower(_tokens);
+        var records = _matcherProfile ? null : NominalRecordSource.Lower(_tokens);
         if (indexDeclarations && records is not null)
             throw new CompilerError("E_INDEX_PROFILE", "nominal record lowering changes declaration identity");
         if (records is not null) { _originalTokenStream = false; _tokens.Clear(); _tokens.AddRange(records); }
-        var contextual = ContextualIntSource.Lower(_tokens);
+        var contextual = _matcherProfile ? null : ContextualIntSource.Lower(_tokens);
         if (indexDeclarations && contextual is not null)
             throw new CompilerError("E_INDEX_PROFILE", "contextual lowering changes declaration identity");
         if (contextual is not null) { _originalTokenStream = false; _tokens.Clear(); _tokens.AddRange(contextual); }
@@ -1559,9 +1578,79 @@ internal sealed class Parser
         return left;
     }
 
+    private long ReadMatcherInteger()
+    {
+        bool negative=Eat("-");
+        string raw=Peek;
+        if (raw.Length==0 || raw.Any(c=>!char.IsAsciiDigit(c)))
+            throw new CompilerError("E_PATTERN_TYPE","matcher requires signed i64 literal");
+        _position++;
+        if (!long.TryParse((negative?"-":"")+raw,NumberStyles.AllowLeadingSign,CultureInfo.InvariantCulture,out long n))
+            throw new CompilerError("E_PATTERN_TYPE","matcher requires signed i64 literal");
+        return n;
+    }
+    private long[] ReadMatcherDescriptor(string declaring)
+    {
+        if (Eat("on"))
+        {
+            if (_matcherConstants.TryGetValue(Peek,out var previous)) { _position++; return previous; }
+            return [ReadMatcherInteger()];
+        }
+        Require("match"); Require("|");
+        string parameter=Name();
+        if (parameter=="_" || parameter==declaring || parameter is "match" or "on" or "over" or "end" or "when" or "eq")
+            throw new CompilerError("E_PATTERN_NAME","reserved or shadowed matcher parameter");
+        Require("|"); Require("->");
+        var values=new List<long>();
+        var unique=new HashSet<long>();
+        do
+        {
+            if (values.Count>=64) throw new CompilerError("E_PATTERN_LIMIT","matcher alternatives exceed 64");
+            if (!Eat(parameter)) throw new CompilerError("E_PATTERN_NAME","matcher must compare its own subject");
+            if (!Eat("eq") && !Eat("==")) throw new CompilerError("E_PATTERN_TYPE","matcher requires exact integer equality");
+            long v=ReadMatcherInteger();
+            if (!unique.Add(v)) throw new CompilerError("E_PATTERN_DUPLICATE","duplicate integer alternative");
+            values.Add(v);
+        } while (Eat("||"));
+        return values.ToArray();
+    }
+    private void ReadMatcherPrelude()
+    {
+        while (Eat("const"))
+        {
+            Require("Pattern");
+            bool array=Eat("[");
+            if (array) Require("]");
+            string name=Name();
+            if (name is "_" or "main" or "match" or "on" or "over" or "end" or "when" or "eq"
+                || _matcherConstants.Count+_matcherArrays.Count>=128)
+                throw new CompilerError("E_PATTERN_NAME","reserved or excessive Pattern name");
+            Require("=");
+            if (array)
+            {
+                Require("[");
+                var elements=new List<long[]>();
+                int alternatives=0;
+                do
+                {
+                    if (elements.Count>=64) throw new CompilerError("E_PATTERN_LIMIT","Pattern array exceeds 64");
+                    var element=ReadMatcherDescriptor(name);
+                    alternatives+=element.Length;
+                    if (alternatives>64) throw new CompilerError("E_PATTERN_LIMIT","expanded Pattern array exceeds 64");
+                    elements.Add(element);
+                } while (Eat(","));
+                Require("]");
+                _matcherArrays.Add(name,elements.ToArray());
+            }
+            else _matcherConstants.Add(name,ReadMatcherDescriptor(name));
+            Require(";");
+        }
+    }
+
     private Expression ParseValueMatch(int depth)
     {
         if (depth > 16) throw new CompilerError("E_LIMIT", "match nesting limit");
+        if (_matcherProfile && Eat("<")) { Require("int"); Require(">"); }
         var subject = ParseExpr(0, depth + 1);
         Require("over");
         List<ValueArm> arms = [];
@@ -1569,7 +1658,7 @@ internal sealed class Parser
         {
             if (Peek == "<eof>") throw new CompilerError("E_PARSE", "expected end of match");
             if (arms.Count >= 128) throw new CompilerError("E_LIMIT", "match arm limit");
-            Require("on");
+            if (!_matcherProfile || (!(_matcherConstants.ContainsKey(Peek) || _matcherArrays.ContainsKey(Peek) || Peek=="_"))) Require("on");
             // Scalar-only CIL matches must not silently treat the 'is' in
             // on is Ok<line> as a catch-all binding. Until Result/Option
             // lowering exists, reject the nominal variant profile explicitly.
@@ -1578,7 +1667,22 @@ internal sealed class Parser
                     "on is Ok/Err/Some/None requires typed ADT CIL lowering");
             long? literal = null;
             string? binder = null;
-            if (Eat("_"))
+            long[]? group = null;
+            if (_matcherProfile && _matcherConstants.TryGetValue(Peek,out var stored))
+            {
+                _position++;
+                group=stored;
+            }
+            else if (_matcherProfile && _matcherArrays.TryGetValue(Peek,out var array))
+            {
+                _position++;
+                Require("[");
+                long index=ReadMatcherInteger();
+                Require("]");
+                if (index<0 || index>=array.Length) throw new CompilerError("E_PATTERN_INDEX","index out of range");
+                group=array[(int)index];
+            }
+            else if (Eat("_"))
             {
                 // Wildcard: no binding.
             }
@@ -1631,7 +1735,12 @@ internal sealed class Parser
                 if (!Eat(",") && Peek != "end")
                     throw new CompilerError("E_PARSE", "expected comma after value arm");
             }
-            arms.Add(new ValueArm(literal, binder, guard, result));
+            if (group!=null)
+            {
+                if (arms.Count+group.Length>128) throw new CompilerError("E_PATTERN_LIMIT","expanded match arm limit");
+                foreach(long value in group) arms.Add(new ValueArm(value,null,guard,result));
+            }
+            else arms.Add(new ValueArm(literal, binder, guard, result));
         }
         Require("end");
         if (arms.Count == 0) throw new CompilerError("E_MATCH", "empty match");
