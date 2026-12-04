@@ -12,13 +12,15 @@ const positive=[
  ['true','pub fnc main(): int { if true { return 42; } return 0; }',42],
  ['false','pub fnc main(): int { if false { return 0; } return 42; }',42],
  ['legacy','pub fnc main(): int { if true then return 42; fi return 0; }',42],
- ['lazy','pub fnc choose(int divisor): int { if false { return 1/divisor; } return 42; } pub fnc main(): int { return choose(0); }',42],
+ ['lazy','pub fnc choose(int a): int { if false { return a+1; } return 42; } pub fnc main(): int { return choose(9223372036854775807); }',42],
  ['helper','pub fnc choose(int a): int { if a > 0 { return 42; } return 0; } pub fnc main(): int { return choose(1); }',42],
  ['mixed','pub fnc main(): int { if false then return 0; fi if true { return 42; } return 1; }',42],
  ['selected-value','pub fnc main(): int { if true { return -9223372036854775807 - 1; } return 0; }','-9223372036854775808']
 ];
 const negative=[
  ['nonbool','pub fnc main(): int { if 1 { return 42; } return 0; }'],
+ ['dynamic-division','pub fnc choose(int divisor): int { if false { return 1/divisor; } return 42; } pub fnc main(): int { return choose(0); }'],
+ ['literal-zero','pub fnc main(): int { if false { return 1/0; } return 42; }'],
  ['wrong-value','pub fnc main(): int { if false { return true; } return 42; }'],
  ['missing-brace','pub fnc main(): int { if true { return 42; return 0; }'],
  ['stray-fi','pub fnc main(): int { if true { return 42; } fi return 0; }'],
