@@ -33,12 +33,15 @@ public unsafe sealed class ActorSlabHeap : IDisposable
     public const int HeaderBytes = 64;
     public const int MaxSmall = 2048;
     public const int MaxAlignment = 64;
-    // Constant primitive span lowers to static data; no per-lookup array.
-    public static ReadOnlySpan<ushort> ClassBytes =>
+    // Private process-wide immutable-by-contract table. Explicit backing
+    // avoids Debug collection-expression lowering allocating on each lookup.
+    // One type-initialization allocation, never one per actor/object/access.
+    private static readonly ushort[] SizeClassTable =
     [
         16, 32, 48, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 384, 448, 512,
         640, 768, 896, 1024, 1280, 1536, 1792, 2048,
     ];
+    public static ReadOnlySpan<ushort> ClassBytes => SizeClassTable;
     private const int Classes = 24;
     private const int BitmapBits = (HeaderBytes - 16) * 8; // same as the C++ header
     private const uint None = 0;

@@ -22,6 +22,7 @@ internal static class ActorSlabHeapSelfTest
         StoragePlacementParity();
         ActualHandleHistoryRefinement();
         StressIntegrity();
+        SizeClassLookupsDoNotAllocate();
         SmallClassSteadyStateAllocatesNoManagedBytes();
         HandleAndLargeSteadyStateAllocatesNoManagedBytes();
         GoldenMatchesCppAndRust();
@@ -365,30 +366,51 @@ internal static class ActorSlabHeapSelfTest
 
     private static void MixedReleaseAuthority()
     {
+        int lifecycles = 0;
         foreach (nuint size in new nuint[] {16, 40, 2048, 3000, 8192})
             foreach (uint capacity in new uint[] {1, 2, 4})
             {
                 using var h = new ActorSlabHeap(new ActorSlabHeapConfig(1 << 20, 1 << 20)
                     { CommitGranule = 4096, HandleCapacity = capacity, HandleGenerationBits = 2 });
-                Check(h.AllocateHandle(size, 8, out var handle) == SlabStatus.Ok, "handle");
-                Check(h.ResolveHandle(handle, out var raw) == SlabStatus.Ok, "resolve");
-                Check(h.Bytes(raw, 1, out var bytes) == SlabStatus.Ok, "payload");
-                bytes[0] = 42;
-                var before = h.Stats;
-                Check(h.Free(raw) == SlabStatus.InvalidRef, "raw release must deny handle-owned allocation");
-                Check(h.Stats.Equals(before), "denial accounting");
-                Check(h.ResolveHandle(handle, out _) == SlabStatus.Ok, "handle preserved");
-                Check(h.Bytes(raw, 1, out bytes) == SlabStatus.Ok && bytes[0] == 42, "payload preserved");
-                Check(h.Allocate(size, 8, out var ordinary) == SlabStatus.Ok && ordinary != raw, "ordinary allocation");
-                Check(h.Free(ordinary) == SlabStatus.Ok, "ordinary release");
-                Check(h.FreeHandle(handle) == SlabStatus.Ok, "authorized handle release");
-                Check(h.ResolveHandle(handle, out _) == SlabStatus.StaleHandle, "stale handle");
-                Check(h.Allocate(size, 8, out var replacement) == SlabStatus.Ok, "replacement");
-                Check(h.FreeHandle(handle) == SlabStatus.StaleHandle, "stale release");
-                Check(h.Bytes(replacement, 1, out bytes) == SlabStatus.Ok && bytes[0] == 0, "replacement preserved");
-                Check(h.Free(replacement) == SlabStatus.Ok && h.Stats.LiveObjects == 0, "no leak");
+                // Current parity contract budgets the actual reserved-span bitmap,
+                // not the historical #522's 32-byte committed-page estimate.
+                Check(h.OwnershipMetadataBytes == 256u * 48u, "bounded ownership sidecar");
+                var issued = new HashSet<uint>();
+                for (int generation = 1; generation <= 3; generation++)
+                    for (uint slot = 0; slot < capacity; slot++)
+                    {
+                        Check(h.AllocateHandle(size, 8, out var handle) == SlabStatus.Ok, "handle");
+                        Check(issued.Add(handle), "handle never reissued");
+                        Check(h.ResolveHandle(handle, out var raw) == SlabStatus.Ok, "resolve");
+                        Check(h.Bytes(raw, 1, out var bytes) == SlabStatus.Ok, "payload");
+                        bytes[0] = 42;
+                        var before = h.Stats;
+                        Check(h.Free(raw) == SlabStatus.InvalidRef, "raw release must deny handle-owned allocation");
+                        Check(h.Stats.Equals(before), "denial accounting");
+                        Check(h.ResolveHandle(handle, out var same) == SlabStatus.Ok && same == raw, "handle preserved");
+                        Check(h.Bytes(raw, 1, out bytes) == SlabStatus.Ok && bytes[0] == 42, "payload preserved");
+                        Check(h.Allocate(size, 8, out var ordinary) == SlabStatus.Ok && ordinary != raw, "ordinary allocation");
+                        Check(h.Free(ordinary) == SlabStatus.Ok, "ordinary release");
+                        Check(h.FreeHandle(handle) == SlabStatus.Ok, "authorized handle release");
+                        Check(h.ResolveHandle(handle, out _) == SlabStatus.StaleHandle, "stale handle");
+                        Check(h.Allocate(size, 8, out var replacement) == SlabStatus.Ok, "replacement");
+                        before = h.Stats;
+                        Check(h.FreeHandle(handle) == SlabStatus.StaleHandle, "stale release");
+                        Check(h.Stats.Equals(before), "stale release accounting");
+                        Check(h.Bytes(replacement, 1, out bytes) == SlabStatus.Ok && bytes[0] == 0, "replacement preserved");
+                        Check(h.Free(replacement) == SlabStatus.Ok && h.Stats.LiveObjects == 0, "no leak");
+                        lifecycles++;
+                    }
+                Check(h.Stats.QuarantinedHandles == capacity, "all slots quarantined");
+                var exhausted = h.Stats;
+                Check(h.AllocateHandle(size, 8, out var denied) == SlabStatus.HandleTableFull && denied == 0, "no wrap after exhaustion");
+                Check(h.Stats.Equals(exhausted), "exhaustion atomic");
+                Check(h.Allocate(32, 8, out var cross) == SlabStatus.Ok, "cross-class reuse");
+                Check(h.Free(cross) == SlabStatus.Ok && h.Stats.LiveObjects == 0, "cross-class release");
             }
+        Check(lifecycles == 105, "all generations and capacities exercised");
         Console.WriteLine("MIXED_HANDLE_RELEASE_PASS scenarios=15");
+        Console.WriteLine("SLAB_RELEASE_AUTHORITY_PASS configurations=15 generations=3 handle_lifecycles=105");
     }
 
     private static void StressIntegrity()
@@ -421,6 +443,28 @@ internal static class ActorSlabHeapSelfTest
         }
         foreach (var (w, _, _) in live) Check(h.Free(w) == SlabStatus.Ok, "final free");
         Check(h.Stats.LiveObjects == 0 && h.Stats.LivePages == 0, "empty at end");
+    }
+
+    private static void SizeClassLookupsDoNotAllocate()
+    {
+        static long Lookup(int rounds)
+        {
+            long checksum = 0;
+            for (int i = 0; i < rounds; i++)
+            {
+                var classes = ActorSlabHeap.ClassBytes;
+                Check(classes.Length == 24, "size-class count");
+                foreach (var size in classes) checksum += size;
+            }
+            return checksum;
+        }
+        long warm = Lookup(32768);
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        long measured = Lookup(65536);
+        long delta = GC.GetAllocatedBytesForCurrentThread() - before;
+        Check(measured == warm * 2, "size-class checksum");
+        Check(delta == 0, $"size-class lookups allocated {delta} managed bytes");
+        Console.WriteLine("SLAB_CLASS_LOOKUP_PASS lookups=65536 managed_bytes=0");
     }
 
     private static void SmallClassSteadyStateAllocatesNoManagedBytes()
