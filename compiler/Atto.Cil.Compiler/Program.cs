@@ -572,8 +572,12 @@ internal sealed class Parser
             while (Eat("if"))
             {
                 if (body.Count >= 63) throw new CompilerError("E_LIMIT", "64 statements");
-                var condition = Expr(0, 0); Require("then"); Require("return");
-                var value = Expr(0, 0); Require(";"); Require("fi");
+                var condition = Expr(0, 0);
+                bool braced = Eat("{");
+                if (!braced) Require("then");
+                Require("return");
+                var value = Expr(0, 0); Require(";");
+                Require(braced ? "}" : "fi");
                 body.Add(new ConditionalReturnStmt(condition, value));
             }
             Require("return"); body.Add(new ReturnStmt(Expr(0, 0))); Require(";"); Require("}");
