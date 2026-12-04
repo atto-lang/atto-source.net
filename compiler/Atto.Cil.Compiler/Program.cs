@@ -213,10 +213,41 @@ internal sealed class Parser
         _source = source;
         if (Encoding.UTF8.GetByteCount(source) > 65536)
             throw new CompilerError("E_LIMIT", "64 KiB source limit");
-        foreach (char c in source)
+        // Keep the existing raw control/format policy. A supplementary scalar
+        // is accepted only in a quoted string in the existing string-capable
+        // profile, never as a program token or as an unpaired UTF-16 unit.
+        bool inString = false, inComment = false, escaped = false;
+        for (int j = 0; j < source.Length; j++)
+        {
+            char c = source[j];
+            if (char.IsHighSurrogate(c) && j + 1 < source.Length &&
+                char.IsLowSurrogate(source[j + 1]) && inString && !escaped)
+            {
+                var category = CharUnicodeInfo.GetUnicodeCategory(source, j);
+                if (category is UnicodeCategory.Control or UnicodeCategory.Format or
+                    UnicodeCategory.LineSeparator or UnicodeCategory.ParagraphSeparator)
+                    throw new CompilerError("E_SOURCE", "unsafe source control or format character");
+                j++;
+                continue;
+            }
             if ((char.IsControl(c) && c is not ('\t' or '\n' or '\r')) ||
                 char.GetUnicodeCategory(c) is UnicodeCategory.Format or UnicodeCategory.Surrogate or UnicodeCategory.LineSeparator or UnicodeCategory.ParagraphSeparator)
                 throw new CompilerError("E_SOURCE", "unsafe source control or format character");
+            if (inComment)
+            {
+                if (c == '\n') inComment = false;
+            }
+            else if (inString)
+            {
+                if (escaped) escaped = false;
+                else if (c == '\\') escaped = true;
+                else if (c == '"') inString = false;
+            }
+            else if (c == '/' && j + 1 < source.Length && source[j + 1] == '/')
+                inComment = true;
+            else if (c == '"' && !typedScalar && !countedReady)
+                inString = true;
+        }
         for (int i = 0; i < source.Length;)
         {
             var c = source[i];
