@@ -91,6 +91,7 @@ internal static class ActorArenaExternalCompletionSelfTest
         ConcurrentPhysicalCompletionQuiescence();
         RacePhysicalOwnersAndRetirement();
         OverlappingIncarnationsAndDuplicateRelease();
+        OverlappingFaultAndCancellation();
         Console.WriteLine("ATTO_NET_EXTERNAL_COMPLETION_PIN_BEFORE_START_PASS");
     }
 
@@ -328,6 +329,61 @@ internal static class ActorArenaExternalCompletionSelfTest
             }
         }
         Console.WriteLine("ATTO_NET_OVERLAPPING_INCARNATION_COMPLETION_PASS cycles=64");
+    }
+
+
+    private static void OverlappingFaultAndCancellation()
+    {
+        const int bytes = 1280;
+        var budget = new ActorArenaBudget(2 * bytes);
+        long baseline = ActorArenaBudget.Process.ReservedBytes;
+        for (int i = 0; i < 64; ++i)
+        {
+            ulong epoch = (ulong)(2 * i + 1);
+            using var old = new ActorArena(3013, epoch, 1024, 256, 4, 1, 2, budget);
+            var faulted = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+            Task<int> faultReceipt;
+            using (var turn = old.EnterTurn(3013, epoch))
+                faultReceipt = old.TrackExternalCompletion<int>(turn, () => faulted.Task);
+            Require(!old.Retire(), "old fault owner retained");
+            using var replacement = new ActorArena(3013, epoch + 1, 1024, 256, 4, 1, 2, budget);
+            var cancelled = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+            Task<int> cancelReceipt;
+            using (var turn = replacement.EnterTurn(3013, epoch + 1))
+                cancelReceipt = replacement.TrackExternalCompletion<int>(turn, () => cancelled.Task);
+            Require(!replacement.Retire(), "replacement cancellation owner retained");
+            var fault = new ApplicationException("old physical owner fault");
+            using var cts = new CancellationTokenSource();
+            cts.Cancel();
+            void SettleFault()
+            {
+                Task.Run(() => faulted.SetException(fault)).WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult();
+                try { faultReceipt.WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult(); }
+                catch (ApplicationException e) when (ReferenceEquals(e, fault)) { return; }
+                throw new Exception("fault identity not preserved");
+            }
+            void SettleCancel()
+            {
+                Task.Run(() => cancelled.SetCanceled(cts.Token)).WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult();
+                try { cancelReceipt.WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult(); }
+                catch (OperationCanceledException e) when (e.CancellationToken == cts.Token) { return; }
+                throw new Exception("cancellation token not preserved");
+            }
+            if ((i & 1) == 0) SettleFault(); else SettleCancel();
+            var first = (i & 1) == 0 ? old : replacement;
+            var second = (i & 1) == 0 ? replacement : old;
+            Require(first.IsReclaimed && first.OutstandingLifetimePins == 0 &&
+                !second.IsReclaimed && second.OutstandingLifetimePins == 1 &&
+                budget.ReservedBytes == bytes && ActorArenaBudget.Process.ReservedBytes == baseline + bytes,
+                "only the correct incarnation may refund its physical ownership");
+            if ((i & 1) == 0) SettleCancel(); else SettleFault();
+            Require(old.IsReclaimed && replacement.IsReclaimed &&
+                budget.ReservedBytes == 0 && ActorArenaBudget.Process.ReservedBytes == baseline,
+                "both fault and cancel must refund precisely once");
+            Require(old.Retire() && replacement.Retire() && budget.ReservedBytes == 0,
+                "repeated retirement preserves accounting");
+        }
+        Console.WriteLine("ATTO_NET_OVERLAPPING_FAULT_CANCEL_PASS cycles=64");
     }
 
     private static void ExpectInvalid(Action action, string scenario)
