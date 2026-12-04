@@ -132,6 +132,68 @@ internal static class OptionResultTrapAdmissionTests
         }
     }
 
+    private static void VerifyV2StatusAndLayout()
+    {
+        const string source = """
+            pub fnc main(): int {
+              val Option<int> some = Some(42);
+              val Option<int> none = None;
+              val bool a = (trap! some).is_ok();
+              val bool b = (trap some).is_err();
+              val bool c = (trap! none).is_ok();
+              val bool d = (trap none).is_err();
+              return a ? (b ? 1 : (c ? 2 : (d ? 42 : 3))) : 4;
+            }
+            """;
+        var module = OresStructuredCfgLowering.LowerModule(source);
+        if (module.Helpers.Count != 0 || module.Main.Blocks.SelectMany(b => b.Instructions)
+            .Any(op => op.Opcode is CfgOpcode.TrapCall or CfgOpcode.TrapNormalizeOption
+                or CfgOpcode.ResultOk or CfgOpcode.ResultOkOption or CfgOpcode.ResultIsOk or CfgOpcode.ResultIsErr))
+            throw new Exception("Status-only projection materialized a Result or trap helper");
+        if (CfgReferenceEvaluator.Evaluate(module.Main) != 42)
+            throw new Exception("Direct SSA status query returned wrong value");
+
+        string folder = Path.Combine(Path.GetTempPath(), "atto-trap-status-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(folder);
+        try
+        {
+            string output = Path.Combine(folder, "OresGenerated.dll");
+            CilEmitter.EmitLibrary(module, output);
+            using var assembly = AssemblyDefinition.ReadAssembly(output);
+            var run = assembly.MainModule.Types.Single(t =>
+                t.FullName == "Oreslang.Generated.OresProgram").Methods.Single(m => m.Name == "Run");
+            if (run.Body.ExceptionHandlers.Count != 0 ||
+                run.Body.Instructions.Any(i => i.OpCode.Code is Code.Call or Code.Callvirt or Code.Newobj
+                    or Code.Box or Code.Newarr))
+                throw new Exception("Scalar status-only CIL unexpectedly contains a call/allocation or trap region");
+        }
+        finally { Directory.Delete(folder, recursive: true); }
+
+        var first = GuestResults.NormalizeTrapOption(false, long.MinValue);
+        var second = GuestResults.NormalizeTrapOption(false, long.MaxValue);
+        var e1 = GuestResults.UnwrapErr(first);
+        var e2 = GuestResults.UnwrapErr(second);
+        if (!GuestResults.IsErr(first) || e1.Name != "OptionAbsentError" ||
+            ReferenceEquals(e1,e2) || ReferenceEquals(e1,GuestResults.CreateError(e1.Message)))
+            throw new Exception("Absence nominal identity must remain distinct");
+        foreach (long value in new[] { long.MinValue, -1L, 0L, 1L, long.MaxValue })
+        {
+            var some = GuestResults.NormalizeTrapOption(true, value);
+            if (!GuestResults.IsOk(some) || GuestResults.Unwrap(some) != value)
+                throw new Exception("Normalized Some lost payload bits");
+        }
+        var preserved = GuestResults.OkOption(false, 0);
+        if (!GuestResults.IsOk(preserved) || GuestResults.UnwrapOptionTag(preserved))
+            throw new Exception("Explicit Ok(None) must remain successful");
+
+        // An escaping direct Option requires the dedicated normalization op.
+        var escaping = OresStructuredCfgLowering.LowerModule(
+            "pub fnc main():int{val Option<int> x=Some(42);val Result<int,Error> r=trap! x;return r.unwrap();}");
+        if (!escaping.Helpers.SelectMany(h => h.Blocks).SelectMany(b => b.Instructions)
+            .Any(op => op.Opcode == CfgOpcode.TrapNormalizeOption))
+            throw new Exception("Escaping Option trap bypassed typed normalization");
+    }
+
     public static void Run()
     {
         VerifyCanonicalBangLexicalBoundaries();
