@@ -33,6 +33,13 @@ if (args.Length == 1 && args[0] == "--empty-local-products")
     return;
 }
 
+if (args.Length == 1 && args[0] == "--fixed-match-locals")
+{
+    StructuredCfgLoweringTests.RunFixedMatchLocals();
+    StructuredCfgLoweringTests.RunPatternMembership();
+    return;
+}
+
 if (args.Length == 1 && args[0] == "--stored-pair")
 {
     StructuredCfgLoweringTests.RunStoredPair();
