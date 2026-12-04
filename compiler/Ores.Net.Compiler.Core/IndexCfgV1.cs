@@ -20,20 +20,8 @@ public static class IndexCfgV1
         ArgumentNullException.ThrowIfNull(source);
         ArgumentNullException.ThrowIfNull(unit);
         var utf8 = new UTF8Encoding(false, true);
-        if (unit.Length == 0 || unit.Any(c => char.IsControl(c) || c == ':' || c == '\\') ||
-            unit.Split('/').Any(p => p is "" or "." or ".."))
+        if (!IndexDeclarationsV1.Unit(unit))
             throw new FormatException("Invalid CFG logical unit");
-        // Match the bounded logical-unit profile of Java, JS and Cranelift
-        // CFG exporters, without changing declaration-facts path semantics.
-        try
-        {
-            if (!unit.EndsWith(".atto", StringComparison.Ordinal) || utf8.GetByteCount(unit) > 1024)
-                throw new FormatException("Invalid CFG logical unit");
-        }
-        catch (EncoderFallbackException ex)
-        {
-            throw new FormatException("Invalid CFG logical unit encoding", ex);
-        }
         if (source.Length > 1_048_576 || source.StartsWith('\uFEFF') || source.Contains('\0'))
             throw new FormatException("Invalid CFG source");
         var bytes = utf8.GetBytes(source);
@@ -110,6 +98,7 @@ public static class IndexCfgV1
             j.WriteEndArray(); j.WriteEndObject();
         }
         j.WriteEndArray(); j.WriteEndObject(); j.Flush();
+        if (stream.Length > 1_048_576) throw new FormatException("CFG receipt exceeds byte limit");
         return utf8.GetString(stream.ToArray());
     }
 }

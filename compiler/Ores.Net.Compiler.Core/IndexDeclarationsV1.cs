@@ -34,7 +34,7 @@ public static class IndexDeclarationsV1
         s.Length is >= 1 and <= 128 && Regex.IsMatch(s, @"\A[A-Za-z_][A-Za-z0-9_]*\z",
             RegexOptions.CultureInvariant);
     // Same lossless UTF-8 unit identity as Rust/Java/JS; no normalization.
-    private static bool Unit(string s)
+    internal static bool Unit(string s)
     {
         if (string.IsNullOrEmpty(s) ||
             s.Any(c => char.IsControl(c) || c == ':' || c == '\\') ||
