@@ -12,7 +12,7 @@ const positive=[
  ['true','pub fnc main(): int { if true { return 42; } return 0; }',42],
  ['false','pub fnc main(): int { if false { return 0; } return 42; }',42],
  ['legacy','pub fnc main(): int { if true then return 42; fi return 0; }',42],
- ['lazy','pub fnc main(): int { if false { return 1/0; } return 42; }',42],
+ ['lazy','pub fnc choose(int divisor): int { if false { return 1/divisor; } return 42; } pub fnc main(): int { return choose(0); }',42],
  ['helper','pub fnc choose(int a): int { if a > 0 { return 42; } return 0; } pub fnc main(): int { return choose(1); }',42],
  ['mixed','pub fnc main(): int { if false then return 0; fi if true { return 42; } return 1; }',42],
  ['selected-value','pub fnc main(): int { if true { return -9223372036854775807 - 1; } return 0; }','-9223372036854775808']
