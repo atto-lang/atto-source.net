@@ -3,7 +3,7 @@ fnc increment(Option<int> input): Option<int> {
 }
 
 fnc from_option(Option<int> input): Result<Option<int>, Error> {
-  return trap! increment(input);
+  return Ok(increment(input));
 }
 
 fnc forward(Option<int> input): Result<Option<int>, Error> {

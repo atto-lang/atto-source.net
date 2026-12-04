@@ -1,4 +1,7 @@
 using Ores.Net.Compiler;
+using Ores.Net.Runtime;
+using Mono.Cecil;
+using Mono.Cecil.Cil;
 
 internal static class OptionResultTrapAdmissionTests
 {
@@ -44,7 +47,9 @@ internal static class OptionResultTrapAdmissionTests
                 throw new Exception("Canonical Atto caller-trap guest was modified: " + names[i]);
 
             string source = System.Text.Encoding.UTF8.GetString(raw);
-            if (i is 6 or 7)
+            // Keep pinned v1 bytes unchanged. Case 04 intentionally expects
+            // the superseded direct Option preservation type, now a denial.
+            if (i is 3 or 6 or 7)
             {
                 RejectStructured(source, i == 6 ? "Undefined" : "Local initializer has wrong type");
                 continue;
@@ -131,6 +136,7 @@ internal static class OptionResultTrapAdmissionTests
     {
         VerifyCanonicalBangLexicalBoundaries();
         VerifyCanonicalSourceAdmission();
+        VerifyV2StatusAndLayout();
         // Bang exceptional control is reserved and must never reach scalar
         // NativeAOT lowering via a renamed identifier or host exception.
         foreach (var op in new[] { "trap!", "throw!", "raise!", "panic!" })

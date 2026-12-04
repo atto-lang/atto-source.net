@@ -70,7 +70,8 @@ public enum CfgOpcode
     InlineCooperate,
     BitXorI64,
     BitAndI64,
-    DeferredStdoutLiteral
+    DeferredStdoutLiteral,
+    TrapNormalizeOption
 }
 
 public readonly record struct CfgParameter(int Id, IrValueType Type);
@@ -452,7 +453,7 @@ public static class OresCfgVerifier
                         if (op.TextOperand is null || op.TextOperand.Length > 16_384 ||
                             op.Opcode == CfgOpcode.GuestErrorIsType && op.TextOperand is not
                                 ("Error" or "ArithmeticOverflowError" or "DivisionByZeroError" or
-                                 "OptionUnwrapError" or "ResultUnwrapError"))
+                                 "OptionUnwrapError" or "ResultUnwrapError" or "OptionAbsentError"))
                             throw new FormatException("Invalid guest Error comparison");
                         Use(i, opIndex, op.Left!.Value, IrValueType.GuestError);
                         break;
@@ -474,6 +475,12 @@ public static class OresCfgVerifier
                             throw new FormatException("Result scalar success requires a verified scalar Result layout");
                         CheckGuestOp(op);
                         Use(i, opIndex, op.Left!.Value, IrValueType.I64);
+                        break;
+                    case CfgOpcode.TrapNormalizeOption:
+                        RequireType(op.Type, IrValueType.ResultI64);
+                        CheckGuestOp(op, right: true);
+                        Use(i, opIndex, op.Left!.Value, IrValueType.Bool);
+                        Use(i, opIndex, op.Right!.Value, IrValueType.I64);
                         break;
                     case CfgOpcode.ResultOkOption:
                     case CfgOpcode.OptionUnwrap:
