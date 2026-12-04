@@ -31,6 +31,11 @@ jobs:
           actual="$(timeout 30s z3 -smt2 contracts/replay_stream_v1/ReplayAckOrder.smt2)"
           test "$actual" = "$(printf '%s\n' unsat unsat unsat unsat unsat sat sat)"
           printf '%s\n' "$actual"
+          test "$(git hash-object contracts/replay_stream_v1/ReplayRetentionFloor.smt2)" = 667ad41adc7ca1b3779d34a9508992f449a7d50a
+          retained="$(timeout 30s z3 -smt2 contracts/replay_stream_v1/ReplayRetentionFloor.smt2)"
+          test "$retained" = "$(printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat)"
+          printf '%s\n' "$retained"
+          echo 'REPLAY_RETENTION_REFERENCE_PASS obligations=6 negative_controls=2; guest_executed=0'
           git diff --exit-code HEAD --
           git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'
           echo 'REPLAY_ACK_REFERENCE_PASS; guest_executed=0'
