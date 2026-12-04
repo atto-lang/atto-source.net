@@ -55,3 +55,40 @@ foreach(int invalid in new[]{0,-1,int.MinValue}){
     Check(ledger.ReservedBytes==4);ledger.Refund(4);
 }
 Console.WriteLine($"NET_BUDGET_ORACLE_PASS histories={histories} comparisons={comparisons} accepted={accepted} denied={refused} invalid_controls=6");
+
+// Bounded independent receipt oracle: all length-four traces, including
+// alias charging, denied reservations and duplicate receipt acknowledgements.
+int pairHistories=0, pairComparisons=0, pairDenied=0, pairDuplicate=0;
+for(int trace=0;trace<10000;trace++){
+    var budgets=new[]{new ActorArenaBudget(3),new ActorArenaBudget(3),new ActorArenaBudget(4)};
+    int[] expected=new int[3];
+    var receipts=new ActorArenaBudget.Reservation?[4];
+    int[] owner=new int[4], sizeOf=new int[4];
+    bool[] live=new bool[4];
+    int code=trace;
+    for(int step=0;step<4;step++){
+        int op=code%10;code/=10;
+        if(op<6){
+            int tenant=op/2, size=op%2+1;
+            bool allowed=expected[tenant]+size<=budgets[tenant].LimitBytes && expected[2]+size<=budgets[2].LimitBytes;
+            try{receipts[step]=ActorArenaBudget.Reservation.Acquire(budgets[tenant],budgets[2],size);}
+            catch(InvalidOperationException){ }
+            Check((receipts[step] is not null)==allowed);
+            if(allowed){owner[step]=tenant;sizeOf[step]=size;live[step]=true;expected[tenant]+=size;if(tenant!=2)expected[2]+=size;}
+            else pairDenied++;
+        }else{
+            int slot=op-6;
+            if(receipts[slot] is { } receipt){
+                bool released=receipt.AcknowledgeReclaim();Check(released==live[slot]);
+                if(released){int tenant=owner[slot],size=sizeOf[slot];expected[tenant]-=size;if(tenant!=2)expected[2]-=size;live[slot]=false;}
+                else pairDuplicate++;
+            }
+        }
+        for(int i=0;i<3;i++)Check(budgets[i].ReservedBytes==expected[i] && expected[i]>=0 && expected[i]<=budgets[i].LimitBytes);
+        pairComparisons++;
+    }
+    for(int slot=0;slot<4;slot++)if(receipts[slot] is { } receipt)Check(receipt.AcknowledgeReclaim()==live[slot]);
+    Check(budgets.All(b=>b.ReservedBytes==0));pairHistories++;
+}
+Check(pairHistories==10000&&pairComparisons==40000&&pairDenied>0&&pairDuplicate>0);
+Console.WriteLine($"NET_PAIRED_BUDGET_ORACLE_PASS histories={pairHistories} comparisons={pairComparisons} denied={pairDenied} duplicate={pairDuplicate}");

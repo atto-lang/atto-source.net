@@ -19,6 +19,7 @@ internal static class ActorArenaSelfTest
         AggregateBudgetAdmissionIsNeutral();
         RepeatedQuotaDenialPreservesTailAndSibling();
         RuntimeBudgetsAlsoChargeProcessLimit();
+        PairedReservationReceiptRaces();
         PersistentRootWithTailTempsDoesNotExhaustArena();
         RetirementSealsAdmissionButAllowsTurnCleanup();
         CrossArenaAuthorityAndGenerationFences();
@@ -26,6 +27,40 @@ internal static class ActorArenaSelfTest
         ActiveTurnRequiresExactTokenAndCarrier();
         ForgedLoanAndPinCannotPrematurelyReclaim();
         Console.WriteLine("PASS .NET actor-owned unmanaged arena, loans, pins and quiescent reclaim");
+    }
+
+    private static void PairedReservationReceiptRaces()
+    {
+        for (int round = 0; round < 128; round++)
+        {
+            var process = new ActorArenaBudget(7);
+            var first = new ActorArenaBudget(7);
+            var second = new ActorArenaBudget(7);
+            using var gate = new Barrier(2);
+            var receipts = new ActorArenaBudget.Reservation?[2];
+            var tasks = new Task[2];
+            for (int i = 0; i < 2; i++)
+            {
+                int k = i;
+                tasks[i] = Task.Factory.StartNew(() =>
+                {
+                    gate.SignalAndWait();
+                    try { receipts[k] = ActorArenaBudget.Reservation.Acquire(k == 0 ? first : second, process, 4); }
+                    catch (InvalidOperationException) { }
+                }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+            }
+            Require(Task.WaitAll(tasks, TimeSpan.FromSeconds(10)), "paired admission threads finish");
+            Require((receipts[0] is not null) ^ (receipts[1] is not null), "only one paired reserve fits");
+            Require(process.ReservedBytes == 4 && first.ReservedBytes + second.ReservedBytes == 4, "no failed tenant debit");
+            var winner = receipts[0] ?? receipts[1]!;
+            var results = new bool[2];
+            Parallel.Invoke(() => results[0] = winner.AcknowledgeReclaim(), () => results[1] = winner.AcknowledgeReclaim());
+            Require(results[0] ^ results[1], "exact receipt refunds once");
+            Require(process.ReservedBytes == 0 && first.ReservedBytes == 0 && second.ReservedBytes == 0, "both charges refunded");
+            var alias = ActorArenaBudget.Reservation.Acquire(process, process, 7);
+            Require(process.ReservedBytes == 7 && alias.AcknowledgeReclaim() && !alias.AcknowledgeReclaim() && process.ReservedBytes == 0, "process alias charged once");
+        }
+        Console.WriteLine("PAIRED_ARENA_RECEIPT_PASS rounds=128 reserve_and_refund_races=256");
     }
 
     private static void RepeatedQuotaDenialPreservesTailAndSibling()
