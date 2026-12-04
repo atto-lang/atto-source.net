@@ -611,7 +611,8 @@ internal static class SelectableI64ChannelSelfTest
                 throw new Exception("oversized batch status changed");
         }
         var after = GC.GetAllocatedBytesForCurrentThread();
-        Require(after == before, "empty and rejected batches allocate no managed bytes");
+        if (after != before)
+            throw new Exception($"Selectable channel regression: empty and rejected batches: allocated {after - before} managed bytes");
 
         Require(channel.TryWriteBatch(new long[] { 1, 2 }) ==
                 SelectableI64Channel.WriteStatus.Written, "fill ring");
@@ -623,7 +624,23 @@ internal static class SelectableI64ChannelSelfTest
                 throw new Exception("full ring status changed");
         }
         after = GC.GetAllocatedBytesForCurrentThread();
-        Require(after == before, "full-ring rejection allocates no managed bytes");
+        if (after != before)
+            throw new Exception($"Selectable channel regression: full-ring rejection: allocated {after - before} managed bytes");
+
+        // Unlike the original oversized payload, this batch fits total capacity
+        // but cannot fit the currently full ring. Keep both zero-byte gates.
+        var fittingPayload = new long[] { 6 };
+        before = GC.GetAllocatedBytesForCurrentThread();
+        for (var i = 0; i < 256; i++)
+        {
+            if (channel.TryWriteBatch(fittingPayload) !=
+                SelectableI64Channel.WriteStatus.WouldBlock)
+                throw new Exception("capacity-fitting full ring status changed");
+        }
+        after = GC.GetAllocatedBytesForCurrentThread();
+        if (after != before)
+            throw new Exception($"Selectable channel regression: capacity-fitting full ring: allocated {after - before} managed bytes");
+        Require(channel.Count == 2, "denied batches leave ring full");
 
         Require(channel.Close(), "close ring");
         before = GC.GetAllocatedBytesForCurrentThread();
@@ -634,7 +651,8 @@ internal static class SelectableI64ChannelSelfTest
                 throw new Exception("closed ring status changed");
         }
         after = GC.GetAllocatedBytesForCurrentThread();
-        Require(after == before, "closed-ring rejection allocates no managed bytes");
+        if (after != before)
+            throw new Exception($"Selectable channel regression: closed-ring rejection: allocated {after - before} managed bytes");
     }
 
     private static void BatchWriteRacesCloseWithoutPartialPublication()
