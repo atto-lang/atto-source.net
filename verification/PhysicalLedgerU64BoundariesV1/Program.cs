@@ -20,3 +20,23 @@ foreach(ulong cap in v)for(int a=1;a<v.Length;a++)for(int b=1;b<v.Length;b++)for
 }
 Check(cases==784&&admit==622&&deny==946);
 Console.WriteLine("LEDGER_U64_PASS cases=784 admits=622 denies=946");
+
+
+ // Reuse a physical slot, then attempt a stale or foreign receipt.
+ foreach(ulong cap in v.Skip(1)){
+  var ledger=new PhysicalReservationLedgerV1(cap,1);
+  var other=new PhysicalReservationLedgerV1(cap,1);
+  var stale=ledger.Reserve(cap);
+  var foreign=other.Reserve(cap);
+  Check(stale!=null&&foreign!=null);
+  Check(ledger.Reserve(1)==null&&ledger.Used==cap);
+  Check(ledger.AcknowledgeReclaim(stale)&&ledger.Used==0);
+  var current=ledger.Reserve(cap);
+  Check(current!=null&&!ReferenceEquals(stale,current));
+  Check(!ledger.AcknowledgeReclaim(stale)&&ledger.Used==cap);
+  Check(!ledger.AcknowledgeReclaim(foreign)&&ledger.Used==cap&&other.Used==cap);
+  Check(!ledger.AcknowledgeReclaim(null)&&ledger.Used==cap);
+  Check(ledger.AcknowledgeReclaim(current)&&other.AcknowledgeReclaim(foreign));
+  Check(ledger.Used==0&&other.Used==0);
+ }
+ Console.WriteLine("LEDGER_RECEIPT_IDENTITY_PASS caps=7");
