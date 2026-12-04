@@ -1709,7 +1709,7 @@ public static partial class OresParser
             _index++;
             if (!long.TryParse(raw.Replace("_", "", StringComparison.Ordinal),
                 NumberStyles.None, CultureInfo.InvariantCulture, out long result))
-                throw new FormatException($"Invalid i64 at offset {tokens[_index - 1].Offset}");
+                throw new FormatException($"E_I64_LITERAL_RANGE: integer literal outside signed i64 range at offset {tokens[_index - 1].Offset}");
             return new Literal(result);
         }
 
