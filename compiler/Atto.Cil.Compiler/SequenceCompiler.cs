@@ -12,7 +12,8 @@ namespace Atto.Cil.Compiler;
 internal sealed class SequenceCompiler
 {
     private sealed record Index(bool Dynamic,long Value);
-    private sealed record Operation(Index Index,bool Write,long Value);
+    private enum Sort { None, Asc, Desc }
+    private sealed record Operation(Index Index,bool Write,long Value,Sort Ordering=Sort.None);
     private readonly IReadOnlyList<string> tokens;
     private readonly List<long> cells=[];
     private readonly List<Operation> ops=[];
@@ -44,12 +45,21 @@ internal sealed class SequenceCompiler
         while(!Eat("return")){
             if(ops.Count==32)throw Bad();
             if(Eat("stdio")){Need(".");Need("println");Need("(");Need(root);var i=ReadIndex(binding);Need(")");Need(";");ops.Add(new(i,false,0));}
-            else if(array&&Eat(root)){var i=ReadIndex(binding);Need("=");var v=Num();Need(";");ops.Add(new(i,true,v));}
+            else if(array&&Eat("Integer")){Need(".");Need("sort");Need("(");Need(root);Need(")");Need(";");ops.Add(new(new(false,0),false,0,Sort.Asc));}
+            else if(array&&Eat(root)){
+                if(Eat(".")){
+                    var ordering=Eat("sort")?Sort.Asc:Eat("sort_desc")?Sort.Desc:Sort.None;
+                    if(ordering==Sort.None)throw Bad();
+                    Need("(");Need(")");Need(";");ops.Add(new(new(false,0),false,0,ordering));
+                }else{var i=ReadIndex(binding);Need("=");var v=Num();Need(";");ops.Add(new(i,true,v));}
+            }
             else throw Bad();
         }
         Need(";");Need("}");if(Peek!="<eof>"||ops.Count==0)throw Bad();
     }
     private void Emit(string source,string destination,bool heap32){
+        // Separate storage profile remains unsupported until its own qualification.
+        if(heap32&&ops.Any(op=>op.Ordering!=Sort.None))throw Bad();
         var md=new MetadataBuilder();var stream=new BlobBuilder();var bodies=new MethodBodyStreamEncoder(stream);
         md.AddModule(0,md.GetOrAddString("AttoGuest.dll"),md.GetOrAddGuid(new Guid(SHA256.HashData(Encoding.UTF8.GetBytes(source)).AsSpan(0,16))),default,default);
         md.AddAssembly(md.GetOrAddString("AttoGuest"),new Version(1,0,0,0),default,default,0,AssemblyHashAlgorithm.None);
@@ -88,6 +98,22 @@ internal sealed class SequenceCompiler
             if(heap32)il.Call(write);else il.StoreLocal(i);
         }
         foreach(var op in ops){
+            if(op.Ordering!=Sort.None){
+                // Strict signed adjacent compare-exchanges. Both operands are
+                // loaded before the signed branch; scratch is the existing local.
+                for(int pass=1;pass<cells.Count;pass++){
+                    for(int j=0;j<cells.Count-pass;j++){
+                        var keep=il.DefineLabel();
+                        il.LoadLocal(j);il.LoadLocal(j+1);
+                        il.Branch(op.Ordering==Sort.Asc?ILOpCode.Ble:ILOpCode.Bge,keep);
+                        il.LoadLocal(j);il.StoreLocal(scratch);
+                        il.LoadLocal(j+1);il.StoreLocal(j);
+                        il.LoadLocal(scratch);il.StoreLocal(j+1);
+                        il.MarkLabel(keep);
+                    }
+                }
+                continue;
+            }
             if(op.Index.Dynamic)il.LoadArgument(0);else il.LoadConstantI8(op.Index.Value);
             il.StoreLocal(scratch);
             il.LoadLocal(scratch);il.LoadConstantI8(0);il.Branch(ILOpCode.Blt,denied);
