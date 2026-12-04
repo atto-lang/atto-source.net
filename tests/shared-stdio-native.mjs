@@ -46,7 +46,7 @@ try{
     try{
       fs.writeFileSync(src,v.source,'utf8');fs.rmSync(dll,{force:true});
       const r=compile(src,dll,'--allow-stdio');
-      assert.equal(r.status,1,'normal rejection required');assert.ok(r.stderr.length>0);assert.ok(!fs.existsSync(dll));negative++;
+      assert.equal(r.status,2,'normal CompilerError rejection required');assert.ok(r.stderr.length>0);assert.ok(!fs.existsSync(dll));negative++;
     }catch(e){failures++;console.error('NEGATIVE_FAILED',v.id,String(e));}
   }
   console.log('NET_SHARED_STDIO_RECEIPT',JSON.stringify({blob,jit,aot,negative,failures,scope:'exact source, CoreCLR and isolated NativeAOT stdout bytes and exit; record boundaries unobserved'}));
