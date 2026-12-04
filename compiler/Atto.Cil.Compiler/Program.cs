@@ -34,6 +34,7 @@ internal sealed record ValueMatch(Expression Subject, List<ValueArm> Arms) : Exp
 internal abstract record Statement;
 internal sealed record LocalBinding(string Name, Expression Initializer) : Statement;
 internal sealed record PrintLine(Expression Value) : Statement;
+internal sealed record PrintRecord(string Text) : Statement;
 internal sealed record MutablePointerCall(string Helper, string Storage, Expression? Scalar = null) : Statement;
 internal sealed record ReturnStmt(Expression Value) : Statement;
 internal sealed record ConditionalReturnStmt(Expression Condition, Expression Value) : Statement;
@@ -228,7 +229,19 @@ internal sealed class Parser
             if (c > 127 && !(c == '•' && !typedScalar && !countedReady))
                 throw new CompilerError("E_SOURCE", "non-ASCII program token");
             int start = i++;
-            if (c is >= 'a' and <= 'z' or >= 'A' and <= 'Z' or '_')
+            if (c == '"' && !typedScalar && !countedReady)
+            {
+                bool closed = false;
+                while (i < source.Length)
+                {
+                    char ch = source[i++];
+                    if (ch == '"') { closed = true; break; }
+                    if (ch == '\\' && i < source.Length) i++;
+                    else if (char.IsControl(ch)) break;
+                }
+                if (!closed) throw new CompilerError("E_STDIO_LITERAL", "unterminated string literal");
+            }
+            else if (c is >= 'a' and <= 'z' or >= 'A' and <= 'Z' or '_')
                 while (i < source.Length && (source[i] is >= 'a' and <= 'z' or >= 'A' and <= 'Z' or >= '0' and <= '9' or '_')) i++;
             else if (c is >= '0' and <= '9')
                 while (i < source.Length && source[i] is >= '0' and <= '9') i++;
@@ -696,16 +709,68 @@ internal sealed class Parser
                 if (Eat("stdio"))
                 {
                     outputStarted = true;
-                    if (!Eat(".") || !Eat("println"))
-                        throw new CompilerError("E_STDIO", "only stdio.println(int) is supported");
+                    Require(".");
+                    string mode = Peek;
+                    if (mode is not ("print" or "println" or "log"))
+                        throw new CompilerError("E_STDIO", "unsupported direct stdio member");
+                    _position++;
                     Require("(");
-                    if (Eat(")"))
-                        throw new CompilerError("E_STDIO", "stdio.println requires exactly one int");
-                    var value = ParseExpr(0, 0);
+                    List<object> values = [];
+                    bool legacyDynamic = false;
                     if (!Eat(")"))
-                        throw new CompilerError("E_STDIO", "stdio.println requires exactly one int");
+                    {
+                        do
+                        {
+                            if (values.Count == 32) throw new CompilerError("E_STDIO_ARITY", "32 argument limit");
+                            if (Peek.StartsWith('"'))
+                            {
+                                try
+                                {
+                                    values.Add(System.Text.Json.JsonSerializer.Deserialize<string>(Peek)
+                                        ?? throw new CompilerError("E_STDIO_LITERAL", "invalid string"));
+                                }
+                                catch (System.Text.Json.JsonException)
+                                { throw new CompilerError("E_STDIO_LITERAL", "invalid string escape"); }
+                                _position++;
+                            }
+                            else if (Eat("true")) values.Add(new BoolLiteral(true));
+                            else if (Eat("false")) values.Add(new BoolLiteral(false));
+                            else
+                            {
+                                int start = _position;
+                                var expression = ParseExpr(0, 0);
+                                bool literal = (_position == start + 1 && _tokens[start].All(char.IsAsciiDigit))
+                                    || (_position == start + 2 && _tokens[start] == "-"
+                                        && _tokens[start + 1].All(char.IsAsciiDigit));
+                                if (!literal)
+                                {
+                                    // Only the legacy one-int println may accept runtime expressions.
+                                    if (mode != "println" || values.Count != 0 || Peek != ")")
+                                        throw new CompilerError("E_STDIO_LITERAL", "static scalar literal required");
+                                    statements.Add(new PrintLine(expression));
+                                    legacyDynamic = true;
+                                    break;
+                                }
+                                values.Add(expression);
+                            }
+                        } while (Eat(","));
+                        Require(")");
+                    }
                     Require(";");
-                    statements.Add(new PrintLine(value));
+                    if (legacyDynamic) continue;
+                    List<string> parts = [];
+                    foreach (object value in values)
+                        parts.Add(value switch
+                        {
+                            string str => str,
+                            Literal n => n.Number.ToString(CultureInfo.InvariantCulture),
+                            BoolLiteral b => b.Value ? "true" : "false",
+                            Binary("-", Literal { Number: 0 }, Literal { Number: >= 0 } n)
+                                => (-n.Number).ToString(CultureInfo.InvariantCulture),
+                            _ => throw new CompilerError("E_STDIO_LITERAL", "static scalar literal required")
+                        });
+                    string record = string.Join(mode == "log" ? " " : "", parts) + (mode == "print" ? "" : "\n");
+                    statements.Add(new PrintRecord(record));
                     continue;
                 }
                 throw new CompilerError("E_PARSE", "unsupported function statement");
@@ -1861,6 +1926,17 @@ internal sealed class CIL(List<Function> functions, bool allowStdio)
                             throw new CompilerError("E_POINTER_AUTHORITY", "invalid exclusive scalar operand");
                         WalkFunction(mutableId);
                         break;
+                    case PrintRecord record:
+                        if (!allowStdio)
+                            throw new CompilerError("E_PERMISSION", "stdio requires host --allow-stdio");
+                        try
+                        {
+                            if (new UTF8Encoding(false, true).GetByteCount(record.Text) > 65536)
+                                throw new CompilerError("E_STDIO_LIMIT", "65536 UTF-8 byte record limit");
+                        }
+                        catch (EncoderFallbackException)
+                        { throw new CompilerError("E_STDIO_LITERAL", "invalid Unicode scalar text"); }
+                        break;
                     case PrintLine p:
                         if (!allowStdio)
                             throw new CompilerError("E_PERMISSION", "stdio requires host --allow-stdio");
@@ -2095,8 +2171,8 @@ internal sealed class CIL(List<Function> functions, bool allowStdio)
         // Only a trusted host-approved CLI profile may bind guest stdout to
         // process-global System.Console. This grant is not a TenantVM
         // capability proof; untrusted tenants must use host-owned channels.
-        MemberReferenceHandle consoleWriteLine = default;
-        if (_functions.Any(f => f.Body.Any(stmt => stmt is PrintLine)))
+        MemberReferenceHandle consoleWriteLine = default, consoleWriteRecord = default;
+        if (_functions.Any(f => f.Body.Any(stmt => stmt is PrintLine or PrintRecord)))
         {
             if (!allowStdio)
                 throw new CompilerError("E_PERMISSION", "stdio requires host --allow-stdio");
@@ -2113,6 +2189,14 @@ internal sealed class CIL(List<Function> functions, bool allowStdio)
                 pars => pars.AddParameter().Type().Int64());
             consoleWriteLine = metadata.AddMemberReference(consoleType,
                 metadata.GetOrAddString("WriteLine"), metadata.GetOrAddBlob(signature));
+            if (_functions.Any(f => f.Body.Any(stmt => stmt is PrintRecord)))
+            {
+                var recordSignature = new BlobBuilder();
+                new BlobEncoder(recordSignature).MethodSignature().Parameters(1,
+                    ret => ret.Void(), pars => pars.AddParameter().Type().String());
+                consoleWriteRecord = metadata.AddMemberReference(consoleType,
+                    metadata.GetOrAddString("Write"), metadata.GetOrAddBlob(recordSignature));
+            }
         }
 
         // Four immutable local slots plus the disjoint nested match slots.
@@ -2239,6 +2323,13 @@ internal sealed class CIL(List<Function> functions, bool allowStdio)
                         il.LoadLocalAddress(bindings[m.Storage]);
                         if (m.Scalar != null) Generate(m.Scalar, f, il, bindings, 0);
                         il.Call(MetadataTokens.MethodDefinitionHandle(_symbols[m.Helper] + 1));
+                        break;
+                    case PrintRecord record:
+                        if (record.Text.Length != 0)
+                        {
+                            il.LoadString(metadata.GetOrAddUserString(record.Text));
+                            il.Call(consoleWriteRecord);
+                        }
                         break;
                     case PrintLine p:
                         Generate(p.Value, f, il, bindings, 0);
