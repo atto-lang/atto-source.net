@@ -7,6 +7,7 @@ on:
       - 'scripts/test-shared-closed-matcher-cil.py'
       - 'tests/direct-cil-static-stdio-v1.sh'
       - 'verification/formal/closed-matcher-i64-equality.smt2'
+      - 'verification/formal/closed-matcher-i64-64.smt2'
       - '.github/workflows/net-matcher-stdio-stack.yml'
   push:
     branches: [integration/net-matcher-stdio-proof-20261203]
@@ -41,8 +42,16 @@ jobs:
           printf 'unsat\nunsat\nunsat\nsat\nunsat\n' > "$RUNNER_TEMP/expected"
           diff -u "$RUNNER_TEMP/expected" "$RUNNER_TEMP/matcher-proof"
           cat "$RUNNER_TEMP/matcher-proof"
+      - name: All 64 symbolic alternatives and negative controls
+        run: |
+          set -euo pipefail
+          test "$(git hash-object verification/formal/closed-matcher-i64-64.smt2)" = 1182293eb021c95ec0f8805d8905a804567e79b8
+          z3 verification/formal/closed-matcher-i64-64.smt2 > "$RUNNER_TEMP/matcher-64-proof"
+          printf 'unsat\nunsat\nunsat\nunsat\nunsat\nsat\nsat\n' > "$RUNNER_TEMP/expected-64"
+          diff -u "$RUNNER_TEMP/expected-64" "$RUNNER_TEMP/matcher-64-proof"
+          cat "$RUNNER_TEMP/matcher-64-proof"
       - name: Exact shared matcher corpus through real guests
-        run: python3 scripts/test-shared-closed-matcher-cil.py
+        run: python3 -E scripts/test-shared-closed-matcher-cil.py
       - name: Static stdio real guests and rejection fixtures
         run: bash tests/direct-cil-static-stdio-v1.sh
       - name: Verify tracked source unchanged
