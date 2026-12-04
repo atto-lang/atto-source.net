@@ -38,6 +38,13 @@ internal sealed record PrintRecord(string Text) : Statement;
 internal sealed record MutablePointerCall(string Helper, string Storage, Expression? Scalar = null) : Statement;
 internal sealed record ReturnStmt(Expression Value) : Statement;
 internal sealed record ConditionalReturnStmt(Expression Condition, Expression Value) : Statement;
+// Only the explicitly typed scalar profile constructs these return-only blocks.
+internal sealed record TypedIfStmt(Expression Condition, List<Statement> Yes, List<Statement>? No) : Statement
+{
+    internal bool Terminal => No != null && Returns(Yes) && Returns(No);
+    internal static bool Returns(List<Statement> body) =>
+        body.Count != 0 && (body[^1] is ReturnStmt || body[^1] is TypedIfStmt { Terminal: true });
+}
 // Signed i64 guest results; bool is internal to guards.
 internal enum CheckedType { Int, Bool, Void }
 internal sealed record Function(string Name, List<string> Args,
@@ -568,15 +575,46 @@ internal sealed class Parser
                 args.Add(arg);
             } while (Eat(","));
             Require(")"); Require(":"); var ret = Type(); Require("{");
-            List<Statement> body = [];
-            while (Eat("if"))
+            int remaining = 64;
+            List<Statement> Block(int depth)
             {
-                if (body.Count >= 63) throw new CompilerError("E_LIMIT", "64 statements");
-                var condition = Expr(0, 0); Require("then"); Require("return");
-                var value = Expr(0, 0); Require(";"); Require("fi");
-                body.Add(new ConditionalReturnStmt(condition, value));
+                if (depth > 16) throw new CompilerError("E_LIMIT", "typed statement nesting");
+                List<Statement> statements = [];
+                while (Peek != "}")
+                {
+                    if (remaining-- <= 0) throw new CompilerError("E_LIMIT", "64 statements");
+                    if (TypedIfStmt.Returns(statements))
+                        throw new CompilerError("E_PARSE", "statement after terminal return");
+                    if (Eat("if"))
+                    {
+                        var condition = Expr(0, 0);
+                        if (Eat("{"))
+                        {
+                            var yes = Block(depth + 1);
+                            List<Statement>? no = null;
+                            if (Eat("else")) { Require("{"); no = Block(depth + 1); }
+                            statements.Add(new TypedIfStmt(condition, yes, no));
+                        }
+                        else
+                        {
+                            // Preserve the existing keyword single-return profile.
+                            Require("then"); Require("return");
+                            var value = Expr(0, 0); Require(";"); Require("fi");
+                            statements.Add(new ConditionalReturnStmt(condition, value));
+                        }
+                    }
+                    else
+                    {
+                        Require("return");
+                        statements.Add(new ReturnStmt(Expr(0, 0))); Require(";");
+                    }
+                }
+                Require("}");
+                return statements;
             }
-            Require("return"); body.Add(new ReturnStmt(Expr(0, 0))); Require(";"); Require("}");
+            List<Statement> body = Block(0);
+            if (!TypedIfStmt.Returns(body))
+                throw new CompilerError("E_PARSE", "function requires a return on every path");
             result.Add(new Function(name,args,ret,body,ParameterTypes:types.AsReadOnly()));
             if (result.Count > 64) throw new CompilerError("E_LIMIT", "64 functions");
         }
@@ -1975,6 +2013,9 @@ internal sealed class CIL(List<Function> functions, bool allowStdio)
                             scope, 0) != CheckedType.Int)
                             throw new CompilerError("E_TYPE", "stdio.println expects int");
                         break;
+                    case TypedIfStmt structured:
+                        VerifyTypedBlock([structured], 0);
+                        break;
                     case ConditionalReturnStmt conditional:
                         if (function.ParameterTypes is null ||
                             WalkExpr(conditional.Condition, function, scope, 0) != CheckedType.Bool ||
@@ -1996,6 +2037,34 @@ internal sealed class CIL(List<Function> functions, bool allowStdio)
                 }
             }
             state[id] = 2;
+
+            void VerifyTypedBlock(List<Statement> body, int depth)
+            {
+                if (function.ParameterTypes is null || depth > 16)
+                    throw new CompilerError("E_TYPE", "typed return block required");
+                foreach (var statement in body)
+                {
+                    switch (statement)
+                    {
+                        case TypedIfStmt branch:
+                            if (WalkExpr(branch.Condition, function, scope, 0) != CheckedType.Bool)
+                                throw new CompilerError("E_TYPE", "conditional requires bool");
+                            VerifyTypedBlock(branch.Yes, depth + 1);
+                            if (branch.No != null) VerifyTypedBlock(branch.No, depth + 1);
+                            break;
+                        case ConditionalReturnStmt guard:
+                            if (WalkExpr(guard.Condition, function, scope, 0) != CheckedType.Bool ||
+                                WalkExpr(guard.Value, function, scope, 0) != function.ReturnType)
+                                throw new CompilerError("E_TYPE", "conditional return type mismatch");
+                            break;
+                        case ReturnStmt ret:
+                            if (WalkExpr(ret.Value, function, scope, 0) != function.ReturnType)
+                                throw new CompilerError("E_RETURN_TYPE", "return type mismatch");
+                            break;
+                        default: throw new CompilerError("E_TYPE", "unsupported typed return block");
+                    }
+                }
+            }
         }
 
         bool PureScalar(Expression e, string storage, int depth)
@@ -2340,6 +2409,51 @@ internal sealed class CIL(List<Function> functions, bool allowStdio)
                 il.OpCode(ILOpCode.Stind_i8);
                 il.OpCode(ILOpCode.Ret);
             }
+            void EmitTypedBlock(List<Statement> body)
+            {
+                foreach (var statement in body)
+                {
+                    switch (statement)
+                    {
+                        case TypedIfStmt branch:
+                            var otherwise = il.DefineLabel();
+                            Generate(branch.Condition, f, il, bindings, 0);
+                            il.Branch(ILOpCode.Brfalse, otherwise);
+                            EmitTypedBlock(branch.Yes);
+                            if (branch.No == null)
+                            {
+                                il.MarkLabel(otherwise);
+                            }
+                            else if (TypedIfStmt.Returns(branch.Yes))
+                            {
+                                il.MarkLabel(otherwise);
+                                EmitTypedBlock(branch.No);
+                            }
+                            else
+                            {
+                                var join = il.DefineLabel();
+                                il.Branch(ILOpCode.Br, join);
+                                il.MarkLabel(otherwise);
+                                EmitTypedBlock(branch.No);
+                                il.MarkLabel(join);
+                            }
+                            break;
+                        case ConditionalReturnStmt guard:
+                            var skip = il.DefineLabel();
+                            Generate(guard.Condition, f, il, bindings, 0);
+                            il.Branch(ILOpCode.Brfalse, skip);
+                            Generate(guard.Value, f, il, bindings, 0);
+                            il.OpCode(ILOpCode.Ret);
+                            il.MarkLabel(skip);
+                            break;
+                        case ReturnStmt ret:
+                            Generate(ret.Value, f, il, bindings, 0);
+                            il.OpCode(ILOpCode.Ret);
+                            break;
+                        default: throw new CompilerError("E_INTERNAL", "unchecked typed return block");
+                    }
+                }
+            }
             foreach (var statement in f.Body)
             {
                 switch (statement)
@@ -2365,6 +2479,9 @@ internal sealed class CIL(List<Function> functions, bool allowStdio)
                     case PrintLine p:
                         Generate(p.Value, f, il, bindings, 0);
                         il.Call(consoleWriteLine);
+                        break;
+                    case TypedIfStmt structured:
+                        EmitTypedBlock([structured]);
                         break;
                     case ConditionalReturnStmt conditional:
                         var skip = il.DefineLabel();
