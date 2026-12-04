@@ -105,6 +105,20 @@ jobs:
           test -x artifacts/vrtl-admission/linux-x64/oreslang-app
           test "$(timeout 10 artifacts/vrtl-admission/linux-x64/oreslang-app)" = "42"
           echo "VRTL_GUEST_EXECUTED backend=net result=42"
+      - name: Execute byte-identical scoped settlement guest through full Native AOT
+        shell: bash
+        run: |
+          set -euo pipefail
+          source=contracts/atto-parity-v1/scoped-settlement-truth-table.atto
+          test "$(git hash-object --no-filters "$source")" = "b0cac57dfd9792659b47748e7d73803f661a2dfb"
+          bash scripts/publish-linux.sh "$source" artifacts/scoped-settlement
+          app=artifacts/scoped-settlement/linux-x64/oreslang-app
+          test -x "$app"
+          timeout 10 "$app" > artifacts/scoped-settlement/stdout.txt 2> artifacts/scoped-settlement/stderr.txt
+          printf '42\n' > artifacts/scoped-settlement/expected.txt
+          cmp artifacts/scoped-settlement/expected.txt artifacts/scoped-settlement/stdout.txt
+          test ! -s artifacts/scoped-settlement/stderr.txt
+          echo "ATTO_SCOPED_SETTLEMENT_NATIVE_AOT_PASS cases=32"
       - name: Execute exact lifecycle and independent reference matrix
         shell: bash
         env:

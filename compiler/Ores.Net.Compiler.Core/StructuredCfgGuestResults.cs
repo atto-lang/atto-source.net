@@ -25,6 +25,8 @@ public static partial class OresStructuredCfgLowering
 
         private int Trap(StructuredTrap trap, ref Block block, Dictionary<string, Binding> variables)
         {
+            if (trap.Type != GuestResultTypes.TrapWrap(trap.Operand.Type))
+                throw new FormatException("Unverified trap operand/result layout");
             if (outlineTrap is null) throw new FormatException("Result trap requires the verified module ABI");
 
             var captures = new SortedSet<string>(StringComparer.Ordinal);
@@ -83,6 +85,7 @@ public static partial class OresStructuredCfgLowering
                 StructuredErrorTest test => [test.Error],
                 StructuredResult result => [result.Value],
                 StructuredTrap trap => [trap.Operand],
+                StructuredTrapOptionSuccess normalized => [normalized.Operand],
                 StructuredResultInspect { Fallback: { } fallback } result => [result.Result, fallback],
                 StructuredResultInspect result => [result.Result],
                 StructuredBool or StructuredInt or StructuredNone or StructuredGuestError or StructuredGuestText => [],

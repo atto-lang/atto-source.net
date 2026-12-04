@@ -34,6 +34,7 @@ internal sealed record ValueMatch(Expression Subject, List<ValueArm> Arms) : Exp
 internal abstract record Statement;
 internal sealed record LocalBinding(string Name, Expression Initializer) : Statement;
 internal sealed record PrintLine(Expression Value) : Statement;
+internal sealed record PrintRecord(string Text) : Statement;
 internal sealed record MutablePointerCall(string Helper, string Storage, Expression? Scalar = null) : Statement;
 internal sealed record ReturnStmt(Expression Value) : Statement;
 internal sealed record ConditionalReturnStmt(Expression Condition, Expression Value) : Statement;
@@ -177,6 +178,9 @@ internal sealed class Parser
     private readonly string _source;
     private int _position;
     private bool _originalTokenStream = true;
+    private bool _matcherProfile;
+    private readonly Dictionary<string, long[][]> _matcherArrays = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, long[]> _matcherConstants = new(StringComparer.Ordinal);
     internal List<int> RedundantReturnOffsets { get; } = [];
     private string Peek => _tokens[_position];
     private bool Eat(string s) { if (Peek != s) return false; _position++; return true; }
@@ -198,6 +202,8 @@ internal sealed class Parser
                 or "define" or "namespace" or "use" or "pipe" or "rpipe"
                 or "sync" or "task" or "yield" or "ref" or "deref" or "unref")
             throw new CompilerError("E_NAME", $"expected snake_case identifier, got {name}");
+        if (_matcherConstants.ContainsKey(name) || _matcherArrays.ContainsKey(name))
+            throw new CompilerError("E_PATTERN_NAME", "compile-time Pattern name cannot escape or be shadowed");
         _position++;
         return name;
     }
@@ -220,21 +226,38 @@ internal sealed class Parser
                 while (i < source.Length && source[i] != '\n') i++;
                 continue;
             }
-            if (c > 127) throw new CompilerError("E_SOURCE", "non-ASCII program token");
+            if (c > 127 && !(c == '•' && !typedScalar && !countedReady))
+                throw new CompilerError("E_SOURCE", "non-ASCII program token");
             int start = i++;
-            if (c is >= 'a' and <= 'z' or >= 'A' and <= 'Z' or '_')
+            if (c == '"' && !typedScalar && !countedReady)
+            {
+                bool closed = false;
+                while (i < source.Length)
+                {
+                    char ch = source[i++];
+                    if (ch == '"') { closed = true; break; }
+                    if (ch == '\\' && i < source.Length) i++;
+                    else if (char.IsControl(ch)) break;
+                }
+                if (!closed) throw new CompilerError("E_STDIO_LITERAL", "unterminated string literal");
+            }
+            else if (c is >= 'a' and <= 'z' or >= 'A' and <= 'Z' or '_')
                 while (i < source.Length && (source[i] is >= 'a' and <= 'z' or >= 'A' and <= 'Z' or >= '0' and <= '9' or '_')) i++;
             else if (c is >= '0' and <= '9')
                 while (i < source.Length && source[i] is >= '0' and <= '9') i++;
             else if (c == '-' && i < source.Length && source[i] == '>') i++;
             else if (c is '=' or '>' && i < source.Length && source[i] == '=') i++;
+            else if (!typedScalar && !countedReady && _tokens.Count >= 2 && _tokens[0] == "const" && _tokens[1] == "Pattern" &&
+                c == '|' && i < source.Length && source[i] == '|') i++;
+            else if (!typedScalar && !countedReady && _tokens.Count >= 2 && _tokens[0] == "const" && _tokens[1] == "Pattern" && c is '[' or ']') { }
             else if ((countedReady || typedScalar) && i < source.Length && ((c == '&' && source[i] == '&') || (c == '|' && source[i] == '|') || (c is '<' or '>' or '!' && source[i] == '='))) i++;
             else if (countedReady && c is '[' or ']') { }
             else if (c == '|' && i < source.Length && source[i] == '>') i++;
             else if (c == '<' && i < source.Length && source[i] == '|') i++;
             // Tokenize < so unsupported nominal ADT patterns reach the
             // typed E_UNSUPPORTED_TYPE gate; it is not a scalar operator.
-            else if (!"(){}:;,+-*/^<>=.!".Contains(c))
+            else if (!"(){}:;,+-*/^<>=.!".Contains(c) &&
+                !(!typedScalar && !countedReady && (c == '|' || c == '•')))
                 throw new CompilerError("E_LEX", $"unsupported source character at {start}");
             // Only the contiguous seq! spelling is a sequence marker.
             // Do not absorb the start of != or turn separated bangs into keywords.
@@ -281,6 +304,157 @@ internal sealed class Parser
             throw new CompilerError("E_NAMED_STAGE_TRAILING", "standalone main required");
         return [new Function("main",[],CheckedType.Int,[new ReturnStmt(new Call(NamedStage.Identity,[upstream]))]),
             new Function(NamedStage.Identity,[param],CheckedType.Int,[new ReturnStmt(expression)], CompilerGenerated:true)];
+    }
+
+    // Token-only admission for one nonescaping standalone scalar callable.
+    // New punctuation is not a general expression operator.
+    private bool LeadingLambdaAhead() => Enumerable.Range(0, Math.Max(0, _tokens.Count-4))
+        .Any(i => _tokens[i] == "const" && _tokens[i+2] == "=" &&
+            (_tokens[i+3] == "<" || _tokens[i+4] == "•"));
+
+    private List<Function> ParseLeadingLambda()
+    {
+        const string target = "$leading_scalar_lambda";
+        CompilerError Deny(string why) => new("E_LEADING_LAMBDA", why);
+        Require("pub"); Require("fnc"); Require("main"); Require("("); Require(")");
+        if (!Eat(":")) Require("->");
+        Require("int"); Require("{");
+        HashSet<string> locals = new(StringComparer.Ordinal);
+        List<Statement> body = [];
+        string BindingName()
+        {
+            string n = Name();
+            if (n is "main" or "_" or "self" or "arguments" or "match" or "end")
+                throw Deny("invalid binding name");
+            return n;
+        }
+        Literal SignedLiteral()
+        {
+            bool negative = Eat("-");
+            string raw = Peek;
+            if (raw.Length == 0 || !raw.All(char.IsAsciiDigit) ||
+                !long.TryParse((negative ? "-" : "")+raw, NumberStyles.AllowLeadingSign,
+                    CultureInfo.InvariantCulture, out long n))
+                throw Deny("expected signed i64 literal");
+            _position++;
+            return new Literal(n);
+        }
+        string callable;
+        while (true)
+        {
+            Require("const");
+            string n = BindingName();
+            if (locals.Contains(n)) throw Deny("duplicate local");
+            Require("=");
+            if (Peek == "<" || Peek == "int")
+            {
+                callable = n;
+                if (Eat("<")) { Require("int"); Require(">"); }
+                else { Require("int"); Require("•"); }
+                break;
+            }
+            if (locals.Count >= 4) throw Deny("capture local limit");
+            var literal = SignedLiteral(); Require(";");
+            locals.Add(n);
+            body.Add(new LocalBinding(n,literal));
+        }
+        List<string> formals = [];
+        Require("|");
+        if (!Eat("|"))
+        {
+            do
+            {
+                string n;
+                if (Eat("int")) n = BindingName();
+                else { n = BindingName(); Require(":"); Require("int"); }
+                if (formals.Count >= 8 || formals.Contains(n))
+                    throw Deny("duplicate or excess formal");
+                formals.Add(n);
+            } while (Eat(","));
+            Require("|");
+        }
+        Require("->");
+        bool block = Eat("{"); if (block) Require("return");
+        List<string> captures = [];
+        int budget = 0;
+        Expression Scalar(bool allowNames, int min=0, int depth=0)
+        {
+            if (++budget > 128 || depth > 16) throw Deny("scalar expression budget");
+            Expression left;
+            if (Eat("(")) { left=Scalar(allowNames,0,depth+1); Require(")"); }
+            else if (Peek == "-" && _position+1 < _tokens.Count &&
+                _tokens[_position+1] == "9223372036854775808")
+                left=SignedLiteral();
+            else if (Eat("-")) left=new Binary("-",new Literal(0),Scalar(allowNames,30,depth+1));
+            else if (Peek.Length > 0 && char.IsAsciiDigit(Peek[0])) left=SignedLiteral();
+            else if (allowNames)
+            {
+                string n=BindingName();
+                if (!formals.Contains(n))
+                {
+                    if (!locals.Contains(n)) throw Deny("unknown capture");
+                    if (!captures.Contains(n)) captures.Add(n);
+                }
+                left=new Arg(n);
+            }
+            else throw Deny("arguments must be closed scalar arithmetic");
+            while (true)
+            {
+                int precedence=Peek=="*" ? 20 : Peek is "+" or "-" ? 10 : -1;
+                if (precedence<min) return left;
+                if (++budget>128) throw Deny("scalar expression budget");
+                string op=Peek; _position++;
+                left=new Binary(op,left,Scalar(allowNames,precedence+1,depth+1));
+            }
+        }
+        var result=Scalar(true);
+        if (block) { Require(";"); Require("}"); }
+        Require(";"); Require("return");
+        budget=0;
+        int calls=0;
+        Expression Terminal(int min=0, int depth=0)
+        {
+            if (++budget>128 || depth>16) throw Deny("terminal expression budget");
+            Expression left;
+            if (Eat("(")) { left=Terminal(0,depth+1); Require(")"); }
+            else if (Peek=="-" && _position+1<_tokens.Count &&
+                _tokens[_position+1]=="9223372036854775808") left=SignedLiteral();
+            else if (Eat("-")) left=new Binary("-",new Literal(0),Terminal(30,depth+1));
+            else if (Peek.Length>0 && char.IsAsciiDigit(Peek[0])) left=SignedLiteral();
+            else
+            {
+                if (Name()!=callable) throw Deny("terminal direct call required");
+                if (++calls>16) throw Deny("call count limit");
+                Require("(");
+                List<Expression> args=[];
+                for (int i=0;i<formals.Count;i++)
+                {
+                    if (i>0) Require(",");
+                    // No nested callable calls in argument expressions.
+                    args.Add(Scalar(false));
+                }
+                Require(")");
+                args.AddRange(captures.Select(n=>(Expression)new Arg(n)));
+                left=new Call(target,args);
+            }
+            while (true)
+            {
+                int precedence=Peek=="*" ? 20 : Peek is "+" or "-" ? 10 : -1;
+                if (precedence<min) return left;
+                if (++budget>128) throw Deny("terminal expression budget");
+                string op=Peek; _position++;
+                left=new Binary(op,left,Terminal(precedence+1,depth+1));
+            }
+        }
+        var answer=Terminal();
+        Require(";"); Require("}");
+        if (calls==0) throw Deny("unused callable");
+        if (Peek!="<eof>" || formals.Count+captures.Count>8)
+            throw Deny("standalone main and bounded scalar signature required");
+        body.Add(new ReturnStmt(answer));
+        return [new Function("main",[],CheckedType.Int,body),
+            new Function(target,formals.Concat(captures).ToList(),CheckedType.Int,
+                [new ReturnStmt(result)],CompilerGenerated:true)];
     }
 
     internal List<Function> Parse() => ParseCore(false);
@@ -384,6 +558,24 @@ internal sealed class Parser
 
     private List<Function> ParseCore(bool indexDeclarations)
     {
+        _matcherProfile = _tokens.Count >= 3 && _tokens[0] == "const" && _tokens[1] == "Pattern";
+        if (_matcherProfile)
+        {
+            if (indexDeclarations) throw new CompilerError("E_INDEX_PROFILE", "matcher descriptor profile changes declaration identity");
+            ReadMatcherPrelude();
+            // Other specialized source adapters do not share this descriptor environment.
+            // Reject their tokens instead of silently dispatching into a different parser.
+            if (_tokens.Skip(_position).Any(t => t is "|" or "||" or "•" or "Pointer" or "RawPointer"
+                    or "Storage" or "use" or "namespace" or "record" or "struct" or "define" or "|>" or "<|"))
+                throw new CompilerError("E_PATTERN_PROFILE", "unsupported syntax outside closed matcher prelude");
+        }
+        if (!_matcherProfile && LeadingLambdaAhead())
+        {
+            if (indexDeclarations) throw new CompilerError("E_INDEX_PROFILE", "generated callable identity");
+            return ParseLeadingLambda();
+        }
+        if (!_matcherProfile && _tokens.Any(t => t is "|" or "•"))
+            throw new CompilerError("E_LEX", "lambda punctuation outside leading scalar profile");
         if (indexDeclarations && (_tokens.Any(t => t is "use" or "namespace" or "Pointer" or "RawPointer") ||
             Enumerable.Range(0, _tokens.Count - 1).Any(i => _tokens[i] == "|>" && _tokens[i + 1] == "fnc")))
             throw new CompilerError("E_INDEX_PROFILE", "expected unrewritten root scalar declarations");
@@ -395,11 +587,11 @@ internal sealed class Parser
             return ParsePointPlacement();
         if (_tokens.Contains("RawPointer", StringComparer.Ordinal))
             return ParseReusableSlot();
-        var records = NominalRecordSource.Lower(_tokens);
+        var records = _matcherProfile ? null : NominalRecordSource.Lower(_tokens);
         if (indexDeclarations && records is not null)
             throw new CompilerError("E_INDEX_PROFILE", "nominal record lowering changes declaration identity");
         if (records is not null) { _originalTokenStream = false; _tokens.Clear(); _tokens.AddRange(records); }
-        var contextual = ContextualIntSource.Lower(_tokens);
+        var contextual = _matcherProfile ? null : ContextualIntSource.Lower(_tokens);
         if (indexDeclarations && contextual is not null)
             throw new CompilerError("E_INDEX_PROFILE", "contextual lowering changes declaration identity");
         if (contextual is not null) { _originalTokenStream = false; _tokens.Clear(); _tokens.AddRange(contextual); }
@@ -517,16 +709,68 @@ internal sealed class Parser
                 if (Eat("stdio"))
                 {
                     outputStarted = true;
-                    if (!Eat(".") || !Eat("println"))
-                        throw new CompilerError("E_STDIO", "only stdio.println(int) is supported");
+                    Require(".");
+                    string mode = Peek;
+                    if (mode is not ("print" or "println" or "log"))
+                        throw new CompilerError("E_STDIO", "unsupported direct stdio member");
+                    _position++;
                     Require("(");
-                    if (Eat(")"))
-                        throw new CompilerError("E_STDIO", "stdio.println requires exactly one int");
-                    var value = ParseExpr(0, 0);
+                    List<object> values = [];
+                    bool legacyDynamic = false;
                     if (!Eat(")"))
-                        throw new CompilerError("E_STDIO", "stdio.println requires exactly one int");
+                    {
+                        do
+                        {
+                            if (values.Count == 32) throw new CompilerError("E_STDIO_ARITY", "32 argument limit");
+                            if (Peek.StartsWith('"'))
+                            {
+                                try
+                                {
+                                    values.Add(System.Text.Json.JsonSerializer.Deserialize<string>(Peek)
+                                        ?? throw new CompilerError("E_STDIO_LITERAL", "invalid string"));
+                                }
+                                catch (System.Text.Json.JsonException)
+                                { throw new CompilerError("E_STDIO_LITERAL", "invalid string escape"); }
+                                _position++;
+                            }
+                            else if (Eat("true")) values.Add(new BoolLiteral(true));
+                            else if (Eat("false")) values.Add(new BoolLiteral(false));
+                            else
+                            {
+                                int start = _position;
+                                var expression = ParseExpr(0, 0);
+                                bool literal = (_position == start + 1 && _tokens[start].All(char.IsAsciiDigit))
+                                    || (_position == start + 2 && _tokens[start] == "-"
+                                        && _tokens[start + 1].All(char.IsAsciiDigit));
+                                if (!literal)
+                                {
+                                    // Only the legacy one-int println may accept runtime expressions.
+                                    if (mode != "println" || values.Count != 0 || Peek != ")")
+                                        throw new CompilerError("E_STDIO_LITERAL", "static scalar literal required");
+                                    statements.Add(new PrintLine(expression));
+                                    legacyDynamic = true;
+                                    break;
+                                }
+                                values.Add(expression);
+                            }
+                        } while (Eat(","));
+                        Require(")");
+                    }
                     Require(";");
-                    statements.Add(new PrintLine(value));
+                    if (legacyDynamic) continue;
+                    List<string> parts = [];
+                    foreach (object value in values)
+                        parts.Add(value switch
+                        {
+                            string str => str,
+                            Literal n => n.Number.ToString(CultureInfo.InvariantCulture),
+                            BoolLiteral b => b.Value ? "true" : "false",
+                            Binary("-", Literal { Number: 0 }, Literal { Number: >= 0 } n)
+                                => (-n.Number).ToString(CultureInfo.InvariantCulture),
+                            _ => throw new CompilerError("E_STDIO_LITERAL", "static scalar literal required")
+                        });
+                    string record = string.Join(mode == "log" ? " " : "", parts) + (mode == "print" ? "" : "\n");
+                    statements.Add(new PrintRecord(record));
                     continue;
                 }
                 throw new CompilerError("E_PARSE", "unsupported function statement");
@@ -1399,9 +1643,79 @@ internal sealed class Parser
         return left;
     }
 
+    private long ReadMatcherInteger()
+    {
+        bool negative=Eat("-");
+        string raw=Peek;
+        if (raw.Length==0 || raw.Any(c=>!char.IsAsciiDigit(c)))
+            throw new CompilerError("E_PATTERN_TYPE","matcher requires signed i64 literal");
+        _position++;
+        if (!long.TryParse((negative?"-":"")+raw,NumberStyles.AllowLeadingSign,CultureInfo.InvariantCulture,out long n))
+            throw new CompilerError("E_PATTERN_TYPE","matcher requires signed i64 literal");
+        return n;
+    }
+    private long[] ReadMatcherDescriptor(string declaring)
+    {
+        if (Eat("on"))
+        {
+            if (_matcherConstants.TryGetValue(Peek,out var previous)) { _position++; return previous; }
+            return [ReadMatcherInteger()];
+        }
+        Require("match"); Require("|");
+        string parameter=Name();
+        if (parameter=="_" || parameter==declaring || parameter is "match" or "on" or "over" or "end" or "when" or "eq")
+            throw new CompilerError("E_PATTERN_NAME","reserved or shadowed matcher parameter");
+        Require("|"); Require("->");
+        var values=new List<long>();
+        var unique=new HashSet<long>();
+        do
+        {
+            if (values.Count>=64) throw new CompilerError("E_PATTERN_LIMIT","matcher alternatives exceed 64");
+            if (!Eat(parameter)) throw new CompilerError("E_PATTERN_NAME","matcher must compare its own subject");
+            if (!Eat("eq") && !Eat("==")) throw new CompilerError("E_PATTERN_TYPE","matcher requires exact integer equality");
+            long v=ReadMatcherInteger();
+            if (!unique.Add(v)) throw new CompilerError("E_PATTERN_DUPLICATE","duplicate integer alternative");
+            values.Add(v);
+        } while (Eat("||"));
+        return values.ToArray();
+    }
+    private void ReadMatcherPrelude()
+    {
+        while (Eat("const"))
+        {
+            Require("Pattern");
+            bool array=Eat("[");
+            if (array) Require("]");
+            string name=Name();
+            if (name is "_" or "main" or "match" or "on" or "over" or "end" or "when" or "eq"
+                || _matcherConstants.Count+_matcherArrays.Count>=128)
+                throw new CompilerError("E_PATTERN_NAME","reserved or excessive Pattern name");
+            Require("=");
+            if (array)
+            {
+                Require("[");
+                var elements=new List<long[]>();
+                int alternatives=0;
+                do
+                {
+                    if (elements.Count>=64) throw new CompilerError("E_PATTERN_LIMIT","Pattern array exceeds 64");
+                    var element=ReadMatcherDescriptor(name);
+                    alternatives+=element.Length;
+                    if (alternatives>64) throw new CompilerError("E_PATTERN_LIMIT","expanded Pattern array exceeds 64");
+                    elements.Add(element);
+                } while (Eat(","));
+                Require("]");
+                _matcherArrays.Add(name,elements.ToArray());
+            }
+            else _matcherConstants.Add(name,ReadMatcherDescriptor(name));
+            Require(";");
+        }
+    }
+
     private Expression ParseValueMatch(int depth)
     {
         if (depth > 16) throw new CompilerError("E_LIMIT", "match nesting limit");
+        if (_matcherProfile && Eat("<")) { Require("int"); Require(">"); }
         var subject = ParseExpr(0, depth + 1);
         Require("over");
         List<ValueArm> arms = [];
@@ -1409,7 +1723,7 @@ internal sealed class Parser
         {
             if (Peek == "<eof>") throw new CompilerError("E_PARSE", "expected end of match");
             if (arms.Count >= 128) throw new CompilerError("E_LIMIT", "match arm limit");
-            Require("on");
+            if (!_matcherProfile || (!(_matcherConstants.ContainsKey(Peek) || _matcherArrays.ContainsKey(Peek) || Peek=="_"))) Require("on");
             // Scalar-only CIL matches must not silently treat the 'is' in
             // on is Ok<line> as a catch-all binding. Until Result/Option
             // lowering exists, reject the nominal variant profile explicitly.
@@ -1418,7 +1732,22 @@ internal sealed class Parser
                     "on is Ok/Err/Some/None requires typed ADT CIL lowering");
             long? literal = null;
             string? binder = null;
-            if (Eat("_"))
+            long[]? group = null;
+            if (_matcherProfile && _matcherConstants.TryGetValue(Peek,out var stored))
+            {
+                _position++;
+                group=stored;
+            }
+            else if (_matcherProfile && _matcherArrays.TryGetValue(Peek,out var array))
+            {
+                _position++;
+                Require("[");
+                long index=ReadMatcherInteger();
+                Require("]");
+                if (index<0 || index>=array.Length) throw new CompilerError("E_PATTERN_INDEX","index out of range");
+                group=array[(int)index];
+            }
+            else if (Eat("_"))
             {
                 // Wildcard: no binding.
             }
@@ -1471,7 +1800,12 @@ internal sealed class Parser
                 if (!Eat(",") && Peek != "end")
                     throw new CompilerError("E_PARSE", "expected comma after value arm");
             }
-            arms.Add(new ValueArm(literal, binder, guard, result));
+            if (group!=null)
+            {
+                if (arms.Count+group.Length>128) throw new CompilerError("E_PATTERN_LIMIT","expanded match arm limit");
+                foreach(long value in group) arms.Add(new ValueArm(value,null,guard,result));
+            }
+            else arms.Add(new ValueArm(literal, binder, guard, result));
         }
         Require("end");
         if (arms.Count == 0) throw new CompilerError("E_MATCH", "empty match");
@@ -1591,6 +1925,17 @@ internal sealed class CIL(List<Function> functions, bool allowStdio)
                                 WalkExpr(m.Scalar, function, scope, 0) != CheckedType.Int))
                             throw new CompilerError("E_POINTER_AUTHORITY", "invalid exclusive scalar operand");
                         WalkFunction(mutableId);
+                        break;
+                    case PrintRecord record:
+                        if (!allowStdio)
+                            throw new CompilerError("E_PERMISSION", "stdio requires host --allow-stdio");
+                        try
+                        {
+                            if (new UTF8Encoding(false, true).GetByteCount(record.Text) > 65536)
+                                throw new CompilerError("E_STDIO_LIMIT", "65536 UTF-8 byte record limit");
+                        }
+                        catch (EncoderFallbackException)
+                        { throw new CompilerError("E_STDIO_LITERAL", "invalid Unicode scalar text"); }
                         break;
                     case PrintLine p:
                         if (!allowStdio)
@@ -1826,8 +2171,8 @@ internal sealed class CIL(List<Function> functions, bool allowStdio)
         // Only a trusted host-approved CLI profile may bind guest stdout to
         // process-global System.Console. This grant is not a TenantVM
         // capability proof; untrusted tenants must use host-owned channels.
-        MemberReferenceHandle consoleWriteLine = default;
-        if (_functions.Any(f => f.Body.Any(stmt => stmt is PrintLine)))
+        MemberReferenceHandle consoleWriteLine = default, consoleWriteRecord = default;
+        if (_functions.Any(f => f.Body.Any(stmt => stmt is PrintLine or PrintRecord)))
         {
             if (!allowStdio)
                 throw new CompilerError("E_PERMISSION", "stdio requires host --allow-stdio");
@@ -1844,6 +2189,14 @@ internal sealed class CIL(List<Function> functions, bool allowStdio)
                 pars => pars.AddParameter().Type().Int64());
             consoleWriteLine = metadata.AddMemberReference(consoleType,
                 metadata.GetOrAddString("WriteLine"), metadata.GetOrAddBlob(signature));
+            if (_functions.Any(f => f.Body.Any(stmt => stmt is PrintRecord)))
+            {
+                var recordSignature = new BlobBuilder();
+                new BlobEncoder(recordSignature).MethodSignature().Parameters(1,
+                    ret => ret.Void(), pars => pars.AddParameter().Type().String());
+                consoleWriteRecord = metadata.AddMemberReference(consoleType,
+                    metadata.GetOrAddString("Write"), metadata.GetOrAddBlob(recordSignature));
+            }
         }
 
         // Four immutable local slots plus the disjoint nested match slots.
@@ -1970,6 +2323,13 @@ internal sealed class CIL(List<Function> functions, bool allowStdio)
                         il.LoadLocalAddress(bindings[m.Storage]);
                         if (m.Scalar != null) Generate(m.Scalar, f, il, bindings, 0);
                         il.Call(MetadataTokens.MethodDefinitionHandle(_symbols[m.Helper] + 1));
+                        break;
+                    case PrintRecord record:
+                        if (record.Text.Length != 0)
+                        {
+                            il.LoadString(metadata.GetOrAddUserString(record.Text));
+                            il.Call(consoleWriteRecord);
+                        }
                         break;
                     case PrintLine p:
                         Generate(p.Value, f, il, bindings, 0);
@@ -2257,6 +2617,23 @@ internal static class Program
 {
     private static int Main(string[] args)
     {
+        if (args.Contains("--venv-compiler-facts-v1", StringComparer.Ordinal))
+        {
+            if (args.Length != 1) { Console.Error.WriteLine("--venv-compiler-facts-v1 must be used alone"); return 64; }
+            var arch = System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture switch
+            {
+                System.Runtime.InteropServices.Architecture.X64 => "x86_64",
+                System.Runtime.InteropServices.Architecture.Arm64 => "aarch64",
+                System.Runtime.InteropServices.Architecture.X86 => "x86",
+                _ => "unknown"
+            };
+            string os = OperatingSystem.IsLinux() ? "linux" : OperatingSystem.IsWindows() ? "windows" :
+                OperatingSystem.IsMacOS() ? "macos" : "unknown";
+            string version = typeof(Program).Assembly.GetName().Version?.ToString() ?? "unverified";
+            Console.Write($"atto-compiler-facts-v1\nbackend=net\nversion={version}\ncompiler_host_arch={arch}\ncompiler_host_os={os}\noutput_family=cil-subset\nsource_commit=unverified\nartifact_sha256=unverified\nruntime_abi=unverified\nmemory_abi=unverified\nmemory_enforcement=unverified\nguest_aot=unverified\nguest_zero_gc=unverified\ncompiler_execution=not-authorized\n");
+            return 0;
+        }
+        if (args.Length > 0 && (args[0] == "--sequence-cil-v1" || args[0] == "--sequence-heap32-cil-v1")) return SequenceCompiler.Run(args);
         if (args.Length > 0 && args[0] == "--index-facts-v1")
             return IndexDeclarationsV1.Run(args);
         if (args.Length == 3 && args[0] == "--counted-ready-v1") return CountedReadyCompiler.Run(args[1], args[2]);

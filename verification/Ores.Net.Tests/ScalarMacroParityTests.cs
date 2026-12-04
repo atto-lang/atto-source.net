@@ -210,6 +210,19 @@ public static class ScalarMacroParityTests
             "non-identifier bang invocation cannot bypass compile-time admission");
         Reject(LiteralMacro + MainSource("literal!(const dynamic_name)"),
             "Unknown or unsupported scalar identifier", "dynamic Const<int> must fail before CIL");
+        // Match the released CLI fixture, including the arrow entry grammar.
+        const string runtimeConstFixture = """
+            define macro literal(Const<int> value) -> Syntax<Expr> {
+                return quote(value);
+            }
+            pub fnc main() -> int {
+                return literal!(const runtime_value);
+            }
+            """;
+        Reject(runtimeConstFixture, "Unknown or unsupported scalar identifier",
+            "released CLI runtime-name fixture must fail for the scalar identifier");
+        Expect42(runtimeConstFixture.Replace("runtime_value", "(6 * 7)", StringComparison.Ordinal),
+            "paired positive fixture admits a closed checked expression");
         Reject(LiteralMacro + MainSource("literal!(const 9223372036854775807 + 1)"),
             "NET_MACRO_CONST_OVERFLOW", "checked constant overflow");
         Reject(LiteralMacro + MainSource("literal!(const -(-9223372036854775808))"),

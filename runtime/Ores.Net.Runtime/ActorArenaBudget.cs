@@ -12,7 +12,8 @@ public sealed class ActorArenaBudget
     public static ActorArenaBudget Process { get; } =
         new(DefaultProcessLimitBytes);
 
-    private readonly object _gate = new();
+    // A single accounting gate makes tenant/process updates indivisible.
+    private static readonly object _gate = new();
     private long _reservedBytes;
 
     public ActorArenaBudget(long limitBytes)
@@ -28,6 +29,48 @@ public sealed class ActorArenaBudget
     {
         get { lock (_gate) return _reservedBytes; }
     }
+
+    // Trusted native owner must acknowledge only after the associated storage
+    // is physically freed. Receipt identity carries its exact two charges.
+    internal sealed class Reservation
+    {
+        private readonly ActorArenaBudget _tenant, _process;
+        private readonly int _bytes;
+        private bool _released;
+        private Reservation(ActorArenaBudget tenant, ActorArenaBudget process, int bytes)
+        { _tenant = tenant; _process = process; _bytes = bytes; }
+
+        internal static Reservation Acquire(ActorArenaBudget tenant, ActorArenaBudget process, int bytes)
+        {
+            if (bytes <= 0) throw new ArgumentOutOfRangeException(nameof(bytes));
+            var receipt = new Reservation(tenant, process, bytes);
+            lock (_gate)
+            {
+                if (tenant._reservedBytes > tenant.LimitBytes - bytes ||
+                    process._reservedBytes > process.LimitBytes - bytes)
+                    throw new InvalidOperationException("Aggregate actor arena native-memory budget exhausted");
+                tenant._reservedBytes += bytes;
+                if (!ReferenceEquals(tenant, process)) process._reservedBytes += bytes;
+                return receipt;
+            }
+        }
+
+        internal bool AcknowledgeReclaim()
+        {
+            lock (_gate)
+            {
+                if (_released) return false;
+                if (_tenant._reservedBytes < _bytes || _process._reservedBytes < _bytes)
+                    throw new InvalidOperationException("Actor arena budget refund would underflow");
+                _tenant._reservedBytes -= _bytes;
+                if (!ReferenceEquals(_tenant, _process)) _process._reservedBytes -= _bytes;
+                _released = true;
+                return true;
+            }
+        }
+    }
+
+    internal Reservation ReservePair(int bytes) => Reservation.Acquire(this, Process, bytes);
 
     internal void Reserve(int bytes)
     {

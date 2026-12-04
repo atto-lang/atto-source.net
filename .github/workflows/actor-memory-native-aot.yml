@@ -58,4 +58,5 @@ jobs:
           grep -Fx 'PASS actor-scalar-sealed-schema-native-probe: immutable i64/bool layout, forged tags, block counts and stale receive frames denied; NOT compiled .atto' "$RUNNER_TEMP/actor-memory-native.log"
           grep -Fx 'PASS actor-scalar-nativeaot-parallel-transfer: i64 swap is simultaneous, malformed second destination is failure-atomic; NOT compiled .atto' "$RUNNER_TEMP/actor-memory-native.log"
           grep -Fx 'PASS actor-stack-nativeaot-terminal-quota: depth, aggregate bytes, oversized frame all terminal after catch; sibling survives; no native budget leak; NOT compiled .atto' "$RUNNER_TEMP/actor-memory-native.log"
+          grep -Fx 'SCALAR_EDGE_STACK_SCRATCH_PASS histories=226 negative=5 measured_swaps=8192 managed_bytes=0' "$RUNNER_TEMP/actor-memory-native.log"
           sha256sum "$output/$BINARY"

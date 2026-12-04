@@ -35,7 +35,7 @@ internal static class DirectionalValuePipeStructuredTests
                 throw new Exception("Incorrect pipeline diagnostic: " + error.Message);
             return;
         }
-        throw new Exception("Unsupported pipeline reached structured compiler admission");
+        throw new Exception($"Unsupported pipeline reached structured compiler admission: expected {expected}; source={source}");
     }
 
     public static void Run()
@@ -127,7 +127,14 @@ internal static class DirectionalValuePipeStructuredTests
         CheckCil("fnc main():int{return true |> match over { is bool -> 42; };}",
             42, "statically proven bool type pattern");
         RejectStructured("fnc main():int{return 7 |> match over { 7 -> 42; on _ -> 0; };}", "MATCH_SYNTAX");
-        RejectStructured("fnc main():int{return 7 |> match over { _ -> 0; };}", "MATCH_SYNTAX");
+        // Bare wildcard is an admitted direct pattern (atto-spec #469).
+        // Keep the legacy on spelling, and reject arms after full coverage.
+        CheckCil("fnc main():int{return 7 |> match over { _ -> 42; };}",
+            42, "bare wildcard receiver");
+        CheckCil("fnc main():int{return 7 |> match over { on _ -> 42; };}",
+            42, "legacy wildcard receiver");
+        RejectStructured("fnc main():int{return 7 |> match over { _ -> 42; on 7 -> 0; };}",
+            "MATCH_UNREACHABLE_ARM");
         RejectStructured("fnc main():int{return 7 |> match over { is bool -> 42; on _ -> 0; };}", "MATCH_PATTERN_TYPE");
         RejectStructured("fnc main():int{return 7 |> match over { is int -> 42; on _ -> 0; };}", "MATCH_UNREACHABLE_ARM");
 

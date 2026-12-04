@@ -246,7 +246,7 @@ public unsafe sealed class ActorArena : IDisposable
     private bool _retired;
     private bool _reclaimed;
     private bool _budgetRefunded;
-    private bool _processBudgetReserved;
+    private ActorArenaBudget.Reservation? _eagerReservation, _persistentReservation, _scratchReservation;
 
     public ActorArena(ulong actorId, ulong incarnation,
         int persistentBytes = 8 * 1024 * 1024,
@@ -300,16 +300,9 @@ public unsafe sealed class ActorArena : IDisposable
             return;
         }
 
-        _budget.Reserve(_budgetBytes);
+        _eagerReservation = _budget.ReservePair(_budgetBytes);
         try
         {
-            // Runtime/tenant budgets cannot bypass the process-wide cap.
-            if (!ReferenceEquals(_budget, ActorArenaBudget.Process))
-            {
-                ActorArenaBudget.Process.Reserve(_budgetBytes);
-                _processBudgetReserved = true;
-            }
-
             _authority = Guid.NewGuid();
             if (_authority == Guid.Empty)
                 throw new InvalidOperationException(
@@ -343,12 +336,8 @@ public unsafe sealed class ActorArena : IDisposable
                 NativeMemory.AlignedFree(_persistent);
                 _persistent = null;
             }
-            if (_processBudgetReserved)
-            {
-                ActorArenaBudget.Process.Refund(_budgetBytes);
-                _processBudgetReserved = false;
-            }
-            _budget.Refund(_budgetBytes);
+            _eagerReservation.AcknowledgeReclaim();
+            _eagerReservation = null;
             _budgetRefunded = true;
             throw;
         }
@@ -475,7 +464,7 @@ public unsafe sealed class ActorArena : IDisposable
             ulong generation = slot.Generation == 0 ? 1 : slot.Generation;
             var issued = new ActorArenaHandle(_authority, slotId, generation,
                 _actorId, _incarnation, bytes);
-            EnsureBackingLocked(ref _persistent, ref _persistentCommitted,
+            EnsureBackingLocked(ref _persistent, ref _persistentCommitted, ref _persistentReservation,
                 checked(aligned + bytes), _persistentPhysicalBytes, _persistentHighWater);
             Zero(_persistent + aligned, bytes);
 
@@ -793,7 +782,7 @@ public unsafe sealed class ActorArena : IDisposable
             // the new high-water mark. A reconstructed matching tuple is not
             // equivalent to this capability.
             var issued = new ActorScratchHandle(_authority, turn.Epoch, aligned, bytes);
-            EnsureBackingLocked(ref _scratch, ref _scratchCommitted,
+            EnsureBackingLocked(ref _scratch, ref _scratchCommitted, ref _scratchReservation,
                 checked(aligned + bytes), _scratchPhysicalBytes, _scratchHighWater);
             Zero(_scratch + aligned, bytes);
             if (!_issuedScratch.Add(issued))
@@ -1023,21 +1012,11 @@ public unsafe sealed class ActorArena : IDisposable
 
         if (!_budgetRefunded)
         {
-            int physicallyReleased = checked(_persistentCommitted + _scratchCommitted);
-            int charged = _demandBacked ? physicallyReleased : _budgetBytes;
-            // Reclaim is a one-shot after the last turn, loan and FFI pin.
-            // The accounting refund happens only after native scrub and free.
-            if (charged != 0)
-            {
-                _budget.Refund(charged);
-                if (_demandBacked && !ReferenceEquals(_budget, ActorArenaBudget.Process))
-                    ActorArenaBudget.Process.Refund(charged);
-                else if (_processBudgetReserved)
-                {
-                    ActorArenaBudget.Process.Refund(charged);
-                    _processBudgetReserved = false;
-                }
-            }
+            // Both native slabs have been freed. Each exact receipt refunds once.
+            _persistentReservation?.AcknowledgeReclaim();
+            _scratchReservation?.AcknowledgeReclaim();
+            _eagerReservation?.AcknowledgeReclaim();
+            _persistentReservation = _scratchReservation = _eagerReservation = null;
             _persistentCommitted = 0;
             _scratchCommitted = 0;
             _budgetRefunded = true;
@@ -1067,6 +1046,7 @@ public unsafe sealed class ActorArena : IDisposable
     // while opaque handles keep the same logical offsets and slot generations.
     // This mode is *not* valid for raw-pointer FFI loans or realtime turns.
     private void EnsureBackingLocked(ref byte* pointer, ref int committed,
+        ref ActorArenaBudget.Reservation? receipt,
         int required, int maximumPhysicalBytes, int liveHighWater)
     {
         if (required <= committed) return;
@@ -1083,29 +1063,19 @@ public unsafe sealed class ActorArena : IDisposable
         while (next < required)
             next = next > maximumPhysicalBytes / 2 ? maximumPhysicalBytes : checked(next * 2);
 
-        int delta = checked(next - committed);
-        _budget.Reserve(delta);
-        bool processReserved = false;
+        // Old and replacement slabs coexist until copy and physical free.
+        // Reserve the entire replacement, not merely the net growth delta.
+        int oldCommitted = committed;
+        var replacementReceipt = _budget.ReservePair(next);
         byte* replacement = null;
         try
         {
-            if (!ReferenceEquals(_budget, ActorArenaBudget.Process))
-            {
-                ActorArenaBudget.Process.Reserve(delta);
-                processReserved = true;
-            }
             replacement = (byte*)NativeMemory.AlignedAlloc((nuint)next, (nuint)SlabAlignment);
             if (replacement == null)
                 throw new OutOfMemoryException("Unable to grow actor-private native backing");
             Zero(replacement, next);
             if (pointer != null)
-            {
                 Buffer.MemoryCopy(pointer, replacement, next, liveHighWater);
-                Zero(pointer, committed);
-                NativeMemory.AlignedFree(pointer);
-            }
-            pointer = replacement;
-            committed = next;
         }
         catch
         {
@@ -1114,11 +1084,22 @@ public unsafe sealed class ActorArena : IDisposable
                 Zero(replacement, next);
                 NativeMemory.AlignedFree(replacement);
             }
-            if (processReserved)
-                ActorArenaBudget.Process.Refund(delta);
-            _budget.Refund(delta);
+            replacementReceipt.AcknowledgeReclaim();
             throw;
         }
+
+        // Preparation succeeded. No replacement rollback after publication.
+        // Scrub and release the old slab before refunding its physical charge.
+        if (pointer != null)
+        {
+            Zero(pointer, oldCommitted);
+            NativeMemory.AlignedFree(pointer);
+        }
+        pointer = replacement;
+        committed = next;
+        var oldReceipt = receipt;
+        receipt = replacementReceipt;
+        oldReceipt?.AcknowledgeReclaim();
     }
 
     private static int RoundUp(int value, int alignment)
