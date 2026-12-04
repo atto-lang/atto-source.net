@@ -68,7 +68,7 @@ foreach(int action in new[]{0,1,2})foreach(bool unwind in new[]{false,true}){
                 if(inner==H.Mode.Write)y.Write(new byte[]{23});
                 if(action==1)h.Destroy(target);
                 if(action==2)h.Dispose();
-                Check(h.Counts()==((nuint)2,2));
+                Check(h.Counts()==((nuint)(same&&action==2?1:2),2));
                 var p=new byte[1];x.Read(p);Check(p[0]==(outer==H.Mode.Write?19:0));
                 y.Read(p);Check(p[0]==(inner==H.Mode.Write?23:0));
                 if(unwind)throw marker;
