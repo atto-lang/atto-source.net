@@ -24,6 +24,8 @@ public static partial class OresStructuredParser
             foreach (var arm in match.Arms)
             {
                 if (arm.Guard is { } guard) children.Add(guard);
+                if (arm.Body is { } prefix)
+                    foreach (var declaration in prefix.Cast<StructuredLet>()) children.Add(declaration.Initializer);
                 children.Add(arm.Value!);
             }
             return TaggedPostfix(TypedNode(new StructuredMatchValue(offset, match), children.ToArray()), depth);
@@ -154,10 +156,32 @@ public static partial class OresStructuredParser
                         else
                         {
                             bool braced = Take("{");
+                            var prefix = new List<StructuredStmt>();
+                            // Reuse the ordinary fixed scalar declaration parser.
+                            while (braced && Current.Text is ("val" or "const" or "int"))
+                            {
+                                if (subject.Type != IrValueType.Bool || prefix.Count >= 4 ||
+                                    guard is not null || binding is not null)
+                                    throw Error("MATCH_LOCAL_PROFILE: fixed bool arm prefix only");
+                                bool typed = Current.Text == "int" ||
+                                    index + 1 < tokens.Count && tokens[index + 1].Text == "int" ||
+                                    index + 3 < tokens.Count && tokens[index + 2].Text == ":" &&
+                                        tokens[index + 3].Text == "int";
+                                if (!typed) throw Error("MATCH_LOCAL_TYPE: explicit int required");
+                                if (++statements > MaxStatements) throw Error("Structured match statement budget exceeded");
+                                var (statement, terminal) = Statement(depth + 1);
+                                if (terminal || statement is not StructuredLet declaration ||
+                                    declaration.Kind is not (StructuredBindingKind.Val or StructuredBindingKind.Const) ||
+                                    declaration.ValueType != IrValueType.I64 ||
+                                    !ClosedMatchIntInitializer(declaration.Initializer))
+                                    throw Error("MATCH_LOCAL_PROFILE: fixed scalar initializer required");
+                                prefix.Add(declaration);
+                            }
                             if (braced && !Take("return") && !Take("^"))
                                 throw Error("MATCH_ARM_RETURN_REQUIRED: a value match block requires return or ^");
                             if (!braced && !arrow) throw Error("Expected a match arm block or '->'");
-                            var value = ReadMatchStatementArm(depth + 1, result ?? context, writebackRoot);
+                            var value = ReadMatchStatementArm(depth + 1, prefix.Count == 0 ? result ?? context : IrValueType.I64, writebackRoot && prefix.Count == 0);
+                            if (prefix.Count != 0) Require(value, IrValueType.I64, "MATCH_LOCAL_TYPE: int result required");
                             if (value.Type is IrValueType.FixedArrayI64 or IrValueType.Void)
                                 throw Error("MATCH_VALUE_ABI_UNSUPPORTED: match requires a supported scalar or tagged result");
                             result ??= value.Type;
@@ -168,7 +192,8 @@ public static partial class OresStructuredParser
                                 Expect("}");
                             }
                             else Take(";");
-                            arms.Add(new StructuredMatchArm(tags, literal, binding, bindingType, guard, null, value, wholeAlias, LiteralGroup: membership));
+                            arms.Add(new StructuredMatchArm(tags, literal, binding, bindingType, guard,
+                                prefix.Count == 0 ? null : prefix.AsReadOnly(), value, wholeAlias, LiteralGroup: membership));
                         }
                     }
                     finally { scopes.RemoveAt(scopes.Count - 1); }
@@ -182,6 +207,18 @@ public static partial class OresStructuredParser
             }
             finally { expectedExpressionType = context; }
         }
+
+        // Only existing scalar reads and checked arithmetic in this first prefix.
+        private static bool ClosedMatchIntInitializer(StructuredExpr expression) =>
+            expression.Type == IrValueType.I64 && (expression switch
+            {
+                StructuredInt or StructuredRead => true,
+                StructuredNegate unary => ClosedMatchIntInitializer(unary.Value),
+                StructuredBinary binary when binary.Operator is
+                    (StructuredOperator.Add or StructuredOperator.Subtract or StructuredOperator.Multiply) =>
+                    ClosedMatchIntInitializer(binary.Left) && ClosedMatchIntInitializer(binary.Right),
+                _ => false
+            });
 
         // Scalar imperative switch: no new guest container, no local return scope.
         private StructuredMatch ReadScalarSwitch(int depth, bool explicitDo)

@@ -6,6 +6,35 @@ using Ores.Net.Compiler;
 
 internal static class StructuredCfgLoweringTests
 {
+    public static void RunFixedMatchLocals()
+    {
+        foreach (var (source, expected) in new (string, long)[] {
+            ("fnc main():int{val int result=match true over on true -> {val int local=7;return local;} on false -> {const int local=9;return local;} end;return result;}",7),
+            ("fnc main():int{val int result=match false over on true -> {val int local=7;return local;} on false -> {const int local=9;return local;} end;return result;}",9),
+            ("fnc main():int{return match true over on false -> 0,on true -> {int local=40;return local+2;} end;}",42),
+            ("fnc main():int{val int n=9223372036854775807;return match true over on true -> {const int local=42;return local;} on false -> {val int local=n+1;return local;} end;}",42)
+        }) Check(source, expected, "fixed match locals", executeClr:true, requireScalarOnly:true);
+        foreach (var prefix in new[] {
+            "let int local=7;return local;",
+            "const local=7;return local;",
+            "const bool local=true;return local;",
+            "val int local=true;return local;",
+            "const int local=7;val int local=9;return local;",
+            "val int local=7;return false;",
+            "val int local=7;local;"
+        })
+        {
+            string source="fnc main():int{return match true over on true -> {"+prefix+"} on false -> 0 end;}";
+            try { _ = OresStructuredCfgLowering.Lower(source); }
+            catch (FormatException) { continue; }
+            throw new Exception("Fixed match accepted invalid prefix: "+prefix);
+        }
+        const string escape="fnc main():int{val int r=match true over on true -> {val int local=7;return local;} on false -> 0 end;return local;}";
+        try { _ = OresStructuredCfgLowering.Lower(escape); }
+        catch (FormatException) { Console.WriteLine("NET_FIXED_MATCH_LOCALS_PASS positives=4 negatives=8"); return; }
+        throw new Exception("Match arm local escaped lexical scope");
+    }
+
     public static void RunPatternMembership()
     {
         // Exercise production structured CFG + emitted CIL, not a host matcher.
@@ -501,6 +530,7 @@ internal static class StructuredCfgLoweringTests
     public static void Run()
     {
         RunPatternMembership();
+        RunFixedMatchLocals();
         Check("pub fnc <int> main() { return 42; }", 42, "angle entry", executeClr:true);
         Check("fnc <int> twice(int x) { return x*2; } pub fnc main():int { return twice(21); }",
             42, "angle helper", executeClr:true);
