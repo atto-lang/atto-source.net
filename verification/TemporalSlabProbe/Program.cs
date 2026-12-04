@@ -47,3 +47,48 @@ for(int i=0;i<128;i++){
     Check(h.Counts()==((nuint)0,0));Deny(()=>escaped!.Write(new byte[]{0}));
 }
 Console.WriteLine("NET_TEMPORAL_PASS dual_reader_stop=100 nested_stop_unwind=128");
+
+
+int matrixCases=0,matrixDenied=0,matrixUnwind=0,staleViews=0;
+foreach(int cap in new[]{1,2,3})foreach(bool same in new[]{false,true})
+foreach(var outer in new[]{H.Mode.Read,H.Mode.Write})foreach(var inner in new[]{H.Mode.Read,H.Mode.Write})
+foreach(int action in new[]{0,1,2})foreach(bool unwind in new[]{false,true}){
+    using var h=new H(new ActorSlabHeapConfig(65536,65536){CommitGranule=4096,HandleCapacity=2,HandleGenerationBits=2},2,cap);
+    var a=h.Allocate(4);var b=h.Allocate(4);var target=same?a:b;
+    bool admit=cap>=2&&(!same||(outer==H.Mode.Read&&inner==H.Mode.Read));
+    var marker=new Exception("matrix unwind");
+    var views=new List<H.LoanView>();
+    int result=-1;bool caught=false;
+    try{
+        result=h.WithLoan(a,outer,x=>{
+            views.Add(x);
+            if(outer==H.Mode.Write)x.Write(new byte[]{19});
+            Func<int> nested=()=>h.WithLoan(target,inner,y=>{
+                Check(admit);views.Add(y);
+                if(inner==H.Mode.Write)y.Write(new byte[]{23});
+                if(action==1)h.Destroy(target);
+                if(action==2)h.Dispose();
+                Check(h.Counts()==((nuint)(same&&action==2?1:2),2));
+                var p=new byte[1];x.Read(p);Check(p[0]==(outer==H.Mode.Write?19:0));
+                y.Read(p);Check(p[0]==(inner==H.Mode.Write?23:0));
+                if(unwind)throw marker;
+                return 42;
+            });
+            if(!admit){Deny(()=>nested());Check(h.Counts()==((nuint)2,1));return 0;}
+            return nested();
+        });
+    }catch(Exception e)when(ReferenceEquals(e,marker)){caught=true;}
+    if(!admit){Check(!caught&&result==0);matrixDenied++;}
+    else if(unwind){Check(caught);matrixUnwind++;}
+    else Check(!caught&&result==42);
+    nuint live=(nuint)(admit&&action==2?0:admit&&action==1?1:2);
+    Check(h.Counts()==(live,0));
+    foreach(var v in views){Deny(()=>v.Read(new byte[1]));Deny(()=>v.Write(new byte[]{0}));staleViews+=2;}
+    if(admit&&action!=0)Deny(()=>h.Acquire(target,H.Mode.Read));
+    if(!(admit&&(action==2||(action==1&&same))))
+        Check(h.WithLoan(a,H.Mode.Read,v=>{var p=new byte[1];v.Read(p);return p[0];})==(outer==H.Mode.Write?19:0));
+    h.Dispose();Check(h.Counts()==((nuint)0,0));matrixCases++;
+}
+Check(matrixCases==144&&matrixDenied==84&&matrixUnwind==30&&staleViews==408);
+Console.WriteLine("TEMPORAL_NATIVE_MATRIX_PASS cases=144 denied=84 unwind=30");
+Console.WriteLine("TEMPORAL_REVOKED_VIEWS_PASS accesses=408");
