@@ -285,6 +285,29 @@ public unsafe sealed class ActorArena : IDisposable
     public GuestChargeResult ChargeOperation(ActorTurn turn, ulong weight) =>
         Charge(turn, weight, backedge: false);
 
+    /// <summary>
+    /// Pre-work admission for verified resumable operations. DispatchFull
+    /// changes neither fuel ledger nor poll phase; caller must redispatch
+    /// before retrying, and must not execute denied work. No suspension is
+    /// performed here. Legacy ChargeOperation/ChargeBackedge stay observational.
+    /// </summary>
+    public GuestAdmission AdmitOperation(ActorTurn turn, ulong weight)
+    {
+        lock (_gate)
+        {
+            EnsureActive(turn);
+            if (weight is 0 or > GuestCooperationBudget.MaximumCharge)
+                throw new ArgumentOutOfRangeException(nameof(weight));
+            if (weight > _meter.Snapshot().RemainingFuel)
+                TerminalFailure("Actor logical fuel exhausted");
+            if (!_meter.FitsDispatch(weight))
+                return GuestAdmission.DispatchFull;
+            // Charge checks the tenant under its own gate before local debit.
+            return Charge(turn, weight, backedge: false).PollDue
+                ? GuestAdmission.Poll : GuestAdmission.Continue;
+        }
+    }
+
     private GuestChargeResult Charge(ActorTurn turn, ulong weight, bool backedge)
     {
         lock (_gate)
