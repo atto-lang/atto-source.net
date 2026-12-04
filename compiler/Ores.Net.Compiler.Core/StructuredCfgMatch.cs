@@ -145,6 +145,12 @@ public static partial class OresStructuredCfgLowering
 
                 if (arm.Value is { } expression)
                 {
+                    if (arm.Body is { } prefix)
+                    {
+                        // Only the selected edge evaluates the fixed prefix.
+                        selected = EmitStatements(prefix, selected, environment)
+                            ?? throw new FormatException("Value match prefix cannot terminate");
+                    }
                     int value = PackedValue(expression, ref selected, environment);
                     continuation.Finish(selected, environment, value);
                 }
