@@ -49,8 +49,10 @@ public static partial class OresStructuredCfgLowering
         {
             string name;
             do { name = "_atto_trap_" + nextTrap++; } while (declarations.ContainsKey(name));
-            var resultType = GuestResultTypes.Wrap(operand.Type);
-            var result = operand.Type == IrValueType.ResultI64Text
+            var resultType = GuestResultTypes.TrapWrap(operand.Type);
+            StructuredExpr result = operand.Type == IrValueType.OptionI64
+                ? new StructuredTrapOptionSuccess(operand.Offset, operand)
+                : operand.Type == IrValueType.ResultI64Text
                 ? new StructuredResultWiden(operand.Offset, operand)
                 : operand.Type.IsResult() ? operand
                 : new StructuredResult(operand.Offset, operand, Success: true, resultType);
@@ -304,6 +306,27 @@ public static partial class OresStructuredCfgLowering
                     return (Emit(block, CfgOpcode.ReadOptionI64Tag, IrValueType.Bool, left: value),
                         Emit(block, CfgOpcode.ReadOptionI64Payload, IrValueType.I64, left: value));
                 }
+                case StructuredConditional choice when choice.Type == IrValueType.OptionI64:
+                {
+                    // Pure conditional Option branches join the split SSA tag
+                    // and payload, not a scalar or a heap carrier. Only the
+                    // selected arm executes (including its effects).
+                    int condition = Expression(choice.Test, ref block, variables);
+                    var yes = NewBlock();
+                    var no = NewBlock();
+                    var join = NewBlock();
+                    int tag = NextValue();
+                    int payload = NextValue();
+                    join.Parameters.Add(new CfgParameter(tag, IrValueType.Bool));
+                    join.Parameters.Add(new CfgParameter(payload, IrValueType.I64));
+                    block.Terminator = new CfgBranch(condition, yes.Name, [], no.Name, []);
+                    var a = OptionParts(choice.WhenTrue, ref yes, variables);
+                    yes.Terminator = new CfgJump(join.Name, [a.Tag, a.Payload]);
+                    var b = OptionParts(choice.WhenFalse, ref no, variables);
+                    no.Terminator = new CfgJump(join.Name, [b.Tag, b.Payload]);
+                    block = join;
+                    return (tag, payload);
+                }
                 case StructuredSyncTaskValue task when task.Type == IrValueType.OptionI64:
                 {
                     int value = InlineTaskValue(task, ref block, variables);
@@ -391,10 +414,28 @@ public static partial class OresStructuredCfgLowering
                 }
                 case StructuredResult result:
                     return ConstructResult(result, ref block, variables);
+                case StructuredTrapOptionSuccess normalized:
+                {
+                    var (tag, payload) = OptionParts(normalized.Operand, ref block, variables);
+                    return Emit(block, CfgOpcode.TrapNormalizeOption, IrValueType.ResultI64,
+                        left: tag, right: payload);
+                }
                 case StructuredTrap trap:
                     return Trap(trap, ref block, variables);
                 case StructuredResultInspect selected:
                 {
+                    // Only an already-defined Option SSA read. All initializer
+                    // effects have completed outside the trap; neither payload
+                    // nor absence identity can escape a direct Boolean query.
+                    if (selected.Type == IrValueType.Bool && selected.Fallback is null &&
+                        selected.Operation is CfgOpcode.ResultIsOk or CfgOpcode.ResultIsErr &&
+                        selected.Result is StructuredTrap { Type: IrValueType.ResultI64,
+                            Operand: StructuredRead { Type: IrValueType.OptionI64 } read })
+                    {
+                        int tag = OptionParts(read, ref block, variables).Tag;
+                        return selected.Operation == CfgOpcode.ResultIsOk ? tag
+                            : Emit(block, CfgOpcode.BoolNot, IrValueType.Bool, left: tag);
+                    }
                     int result = Expression(selected.Result, ref block, variables);
                     int? fallback = selected.Fallback is null ? null : Expression(selected.Fallback, ref block, variables);
                     return Emit(block, selected.Operation, selected.Type, left: result, right: fallback);
