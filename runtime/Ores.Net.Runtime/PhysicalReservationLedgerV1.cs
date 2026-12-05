@@ -29,7 +29,7 @@ public sealed class PhysicalReservationLedgerV1 {
   if(bytes==0)throw new ArgumentOutOfRangeException(nameof(bytes));
   lock(gate){
    if(bytes>cap-used)return null;
-   for(int i=0;i<receipts.Length;i++)if(receipts[i] is null&&generations[i]!=ulong.MaxValue){
+   for(int i=0;i<receipts.Length;i++)if(receipts[i] is null&&tickets[i]==0&&generations[i]!=ulong.MaxValue){
     var r=new Receipt();receipts[i]=r;charges[i]=bytes;used+=bytes;return r;
    }
    return null;
