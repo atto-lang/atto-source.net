@@ -54,3 +54,31 @@ Check(maxPlan.Victim(512,0,0)==null);
 Check(maxPlan.GlobalVictim(0,511,0)==null);
 Check(maxPlan.Victim(0,-1,0)==null);
 Console.WriteLine("NUMA_MAX_BOUNDARY_PASS 45990 oracle comparisons");
+
+// Check exact tier ordering, not merely uniqueness, on mixed known/unknown topology.
+// Rotate each tier by slicing, independently of the implementation's rotation+rank.
+long orderCases=0;
+for(int n=2;n<=64;n++){
+ var loc=new Location[n];
+ for(int i=0;i<n;i++) loc[i]=l[i%l.Length];
+ var p=CarrierTopologyPlan.Build(loc)!;
+ for(int thief=0;thief<n;thief++){
+  var groups=Enumerable.Range(0,5).Select(t=>Enumerable.Range(0,n)
+   .Where(j=>j!=thief&&CarrierTopologyPlan.Tier(loc[thief],loc[j])==t).ToArray()).ToArray();
+  foreach(int rotation in new[]{int.MinValue,int.MinValue+1,-1,0,1,int.MaxValue-1,int.MaxValue}){
+   var oracle=new List<int>();
+   foreach(var group in groups){
+    if(group.Length==0)continue;
+    int start=rotation%group.Length;
+    if(start<0)start+=group.Length;
+    oracle.AddRange(group.Skip(start));oracle.AddRange(group.Take(start));
+   }
+   Check(oracle.Count==n-1);
+   for(int k=0;k<n-1;k++){Check(p.Victim(thief,k,rotation)==oracle[k]);orderCases++;}
+  }
+ }
+}
+Check(orderCases==611520);
+var wrapProbe=CarrierTopologyPlan.Build(new[]{l[0],l[1],l[2],l[3]})!;
+Check(wrapProbe.Victim(3,2,int.MaxValue-1)==2);
+Console.WriteLine($"NUMA_TIER_ORDER_PASS {orderCases} rank selections");
