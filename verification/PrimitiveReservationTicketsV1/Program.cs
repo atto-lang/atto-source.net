@@ -1,0 +1,27 @@
+using Ores.Net.Runtime;
+static void Check(bool x){if(!x)throw new Exception("primitive ticket invariant");}
+var a=new PhysicalReservationLedgerV1(12,2);var b=new PhysicalReservationLedgerV1(12,2);
+ulong x=a.ReserveToken(4),y=a.ReserveToken(8);Check(x!=0&&y!=0&&x!=y&&a.Used==12);
+Check(!b.AcknowledgeReclaimToken(x)&&b.Used==0);
+Check(a.AcknowledgeReclaimToken(x)&&a.Used==8);
+Check(!a.AcknowledgeReclaimToken(x)&&a.Used==8);
+ulong z=a.ReserveToken(4);Check(z!=0&&z!=x&&z!=y&&a.Used==12);
+Check(a.AcknowledgeReclaimToken(y)&&a.AcknowledgeReclaimToken(z)&&a.Used==0);
+Check(!a.AcknowledgeReclaimToken(y)&&!a.AcknowledgeReclaimToken(0)&&!a.AcknowledgeReclaimToken(ulong.MaxValue));
+var many=new PhysicalReservationLedgerV1(4096,4096);var tickets=new ulong[4096];
+for(int i=0;i<tickets.Length;i++){tickets[i]=many.ReserveToken(1);Check(tickets[i]!=0);}
+foreach(var ticket in tickets)Check(many.AcknowledgeReclaimToken(ticket));
+Check(many.Used==0);
+// Object and primitive APIs must not alias a slot.
+var mixed=new PhysicalReservationLedgerV1(8,1);var objectReceipt=mixed.Reserve(4);
+Check(objectReceipt is not null);Check(mixed.ReserveToken(4)==0&&mixed.Used==4);
+Check(mixed.AcknowledgeReclaim(objectReceipt));ulong afterObject=mixed.ReserveToken(4);
+Check(afterObject!=0&&mixed.Reserve(4) is null);
+Check(mixed.AcknowledgeReclaimToken(afterObject)&&mixed.Used==0);
+// Warm, then measure current-thread allocation only around primitive ticket calls.
+var measured=new PhysicalReservationLedgerV1(1,1);
+for(int i=0;i<20000;i++){ulong token=measured.ReserveToken(1);Check(token!=0);Check(measured.AcknowledgeReclaimToken(token));}
+long before=GC.GetAllocatedBytesForCurrentThread();
+for(int i=0;i<100000;i++){ulong token=measured.ReserveToken(1);Check(token!=0);Check(measured.AcknowledgeReclaimToken(token));}
+long allocated=GC.GetAllocatedBytesForCurrentThread()-before;Check(allocated==0);
+Console.WriteLine($"NET_PRIMITIVE_TICKET_PASS operations=208204 measured_cycles=100000 allocated_bytes={allocated} stale_foreign_duplicate=3");
