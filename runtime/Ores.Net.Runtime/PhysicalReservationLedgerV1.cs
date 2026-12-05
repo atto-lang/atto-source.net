@@ -7,12 +7,24 @@ public sealed class PhysicalReservationLedgerV1 {
  private readonly ulong cap;
  private readonly Receipt?[] receipts;
  private readonly ulong[] charges,generations,tickets;
- // Monotonic unsigned ticket IDs; zero and UInt64.MaxValue are reserved.
- private ulong nextTicket=1;
+ // Process-wide namespace + per-ledger sequence makes scalar tokens foreign-safe.
+ private const int MaxLedgerNamespace=0x00ff_ffff;
+ private const ulong TicketSequenceLimit=(1UL<<40)-1UL;
+ private static int nextLedgerNamespace=1;
+ private readonly ulong ticketPrefix;
+ private ulong nextTicketSequence=1;
+ private static int MintLedgerNamespace(){
+  while(true){
+   int current=Volatile.Read(ref nextLedgerNamespace);
+   if(current<=0||current>MaxLedgerNamespace)throw new InvalidOperationException("primitive ticket ledger namespace exhausted");
+   if(Interlocked.CompareExchange(ref nextLedgerNamespace,current+1,current)==current)return current;
+  }
+ }
  private ulong used;
  public PhysicalReservationLedgerV1(ulong cap,int capacity){
   if(capacity<1||capacity>65536)throw new ArgumentOutOfRangeException(nameof(capacity));
   this.cap=cap;receipts=new Receipt?[capacity];charges=new ulong[capacity];generations=new ulong[capacity];tickets=new ulong[capacity];
+  ticketPrefix=((ulong)MintLedgerNamespace())<<40;
   Array.Fill(generations,1UL);
  }
 #if ATTO_LEDGER_FINAL_GENERATION_TEST
@@ -39,16 +51,16 @@ public sealed class PhysicalReservationLedgerV1 {
  public ulong ReserveToken(ulong bytes){
   if(bytes==0)throw new ArgumentOutOfRangeException(nameof(bytes));
   lock(gate){
-   if(nextTicket==ulong.MaxValue||bytes>cap-used)return 0;
+   if(nextTicketSequence==0||nextTicketSequence>=TicketSequenceLimit||bytes>cap-used)return 0;
    for(int i=0;i<receipts.Length;i++)if(receipts[i] is null&&tickets[i]==0&&generations[i]!=ulong.MaxValue){
-    ulong ticket=nextTicket++;
+    ulong ticket=ticketPrefix|nextTicketSequence++;
     charges[i]=bytes;tickets[i]=ticket;used+=bytes;
     return ticket;
    }
    return 0;
   }
  }
- // Ledger-local, single-use, monotonic token; cannot be replayed after reclaim.
+ // Process-unique namespace, single-use token; foreign and stale tokens cannot refund.
  public bool AcknowledgeReclaimToken(ulong ticket){
   if(ticket==0||ticket==ulong.MaxValue)return false;
   lock(gate){
