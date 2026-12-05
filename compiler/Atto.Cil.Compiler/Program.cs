@@ -450,17 +450,18 @@ internal sealed class Parser
         Require(";"); Require("return");
         budget=0;
         int calls=0;
-        Expression Terminal(int min=0, int depth=0)
+        Expression Terminal(int min=0, int depth=0, bool argument=false)
         {
             if (++budget>128 || depth>16) throw Deny("terminal expression budget");
             Expression left;
-            if (Eat("(")) { left=Terminal(0,depth+1); Require(")"); }
+            if (Eat("(")) { left=Terminal(0,depth+1,argument); Require(")"); }
             else if (Peek=="-" && _position+1<_tokens.Count &&
                 _tokens[_position+1]=="9223372036854775808") left=SignedLiteral();
-            else if (Eat("-")) left=new Binary("-",new Literal(0),Terminal(30,depth+1));
+            else if (Eat("-")) left=new Binary("-",new Literal(0),Terminal(30,depth+1,argument));
             else if (Peek.Length>0 && char.IsAsciiDigit(Peek[0])) left=SignedLiteral();
             else
             {
+                if (argument && Peek!=callable) throw Deny("arguments must be closed scalar arithmetic");
                 if (Name()!=callable) throw Deny("terminal direct call required");
                 if (++calls>16) throw Deny("call count limit");
                 Require("(");
@@ -468,8 +469,9 @@ internal sealed class Parser
                 for (int i=0;i<formals.Count;i++)
                 {
                     if (i>0) Require(",");
-                    // No nested callable calls in argument expressions.
-                    args.Add(Scalar(false));
+                    // Nested direct calls use the same checked terminal AST and
+                    // shared depth, expression and call budgets as the caller.
+                    args.Add(Terminal(0,depth+1,true));
                 }
                 Require(")");
                 args.AddRange(captures.Select(n=>(Expression)new Arg(n)));
@@ -481,7 +483,7 @@ internal sealed class Parser
                 if (precedence<min) return left;
                 if (++budget>128) throw Deny("terminal expression budget");
                 string op=Peek; _position++;
-                left=new Binary(op,left,Terminal(precedence+1,depth+1));
+                left=new Binary(op,left,Terminal(precedence+1,depth+1,argument));
             }
         }
         var answer=Terminal();

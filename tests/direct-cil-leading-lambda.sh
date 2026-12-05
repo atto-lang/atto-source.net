@@ -51,11 +51,19 @@ positive nullary_bullet 'const f = int • || -> 31; return f();' 31
 positive nullary_repeat 'const f = <int> || -> 21; return f()+f();' 42
 positive terminal_order 'const f = int • |int x| -> x; return f(20)-f(3);' 17
 positive terminal_group 'const f = <int> |int x| -> x; return (f(3)+f(2))*f(13);' 65
-negative nested 'const f = <int> |int x| -> x; return f(f(42));' 'E_LEADING_LAMBDA: arguments must be closed scalar arithmetic'
+positive nested 'const offset = 2; const f = <int> |int x| -> x+offset; return f(f(38));' 42
+positive nested_bullet 'const offset = 2; const f = int • |int x| -> x+offset; return f(f(18))+f(18);' 42
+positive nested_order 'const f = <int> |int x,int y| -> x-y; return f(f(50,3),5);' 42
+positive nested_wide 'const f = <int> |int x| -> x+1; return f(f(9223372036854775805));' 9223372036854775807
+negative nested_unknown 'const f = <int> |int x| -> x; return f(other(42));' 'E_LEADING_LAMBDA: arguments must be closed scalar arithmetic'
+negative nested_arity 'const f = <int> |int x| -> x; return f(f());' 'E_LEADING_LAMBDA: arguments must be closed scalar arithmetic'
+negative nested_local 'const offset = 2; const f = <int> |int x| -> x; return f(f(offset));' 'E_LEADING_LAMBDA: arguments must be closed scalar arithmetic'
+deep=$(printf 'f(%.0s' {1..18})42$(printf ')%.0s' {1..18})
+negative nested_limit "const f = <int> |int x| -> x; return $deep;" 'E_LEADING_LAMBDA: call count limit'
 negative unused 'const f = int • || -> 42; return 42;' 'E_LEADING_LAMBDA: unused callable'
 negative terminal_capture 'const offset = 2; const f = <int> |int x| -> x+offset; return f(40)+offset;' 'E_LEADING_LAMBDA: terminal direct call required'
 negative duplicate_param 'const f = <int> |int x,int x| -> x; return f(1,2);' 'E_LEADING_LAMBDA: duplicate or excess formal'
 negative missing_pipe 'const f = int • (int x) -> x; return f(42);' 'E_PARSE: expected |; got ('
 negative postfix 'const f = <int> |int x| -> x as <int>; return f(42);' 'E_PARSE: expected ;; got as'
-test "$pass" = 15; test "$reject" = 12
+test "$pass" = 19; test "$reject" = 15
 echo "DIRECT_CIL_LEADING_SCALAR_PASS guests=$pass rejected=$reject"
