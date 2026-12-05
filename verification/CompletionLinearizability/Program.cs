@@ -44,6 +44,20 @@ static class Program
         }
         return Visit(initial,0);
     }
+    static void EmitReceipt(bool preclaim, Event[] events, State final)
+    {
+        var path=Environment.GetEnvironmentVariable("ATTO_COMPLETION_RECEIPTS");
+        if(string.IsNullOrEmpty(path)) return;
+        var receipt=new {
+            schema="atto.completion.history.v1", preclaim,
+            events=System.Linq.Enumerable.ToArray(System.Linq.Enumerable.Select(events,e=>new {
+                op=e.Op.ToString().ToLowerInvariant(), begin=e.Begin-1, end=e.End-1, result=e.Result
+            })),
+            final=new {pending=new[]{final.P0,final.P1}, running=final.Running,
+                generation=final.Generation, closed=final.Closed, original_active=final.OriginalActive}
+        };
+        System.IO.File.AppendAllText(path,System.Text.Json.JsonSerializer.Serialize(receipt)+"\n");
+    }
     static int Run(bool preclaim, Op[] ops, int round, int[]? ordered = null)
     {
         var f=new SelectContinuationFence(1,2);
@@ -96,6 +110,7 @@ static class Program
         Require(held==final.Running);
         Require(f.RetirementReady==(final.Closed && held==0 && !final.P0 && !final.P1));
         Require(Check(initial,events,final));
+        EmitReceipt(preclaim,events,final);
         int overlaps=0;
         for(int i=0;i<3;i++)for(int j=i+1;j<3;j++)
             if(events[i].Begin<events[j].End && events[j].Begin<events[i].End) overlaps++;
