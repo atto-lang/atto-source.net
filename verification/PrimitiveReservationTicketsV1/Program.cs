@@ -46,6 +46,20 @@ for(int round=0;round<64;round++){
  Check(contended.Used==0);ulong reused=contended.ReserveToken(7);
  Check(reused!=0&&contended.AcknowledgeReclaimToken(reused)&&contended.Used==0);
 }
+// Sequence exhaustion never wraps or reissues a prior ticket.
+var exhausted=new PhysicalReservationLedgerV1(1,1);
+var sequenceField=typeof(PhysicalReservationLedgerV1).GetField("nextTicketSequence",System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Instance)!;
+sequenceField.SetValue(exhausted,(1UL<<40)-2UL);
+ulong last=exhausted.ReserveToken(1);Check(last!=0&&last!=ulong.MaxValue);
+Check(exhausted.ReserveToken(1)==0);
+Check(exhausted.AcknowledgeReclaimToken(last));
+Check(exhausted.ReserveToken(1)==0);
+// Namespace exhaustion is fail-closed and cannot wrap to an old ledger namespace.
+var namespaceField=typeof(PhysicalReservationLedgerV1).GetField("nextLedgerNamespace",System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Static)!;
+namespaceField.SetValue(null,0x01000000);
+bool namespaceExhausted=false;
+try{_ = new PhysicalReservationLedgerV1(1,1);}catch(InvalidOperationException){namespaceExhausted=true;}
+Check(namespaceExhausted);
 // Warm, then measure current-thread allocation only around primitive ticket calls.
 var measured=new PhysicalReservationLedgerV1(1,1);
 for(int i=0;i<20000;i++){ulong token=measured.ReserveToken(1);Check(token!=0);Check(measured.AcknowledgeReclaimToken(token));}
