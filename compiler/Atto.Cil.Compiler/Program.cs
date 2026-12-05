@@ -2025,23 +2025,8 @@ internal sealed class CIL(List<Function> functions, bool allowStdio)
                         break;
                     case ReturnStmt r:
                     {
-                        // The typed scalar grammar has immutable parameters and no
-                        // assignment or local bindings. Use only the immediately
-                        // preceding checked single-arm terminal guard, not a
-                        // name-based fact propagated into nested expressions.
-                        string? positive = null;
-                        if (function.ParameterTypes != null && function.ReturnType == CheckedType.Int &&
-                            statementIndex > 0 && scope.Count == 0 &&
-                            function.Body[statementIndex - 1] is TypedIfStmt
-                            {
-                                Condition: Binary("<=", Arg parameter, Literal { Number: 0 }),
-                                No: null
-                            } guard && guard.Yes.Count == 1 && guard.Yes[0] is ReturnStmt)
-                        {
-                            int slot = function.Args.IndexOf(parameter.Name);
-                            if (slot >= 0 && function.ParameterType(slot) == CheckedType.Int)
-                                positive = parameter.Name;
-                        }
+                        string? positive = scope.Count == 0
+                            ? PositiveDivisorForReturn(function, statementIndex) : null;
                         CheckedType resultType = WalkExpr(r.Value, function,
                             scope, 0, positive);
                         CheckedType declared = _functions[id].ReturnType;
@@ -2229,6 +2214,24 @@ internal sealed class CIL(List<Function> functions, bool allowStdio)
                 default: throw new CompilerError("E_TYPE", "unsupported expression");
             }
         }
+    }
+
+    // The typed scalar grammar has immutable parameters and no assignment.
+    // Both checker and emitter use this same narrow top-level guard witness.
+    private static string? PositiveDivisorForReturn(Function function, int index)
+    {
+        if (function.ParameterTypes != null && function.ReturnType == CheckedType.Int &&
+            index > 0 && function.Body[index - 1] is TypedIfStmt
+            {
+                Condition: Binary("<=", Arg parameter, Literal { Number: 0 }),
+                No: null
+            } guard && guard.Yes.Count == 1 && guard.Yes[0] is ReturnStmt)
+        {
+            int slot = function.Args.IndexOf(parameter.Name);
+            if (slot >= 0 && function.ParameterType(slot) == CheckedType.Int)
+                return parameter.Name;
+        }
+        return null;
     }
 
     // The direct CIL profile has no typed guest unwind for hardware division
@@ -2474,8 +2477,9 @@ internal sealed class CIL(List<Function> functions, bool allowStdio)
                     }
                 }
             }
-            foreach (var statement in f.Body)
+            for (int statementIndex = 0; statementIndex < f.Body.Count; statementIndex++)
             {
+                var statement = f.Body[statementIndex];
                 switch (statement)
                 {
                     case LocalBinding l:
@@ -2512,7 +2516,8 @@ internal sealed class CIL(List<Function> functions, bool allowStdio)
                         il.MarkLabel(skip);
                         break;
                     case ReturnStmt r:
-                        Generate(r.Value, f, il, bindings, 0);
+                        Generate(r.Value, f, il, bindings, 0, positive: bindings.Count == 0
+                            ? PositiveDivisorForReturn(f, statementIndex) : null);
                         il.OpCode(ILOpCode.Ret);
                         break;
                     default:
@@ -2615,7 +2620,7 @@ internal sealed class CIL(List<Function> functions, bool allowStdio)
     }
 
     private void Generate(Expression e, Function f, InstructionEncoder il,
-        Dictionary<string, int> bindings, int matchDepth, int callDepth = 0)
+        Dictionary<string, int> bindings, int matchDepth, int callDepth = 0, string? positive = null)
     {
         switch (e)
         {
@@ -2642,7 +2647,9 @@ internal sealed class CIL(List<Function> functions, bool allowStdio)
                     il.MarkLabel(logicalJoin);
                     return;
                 }
-                if (b.Op == "/") CheckIntegerDivision(b);
+                if (b.Op == "/" && !(positive != null && b.Right is Arg divisor &&
+                    divisor.Name == positive && !bindings.ContainsKey(divisor.Name)))
+                    CheckIntegerDivision(b);
                 Generate(b.Left, f, il, bindings, matchDepth, callDepth);
                 Generate(b.Right, f, il, bindings, matchDepth, callDepth);
                 if (b.Op is ">=" or "<=" or "neq" or "!=")
