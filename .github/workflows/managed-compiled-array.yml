@@ -27,7 +27,7 @@ jobs:
           test "$(git hash-object 'runtime/Ores.Net.Runtime/MultiPoolScopedAllocationV1.cs')" = f621f17901f8f2e268ccf3ae7cd8091b8163b656
           test "$(git hash-object 'runtime/Ores.Net.Runtime/GrowingArrayBackingV1.cs')" = 5489148dd71225b3c432da365b148eddcbac23f6
           test "$(git hash-object 'compiler/Ores.Net.Compiler.Core/GrowingArrayGuestEmitterV1.cs')" = 45ebedfad3e45099d5c2bc313b9c3d6e63b29249
-          test "$(git hash-object 'verification/managed-array-guest-v1/corpus.mjs')" = b50d6c41e775bdb5cb04cd9a052a3cafe8f6bd72
+          test "$(git hash-object 'verification/managed-array-guest-v1/corpus.mjs')" = 82c95d16096831ae92a4ee32d5645b28c8fb53d4
           test "$(git hash-object 'compiler/Ores.Net.Compiler/Program.cs')" = 0b25f17e77569b278b06bedef6433b2af81368e7
           dotnet --list-sdks
           dotnet publish compiler/Ores.Net.Compiler/Ores.Net.Compiler.csproj -c Release -r linux-x64 --self-contained true -p:PublishAot=true -o "$RUNNER_TEMP/compiler"
@@ -52,3 +52,5 @@ jobs:
           diff -u "$d/expected.txt" "$RUNNER_TEMP/native.out"
           echo "MANAGED_COMPILED_ARRAY_PASS mode=NativeAOT"
           cat "$d/counts.txt"
+          node -e 'const c=JSON.parse(require("fs").readFileSync(process.argv[1])); if(c.programs!==36||c.runs!==11556||c.rejected!==14||c.success+c.indexErrors+c.budgetErrors!==c.runs)process.exit(1)' "$d/counts.txt"
+          git diff --exit-code HEAD --
