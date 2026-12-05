@@ -33,5 +33,26 @@ try{
   const verified=invoke('bash',['verification/assert-linux-native-release.sh',exe]);assert.equal(verified.status,0,verified.stderr);
   const guest=invoke(exe,[]);assert.equal(guest.status,0,guest.stderr);assert.equal(guest.stdout,expected+'\n');assert.equal(guest.stderr,'');
  }
- console.log('NET_NATIVEAOT_ADAPTED_GUEST positive=65 wrong-oracle-control=1; seven selected faults NOT_EXECUTED');
+ // Require actual NativeAOT publication before observing any arithmetic failure.
+ const faults=corpus.cases.filter(c=>c.fault!==null);
+ assert.equal(faults.length,7);
+ let zeros=0,overflows=0;
+ for(const [i,c] of faults.entries()){
+  assert.ok(['division_by_zero','integer_overflow'].includes(c.fault));
+  const text=corpus.source.replace(wrapper,'pub fnc main(): int { return choose('+[c.flag,c.a,c.b].map(literal).join(',')+'); }');
+  writeFileSync(src,text);
+  const out=prefix+'-fault-'+i;
+  const published=invoke('bash',['scripts/publish-linux.sh',src,out,'--structured'],900000);
+  assert.equal(published.status,0,published.stderr);
+  const exe=join(root,out,'linux-x64','oreslang-app');
+  const verified=invoke('bash',['verification/assert-linux-native-release.sh',exe]);assert.equal(verified.status,0,verified.stderr);
+  const guest=invoke(exe,[]);
+  assert.equal(guest.status,70,JSON.stringify(c));
+  assert.equal(guest.stdout,'');
+  const expected=c.fault==='division_by_zero'?'Oreslang division by zero\n':'Oreslang arithmetic overflow\n';
+  assert.equal(guest.stderr,expected,JSON.stringify(c));
+  if(c.fault==='division_by_zero')zeros++;else overflows++;
+ }
+ assert.equal(zeros,6);assert.equal(overflows,1);
+ console.log('NET_NATIVEAOT_ADAPTED_GUEST positive=65 wrong-oracle-control=1 zero=6 overflow=1; host diagnostic classification, not guest Error ABI');
 }finally{rmSync(dir,{recursive:true,force:true});}
