@@ -5,6 +5,7 @@ on:
       - 'compiler/Atto.Cil.Compiler/**'
       - 'tests/direct-cil-leading-lambda.sh'
       - 'tests/direct-cil-nativeaot-host.sh'
+      - 'tests/direct-cil-nested-overflow.sh'
       - '.github/workflows/direct-cil-leading-lambda.yml'
 permissions:
   contents: read
@@ -34,6 +35,8 @@ jobs:
           dotnet build compiler/Atto.Cil.Compiler/Atto.Cil.Compiler.csproj -c Release -o "$RUNNER_TEMP/compiler"
           chmod +x tests/direct-cil-nativeaot-host.sh
           bash tests/direct-cil-leading-lambda.sh "$RUNNER_TEMP/compiler/Atto.Cil.Compiler.dll" "$PWD/tests/direct-cil-nativeaot-host.sh" | tee "$RUNNER_TEMP/lambda.receipt"
+          bash tests/direct-cil-nested-overflow.sh "$RUNNER_TEMP/compiler/Atto.Cil.Compiler.dll" "$PWD/tests/direct-cil-nativeaot-host.sh" | tee "$RUNNER_TEMP/overflow.receipt"
+          grep -Fx 'DIRECT_CIL_NESTED_OVERFLOW_PASS traps=4 values=1' "$RUNNER_TEMP/overflow.receipt"
           chmod -x tests/direct-cil-nativeaot-host.sh
           grep -Fx 'DIRECT_CIL_LEADING_SCALAR_PASS guests=19 rejected=15' "$RUNNER_TEMP/lambda.receipt"
           git diff --exit-code HEAD --
