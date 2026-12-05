@@ -50,7 +50,8 @@ public sealed class GrowingArrayBackingV1 : IDisposable {
     public void Dispose(){
         if(Thread.CurrentThread!=owner)throw new InvalidOperationException("foreign thread");
         if(closed)return;
+        closed=true; // quarantine on cleanup failure; never resume access
         for(int j=0;j<31;j++)WriteCell(j,0);
-        scope.Dispose();closed=true;
+        scope.Dispose();
     }
 }
