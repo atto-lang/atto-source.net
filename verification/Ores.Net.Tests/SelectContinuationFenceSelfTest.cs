@@ -16,8 +16,109 @@ internal static class SelectContinuationFenceSelfTest
         throw new Exception("select continuation fence admitted " + why);
     }
 
+    // Same eight-operation, five-step subset replayed against JS and Forge.
+    // Independent reference tracks logical tickets and physical leases separately.
+    private static void ResearchTraceDifferential()
+    {
+        for (int trace = 0; trace < 32768; trace++)
+        {
+            var fence = new SelectContinuationFence(maxTickets: 2);
+            var tickets = new List<(SelectContinuationFence.Ticket Ticket, bool Live)>();
+            var leases = new List<(SelectContinuationFence.Execution Lease, bool Live)>();
+            ulong generation = 1;
+            bool closed = false;
+            int Pending() => tickets.Count(t => t.Live);
+            int Running() => leases.Count(l => l.Live);
+            int code = trace;
+            try
+            {
+                for (int step = 0; step < 5; step++)
+                {
+                    int op = code % 8;
+                    code /= 8;
+                    switch (op)
+                    {
+                        case 0: case 7:
+                        {
+                            bool want = op == 0 && !closed && Pending() + Running() < 2;
+                            SelectContinuationFence.Ticket? ticket = null;
+                            try { ticket = fence.Register(op == 0 ? generation : generation - 1); }
+                            catch (InvalidOperationException) { }
+                            Require((ticket is not null) == want, "trace register");
+                            if (ticket is not null) tickets.Add((ticket, true));
+                            break;
+                        }
+                        case 1:
+                        {
+                            int last = tickets.Count - 1;
+                            bool want = last >= 0 && tickets[last].Live && !closed;
+                            var lease = fence.TryClaim(last < 0 ? null : tickets[last].Ticket);
+                            Require((lease is not null) == want, "trace claim");
+                            if (lease is not null)
+                            {
+                                tickets[last] = (tickets[last].Ticket, false);
+                                leases.Add((lease, true));
+                            }
+                            break;
+                        }
+                        case 2:
+                            if (tickets.Count > 0)
+                            {
+                                var t = tickets[0];
+                                Require(t.Ticket.Close() == t.Live, "trace cancel");
+                                tickets[0] = (t.Ticket, false);
+                            }
+                            break;
+                        case 3: case 4:
+                            if (leases.Count > 0)
+                            {
+                                int i = op == 3 ? 0 : leases.Count - 1;
+                                var l = leases[i];
+                                Require(l.Lease.Close() == l.Live, "trace release");
+                                leases[i] = (l.Lease, false);
+                            }
+                            break;
+                        case 5:
+                        {
+                            bool want = !closed && Running() == 0;
+                            Require(fence.Advance(generation) == want, "trace advance");
+                            if (want)
+                            {
+                                generation++;
+                                for (int i = 0; i < tickets.Count; i++)
+                                    tickets[i] = (tickets[i].Ticket, false);
+                            }
+                            break;
+                        }
+                        case 6:
+                            Require(fence.Close() == !closed, "trace close");
+                            closed = true;
+                            for (int i = 0; i < tickets.Count; i++)
+                                tickets[i] = (tickets[i].Ticket, false);
+                            break;
+                    }
+                    Require(fence.Generation == generation && fence.Closed == closed,
+                        "trace generation and close");
+                    Require(fence.PendingTickets == Pending() && fence.Executing == Running()
+                        && Pending() + Running() <= 2, "trace credit accounting");
+                    Require(fence.RetirementReady == (closed && Pending() == 0 && Running() == 0),
+                        "trace retirement");
+                    foreach (var t in tickets) Require(t.Ticket.Active == t.Live, "trace ticket liveness");
+                    foreach (var l in leases) Require(l.Lease.Active == l.Live, "trace lease liveness");
+                }
+            }
+            finally
+            {
+                fence.Close();
+                foreach (var l in leases) l.Lease.Dispose();
+            }
+            Require(fence.RetirementReady, "trace final cleanup");
+        }
+    }
+
     public static void Run(bool print = true)
     {
+        ResearchTraceDifferential();
         Reject<ArgumentOutOfRangeException>(
             () => _ = new SelectContinuationFence(generation: 0),
             "zero generation");
@@ -372,6 +473,45 @@ internal static class SelectContinuationFenceSelfTest
             oldTicket = stressTicket;
         }
         Require(stress.Close() && stress.RetirementReady, "stress retirement");
+
+        // One physically retained callback shares a two-credit domain with
+        // a peer that repeatedly claims and releases the remaining credit.
+        var mixedDispatch = new SelectContinuationFence(maxTickets: 2);
+        var stalledTicket = mixedDispatch.Register(1);
+        var releaseStalled = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var stalledInvocation = mixedDispatch.TryInvokeAsync(stalledTicket,
+            async () => { await releaseStalled.Task.ConfigureAwait(false); }).AsTask();
+        try
+        {
+            Require(mixedDispatch.Executing == 1 && !stalledInvocation.IsCompleted,
+                "stalled callback retains one execution credit");
+            for (int i = 0; i < 64; i++)
+            {
+                var peerTicket = mixedDispatch.Register(1);
+                Reject<InvalidOperationException>(() => _ = mixedDispatch.Register(1),
+                    "mixed execution and pending capacity");
+                Require(mixedDispatch.TryInvokeAsync(peerTicket, () => ValueTask.CompletedTask)
+                    .AsTask().WaitAsync(TimeSpan.FromSeconds(10)).GetAwaiter().GetResult(),
+                    "peer callback makes progress within test deadline");
+                Require(mixedDispatch.Executing == 1 && mixedDispatch.PendingTickets == 0,
+                    "peer retirement preserves stalled credit");
+                Require(!mixedDispatch.Advance(1), "live callback fences generation rollover");
+            }
+            Require(mixedDispatch.Close() && !mixedDispatch.RetirementReady,
+                "close must retain live callback");
+        }
+        finally
+        {
+            // Ensure closure even if a peer assertion fails; never hang the test
+            // indefinitely while waiting for physical retirement.
+            mixedDispatch.Close();
+            releaseStalled.TrySetCanceled();
+            try { stalledInvocation.WaitAsync(TimeSpan.FromSeconds(10)).GetAwaiter().GetResult(); }
+            catch (OperationCanceledException) { }
+        }
+        Require(stalledInvocation.IsCanceled && mixedDispatch.RetirementReady &&
+                mixedDispatch.Executing == 0 && mixedDispatch.PendingTickets == 0,
+            "cancelled physical callback releases only after exit");
 
         if (print) Console.WriteLine("Select continuation fence lifecycle checks passed");
     }

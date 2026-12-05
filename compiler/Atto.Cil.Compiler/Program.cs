@@ -450,17 +450,18 @@ internal sealed class Parser
         Require(";"); Require("return");
         budget=0;
         int calls=0;
-        Expression Terminal(int min=0, int depth=0)
+        Expression Terminal(int min=0, int depth=0, bool argument=false)
         {
             if (++budget>128 || depth>16) throw Deny("terminal expression budget");
             Expression left;
-            if (Eat("(")) { left=Terminal(0,depth+1); Require(")"); }
+            if (Eat("(")) { left=Terminal(0,depth+1,argument); Require(")"); }
             else if (Peek=="-" && _position+1<_tokens.Count &&
                 _tokens[_position+1]=="9223372036854775808") left=SignedLiteral();
-            else if (Eat("-")) left=new Binary("-",new Literal(0),Terminal(30,depth+1));
+            else if (Eat("-")) left=new Binary("-",new Literal(0),Terminal(30,depth+1,argument));
             else if (Peek.Length>0 && char.IsAsciiDigit(Peek[0])) left=SignedLiteral();
             else
             {
+                if (argument && Peek!=callable) throw Deny("arguments must be closed scalar arithmetic");
                 if (Name()!=callable) throw Deny("terminal direct call required");
                 if (++calls>16) throw Deny("call count limit");
                 Require("(");
@@ -468,8 +469,9 @@ internal sealed class Parser
                 for (int i=0;i<formals.Count;i++)
                 {
                     if (i>0) Require(",");
-                    // No nested callable calls in argument expressions.
-                    args.Add(Scalar(false));
+                    // Nested direct calls use the same checked terminal AST and
+                    // shared depth, expression and call budgets as the caller.
+                    args.Add(Terminal(0,depth+1,true));
                 }
                 Require(")");
                 args.AddRange(captures.Select(n=>(Expression)new Arg(n)));
@@ -481,7 +483,7 @@ internal sealed class Parser
                 if (precedence<min) return left;
                 if (++budget>128) throw Deny("terminal expression budget");
                 string op=Peek; _position++;
-                left=new Binary(op,left,Terminal(precedence+1,depth+1));
+                left=new Binary(op,left,Terminal(precedence+1,depth+1,argument));
             }
         }
         var answer=Terminal();
@@ -2262,16 +2264,16 @@ internal sealed class CIL(List<Function> functions, bool allowStdio)
         _ => null
     };
 
-    internal void Emit(string destination, string source)
+    internal void Emit(string destination, string source, string assemblyName = "AttoGuest")
     {
         Check();
         var metadata = new MetadataBuilder();
         var ilStream = new BlobBuilder();
         var bodyStream = new MethodBodyStreamEncoder(ilStream);
         var mvid = new Guid(SHA256.HashData(Encoding.UTF8.GetBytes(source)).AsSpan(0, 16));
-        metadata.AddModule(0, metadata.GetOrAddString("AttoGuest.dll"),
+        metadata.AddModule(0, metadata.GetOrAddString(assemblyName + ".dll"),
             metadata.GetOrAddGuid(mvid), default, default);
-        metadata.AddAssembly(metadata.GetOrAddString("AttoGuest"),
+        metadata.AddAssembly(metadata.GetOrAddString(assemblyName),
             new Version(1, 0, 0, 0), default, default, 0, AssemblyHashAlgorithm.None);
         var runtimeRef = metadata.AddAssemblyReference(
             metadata.GetOrAddString("System.Runtime"), new Version(8, 0, 0, 0), default,
@@ -2814,6 +2816,16 @@ internal static class Program
         if (args.Length > 0 && args[0] == "--index-facts-v1")
             return IndexDeclarationsV1.Run(args);
         if (args.Length == 3 && args[0] == "--counted-ready-v1") return CountedReadyCompiler.Run(args[1], args[2]);
+        string assemblyName = "AttoGuest";
+        if (args.Length == 3 && args[0].StartsWith("--assembly-name=", StringComparison.Ordinal))
+        {
+            assemblyName = args[0]["--assembly-name=".Length..];
+            if (assemblyName.Length < 1 || assemblyName.Length > 64 ||
+                !(assemblyName[0] is >= 'A' and <= 'Z' or >= 'a' and <= 'z') ||
+                assemblyName.Any(c => !(c is >= 'A' and <= 'Z' or >= 'a' and <= 'z' or >= '0' and <= '9' or '_')))
+            { Console.Error.WriteLine("E_ASSEMBLY_NAME: invalid simple guest name"); return 64; }
+            args = args[1..];
+        }
         bool typedScalar = args.Length == 3 && args[0] == "--typed-scalar-v1";
         if (typedScalar) args = args[1..];
         if ((args.Length != 2 && args.Length != 3) ||
@@ -2837,7 +2849,7 @@ internal static class Program
                     "attached actor state parsed, but guarded CIL lowering and actor lifecycle are unavailable");
             var parser = new Parser(source, typedScalar: typedScalar);
             var fns = typedScalar ? parser.ParseTypedScalar() : parser.Parse();
-            new CIL(fns, allowStdio: args.Length == 3).Emit(args[1], source);
+            new CIL(fns, allowStdio: args.Length == 3).Emit(args[1], source, assemblyName);
             foreach (int offset in parser.RedundantReturnOffsets)
                 Console.Error.WriteLine($"W_REDUNDANT_RETURN: redundant caret after return at source offset {offset}");
             Console.WriteLine($"ATTO_DIRECT_CIL_PASS functions={fns.Count}");
