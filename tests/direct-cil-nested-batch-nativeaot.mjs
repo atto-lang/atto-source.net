@@ -31,7 +31,8 @@ try{
   const {r,form}=selected[i],name='AttoCase_'+shard+'_'+i,id=r.id+'-'+form,dll=join(work,name+'.dll');
   writeFileSync(source,sourceFor(r,form));run('dotnet',[compiler,'--assembly-name='+name,source,dll],30000);
   assert.ok(statSync(dll).size>0);
-  const digest=hash(dll);run('dotnet',[compiler,'--assembly-name='+name,source,dll],30000);assert.equal(hash(dll),digest);
+  const digest=hash(dll),repeat=join(work,'repeat_'+name+'.dll');
+  run('dotnet',[compiler,'--assembly-name='+name,source,repeat],30000);assert.equal(hash(repeat),digest);rmSync(repeat);
   refs.push('<Reference Include="'+name+'"><HintPath>'+name+'.dll</HintPath><Aliases>'+name+'</Aliases><Private>true</Private></Reference>');
   aliases.push('extern alias '+name+';');
   calls.push('try { System.Console.WriteLine("'+id+'="+ '+name+'::AttoGenerated.Functions.main().ToString(System.Globalization.CultureInfo.InvariantCulture)); } catch(System.OverflowException){System.Console.WriteLine("'+id+'=E_OVERFLOW");}');
