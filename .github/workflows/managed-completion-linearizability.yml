@@ -6,6 +6,13 @@ on:
       - 'verification/CompletionLinearizability/**'
       - 'verification/CompletionIdentityHistoryReceipt.mjs'
       - '.github/workflows/managed-completion-linearizability.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'runtime/Ores.Net.Runtime/SelectContinuationFence.cs'
+      - 'verification/CompletionLinearizability/**'
+      - 'verification/CompletionIdentityHistoryReceipt.mjs'
+      - '.github/workflows/managed-completion-linearizability.yml'
   workflow_dispatch:
 permissions:
   contents: read
@@ -29,7 +36,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           git log -1 --format='SOURCE_HEAD_TREE_BEFORE %H %T'
           test "$(git hash-object verification/CompletionLinearizability/Program.cs)" = 730ca560e2fbdffee1e361f6f55ff15193f7303f
-          test "$(git hash-object verification/CompletionIdentityHistoryReceipt.mjs)" = 20606ea7fd54503515ba292f55c27f343fc258e1
+          test "$(git hash-object verification/CompletionIdentityHistoryReceipt.mjs)" = 27d63a57e762f8adbe907d55b0c90a871aa843eb
           export ATTO_COMPLETION_RECEIPTS="$RUNNER_TEMP/completion-history.ndjson"
           rm -f -- "$ATTO_COMPLETION_RECEIPTS"
           dotnet run --project verification/CompletionLinearizability/CompletionLinearizability.csproj -c Release | tee "$RUNNER_TEMP/managed-completion-history.log"
