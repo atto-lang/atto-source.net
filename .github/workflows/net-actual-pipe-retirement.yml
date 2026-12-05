@@ -1,0 +1,32 @@
+name: NET actual pipe retirement
+on:
+  pull_request:
+    paths: ['verification/Ores.Net.Tests/ActorArenaExternalCompletionSelfTest.cs','.github/workflows/net-actual-pipe-retirement.yml','runtime/Ores.Net.Runtime/**','verification/Ores.Net.ActorExternalCompletionProbe/**','build/**']
+  push:
+    branches: [main]
+    paths: ['verification/Ores.Net.Tests/ActorArenaExternalCompletionSelfTest.cs','.github/workflows/net-actual-pipe-retirement.yml','runtime/Ores.Net.Runtime/**','verification/Ores.Net.ActorExternalCompletionProbe/**','build/**']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  qualify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Execute actual actor arena and native pipe completion
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha || github.sha }}"
+          git log -1 --format='QUALIFIED_HEAD_TREE %H %T'
+          dotnet --list-sdks
+          project=verification/Ores.Net.ActorExternalCompletionProbe/Ores.Net.ActorExternalCompletionProbe.csproj
+          dotnet publish "$project" -c Release -r linux-x64 --self-contained true -p:PublishAot=true -o "$RUNNER_TEMP/native"
+          file "$RUNNER_TEMP/native/Ores.Net.ActorExternalCompletionProbe" | grep -F 'ELF 64-bit'
+          timeout 180 "$RUNNER_TEMP/native/Ores.Net.ActorExternalCompletionProbe" | tee "$RUNNER_TEMP/pipe"
+          grep -Fx 'ATTO_NET_PIPE_PHYSICAL_COMPLETION_PASS cycles=32 data=16 eof=16' "$RUNNER_TEMP/pipe"
+          grep -Fx 'ATTO_NET_EXTERNAL_COMPLETION_PIN_BEFORE_START_PASS' "$RUNNER_TEMP/pipe"
+          git diff --exit-code HEAD --
