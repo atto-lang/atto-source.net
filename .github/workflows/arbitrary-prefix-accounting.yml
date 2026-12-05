@@ -24,8 +24,8 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test "$(git hash-object formal/ArbitraryPrefixAccounting.smt2)" = 98ed086aba220b8de8e349d445cc14a7099aae39
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends z3
-          z3 --version
+          sudo apt-get install -y --no-install-recommends z3=4.8.12-3.1build1
+          test "$(z3 --version)" = 'Z3 version 4.8.12 - 64 bit'
           node --input-type=module - <<'JS'
           import fs from 'node:fs';
           import assert from 'node:assert/strict';
