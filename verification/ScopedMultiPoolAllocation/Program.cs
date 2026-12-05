@@ -41,3 +41,5 @@ for(int i=0;i<64;i++){
 }
 Req(cases==756&&accepted==432&&rollback==324);
 Console.WriteLine($"NET_SCOPED_ALLOC_PASS cases={cases} success={accepted} rollback={rollback} dispose_races=64");
+
+DisposeHistory.Run();
