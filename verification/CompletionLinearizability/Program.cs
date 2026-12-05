@@ -58,7 +58,7 @@ static class Program
         };
         System.IO.File.AppendAllText(path,System.Text.Json.JsonSerializer.Serialize(receipt)+"\n");
     }
-    static int Run(bool preclaim, Op[] ops, int round, int[]? ordered = null)
+    static int Run(bool preclaim, Op[] ops, int round, int[]? ordered = null, bool rendezvous = false)
     {
         var f=new SelectContinuationFence(1,2);
         var tickets=new[]{f.Register(1),f.Register(1)};
@@ -69,10 +69,16 @@ static class Program
         var events=new Event[3];
         int clock=0;
         using var barrier=new Barrier(3);
+        using var invoked=new Barrier(3);
+        Require(!rendezvous || ordered is null);
         void Invoke(int k)
         {
                 for(int j=0;j<(round+k*7)%11;j++) Thread.Yield();
                 int begin=Interlocked.Increment(ref clock);
+                // Align invocation intervals, not internal lock acquisition. Each actual
+                // runtime call occurs after all three invocations have begun.
+                if(rendezvous && !invoked.SignalAndWait(TimeSpan.FromSeconds(10)))
+                    throw new TimeoutException("identity invocation rendezvous");
                 if((round+k)%3==0) Thread.Yield();
                 bool result=ops[k] switch {
                     Op.Claim0 => (leases[k]=f.TryClaim(tickets[0])) is not null,
@@ -159,12 +165,13 @@ static class Program
         Console.WriteLine($"MANAGED_COMPLETION_LINEARIZABILITY_PASS histories={histories} operations={histories*3} overlapping_pairs={overlaps} mutation_controls=3 positive_controls=1");
         int identityHistories=0, identityOverlaps=0, orderedHistories=0;
         foreach(var (preclaim,ops) in identityScenarios) for(int r=0;r<256;r++)
-        { identityOverlaps+=Run(preclaim,ops,r); identityHistories++; }
+        { int observed=Run(preclaim,ops,r,rendezvous:true);
+          Require(observed==3); identityOverlaps+=observed; identityHistories++; }
         int[][] orders={new[]{0,1,2},new[]{0,2,1},new[]{1,0,2},new[]{1,2,0},new[]{2,0,1},new[]{2,1,0}};
         foreach(var (preclaim,ops) in System.Linq.Enumerable.Concat(scenarios,identityScenarios))
           foreach(var order in orders)
           { Require(Run(preclaim,ops,0,order)==0); orderedHistories++; }
-        Require(identityHistories==768 && orderedHistories==90);
+        Require(identityHistories==768 && identityOverlaps==2304 && orderedHistories==90);
         Console.WriteLine($"MANAGED_RELEASE_IDENTITY_PASS overlapping_scenarios={identityHistories} overlapping_pairs={identityOverlaps} ordered_histories={orderedHistories} additional_operations={(identityHistories+orderedHistories)*3} identity_negative_controls=2 identity_positive_controls=1");
     }
 }
