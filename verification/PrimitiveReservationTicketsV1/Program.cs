@@ -41,4 +41,4 @@ for(int i=0;i<20000;i++){ulong token=measured.ReserveToken(1);Check(token!=0);Ch
 long before=GC.GetAllocatedBytesForCurrentThread();
 for(int i=0;i<100000;i++){ulong token=measured.ReserveToken(1);Check(token!=0);Check(measured.AcknowledgeReclaimToken(token));}
 long allocated=GC.GetAllocatedBytesForCurrentThread()-before;Check(allocated==0);
-Console.WriteLine($"NET_PRIMITIVE_TICKET_PASS operations=208204 measured_cycles=100000 allocated_bytes={allocated} stale_foreign_duplicate=3");
+Console.WriteLine($"NET_PRIMITIVE_TICKET_PASS operations=208204 measured_cycles=100000 allocated_bytes={allocated} stale_foreign_duplicate=3 contention_rounds=64");
