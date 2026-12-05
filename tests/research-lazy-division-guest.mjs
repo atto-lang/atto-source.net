@@ -17,15 +17,24 @@ const good=corpus.cases.filter(c=>c.fault===null);
 assert.equal(good.length,65);
 // Retain choose() exactly. A wrapper checks full-width values inside the guest;
 // OS exit codes are only a success/failure sentinel, not the arithmetic result.
-const source=corpus.source.replace(wrapper,'pub fnc main(): int {\n'+good.map((c,i)=>'if choose('+[c.flag,c.a,c.b].map(literal).join(',')+') neq '+literal(c.expected)+' then return '+(i+1)+'; fi').join('\n')+'\nreturn 99;\n}\n');
+// The exact-head monolithic wrapper exceeded the structured CFG budget.
+ // Preserve every source case and full-width comparison, but use bounded
+ // eight-case units rather than increasing a compiler resource limit.
+const BATCH=8;
+const batches=Array.from({length:Math.ceil(good.length/BATCH)},(_,i)=>good.slice(i*BATCH,(i+1)*BATCH));
+assert.equal(batches.length,9);
+assert.deepEqual(batches.flat(),good);
+const wrap=(rows,wrong=false)=>corpus.source.replace(wrapper,'pub fnc main(): int {\n'+rows.map((c,i)=>'if choose('+[c.flag,c.a,c.b].map(literal).join(',')+') neq '+literal(wrong&&i===0?'43':c.expected)+' then return '+(i+1)+'; fi').join('\n')+'\nreturn 99;\n}\n');
 const invoke=(cmd,args,timeout=120000)=>{const r=spawnSync(cmd,args,{cwd:root,encoding:'utf8',timeout,maxBuffer:8*1024*1024});assert.ifError(r.error);assert.equal(r.signal,null);return r;};
 // Candidate strict NativeAOT positive lane. Run in a dedicated authorized checkout:
 // existing publish-linux.sh rebuilds its compiler and generated assembly.
 try{
- const src=join(dir,'guest.atto');writeFileSync(src,source);
+ const src=join(dir,'guest.atto');
  const prefix='artifacts/research-lazy-division-'+process.pid;
- for(const [id,text,expected] of [['positive',source,'99'],['wrong-oracle',source.replace(' neq '+literal(good[0].expected),' neq (43)'),'1']]){
-  assert.ok(id==='positive'||text!==source);writeFileSync(src,text);
+ const positive=batches.map((rows,i)=>['positive-'+i,wrap(rows),'99']);
+ assert.notEqual(wrap(batches[0],true),positive[0][1]);
+ for(const [id,text,expected] of [...positive,['wrong-oracle',wrap(batches[0],true),'1']]){
+  writeFileSync(src,text);
   const out=prefix+'-'+id;
   const publish=invoke('bash',['scripts/publish-linux.sh',src,out,'--structured'],900000);
   assert.equal(publish.status,0,publish.stderr);
@@ -54,5 +63,5 @@ try{
   if(c.fault==='division_by_zero')zeros++;else overflows++;
  }
  assert.equal(zeros,6);assert.equal(overflows,1);
- console.log('NET_NATIVEAOT_ADAPTED_GUEST positive=65 wrong-oracle-control=1 zero=6 overflow=1; host diagnostic classification, not guest Error ABI');
+ console.log('NET_NATIVEAOT_ADAPTED_GUEST positive=65 batches=9 wrong-oracle-control=1 zero=6 overflow=1; host diagnostic classification, not guest Error ABI');
 }finally{rmSync(dir,{recursive:true,force:true});}
