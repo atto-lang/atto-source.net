@@ -13,6 +13,15 @@ public sealed class PhysicalReservationLedgerV1 {
   this.cap=cap;receipts=new Receipt?[capacity];charges=new ulong[capacity];generations=new ulong[capacity];
   Array.Fill(generations,1UL);
  }
+#if ATTO_LEDGER_FINAL_GENERATION_TEST
+ // Test-only seeding before publication. Not compiled into production.
+ internal void SeedFinalGenerationForTest(){
+  lock(gate){
+   if(used!=0||receipts.Any(r=>r is not null))throw new InvalidOperationException("nonempty test ledger");
+   Array.Fill(generations,ulong.MaxValue-1);
+  }
+ }
+#endif
  public ulong Used {get {lock(gate)return used;}}
  public Receipt? Reserve(ulong bytes){
   if(bytes==0)throw new ArgumentOutOfRangeException(nameof(bytes));
