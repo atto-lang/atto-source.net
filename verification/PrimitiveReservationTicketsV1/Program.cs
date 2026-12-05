@@ -56,9 +56,11 @@ Check(exhausted.AcknowledgeReclaimToken(last));
 Check(exhausted.ReserveToken(1)==0);
 // Namespace exhaustion is fail-closed and cannot wrap to an old ledger namespace.
 var namespaceField=typeof(PhysicalReservationLedgerV1).GetField("nextLedgerNamespace",System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Static)!;
+int savedNamespace=(int)namespaceField.GetValue(null)!;
 namespaceField.SetValue(null,0x01000000);
 bool namespaceExhausted=false;
 try{_ = new PhysicalReservationLedgerV1(1,1);}catch(InvalidOperationException){namespaceExhausted=true;}
+finally{namespaceField.SetValue(null,savedNamespace);}
 Check(namespaceExhausted);
 // Warm, then measure current-thread allocation only around primitive ticket calls.
 var measured=new PhysicalReservationLedgerV1(1,1);
