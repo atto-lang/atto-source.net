@@ -12,4 +12,10 @@ var many=new PhysicalReservationLedgerV1(4096,4096);var tickets=new ulong[4096];
 for(int i=0;i<tickets.Length;i++){tickets[i]=many.ReserveToken(1);Check(tickets[i]!=0);}
 foreach(var ticket in tickets)Check(many.AcknowledgeReclaimToken(ticket));
 Check(many.Used==0);
-Console.WriteLine("NET_PRIMITIVE_TICKET_PASS operations=8204 stale_foreign_duplicate=3");
+// Warm, then measure current-thread allocation only around primitive ticket calls.
+var measured=new PhysicalReservationLedgerV1(1,1);
+for(int i=0;i<20000;i++){ulong token=measured.ReserveToken(1);Check(token!=0);Check(measured.AcknowledgeReclaimToken(token));}
+long before=GC.GetAllocatedBytesForCurrentThread();
+for(int i=0;i<100000;i++){ulong token=measured.ReserveToken(1);Check(token!=0);Check(measured.AcknowledgeReclaimToken(token));}
+long allocated=GC.GetAllocatedBytesForCurrentThread()-before;Check(allocated==0);
+Console.WriteLine($"NET_PRIMITIVE_TICKET_PASS operations=208204 measured_cycles=100000 allocated_bytes={allocated} stale_foreign_duplicate=3");
