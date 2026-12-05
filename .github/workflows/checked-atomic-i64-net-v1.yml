@@ -1,0 +1,32 @@
+name: Checked i64 .NET NativeAOT host primitive
+on:
+  pull_request:
+    paths:
+      - 'experiments/CheckedAtomicI64V1/**'
+      - '.github/workflows/checked-atomic-i64-net-v1.yml'
+permissions:
+  contents: read
+jobs:
+  native-host:
+    strategy:
+      matrix:
+        include:
+          - os: ubuntu-latest
+            rid: linux-x64
+          - os: windows-latest
+            rid: win-x64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Publish NativeAOT host regression
+        run: dotnet publish experiments/CheckedAtomicI64V1/CheckedAtomicI64V1.csproj -c Release -r ${{ matrix.rid }} -o native-probe
+      - if: runner.os == 'Linux'
+        run: ./native-probe/CheckedAtomicI64V1
+      - if: runner.os == 'Windows'
+        run: .\native-probe\CheckedAtomicI64V1.exe
