@@ -27,6 +27,9 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           git log -1 --format='SOURCE_HEAD_TREE_BEFORE %H %T'
-          dotnet run --project verification/CompletionLinearizability/CompletionLinearizability.csproj -c Release
+          test "$(git hash-object verification/CompletionLinearizability/Program.cs)" = 218b80977a3c0d169973b3c147faf90d7d3e1ade
+          dotnet run --project verification/CompletionLinearizability/CompletionLinearizability.csproj -c Release | tee "$RUNNER_TEMP/managed-completion-history.log"
+          grep -Ex 'MANAGED_COMPLETION_LINEARIZABILITY_PASS histories=3072 operations=9216 overlapping_pairs=[1-9][0-9]* mutation_controls=3 positive_controls=1' "$RUNNER_TEMP/managed-completion-history.log"
+          grep -Ex 'MANAGED_RELEASE_IDENTITY_PASS overlapping_scenarios=768 overlapping_pairs=[0-9]+ ordered_histories=90 additional_operations=2574 identity_negative_controls=2 identity_positive_controls=1' "$RUNNER_TEMP/managed-completion-history.log"
           git diff --exit-code HEAD
           git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'
