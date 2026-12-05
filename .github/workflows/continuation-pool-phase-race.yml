@@ -26,5 +26,5 @@ jobs:
           test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha || github.sha }}"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           dotnet run --project verification/ContinuationPoolPhaseRace/ContinuationPoolPhaseRace.csproj -c Release | tee "$RUNNER_TEMP/receipt"
-          grep -Fx 'MANAGED_POOL_PHASE_RACE_PASS histories=256 successful=128 quarantined=128 actors=512' "$RUNNER_TEMP/receipt"
+          grep -Fx 'MANAGED_POOL_PHASE_RACE_PASS histories=256 successful=128 quarantined=128 actors=512 peer_only_observations=256' "$RUNNER_TEMP/receipt"
           git diff --exit-code HEAD --
