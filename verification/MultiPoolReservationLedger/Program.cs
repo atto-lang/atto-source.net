@@ -3,6 +3,8 @@ using L=Ores.Net.Runtime.MultiPoolReservationLedgerV1;
 using Receipt=Ores.Net.Runtime.MultiPoolReservationLedgerV1.Receipt;
 using System.Globalization;
 CultureInfo.CurrentCulture=CultureInfo.InvariantCulture;
+if (args.Length == 1 && args[0] == "--two-slots") { LedgerTwoSlots.Run(); return; }
+if (args.Length != 0) throw new ArgumentException("unknown arguments");
 static void Require(bool ok) {if(!ok)throw new InvalidOperationException("ledger mismatch");}
 static ulong[] Snapshot(L l){var a=new ulong[3];Require(l.SnapshotInto(a));return a;}
 static void Races(){
