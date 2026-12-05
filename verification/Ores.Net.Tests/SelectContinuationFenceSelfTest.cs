@@ -491,7 +491,8 @@ internal static class SelectContinuationFenceSelfTest
                 Reject<InvalidOperationException>(() => _ = mixedDispatch.Register(1),
                     "mixed execution and pending capacity");
                 Require(mixedDispatch.TryInvokeAsync(peerTicket, () => ValueTask.CompletedTask)
-                    .AsTask().GetAwaiter().GetResult(), "peer callback makes progress");
+                    .AsTask().WaitAsync(TimeSpan.FromSeconds(10)).GetAwaiter().GetResult(),
+                    "peer callback makes progress within test deadline");
                 Require(mixedDispatch.Executing == 1 && mixedDispatch.PendingTickets == 0,
                     "peer retirement preserves stalled credit");
                 Require(!mixedDispatch.Advance(1), "live callback fences generation rollover");
@@ -501,8 +502,11 @@ internal static class SelectContinuationFenceSelfTest
         }
         finally
         {
+            // Ensure closure even if a peer assertion fails; never hang the test
+            // indefinitely while waiting for physical retirement.
+            mixedDispatch.Close();
             releaseStalled.TrySetCanceled();
-            try { stalledInvocation.GetAwaiter().GetResult(); }
+            try { stalledInvocation.WaitAsync(TimeSpan.FromSeconds(10)).GetAwaiter().GetResult(); }
             catch (OperationCanceledException) { }
         }
         Require(stalledInvocation.IsCanceled && mixedDispatch.RetirementReady &&
