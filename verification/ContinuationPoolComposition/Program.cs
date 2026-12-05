@@ -57,8 +57,19 @@ internal static class Program {
         if(j<b.Length){order.Add(1);Enumerate(a,b,i,j+1,order);order.RemoveAt(order.Count-1);}
     }
     public static void Main() {
-        foreach(var a in Plans)foreach(var b in Plans)Enumerate(a,b,0,0,new List<int>());
-        Require(histories==9814&&steps==108584&&denied>0&&refunds>0&&quarantines>0,"census");
+        // Independent binomial schedule census and fixed local outcomes.
+        int[][] outcomes=[[1,1,0],[2,1,0],[1,0,1],[1,1,0],[2,0,1]];
+        for(int i=0;i<Plans.Length;i++)for(int j=0;j<Plans.Length;j++){
+            var a=Plans[i];var b=Plans[j];long n=1;
+            for(int k=1;k<=a.Length;k++)n=n*(b.Length+k)/k;
+            long h=histories,s=steps,d=denied,r=refunds,q=quarantines;
+            Enumerate(a,b,0,0,new List<int>());
+            Require(histories-h==n&&steps-s==n*(a.Length+b.Length),"per-plan schedule census");
+            Require(denied-d==n*(outcomes[i][0]+outcomes[j][0]),"per-plan denial census");
+            Require(refunds-r==n*(outcomes[i][1]+outcomes[j][1]),"per-plan refund census");
+            Require(quarantines-q==n*(outcomes[i][2]+outcomes[j][2]),"per-plan quarantine census");
+        }
+        Require(histories==9814&&steps==108584&&denied==31556&&refunds==10556&&quarantines==9072,"census");
         Console.WriteLine($"MANAGED_POOL_COMPOSITION_PASS histories={histories} operations={steps} capacity_probes={steps*2} denied={denied} refunds={refunds} quarantines={quarantines}");
     }
 }
