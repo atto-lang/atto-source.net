@@ -41,6 +41,32 @@ jobs:
           test ! -s "$RUNNER_TEMP/credit.err"
           cat "$RUNNER_TEMP/credit.log"
           { for i in {1..9}; do echo unsat; done; for i in {1..7}; do echo sat; done; } | diff - "$RUNNER_TEMP/credit.log"
+          # Mutate the actual transition definitions, not only isolated witnesses.
+          python3 -I - <<'PY'
+          from pathlib import Path
+          import subprocess
+          source = Path("formal/WorkerCreditConservation.smt2").read_text(encoding="utf-8")
+          expected = ["unsat"] * 9 + ["sat"] * 7
+          def solve(text):
+              result = subprocess.run(["z3", "-in", "-smt2"], input=text, text=True,
+                                      capture_output=True, check=True, timeout=60)
+              lines = result.stdout.splitlines()
+              if result.stderr or len(lines) != len(expected) or any(x not in ("sat", "unsat") for x in lines):
+                  raise RuntimeError("invalid solver transcript")
+              return lines
+          if solve(source) != expected:
+              raise RuntimeError("baseline mismatch")
+          for name, old, new, query in [
+              ("logical-only-admission", "(< (+ running cancelled) cap)", "(< running cap)", 6),
+              ("early-refund", "(ite cancel 1 0)", "(ite cancel 0 0)", 3),
+              ("unowned-exit", "(and (= op 3) (> cancelled 0))", "(= op 3)", 8),
+          ]:
+              if source.count(old) != 1 or expected[query - 1] != "unsat":
+                  raise RuntimeError("invalid mutation: " + name)
+              if solve(source.replace(old, new, 1))[query - 1] != "sat":
+                  raise RuntimeError("undetected mutation: " + name)
+              print("WORKER_CREDIT_TRANSITION_MUTANT_DETECTED", name)
+          PY
           node --version
           timeout 60s node formal/worker-credit-exhaustive.mjs
           test -z "$(git status --porcelain --untracked-files=all)"
