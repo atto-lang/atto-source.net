@@ -27,7 +27,7 @@
 (define-fun ar () Bool (and (= aop 2) (> (r phase) 0)))
 (define-fun ax () Bool (and (= aop 3) (> (c phase) 0)))
 (define-fun ai2 () Int (+ (i phase) (ite aa (- 1) 0) (ite (or ar ax) 1 0)))
-(define-fun ar2 () Int (+ (r phase) (ite aa 1 0) (ite (or ac ar) (- 1 0)))
+(define-fun ar2 () Int (+ (r phase) (ite aa 1 0) (ite (or ac ar) (- 1) 0)))
 (define-fun ac2 () Int (+ (c phase) (ite ac 1 0) (ite ax (- 1) 0)))
 (assert (and (>= oi 0) (>= oru 0) (>= oc 0) (<= 0 phase 2)
              (<= 0 gen max64) (<= 0 physical cap max64)
