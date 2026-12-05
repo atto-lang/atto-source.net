@@ -94,6 +94,7 @@ internal static class ActorArenaExternalCompletionSelfTest
         OverlappingIncarnationsAndDuplicateRelease();
         OverlappingFaultAndCancellation();
         PhysicalPipeCompletionAfterObserverCancellation();
+        TwoPhysicalPipeReceiptsWithCancellation();
         Console.WriteLine("ATTO_NET_EXTERNAL_COMPLETION_PIN_BEFORE_START_PASS");
     }
 
@@ -449,6 +450,68 @@ internal static class ActorArenaExternalCompletionSelfTest
             Require(arena.Retire() && budget.ReservedBytes == 0, "retire replay");
         }
         Console.WriteLine("ATTO_NET_PIPE_PHYSICAL_COMPLETION_PASS cycles=32 data=16 eof=16");
+    }
+
+    // Unlike observer cancellation, this token belongs to the actual read.
+    // A second independent OS read retains its own credit regardless of order.
+    private static void TwoPhysicalPipeReceiptsWithCancellation()
+    {
+        const int bytes = 1280;
+        var budget = new ActorArenaBudget(bytes);
+        long baseline = ActorArenaBudget.Process.ReservedBytes;
+        for (int cycle = 0; cycle < 32; ++cycle)
+        {
+            ulong epoch = (ulong)cycle + 1;
+            using var arena = new ActorArena(3015, epoch, 1024, 256, 4, 2, 2, budget);
+            string nameA = "atto-cancel-" + Guid.NewGuid().ToString("N");
+            string nameB = "atto-data-" + Guid.NewGuid().ToString("N");
+            using var a = new NamedPipeServerStream(nameA, PipeDirection.In, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
+            using var b = new NamedPipeServerStream(nameB, PipeDirection.In, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
+            using var ac = new NamedPipeClientStream(".", nameA, PipeDirection.Out, PipeOptions.Asynchronous);
+            using var bc = new NamedPipeClientStream(".", nameB, PipeDirection.Out, PipeOptions.Asynchronous);
+            Task.WhenAll(a.WaitForConnectionAsync(), b.WaitForConnectionAsync(), ac.ConnectAsync(), bc.ConnectAsync())
+                .WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult();
+            using var ioCancellation = new CancellationTokenSource();
+            var left = new byte[1];
+            var right = new byte[1];
+            Task<int> cancelled, data;
+            using (var turn = arena.EnterTurn(3015, epoch))
+            {
+                cancelled = arena.TrackExternalCompletion<int>(turn, () => a.ReadAsync(left.AsMemory(), ioCancellation.Token).AsTask());
+                data = arena.TrackExternalCompletion<int>(turn, () => b.ReadAsync(right.AsMemory()).AsTask());
+                Require(!cancelled.IsCompleted && !data.IsCompleted && arena.OutstandingLifetimePins == 2, "two OS operations pending");
+            }
+            Require(!arena.Retire() && budget.ReservedBytes == bytes, "STOP retains both actual operations");
+            void SettleCancellation()
+            {
+                ioCancellation.Cancel();
+                try { cancelled.WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult(); }
+                catch (OperationCanceledException e) when (e.CancellationToken == ioCancellation.Token) { return; }
+                throw new Exception("physical cancellation did not preserve token");
+            }
+            void SettleData()
+            {
+                bc.WriteAsync(new byte[] { 42 }.AsMemory()).AsTask().WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult();
+                Require(data.WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult() == 1 && right[0] == 42, "peer OS read result");
+            }
+            if ((cycle & 1) == 0) SettleCancellation(); else SettleData();
+            Require(!arena.IsReclaimed && arena.OutstandingLifetimePins == 1 && budget.ReservedBytes == bytes &&
+                ActorArenaBudget.Process.ReservedBytes == baseline + bytes, "one physical owner still holds backing");
+            if ((cycle & 1) == 0)
+            {
+                Require(!data.IsCompleted, "cancellation must not settle peer pipe");
+                SettleData();
+            }
+            else
+            {
+                Require(!cancelled.IsCompleted, "data must not settle other pipe");
+                SettleCancellation();
+            }
+            Require(arena.IsReclaimed && arena.OutstandingLifetimePins == 0 && arena.ReservedNativeBytes == 0 &&
+                budget.ReservedBytes == 0 && ActorArenaBudget.Process.ReservedBytes == baseline, "two actual terminal receipts refund once");
+            Require(arena.Retire() && budget.ReservedBytes == 0, "idempotent retirement");
+        }
+        Console.WriteLine("ATTO_NET_DUAL_PIPE_PHYSICAL_CANCEL_PASS cycles=32 cancel_first=16 data_first=16");
     }
 
     private static void ExpectInvalid(Action action, string scenario)
