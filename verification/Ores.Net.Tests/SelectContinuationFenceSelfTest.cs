@@ -16,7 +16,6 @@ internal static class SelectContinuationFenceSelfTest
         throw new Exception("select continuation fence admitted " + why);
     }
 
-
     // Same eight-operation, five-step subset replayed against JS and Forge.
     // Independent reference tracks logical tickets and physical leases separately.
     private static void ResearchTraceDifferential()

@@ -36,6 +36,7 @@ jobs:
           check() {
             grep -Fx 'LEDGER_U64_PASS cases=784 admits=622 denies=946' "$RUNNER_TEMP/u64.log"
             grep -Fx 'LEDGER_RECEIPT_IDENTITY_PASS caps=7' "$RUNNER_TEMP/u64.log"
+            grep -Fx 'LEDGER_FINAL_GENERATION_PASS sibling_rounds=128 duplicate_rounds=128' "$RUNNER_TEMP/u64.log"
           }
           for config in Debug Release; do
             dotnet run --project "$project" -c "$config" | tee "$RUNNER_TEMP/u64.log"
