@@ -18,10 +18,27 @@ Check(objectReceipt is not null);Check(mixed.ReserveToken(4)==0&&mixed.Used==4);
 Check(mixed.AcknowledgeReclaim(objectReceipt));ulong afterObject=mixed.ReserveToken(4);
 Check(afterObject!=0&&mixed.Reserve(4) is null);
 Check(mixed.AcknowledgeReclaimToken(afterObject)&&mixed.Used==0);
+// Contended admission: cap 7, two simultaneous four-byte requests.
+for(int round=0;round<64;round++){
+ var contended=new PhysicalReservationLedgerV1(7,2);
+ using var ready=new CountdownEvent(2);using var start=new ManualResetEventSlim(false);
+ ulong[] results=new ulong[2];Exception?[] failures=new Exception?[2];
+ var workers=Enumerable.Range(0,2).Select(i=>new Thread(()=>{
+  try{ready.Signal();start.Wait();results[i]=contended.ReserveToken(4);}
+  catch(Exception e){failures[i]=e;}
+ })).ToArray();
+ foreach(var worker in workers)worker.Start();
+ ready.Wait();start.Set();foreach(var worker in workers)worker.Join();
+ Check(failures.All(e=>e is null));
+ Check((results[0]!=0)^(results[1]!=0));Check(contended.Used==4);
+ Check(contended.AcknowledgeReclaimToken(results[0]!=0?results[0]:results[1]));
+ Check(contended.Used==0);ulong reused=contended.ReserveToken(7);
+ Check(reused!=0&&contended.AcknowledgeReclaimToken(reused)&&contended.Used==0);
+}
 // Warm, then measure current-thread allocation only around primitive ticket calls.
 var measured=new PhysicalReservationLedgerV1(1,1);
 for(int i=0;i<20000;i++){ulong token=measured.ReserveToken(1);Check(token!=0);Check(measured.AcknowledgeReclaimToken(token));}
 long before=GC.GetAllocatedBytesForCurrentThread();
 for(int i=0;i<100000;i++){ulong token=measured.ReserveToken(1);Check(token!=0);Check(measured.AcknowledgeReclaimToken(token));}
 long allocated=GC.GetAllocatedBytesForCurrentThread()-before;Check(allocated==0);
-Console.WriteLine($"NET_PRIMITIVE_TICKET_PASS operations=208204 measured_cycles=100000 allocated_bytes={allocated} stale_foreign_duplicate=3");
+Console.WriteLine($"NET_PRIMITIVE_TICKET_PASS operations=208204 measured_cycles=100000 allocated_bytes={allocated} stale_foreign_duplicate=3 contention_rounds=64");
