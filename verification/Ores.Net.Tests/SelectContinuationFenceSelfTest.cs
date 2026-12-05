@@ -373,6 +373,41 @@ internal static class SelectContinuationFenceSelfTest
         }
         Require(stress.Close() && stress.RetirementReady, "stress retirement");
 
+        // One physically retained callback shares a two-credit domain with
+        // a peer that repeatedly claims and releases the remaining credit.
+        var mixedDispatch = new SelectContinuationFence(maxTickets: 2);
+        var stalledTicket = mixedDispatch.Register(1);
+        var releaseStalled = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var stalledInvocation = mixedDispatch.TryInvokeAsync(stalledTicket,
+            async () => { await releaseStalled.Task.ConfigureAwait(false); }).AsTask();
+        try
+        {
+            Require(mixedDispatch.Executing == 1 && !stalledInvocation.IsCompleted,
+                "stalled callback retains one execution credit");
+            for (int i = 0; i < 64; i++)
+            {
+                var peerTicket = mixedDispatch.Register(1);
+                Reject<InvalidOperationException>(() => _ = mixedDispatch.Register(1),
+                    "mixed execution and pending capacity");
+                Require(mixedDispatch.TryInvokeAsync(peerTicket, () => ValueTask.CompletedTask)
+                    .AsTask().GetAwaiter().GetResult(), "peer callback makes progress");
+                Require(mixedDispatch.Executing == 1 && mixedDispatch.PendingTickets == 0,
+                    "peer retirement preserves stalled credit");
+                Require(!mixedDispatch.Advance(1), "live callback fences generation rollover");
+            }
+            Require(mixedDispatch.Close() && !mixedDispatch.RetirementReady,
+                "close must retain live callback");
+        }
+        finally
+        {
+            releaseStalled.TrySetCanceled();
+            try { stalledInvocation.GetAwaiter().GetResult(); }
+            catch (OperationCanceledException) { }
+        }
+        Require(stalledInvocation.IsCanceled && mixedDispatch.RetirementReady &&
+                mixedDispatch.Executing == 0 && mixedDispatch.PendingTickets == 0,
+            "cancelled physical callback releases only after exit");
+
         if (print) Console.WriteLine("Select continuation fence lifecycle checks passed");
     }
 }
