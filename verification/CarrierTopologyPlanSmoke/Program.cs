@@ -36,3 +36,21 @@ for(int n=2;n<=128;n++){
  }
 }
 Console.WriteLine($"NUMA_HOST_PLAN_PASS {cases} rank selections");
+// Max-size and signed rotation boundaries: independent BigInteger oracle.
+var maxLocations = new Location[512];
+Array.Fill(maxLocations, Location.Unknown);
+var maxPlan = CarrierTopologyPlan.Build(maxLocations)!;
+foreach (int thief in new[]{0,1,255,510,511})
+foreach (int rotation in new[]{int.MinValue,-512,-511,-1,0,1,511,512,int.MaxValue})
+for(int rank=0;rank<511;rank++) {
+    var sum = (System.Numerics.BigInteger)rotation + rank;
+    int k = (int)((sum % 511 + 511) % 511);
+    int victim = k >= thief ? k+1 : k;
+    Check(maxPlan.GlobalVictim(thief,rank,rotation)==victim);
+    Check(maxPlan.Victim(thief,rank,rotation)==victim);
+}
+Check(maxPlan.GlobalVictim(-1,0,0)==null);
+Check(maxPlan.Victim(512,0,0)==null);
+Check(maxPlan.GlobalVictim(0,511,0)==null);
+Check(maxPlan.Victim(0,-1,0)==null);
+Console.WriteLine("NUMA_MAX_BOUNDARY_PASS 45990 oracle comparisons");
