@@ -26,5 +26,5 @@ jobs:
           test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha || github.sha }}"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           dotnet run --project verification/ContinuationPoolComposition/ContinuationPoolComposition.csproj -c Release | tee "$RUNNER_TEMP/receipt"
-          grep -Ex 'MANAGED_POOL_COMPOSITION_PASS histories=9814 operations=108584 capacity_probes=217168 denied=[1-9][0-9]* refunds=[1-9][0-9]* quarantines=[1-9][0-9]*' "$RUNNER_TEMP/receipt"
+          grep -Fx 'MANAGED_POOL_COMPOSITION_PASS histories=9814 operations=108584 capacity_probes=217168 denied=31556 refunds=10556 quarantines=9072' "$RUNNER_TEMP/receipt"
           git diff --exit-code HEAD --
