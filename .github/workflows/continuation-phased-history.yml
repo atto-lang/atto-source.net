@@ -36,4 +36,8 @@ jobs:
             cat "$scratch/$compiler.out"
           done
           diff -u "$scratch/g++.out" "$scratch/clang++.out"
+          g++ -std=c++20 -O1 -g -Wall -Wextra -Werror -pthread -fsanitize=thread "$src" -o "$scratch/tsan"
+          TSAN_OPTIONS=halt_on_error=1 timeout 60s "$scratch/tsan" > "$scratch/tsan.out" 2> "$scratch/tsan.err"
+          test ! -s "$scratch/tsan.err"
+          diff -u "$scratch/g++.out" "$scratch/tsan.out"
           git diff --exit-code HEAD --
