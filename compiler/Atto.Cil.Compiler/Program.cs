@@ -1970,8 +1970,9 @@ internal sealed class CIL(List<Function> functions, bool allowStdio)
                 throw new CompilerError("E_POINTER_AUTHORITY", "unproven void helper");
             var scope = new HashSet<string>(StringComparer.Ordinal);
             var usedExclusiveSlots = new HashSet<string>(StringComparer.Ordinal);
-            foreach (var statement in _functions[id].Body)
+            for (int statementIndex = 0; statementIndex < function.Body.Count; statementIndex++)
             {
+                var statement = function.Body[statementIndex];
                 switch (statement)
                 {
                     case LocalBinding l:
@@ -2024,8 +2025,25 @@ internal sealed class CIL(List<Function> functions, bool allowStdio)
                         break;
                     case ReturnStmt r:
                     {
-                        CheckedType resultType = WalkExpr(r.Value, _functions[id],
-                            scope, 0);
+                        // The typed scalar grammar has immutable parameters and no
+                        // assignment or local bindings. Use only the immediately
+                        // preceding checked single-arm terminal guard, not a
+                        // name-based fact propagated into nested expressions.
+                        string? positive = null;
+                        if (function.ParameterTypes != null && function.ReturnType == CheckedType.Int &&
+                            statementIndex > 0 && scope.Count == 0 &&
+                            function.Body[statementIndex - 1] is TypedIfStmt
+                            {
+                                Condition: Binary("<=", Arg parameter, Literal { Number: 0 }),
+                                No: null
+                            } guard && guard.Yes.Count == 1 && guard.Yes[0] is ReturnStmt)
+                        {
+                            int slot = function.Args.IndexOf(parameter.Name);
+                            if (slot >= 0 && function.ParameterType(slot) == CheckedType.Int)
+                                positive = parameter.Name;
+                        }
+                        CheckedType resultType = WalkExpr(r.Value, function,
+                            scope, 0, positive);
                         CheckedType declared = _functions[id].ReturnType;
                         if (resultType != declared)
                             throw new CompilerError("E_RETURN_TYPE",
@@ -2080,7 +2098,7 @@ internal sealed class CIL(List<Function> functions, bool allowStdio)
             };
         }
 
-        CheckedType WalkExpr(Expression e, Function owner, HashSet<string> bound, int depth)
+        CheckedType WalkExpr(Expression e, Function owner, HashSet<string> bound, int depth, string? positive = null)
         {
             if (depth > 16) throw new CompilerError("E_LIMIT", "match nesting limit");
             switch (e)
@@ -2116,7 +2134,9 @@ internal sealed class CIL(List<Function> functions, bool allowStdio)
                     if (lhs != CheckedType.Int || rhs != CheckedType.Int)
                         throw new CompilerError("E_TYPE",
                             "integer operator requires two signed int64 operands");
-                    if (b.Op == "/") CheckIntegerDivision(b);
+                    if (b.Op == "/" && !(positive != null && b.Right is Arg divisor &&
+                        divisor.Name == positive && !bound.Contains(divisor.Name)))
+                        CheckIntegerDivision(b);
                     return b.Op is ">" or ">=" or "<" or "<=" or "eq" or "==" or "neq" or "!=" ? CheckedType.Bool : CheckedType.Int;
                 }
                 case Call c:
