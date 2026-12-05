@@ -1,0 +1,47 @@
+name: Abstract worker credit conservation
+on:
+  pull_request:
+    paths:
+      - 'formal/WorkerCreditConservation.smt2'
+      - 'formal/worker-credit-exhaustive.mjs'
+      - '.github/workflows/worker-credit-conservation.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Install pinned solver
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/z3-env"
+          printf '%s\n' 'z3-solver==4.13.3.0 --hash=sha256:794843e4946ade1561e40a75ffc1163b45d36b493fd6cc269ad1d6a65bddb8e5' > "$RUNNER_TEMP/z3-requirements.txt"
+          "$RUNNER_TEMP/z3-env/bin/pip" --isolated install --index-url https://pypi.org/simple --no-deps --only-binary=:all: --require-hashes -r "$RUNNER_TEMP/z3-requirements.txt"
+          echo "$RUNNER_TEMP/z3-env/bin" >> "$GITHUB_PATH"
+      - name: Prove abstract accounting and execute finite model
+        shell: bash
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object formal/WorkerCreditConservation.smt2)" = e4c999fe12f4ba952d72de8cfcb98ac7d2700f01
+          test "$(git hash-object formal/worker-credit-exhaustive.mjs)" = 42c8cdf0b0339ad8f2d384ffa3b7b4e3d549c581
+          z3 --version | grep -Fx 'Z3 version 4.13.3 - 64 bit'
+          timeout 60s z3 -smt2 formal/WorkerCreditConservation.smt2 > "$RUNNER_TEMP/credit.log" 2> "$RUNNER_TEMP/credit.err"
+          test ! -s "$RUNNER_TEMP/credit.err"
+          cat "$RUNNER_TEMP/credit.log"
+          { for i in {1..9}; do echo unsat; done; for i in {1..7}; do echo sat; done; } | diff - "$RUNNER_TEMP/credit.log"
+          node --version
+          timeout 60s node formal/worker-credit-exhaustive.mjs
+          test -z "$(git status --porcelain --untracked-files=all)"
+          echo 'WORKER_CREDIT_ABSTRACT_PASS 9 UNSAT 7 SAT; finite oracle executed'
