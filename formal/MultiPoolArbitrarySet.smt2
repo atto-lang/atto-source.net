@@ -26,7 +26,7 @@
 (assert (valid k))
 (assert (inv cap))
 (assert (inv used))
-; 1. Initiated all-zero ledger is within every valid capacity.
+; 1. Initial zero ledger is within every valid capacity.
 (push)(assert (not (inv ((as const (Array Int Int)) 0))))(check-sat)(pop)
 ; 2. An accepted arbitrary-set operation preserves every pool bound.
 (push)(assert accepted)(assert (not (inv after)))(check-sat)(pop)
@@ -44,11 +44,11 @@
 (push)(assert (forall ((p Int)) (=> (valid p) (not (select chosen p)))))(assert accepted)(check-sat)(pop)
 ; 9. Negative requested amount is denied.
 (push)(assert (exists ((p Int)) (and (valid p) (select chosen p) (< (select amount p) 0))))(assert accepted)(check-sat)(pop)
-; 10. One pool short means the entire set is denied, with no partial charge.
+; 10. One pool short means the entire set is denied.
 (push)(assert (exists ((p Int)) (and (valid p) (select chosen p) (> (select amount p) (- (select cap p) (select used p))))))(assert reserve)(assert accepted)(check-sat)(pop)
 ; 11. One pool cannot release more than its usage.
 (push)(assert (exists ((p Int)) (and (valid p) (select chosen p) (> (select amount p) (select used p)))))(assert (not reserve))(assert accepted)(check-sat)(pop)
-; Witnesses: concrete valid reserve, release, denial, and very large finite N.
+; Witnesses: valid reserve, release, denial, and very large finite N.
 (push)(assert (= N 1))(assert (= k 0))(assert (= cap ((as const (Array Int Int)) 10)))(assert (= used ((as const (Array Int Int)) 2)))(assert (= chosen ((as const (Array Int Bool)) true)))(assert (= amount ((as const (Array Int Int)) 3)))(assert reserve)(assert accepted)(check-sat)(pop)
 (push)(assert (= N 1))(assert (= k 0))(assert (= cap ((as const (Array Int Int)) 10)))(assert (= used ((as const (Array Int Int)) 5)))(assert (= chosen ((as const (Array Int Bool)) true)))(assert (= amount ((as const (Array Int Int)) 3)))(assert (not reserve))(assert accepted)(check-sat)(pop)
 (push)(assert (= N 1))(assert (= k 0))(assert (= cap ((as const (Array Int Int)) 10)))(assert (= used ((as const (Array Int Int)) 9)))(assert (= chosen ((as const (Array Int Bool)) true)))(assert (= amount ((as const (Array Int Int)) 2)))(assert reserve)(assert (not accepted))(check-sat)(pop)
