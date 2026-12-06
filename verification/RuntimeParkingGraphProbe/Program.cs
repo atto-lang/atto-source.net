@@ -90,3 +90,72 @@ var exactBudget = Enumerable.Range(0, 1024).Select(i =>
         Enumerable.Repeat<int?>((i + 1) % 1024, 16).ToArray())).ToArray();
 Check(Infer(exactBudget).All(row => row == park));
 Console.WriteLine("PASS: 256 differential graph trials and exact 1024-node/16384-edge budget");
+
+// Exhaustive shared three-callable parity domain. Independent Floyd-Warshall
+// reachability, not the production reverse-edge worklist.
+static RuntimeParkingEffects Mask(int bits) => new(
+    (bits & 1) != 0, (bits & 2) != 0, (bits & 4) != 0);
+int checkedRows = 0, oneHopCounterexamples = 0;
+for (int topology = 0; topology < 512; topology++)
+{
+    var reach = new bool[3, 3];
+    var calls = new int?[3][];
+    for (int i = 0; i < 3; i++)
+    {
+        var targets = new System.Collections.Generic.List<int?>();
+        for (int j = 0; j < 3; j++)
+        {
+            bool edge = (topology & (1 << (3 * i + j))) != 0;
+            if (edge) targets.Add(j);
+            reach[i, j] = i == j || edge;
+        }
+        calls[i] = targets.ToArray();
+    }
+    for (int k = 0; k < 3; k++)
+        for (int i = 0; i < 3; i++)
+            for (int j = 0; j < 3; j++)
+                reach[i, j] |= reach[i, k] && reach[k, j];
+    for (int labels = 0; labels < 512; labels++)
+    {
+        int[] local = {labels & 7, (labels >> 3) & 7, (labels >> 6) & 7};
+        var graph = new Callable[3];
+        for (int i = 0; i < 3; i++) graph[i] = new Callable(Mask(local[i]), calls[i]);
+        var actual = Infer(graph);
+        Check(actual.Length == 3);
+        for (int i = 0; i < 3; i++)
+        {
+            int expected = 0, oneHop = local[i];
+            for (int j = 0; j < 3; j++)
+            {
+                if (reach[i, j]) expected |= local[j];
+                if ((topology & (1 << (3 * i + j))) != 0) oneHop |= local[j];
+            }
+            Check(actual[i] == Mask(expected));
+            Check(actual[i].RequiresResumableFrame == (expected != 0));
+            Check(actual[i].RequiresSuspendAnnotation == ((expected & 1) != 0));
+            Check(actual[i].SafeWithExclusiveLoan == (expected == 0));
+            if (oneHop != expected) oneHopCounterexamples++;
+            checkedRows++;
+        }
+    }
+    for (int external = 0; external < 8; external++)
+    {
+        var graph = new Callable[3];
+        for (int i = 0; i < 3; i++)
+            graph[i] = new Callable(empty, (external & (1 << i)) != 0
+                ? calls[i].Append((int?)null).ToArray() : calls[i]);
+        var actual = Infer(graph);
+        Check(actual.Length == 3);
+        for (int i = 0; i < 3; i++)
+        {
+            bool unknown = false;
+            for (int j = 0; j < 3; j++)
+                unknown |= reach[i, j] && (external & (1 << j)) != 0;
+            Check(actual[i] == Mask(unknown ? 4 : 0));
+            checkedRows++;
+        }
+    }
+}
+Check(checkedRows == 798720);
+Check(oneHopCounterexamples > 0);
+Console.WriteLine($"PASS exhaustive parking rows={checkedRows} one-hop counterexamples={oneHopCounterexamples}");
