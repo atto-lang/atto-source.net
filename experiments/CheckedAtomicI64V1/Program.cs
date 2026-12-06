@@ -118,5 +118,24 @@ static class Program
         for(int i=0;i<cap;i++)Require(values[i]==(add?start+i:limit+1+i),"duplicate/missing old value");
         Console.WriteLine($"PASS {(add?"add":"sub")}: {cap} unique successes, {overflows.Sum()} rejected overflows");
     }
-    public static void Main(){Matrix();Scalar();Wide();Race(true);Race(false);}
+    static void Publication(int publish,int observe,string label)
+    {
+        const int rounds=4096;
+        var data=new CheckedAtomicI64Cell(0);var ready=new CheckedAtomicI64Cell(0);var ack=new CheckedAtomicI64Cell(0);
+        var watch=System.Diagnostics.Stopwatch.StartNew();
+        void Await(CheckedAtomicI64Cell c,long target)
+        {
+            while(true){long n=c.Load(observe);Require(n<=target,"sequence overshoot");if(n==target)return;
+                Require(watch.Elapsed<TimeSpan.FromSeconds(15),"publication deadline");Thread.Yield();}
+        }
+        var errors=new Exception?[2];
+        var producer=new Thread(()=>{try{for(int i=1;i<=rounds;i++){Await(ack,i-1);data.Store(-17L*i,0);ready.Store(i,publish);}}catch(Exception e){errors[0]=e;}}){IsBackground=true};
+        var consumer=new Thread(()=>{try{for(int i=1;i<=rounds;i++){Await(ready,i);Require(data.Load(0)==-17L*i,"stale payload");ack.Store(i,publish);}}catch(Exception e){errors[1]=e;}}){IsBackground=true};
+        producer.Start();consumer.Start();
+        Require(producer.Join(TimeSpan.FromSeconds(20)),"producer join");Require(consumer.Join(TimeSpan.FromSeconds(20)),"consumer join");
+        foreach(var e in errors)if(e!=null)throw e;
+        Require(ack.Load()==rounds,"final ack");
+        Console.WriteLine($"NET_PUBLICATION_PASS mode={label} rounds={rounds}");
+    }
+    public static void Main(){Matrix();Scalar();Wide();Race(true);Race(false);Publication(2,1,"release_acquire");Publication(4,4,"seq_cst");}
 }
