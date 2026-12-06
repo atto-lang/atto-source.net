@@ -149,6 +149,26 @@ static class Program
         Visit(0,0);
         Check(paths==109601 && permutations==548003 && rejected==354244);
         Console.WriteLine($"METADATA_PERMUTATION_HOST_ONLY paths={paths} checks={permutations} denied={rejected}");
+        // Match the other backend host planner schema boundary matrix.
+        int schemaChecks=0;
+        void CheckName(string name, Status status)
+        {
+            var p=Plan.Build(new[]{new Slot(name,Kind.I64,true)},Array.Empty<Item>(),Array.Empty<string>());
+            Check(p.Status==status && p.Supplied==0 && p.Mapping.IsEmpty && p.Defaults==(status==Status.Ok?1u:0u));
+            schemaChecks++;
+        }
+        for(int c=0;c<256;c++)
+        {
+            bool alpha=(c>=65&&c<=90)||(c>=97&&c<=122)||c==95;
+            bool digit=c>=48&&c<=57;
+            CheckName(((char)c).ToString(),alpha?Status.Ok:Status.Schema);
+            CheckName("x"+(char)c,alpha||digit?Status.Ok:Status.Schema);
+        }
+        foreach(int n in new[]{127,128,129})CheckName(new string('a',n),n<=128?Status.Ok:Status.Schema);
+        foreach(string name in new[]{"","self","this"})CheckName(name,Status.Schema);
+        foreach(string name in new[]{"Self","This","self_","this1"})CheckName(name,Status.Ok);
+        Check(schemaChecks==522);
+        Console.WriteLine($"METADATA_SCHEMA_HOST_ONLY {schemaChecks}");
         Check(checks == 262144 && denied == 81920);
         Console.WriteLine($"METADATA_NET_HOST_ONLY {checks} denied={denied} late_negatives=3");
     }
