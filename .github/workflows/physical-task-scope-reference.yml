@@ -3,18 +3,20 @@ on:
   pull_request:
     paths:
       - 'formal/ResearchTaskScopePhysicalJoinV2.mjs'
+      - 'formal/PhysicalJoinInductiveV1.smt2'
       - '.github/workflows/physical-task-scope-reference.yml'
   push:
     branches: [main]
     paths:
       - 'formal/ResearchTaskScopePhysicalJoinV2.mjs'
+      - 'formal/PhysicalJoinInductiveV1.smt2'
       - '.github/workflows/physical-task-scope-reference.yml'
 permissions:
   contents: read
 jobs:
   reference:
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -48,3 +50,15 @@ jobs:
           for(const m of r.mutants) assert.ok(Array.isArray(m.trace) && m.trace.length);
           console.log('MODEL_ONLY physical_join states=351 transitions=11934 witnesses=7 mutants=6');
           NODE
+      - name: Install distribution solver and check exact inductive obligations
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          z3 -version
+          file=formal/PhysicalJoinInductiveV1.smt2
+          test "$(git hash-object "$file")" = fb33a5101714d4aafe91da8a177b23cc63e6a8c4
+          timeout 60s z3 -smt2 "$file" > "$RUNNER_TEMP/physical-join-smt.out" 2> "$RUNNER_TEMP/physical-join-smt.err"
+          test ! -s "$RUNNER_TEMP/physical-join-smt.err"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat sat | diff -u - "$RUNNER_TEMP/physical-join-smt.out"
+          cat "$RUNNER_TEMP/physical-join-smt.out"
