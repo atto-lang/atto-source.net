@@ -137,5 +137,102 @@ static class Program
         Require(ack.Load()==rounds,"final ack");
         Console.WriteLine($"NET_PUBLICATION_PASS mode={label} rounds={rounds}");
     }
-    public static void Main(){Matrix();Scalar();Wide();Race(true);Race(false);Publication(2,1,"release_acquire");Publication(4,4,"seq_cst");}
+    readonly record struct Req(int Op,long A,long B,int Order,int Fail);
+    static (int Status,long Receipt,long Next) Oracle(long x,Req q)
+    {
+        int o=q.Order,f=q.Fail;
+        int[] mask={1,3,1,3,19};
+        bool valid=q.Op switch {0=>o is 0 or 1 or 4,1=>o is 0 or 2 or 4,3=>o>=0&&o<=4&&f>=0&&f<=4&&((mask[o]>>f)&1)!=0,_=>o>=0&&o<=4};
+        if(!valid)return (1,0,x);
+        long next=x;
+        switch(q.Op)
+        {
+            case 0:break;
+            case 1:return (0,0,q.A);
+            case 2:next=q.A;break;
+            case 3:if(x!=q.A)return (3,x,x);next=q.B;break;
+            case 4:case 5:
+                System.Numerics.BigInteger wide=q.Op==4?(System.Numerics.BigInteger)x+q.A:(System.Numerics.BigInteger)x-q.A;
+                if(wide<long.MinValue||wide>long.MaxValue)return (2,0,x);
+                next=(long)wide;break;
+            case 6:next=x&q.A;break;
+            case 7:next=x|q.A;break;
+            case 8:next=x^q.A;break;
+            default:throw new Exception("unknown operation");
+        }
+        return (0,x,next);
+    }
+    static (int Status,long Receipt) Actual(CheckedAtomicI64Cell c,Req q)
+    {
+        try
+        {
+            switch(q.Op)
+            {
+                case 0:return (0,c.Load(q.Order));
+                case 1:c.Store(q.A,q.Order);return (0,0);
+                case 2:return (0,c.Swap(q.A,q.Order));
+                case 3:var r=c.Compare(q.A,q.B,q.Order,q.Fail);return (r==new CheckedAtomicI64Cell.CompareExchange(true,q.A)?0:3,r.Observed);
+                case 4:return (0,c.FetchAdd(q.A,q.Order));
+                case 5:return (0,c.FetchSub(q.A,q.Order));
+                case 6:return (0,c.FetchAnd(q.A,q.Order));
+                case 7:return (0,c.FetchOr(q.A,q.Order));
+                case 8:return (0,c.FetchXor(q.A,q.Order));
+                default:throw new Exception("unknown operation");
+            }
+        }
+        catch(ArgumentOutOfRangeException){return (1,0);}
+        catch(OverflowException){return (2,0);}
+    }
+    static void ExhaustiveSequences()
+    {
+        const long lo=long.MinValue,hi=long.MaxValue;
+        long[] starts={lo,lo+1,-1,0,1,hi-1,hi};
+        Req[] requests={new Req(0,0,0,4,4),
+            new Req(0,0,0,-1,4),
+            new Req(0,0,0,2,4),
+            new Req(1,0,0,4,4),
+            new Req(1,lo,0,4,4),
+            new Req(1,hi,0,4,4),
+            new Req(1,17,0,1,4),
+            new Req(2,0,0,4,4),
+            new Req(2,hi,0,4,4),
+            new Req(2,17,0,5,4),
+            new Req(3,0,1,4,4),
+            new Req(3,hi,lo,4,4),
+            new Req(3,lo,hi,4,4),
+            new Req(3,0,17,0,4),
+            new Req(4,1,0,4,4),
+            new Req(4,-1,0,4,4),
+            new Req(4,lo,0,4,4),
+            new Req(4,hi,0,4,4),
+            new Req(4,1,0,-1,4),
+            new Req(5,1,0,4,4),
+            new Req(5,-1,0,4,4),
+            new Req(5,lo,0,4,4),
+            new Req(5,hi,0,4,4),
+            new Req(5,1,0,5,4),
+            new Req(6,lo,0,4,4),
+            new Req(6,0,0,4,4),
+            new Req(7,hi,0,4,4),
+            new Req(7,-1,0,4,4),
+            new Req(8,-1,0,4,4),
+            new Req(8,lo,0,4,4),
+            new Req(6,17,0,5,4),
+            new Req(8,17,0,-1,4)};
+        int histories=0,transitions=0;int[] statuses=new int[4];
+        foreach(long initial in starts)foreach(var a in requests)foreach(var b in requests)foreach(var d in requests)
+        {
+            var c=new CheckedAtomicI64Cell(initial);long state=initial;
+            foreach(var q in new[]{a,b,d})
+            {
+                var want=Oracle(state,q);var got=Actual(c,q);
+                Require(got==(want.Status,want.Receipt)&&c.Load()==want.Next,"sequence receipt/state");
+                statuses[got.Status]++;state=want.Next;transitions++;
+            }
+            histories++;
+        }
+        Require(histories==229376&&transitions==688128&&statuses.SequenceEqual(new[]{391572,193536,49669,53351}),"sequence census");
+        Console.WriteLine($"NET_EXHAUSTIVE_SEQUENCE_PASS histories={histories} transitions={transitions} statuses={string.Join(",",statuses)}");
+    }
+    public static void Main(){Matrix();Scalar();Wide();ExhaustiveSequences();Race(true);Race(false);Publication(2,1,"release_acquire");Publication(4,4,"seq_cst");}
 }
