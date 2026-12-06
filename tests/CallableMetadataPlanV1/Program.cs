@@ -102,6 +102,47 @@ static class Program
             Check(p.Status == status && p.Supplied == 0 && p.Defaults == 0);
         }
         Check(checks == 262144 && denied == 81920);
+        // All ordered subsets of eight noncontiguous slots in a mixed 16-slot schema.
+        int[] active = { 0, 2, 4, 6, 9, 11, 13, 15 };
+        int paths = 0, permutations = 0, rejected = 0;
+        int[] order = new int[8];
+        void Visit(int n, uint mask)
+        {
+            paths++;
+            for (int j = 0; j < cap; j++) schema[j] = new(names[j], types[j % 3], true);
+            for (int i = 0; i < n; i++) { int j = order[i]; items[i] = new(names[j], types[j % 3]); }
+            void Verify(int size, Status status)
+            {
+                var p = Plan.Build(schema, items.AsSpan(0, size), new[] { "args" });
+                permutations++;
+                Check(p.Status == status);
+                if (status != Status.Ok) { rejected++; Check(p.Supplied == 0 && p.Defaults == 0 && p.Mapping.IsEmpty); }
+                else { Check(p.Supplied == n && p.Defaults == (65535u ^ mask)); Check(p.Mapping.SequenceEqual(order.AsSpan(0, n))); }
+            }
+            Verify(n, Status.Ok);
+            schema[0] = new(names[0], types[0], false);
+            schema[15] = new(names[15], types[0], false);
+            Verify(n, (mask & 0x8001u) == 0x8001u ? Status.Ok : Status.Missing);
+            schema[0] = new(names[0], types[0], true);
+            schema[15] = new(names[15], types[0], true);
+            items[n] = new("unknown", Kind.I64); Verify(n + 1, Status.Unknown);
+            if (n > 0)
+            {
+                items[n] = items[0]; Verify(n + 1, Status.Duplicate);
+                int j = order[n - 1]; items[n - 1] = new(names[j], types[(j + 1) % 3]);
+                Verify(n, Status.Type);
+            }
+            foreach (int j in active)
+            {
+                uint bit = 1u << j;
+                if ((mask & bit) != 0) continue;
+                order[n] = j; Visit(n + 1, mask | bit);
+            }
+        }
+        Visit(0, 0);
+        Check(paths == 109601 && permutations == 548003 && rejected == 354244);
+        Console.WriteLine($"METADATA_NET_PERMUTATION paths={paths} checks={permutations} denied={rejected}");
+
         Console.WriteLine($"METADATA_NET_HOST_ONLY {checks} denied={denied} late_negatives=3");
     }
 }
