@@ -30,12 +30,16 @@ negative=0
 if [[ "$shard" == 0 ]]; then
   compiler=artifacts/compiler/linux-x64/oresnet
   bash verification/assert-linux-native-release.sh "$compiler"
-  for kind in missing arity; do
+  for kind in missing arity self mutual; do
     jq -er '.cases[0].source' "$corpus" > "$temp/original"
     if [[ "$kind" == missing ]]; then
       sed 's/pair(a(),b())/missing(a(),b())/' "$temp/original" > "$temp/bad.atto"
-    else
+    elif [[ "$kind" == arity ]]; then
       sed 's/pair(a(),b())/pair(a())/' "$temp/original" > "$temp/bad.atto"
+    elif [[ "$kind" == self ]]; then
+      printf '%s\n' 'fnc a():int{return a();} pub fnc main():int{return a();}' > "$temp/bad.atto"
+    else
+      printf '%s\n' 'fnc a():int{return b();} fnc b():int{return a();} pub fnc main():int{return a();}' > "$temp/bad.atto"
     fi
     if cmp -s "$temp/original" "$temp/bad.atto"; then exit 1; fi
     output="$temp/$kind.dll"
@@ -43,7 +47,7 @@ if [[ "$shard" == 0 ]]; then
     test ! -e "$output"
     negative=$((negative+1))
   done
-  test "$negative" -eq 2
+  test "$negative" -eq 4
 fi
 test "$executed" -eq 6
 echo "NET_SCALAR_CALL_ORDER_PASS shard=$shard executed=$executed negative=$negative"
