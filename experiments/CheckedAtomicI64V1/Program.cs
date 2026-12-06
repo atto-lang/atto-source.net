@@ -65,6 +65,25 @@ static class Program
             }
         }
     }
+    static void Wide()
+    {
+        long[] values={long.MinValue,long.MinValue+1,long.MinValue/2,-2,-1,0,1,2,long.MaxValue/2,long.MaxValue-1,long.MaxValue};
+        int cases=0;
+        foreach(long a in values) foreach(long b in values) for(int o=-1;o<=5;o++) foreach(bool sub in new[]{false,true})
+        {
+            var c=new CheckedAtomicI64Cell(a);
+            System.Numerics.BigInteger z=sub?(System.Numerics.BigInteger)a-b:(System.Numerics.BigInteger)a+b;
+            bool invalid=o<0||o>4,overflow=z<long.MinValue||z>long.MaxValue;
+            long Call()=>sub?c.FetchSub(b,o):c.FetchAdd(b,o);
+            if(invalid)Reject<ArgumentOutOfRangeException>(()=>Call());
+            else if(overflow)Reject<OverflowException>(()=>Call());
+            else Require(Call()==a,"wide receipt");
+            Require(c.Load()==(invalid||overflow?a:(long)z),"wide final state");
+            cases++;
+        }
+        Require(cases==1694,"wide census");
+        Console.WriteLine($"NET_ATOMIC_WIDE_PASS cases={cases}");
+    }
     static void Race(bool add)
     {
         const int cap=4096,n=4,attempts=2048;
@@ -99,5 +118,5 @@ static class Program
         for(int i=0;i<cap;i++)Require(values[i]==(add?start+i:limit+1+i),"duplicate/missing old value");
         Console.WriteLine($"PASS {(add?"add":"sub")}: {cap} unique successes, {overflows.Sum()} rejected overflows");
     }
-    public static void Main(){Matrix();Scalar();Race(true);Race(false);}
+    public static void Main(){Matrix();Scalar();Wide();Race(true);Race(false);}
 }
