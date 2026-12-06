@@ -698,6 +698,8 @@ public static partial class OresStructuredParser
                     $"Tuple-v2 explicit spread requires single-evaluation checked lowering at offset {tokens[i].Offset}");
         }
         RejectUnsupportedMacros(tokens);
+        if (linking is null && frozenNamespace is null && !strictConditionals)
+            tokens = ScheduleClosedScalarCallables(tokens);
         var reader = new Reader(tokens, linking, sourceText: source, productionGuard: productionGuard,
             strictConditionals: strictConditionals, allowDeferredStdout: allowDeferredStdout);
         if (frozenNamespace is not null)
@@ -705,6 +707,107 @@ public static partial class OresStructuredParser
         return linking is null
             ? new StructuredLinkedUnit(reader.ReadProgram(), null, new Dictionary<string, StructuredFunction>())
             : reader.ReadLinkedUnit();
+    }
+
+    // Only the closed ordinary int callable profile is scheduled here.
+    // All declarations and expressions are still checked by Reader. Keep
+    // original tokens (including source offsets) and preserve the old path
+    // for other syntax, already-ordered declarations and linked providers.
+    private static List<Token> ScheduleClosedScalarCallables(List<Token> tokens)
+    {
+        var declarations = new List<(string Name, int Start, int Body, int End, int NameAt)>();
+        int p = 0;
+        bool Is(int i, string text) => i < tokens.Count && tokens[i].Text == text;
+        bool Take(string text) { if (!Is(p, text)) return false; ++p; return true; }
+        bool Identifier(int i)
+        {
+            if (i >= tokens.Count) return false;
+            string name = tokens[i].Text;
+            return name.Length is >= 1 and <= MaxIdentifier &&
+                (Alpha(name[0]) || name[0] == '_') &&
+                name.Skip(1).All(c => Alpha(c) || Digit(c) || c == '_');
+        }
+        while (!Is(p, ""))
+        {
+            if (declarations.Count >= MaxHelpers + 1) return tokens;
+            int start = p;
+            bool exposed = Take("pub");
+            if (!Take("fnc") || !Identifier(p)) return tokens;
+            int nameAt = p;
+            string name = tokens[p++].Text;
+            if (exposed && name != "main") return tokens;
+            if (!Take("(")) return tokens;
+            int arity = 0;
+            if (!Take(")"))
+            {
+                while (true)
+                {
+                    if (++arity > MaxParameters || !Take("int") || !Identifier(p)) return tokens;
+                    ++p;
+                    if (Take(")")) break;
+                    if (!Take(",")) return tokens;
+                }
+            }
+            if (name == "main" && arity != 0) return tokens;
+            if (!Take(":") || !Take("int") || !Take("{") || !Take("return")) return tokens;
+            int body = p;
+            while (!Is(p, ";"))
+            {
+                if (p >= tokens.Count) return tokens;
+                string word = tokens[p].Text;
+                // Restrict new admission to ordinary scalar expressions.
+                if (!Identifier(p) && !word.All(Digit) &&
+                    word is not ("(" or ")" or "+" or "-" or "*" or ",")) return tokens;
+                if (word.Length == 0) return tokens;
+                ++p;
+            }
+            if (p == body || !Take(";") || !Take("}")) return tokens;
+            declarations.Add((name,start,body,p,nameAt));
+        }
+        if (declarations.Count < 2) return tokens;
+        var byName = new Dictionary<string,int>(StringComparer.Ordinal);
+        for (int i = 0; i < declarations.Count; ++i)
+            if (!byName.TryAdd(declarations[i].Name,i))
+                throw new FormatException($"Duplicate typed helper at offset {tokens[declarations[i].NameAt].Offset}");
+        if (!byName.TryGetValue("main",out int main)) return tokens;
+        var deps = declarations.Select(_ => new HashSet<int>()).ToArray();
+        for (int i = 0; i < declarations.Count; ++i)
+            for (int j = declarations[i].Body; j + 1 < declarations[i].End; ++j)
+                if (Is(j+1,"(") && byName.TryGetValue(tokens[j].Text,out int d))
+                {
+                    if (d == main) throw new FormatException($"Entry is not a helper at offset {tokens[j].Offset}");
+                    deps[i].Add(d);
+                }
+        var reachable = new HashSet<int>{main};
+        var work = new Queue<int>(); work.Enqueue(main);
+        while (work.Count != 0)
+            foreach (int d in deps[work.Dequeue()])
+                if (reachable.Add(d)) work.Enqueue(d);
+        for (int i = main+1; i < declarations.Count; ++i)
+            if (!reachable.Contains(i))
+                throw new FormatException($"Unrelated trailing callable at offset {tokens[declarations[i].Start].Offset}");
+        if (main == declarations.Count-1 && Enumerable.Range(0,declarations.Count).All(i => deps[i].All(d => d<i)))
+            return tokens;
+        var done = new HashSet<int>();
+        var ordered = new List<Token>(tokens.Count);
+        for (int count=0; count<declarations.Count-1; ++count)
+        {
+            int next = -1;
+            for (int i=0;i<declarations.Count;++i)
+                if (i!=main && !done.Contains(i) && deps[i].All(done.Contains) &&
+                    (next<0 || StringComparer.Ordinal.Compare(declarations[i].Name,declarations[next].Name)<0))
+                    next=i;
+            if (next<0)
+                throw new FormatException($"Recursive typed helper dependency at offset {tokens[declarations.First(d => d.Name != "main" && !done.Contains(byName[d.Name])).NameAt].Offset}");
+            done.Add(next);
+            var d=declarations[next];
+            ordered.AddRange(tokens.GetRange(d.Start,d.End-d.Start));
+        }
+        var entry=declarations[main];
+        ordered.AddRange(tokens.GetRange(entry.Start,entry.End-entry.Start));
+        ordered.Add(tokens[^1]);
+        if (ordered.Count != tokens.Count) throw new InvalidOperationException("Callable schedule lost tokens");
+        return ordered;
     }
 
     // Inline tasks still reject await. Other immediate candidates must pass
