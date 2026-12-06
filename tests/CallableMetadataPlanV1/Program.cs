@@ -101,6 +101,54 @@ static class Program
             var p = Plan.Build(one, list, Array.Empty<string>());
             Check(p.Status == status && p.Supplied == 0 && p.Defaults == 0);
         }
+        // Same noncontiguous 8-slot ordered subsets as the Java/native/JS
+        // host tests. Every late failure must publish an empty plan.
+        int[] active = {0,2,4,6,9,11,13,15};
+        int paths = 0, permutations = 0, rejected = 0;
+        string[] ordinary = {"args"};
+        for (int j = 0; j < cap; j++) schema[j] = new(names[j],types[j%3],true);
+        void Verify(int size, Status status, int n, uint mask)
+        {
+            var p = Plan.Build(schema,items.AsSpan(0,size),ordinary);
+            Check(p.Status == status);
+            permutations++;
+            if (status != Status.Ok)
+            {
+                rejected++;
+                Check(p.Supplied == 0 && p.Defaults == 0 && p.Mapping.IsEmpty);
+            }
+            else
+            {
+                Check(p.Supplied == n && p.Defaults == (65535u^mask));
+                Check(p.Mapping.SequenceEqual(expected.AsSpan(0,n)));
+            }
+        }
+        void Visit(int n, uint mask)
+        {
+            paths++;
+            Verify(n,Status.Ok,n,mask);
+            schema[0] = schema[0] with {HasDefault=false};
+            schema[15] = schema[15] with {HasDefault=false};
+            Verify(n,(mask&0x8001u)==0x8001u?Status.Ok:Status.Missing,n,mask);
+            schema[0] = schema[0] with {HasDefault=true};
+            schema[15] = schema[15] with {HasDefault=true};
+            items[n] = new("unknown",Kind.I64);
+            Verify(n+1,Status.Unknown,n,mask);
+            if(n>0)
+            {
+                items[n]=items[0]; Verify(n+1,Status.Duplicate,n,mask);
+                var old=items[n-1]; items[n-1]=old with {Type=types[(expected[n-1]+1)%3]};
+                Verify(n,Status.Type,n,mask); items[n-1]=old;
+            }
+            foreach(int j in active)
+            {
+                uint bit=1u<<j; if((mask&bit)!=0)continue;
+                expected[n]=j;items[n]=new(names[j],types[j%3]);Visit(n+1,mask|bit);
+            }
+        }
+        Visit(0,0);
+        Check(paths==109601 && permutations==548003 && rejected==354244);
+        Console.WriteLine($"METADATA_PERMUTATION_HOST_ONLY paths={paths} checks={permutations} denied={rejected}");
         Check(checks == 262144 && denied == 81920);
         Console.WriteLine($"METADATA_NET_HOST_ONLY {checks} denied={denied} late_negatives=3");
     }
