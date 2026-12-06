@@ -26,6 +26,29 @@ internal static class ValueBoundaryTests
             Reject(() => { _ = OresParser.Parse(source); }, name + "/task-v2/shipping");
             Reject(() => { _ = OresStructuredParser.Parse(source); }, name + "/task-v2/structured");
         }
+        // Remaining source-distinct cases from legacy CPU/GPU/nb v1 (#125).
+        // Preserve the current Task v2 syntax and static-select admission.
+        var legacyRegionCases = new (string Name, string Source, string Keyword)[]
+        {
+            ("nb-cpu-future", "pub fnc main():int{return nb cpu { 42 };}", "nb"),
+            ("nb-gpu-future", "pub fnc main():int{return nb gpu { 42 };}", "nb"),
+            ("cpu-gpu-nested", "pub fnc main():int{return cpu { gpu { 42 } };}", "cpu"),
+            ("gpu-cpu-nested", "pub fnc main():int{return gpu { cpu { 42 } };}", "gpu"),
+            ("nb-mixed-nested", "pub fnc main():int{return nb cpu { nb gpu { 42 } };}", "nb"),
+            ("empty-gpu-value", "pub fnc main():int{return gpu {};}", "gpu"),
+            ("empty-nb-gpu-value", "pub fnc main():int{return nb gpu {};}", "nb")
+        };
+        foreach (var (name, source, keyword) in legacyRegionCases)
+        {
+            if (taskCases.Values.Contains(source, StringComparer.Ordinal))
+                throw new Exception(name + ": duplicate v2 source");
+            RejectLegacyRegion(() => { _ = OresParser.Parse(source); }, name + "/shipping", keyword);
+            RejectLegacyRegion(() => { _ = OresStructuredParser.Parse(source); }, name + "/structured", keyword);
+        }
+        const string ignoredRegions = "pub fnc main():int{return 42;} // cpu gpu nb";
+        _ = OresParser.Parse(ignoredRegions);
+        _ = OresStructuredParser.Parse(ignoredRegions);
+        Console.WriteLine("GPU_LEGACY_REGION_CASES=7 FRONTEND_REJECTIONS=14 COMMENT_CONTROLS=2");
         // Stronger than generic parse failure: ordinary borrowed task
         // captures must stop at the contextual Task boundary until there
         // is a typed Send/Sync/loan and physical-quiescence lowering.
@@ -62,6 +85,18 @@ internal static class ValueBoundaryTests
         }
         _ = OresStructuredParser.Parse("define pub fnc main() : int { let int quantum_bits = 2; return quantum_bits; }");
         Console.WriteLine($"{cases.Count} value boundary + {taskCases.Count} CPU/GPU task v2 + {borrowCases.Count} borrowed Task cases rejected by both frontends");
+    }
+
+    private static void RejectLegacyRegion(Action parse, string name, string keyword)
+    {
+        try { parse(); }
+        catch (FormatException error)
+        {
+            if (!error.Message.Contains($"execution region '{keyword}' requires verified CPU/GPU Task lowering; no implicit CPU fallback", StringComparison.Ordinal))
+                throw new Exception(name + ": wrong execution-domain diagnostic: " + error.Message);
+            return;
+        }
+        throw new Exception(name + ": unsupported legacy region admitted");
     }
 
     private static void RejectTaskBorrow(Action parse, string name)
