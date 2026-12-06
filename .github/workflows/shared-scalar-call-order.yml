@@ -40,5 +40,5 @@ jobs:
           test "$(git hash-object fixtures/incremental-scalar-call-order-v1.json)" = "db5f2bdce2878ea7b1376b62cbb2b6ef930da61b"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           bash verification/shared-scalar-call-order.sh "${{ matrix.shard }}" | tee "$RUNNER_TEMP/call-order.log"
-          if [[ "${{ matrix.shard }}" == 0 ]]; then negative=2; else negative=0; fi
+          if [[ "${{ matrix.shard }}" == 0 ]]; then negative=7; else negative=0; fi
           grep -Fx "NET_SCALAR_CALL_ORDER_PASS shard=${{ matrix.shard }} executed=6 negative=$negative" "$RUNNER_TEMP/call-order.log"

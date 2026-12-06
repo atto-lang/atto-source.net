@@ -30,20 +30,42 @@ negative=0
 if [[ "$shard" == 0 ]]; then
   compiler=artifacts/compiler/linux-x64/oresnet
   bash verification/assert-linux-native-release.sh "$compiler"
-  for kind in missing arity; do
+  for kind in missing arity self mutual duplicate entry trailing; do
     jq -er '.cases[0].source' "$corpus" > "$temp/original"
-    if [[ "$kind" == missing ]]; then
-      sed 's/pair(a(),b())/missing(a(),b())/' "$temp/original" > "$temp/bad.atto"
-    else
-      sed 's/pair(a(),b())/pair(a())/' "$temp/original" > "$temp/bad.atto"
-    fi
+    case "$kind" in
+      missing)
+        sed 's/pair(a(),b())/missing(a(),b())/' "$temp/original" > "$temp/bad.atto"
+        diagnostic='Undefined, recursive or forward typed helper call';;
+      arity)
+        sed 's/pair(a(),b())/pair(a())/' "$temp/original" > "$temp/bad.atto"
+        diagnostic='Typed helper call arity mismatch';;
+      self)
+        printf '%s\n' 'fnc a():int{return a();} pub fnc main():int{return a();}' > "$temp/bad.atto"
+        diagnostic='Recursive typed helper dependency';;
+      mutual)
+        printf '%s\n' 'fnc a():int{return b();} fnc b():int{return a();} pub fnc main():int{return a();}' > "$temp/bad.atto"
+        diagnostic='Recursive typed helper dependency';;
+      duplicate)
+        printf '%s\n' 'fnc a():int{return 1;} fnc a():int{return 2;} pub fnc main():int{return a();}' > "$temp/bad.atto"
+        diagnostic='Duplicate typed helper';;
+      entry)
+        printf '%s\n' 'fnc a():int{return main();} pub fnc main():int{return a();}' > "$temp/bad.atto"
+        diagnostic='Entry is not a helper';;
+      trailing)
+        printf '%s\n' 'pub fnc main():int{return 1;} fnc a():int{return 2;}' > "$temp/bad.atto"
+        diagnostic='Unrelated trailing callable';;
+    esac
     if cmp -s "$temp/original" "$temp/bad.atto"; then exit 1; fi
     output="$temp/$kind.dll"
-    if "$compiler" compile-structured "$temp/bad.atto" --out "$output"; then exit 1; fi
+    status=0
+    timeout 30 "$compiler" compile-structured "$temp/bad.atto" --out "$output" >"$temp/negative.stdout" 2>"$temp/negative.stderr" || status=$?
+    test "$status" -eq 1
     test ! -e "$output"
+    test ! -s "$temp/negative.stdout"
+    grep -F "$diagnostic" "$temp/negative.stderr"
     negative=$((negative+1))
   done
-  test "$negative" -eq 2
+  test "$negative" -eq 7
 fi
 test "$executed" -eq 6
 echo "NET_SCALAR_CALL_ORDER_PASS shard=$shard executed=$executed negative=$negative"
