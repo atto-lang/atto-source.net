@@ -1922,12 +1922,98 @@ public static partial class OresStructuredParser
             }
         }
 
+        // Closed, ordinary int expression callables only. Index complete
+        // declaration spans and dependencies before the existing typed parser.
+        // No tokens are synthesized; each original offset and body order survives.
+        // Other declaration profiles keep their existing admission rules.
+        private void OrderClosedScalarDeclarations()
+        {
+            if (index != 0 || linking is not null || frozenProvider ||
+                declaredModule is not null || namespaceHeader) return;
+            var spans = new List<(string Name, int Start, int End, HashSet<string> Calls)>();
+            var names = new Dictionary<string, int>(StringComparer.Ordinal);
+            int scan = 0;
+            string At(int i) => i < tokens.Count ? tokens[i].Text : "";
+            bool Accept(string s)
+            {
+                if (At(scan) != s) return false;
+                scan++;
+                return true;
+            }
+            static bool PlainName(string s) => s.Length > 0 &&
+                (s[0] is >= 'a' and <= 'z' or >= 'A' and <= 'Z' or '_') &&
+                s.All(c => c is >= 'a' and <= 'z' or >= 'A' and <= 'Z' or >= '0' and <= '9' or '_');
+            while (At(scan).Length != 0)
+            {
+                int start = scan;
+                _ = Accept("pub");
+                if (!Accept("fnc") || !PlainName(At(scan))) return;
+                string name = At(scan++);
+                if (!Accept("(")) return;
+                if (At(scan) != ")")
+                {
+                    do
+                    {
+                        if (!Accept("int") || !PlainName(At(scan))) return;
+                        scan++;
+                    } while (Accept(","));
+                }
+                if (!Accept(")") || !Accept(":") || !Accept("int") ||
+                    !Accept("{") || !Accept("return")) return;
+                var calls = new HashSet<string>(StringComparer.Ordinal);
+                int expressionStart = scan;
+                while (At(scan) != ";")
+                {
+                    string word = At(scan);
+                    if (word.Length == 0) return;
+                    bool identifier = PlainName(word);
+                    if (!identifier && !word.All(c => c is >= '0' and <= '9') &&
+                        word is not ("+" or "-" or "*" or "/" or "%" or "(" or ")" or ",")) return;
+                    if (identifier && At(scan + 1) == "(") calls.Add(word);
+                    scan++;
+                }
+                if (scan == expressionStart || !Accept(";") || !Accept("}")) return;
+                if (spans.Count >= MaxHelpers + 1 || !names.TryAdd(name, spans.Count)) return;
+                spans.Add((name, start, scan, calls));
+            }
+            if (!names.TryGetValue("main", out int main)) return;
+            // Unresolved/builtin or entrypoint calls are not admitted by this
+            // new profile; let the original typed path report its own errors.
+            foreach (var span in spans)
+                foreach (string call in span.Calls)
+                    if (call == "main" || !names.ContainsKey(call)) return;
+            var ordered = new List<int>();
+            var done = new bool[spans.Count];
+            // Bounded stable topological selection. At most 65 declarations;
+            // the token budget bounds dependency discovery. Never recurse.
+            while (ordered.Count < spans.Count - 1)
+            {
+                int ready = -1;
+                for (int i = 0; i < spans.Count; i++)
+                    if (i != main && !done[i] && spans[i].Calls.All(c => done[names[c]]))
+                    { ready = i; break; }
+                if (ready < 0)
+                    throw new FormatException("Undefined, recursive or forward typed helper call: cyclic closed scalar dependency");
+                done[ready] = true;
+                ordered.Add(ready);
+            }
+            ordered.Add(main);
+            if (ordered.Select((v, i) => v == i).All(v => v)) return;
+            var planned = new List<Token>(tokens.Count);
+            foreach (int i in ordered)
+                planned.AddRange(tokens.GetRange(spans[i].Start, spans[i].End - spans[i].Start));
+            planned.Add(tokens[^1]);
+            if (planned.Count != tokens.Count) throw new InvalidOperationException("declaration plan token conservation");
+            tokens.Clear();
+            tokens.AddRange(planned);
+        }
+
         private StructuredProgram ReadDeclarations(bool entry)
         {
             ReadScalarDenotations(entry);
-            // Acyclic helper declarations must precede main. The declaration
-            // registry only contains *fully typechecked* earlier functions:
-            // recursion, mutual recursion and forward references fail closed.
+            if (entry) OrderClosedScalarDeclarations();
+            // Bodies still resolve only fully checked earlier helpers. The
+            // narrow closed scalar plan orders acyclic dependencies first.
             while (true)
             {
                 if (!entry && (Current.Text.Length == 0 || Current.Text == "end"))
