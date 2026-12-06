@@ -172,10 +172,10 @@ public static class CpuGpuExecutionGraph
                 kernels++;
                 return Emit(Op.DeviceKernel, Domain.Gpu, Type.GpuF32, v.Id, name: k.Name);
             }
-            if (expr is Await a)
+            if (expr is Await awaitExpr)
             {
                 if (domain != Domain.Cpu) throw new FormatException("Await requires host continuation");
-                var v = Visit(a.Value, domain, depth + 1);
+                var v = Visit(awaitExpr.Value, domain, depth + 1);
                 effects.Add(Effect.Suspend);
                 return Emit(Op.Await, Domain.Cpu, Awaited(v.ResultType), v.Id);
             }
