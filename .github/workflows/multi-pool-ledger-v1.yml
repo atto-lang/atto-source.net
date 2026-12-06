@@ -55,16 +55,16 @@ jobs:
           set -euo pipefail
           d=verification/MultiPoolReservationLedger
           test "$(git hash-object runtime/Ores.Net.Runtime/MultiPoolReservationLedgerV1.cs)" = 2bf695acd00b0e76e3b8f50d23d71efbc15fb246
-          test "$(git hash-object "$d/LedgerValueReceipts.cs")" = 1eeeb25d1c387b2851814d5a704868003e25b592
+          test "$(git hash-object "$d/LedgerValueReceipts.cs")" = da96c2b750a05d3a7b9e60aa0fc6b740b564b2b9
           for profile in Debug Release; do
             timeout 120s dotnet "$d/bin/$profile/net8.0/MultiPoolReservationLedger.dll" --value-receipts > "$RUNNER_TEMP/$profile.value"
-            printf '%s\n' 'NET_VALUE_RECEIPTS_PASS rounds=100000 allocated=0 races=64' | diff -u - "$RUNNER_TEMP/$profile.value"
+            printf '%s\n' 'NET_VALUE_RECEIPTS_PASS rounds=100000 allocated=0 races=64 stale_reuse=128' | diff -u - "$RUNNER_TEMP/$profile.value"
             cat "$RUNNER_TEMP/$profile.value"
           done
           dotnet publish "$d/MultiPoolReservationLedger.csproj" -c Release -r linux-x64 --self-contained true -p:PublishAot=true -o "$RUNNER_TEMP/native"
           file "$RUNNER_TEMP/native/MultiPoolReservationLedger" | grep -F 'ELF 64-bit'
           timeout 120s "$RUNNER_TEMP/native/MultiPoolReservationLedger" --value-receipts > "$RUNNER_TEMP/native.value"
-          printf '%s\n' 'NET_VALUE_RECEIPTS_PASS rounds=100000 allocated=0 races=64' | diff -u - "$RUNNER_TEMP/native.value"
+          printf '%s\n' 'NET_VALUE_RECEIPTS_PASS rounds=100000 allocated=0 races=64 stale_reuse=128' | diff -u - "$RUNNER_TEMP/native.value"
           cat "$RUNNER_TEMP/native.value"
           timeout 180s "$RUNNER_TEMP/native/MultiPoolReservationLedger" < "$RUNNER_TEMP/cases" > "$RUNNER_TEMP/native.trace"
           cmp "$RUNNER_TEMP/expected" "$RUNNER_TEMP/native.trace"
