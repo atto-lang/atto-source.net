@@ -1388,8 +1388,11 @@ internal static class StructuredCfgLoweringTests
 
         // Negative tests must reject before CIL artifact creation.
         Reject("fnc main():int{return unknown(42);}", "unknown helper");
-        Reject("fnc main():int{return plus_one(41);}fnc plus_one(int x):int{return x+1;}",
-            "forward helper calls disabled");
+        // #892 admits closed scalar forward calls; verify actual emitted CLR code.
+        Check("fnc main():int{return plus_one(41);}fnc plus_one(int x):int{return x+1;}",
+            42, "closed scalar forward helper", executeClr:true);
+        Reject("fnc first(int x):int{return second(x);}fnc second(int x):int{return first(x);}fnc main():int{return first(1);}",
+            "mutually recursive forward helpers denied");
         Reject("fnc recursive(int x):int{return recursive(x);}fnc main():int{return recursive(1);}",
             "recursive helper calls disabled");
         Reject("fnc loop(int x):int{return loop(x);}fnc main():int{return 0;}",
