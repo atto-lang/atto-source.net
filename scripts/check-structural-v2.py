@@ -45,9 +45,11 @@ def unique_pairs(pairs):
 
 def decode(raw):
     try:
-        return json.loads(raw, object_pairs_hook=unique_pairs,
-                          parse_constant=lambda v: (_ for _ in ()).throw(
-                              Failure("nonfinite JSON: " + v)))
+        document = json.loads(raw, object_pairs_hook=unique_pairs,
+                              parse_constant=lambda v: (_ for _ in ()).throw(
+                                  Failure("nonfinite JSON: " + v)))
+        require(type(document) is dict, "v2 manifest must be a JSON object")
+        return document
     except (ValueError, TypeError) as ex:
         raise Failure("malformed JSON: " + str(ex)) from ex
 
@@ -112,13 +114,17 @@ def self_test(root):
         except Failure:
             continue
         raise Failure("tampering escaped v2 gate: " + str(index))
-    for raw in ('{"id":"x","id":"x"}', 'NaN', '[]', '{"x":Infinity}'):
+    malformed = ('{"id":"x","id":"x"}', 'NaN', '[]', '{"x":Infinity}',
+                 'null', 'true', '42', '"object"', '[{}]',
+                 '{"a":{"x":1,"x":2}}', '{"x":-Infinity}', '{',
+                 '{"a":1,}', 'false', '1.5', '""', '[1,2]', '{"x":[NaN]}')
+    for raw in malformed:
         try:
             decode(raw)
         except Failure:
             continue
         raise Failure("malformed v2 JSON accepted: " + raw)
-    return len(mutations) + 4
+    return len(mutations) + len(malformed)
 
 def main():
     cli = argparse.ArgumentParser()
