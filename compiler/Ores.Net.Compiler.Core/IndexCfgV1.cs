@@ -20,8 +20,6 @@ public static class IndexCfgV1
         ArgumentNullException.ThrowIfNull(source);
         ArgumentNullException.ThrowIfNull(unit);
         var utf8 = new UTF8Encoding(false, true);
-        // CFG receipts use the bounded .atto profile, unlike declaration indexes.
-        // Check logical identity first so malformed Unicode is rejected as a format error.
         // Logical unit keys must use the exact same lossless identity contract
         // as declaration facts, not the physical source filename profile.
         if (!IndexDeclarationsV1.Unit(unit))
