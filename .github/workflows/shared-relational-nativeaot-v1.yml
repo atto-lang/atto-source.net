@@ -31,4 +31,5 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED"
           git rev-parse 'HEAD^{tree}'
           dotnet --version
-          python3 tests/shared_relational_nativeaot_v1.py
+          python3 tests/shared_relational_nativeaot_v1.py | tee "$RUNNER_TEMP/relational-net.log"
+          grep -Fx 'RELATIONAL_NET_NATIVE_PASS positive=5 negative=2' "$RUNNER_TEMP/relational-net.log"
