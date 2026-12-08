@@ -22,6 +22,7 @@ internal static class ActorArenaSelfTest
         PairedReservationReceiptRaces();
         PersistentRootWithTailTempsDoesNotExhaustArena();
         RetirementSealsAdmissionButAllowsTurnCleanup();
+        CancellationSealsTurnAdmissionWithoutRevokingPins();
         AllRetirementGateOrdersPreserveBudget();
         CrossArenaAuthorityAndGenerationFences();
         ForgedMetadataCannotAcquireMemoryAuthority();
@@ -816,6 +817,66 @@ internal static class ActorArenaSelfTest
         Require(arena.IsReclaimed,
             "turn exit after retirement performs quiescent physical reclaim");
         arena.Dispose();
+    }
+
+    private static void CancellationSealsTurnAdmissionWithoutRevokingPins()
+    {
+        for (int round = 0; round < 64; round++)
+        {
+            using var arena = new ActorArena(4101, 1, 1024, 256, 8, 4, 4);
+            using var sibling = new ActorArena(4102, 1, 1024, 256, 8, 4, 4);
+            var turn = arena.EnterTurn(4101, 1);
+            var root = arena.AllocatePersistent(turn, 8);
+            var scratch = arena.AllocateScratch(turn, 8);
+            arena.Write(turn, root, 0, new byte[] { 17 });
+            arena.WriteScratch(turn, scratch, 0, new byte[] { 29 });
+            var loan = arena.BorrowRead(turn, root);
+            var pin = arena.AcquireLifetimePin(turn);
+            var siblingTurn = sibling.EnterTurn(4102, 1);
+            long reserved = arena.ReservedNativeBytes;
+            OnAnotherCarrier(() =>
+            {
+                Require(turn.RequestCancellation(), "first signal commits");
+                Require(!turn.RequestCancellation(), "duplicate signal is inert");
+                ExpectInvalid(() => arena.AllocatePersistent(turn, 8), "signal does not transfer carrier authority");
+            });
+            Require(turn.IsCancellationRequested && !siblingTurn.IsCancellationRequested, "exact turn isolation");
+            ExpectInvalid(() => arena.AllocatePersistent(turn, 8), "cancel persistent admission");
+            ExpectInvalid(() => arena.AllocateScratch(turn, 8), "cancel scratch admission");
+            ExpectInvalid(() => arena.AcquireLifetimePin(turn), "cancel lifetime-pin admission");
+            ExpectInvalid(() => arena.BorrowRead(turn, root), "cancel read-loan admission");
+            Require(arena.ReservedNativeBytes == reserved &&
+                arena.OutstandingReadLoans == 1 && arena.OutstandingLifetimePins == 1,
+                "denial preserves existing pins and backing");
+            var read = new byte[1];
+            arena.Read(turn, root, 0, read);
+            Require(read[0] == 17, "existing persistent bytes survive");
+            arena.ReadScratch(turn, scratch, 0, read);
+            Require(read[0] == 29, "existing scratch bytes survive");
+            turn.Dispose();
+
+            var replacement = arena.EnterTurn(4101, 1);
+            OnAnotherCarrier(() => Require(!turn.RequestCancellation(), "stale signal denied"));
+            Require(!replacement.IsCancellationRequested, "replacement not cancelled");
+            var extra = arena.AllocatePersistent(replacement, 8);
+            arena.ReleasePersistent(replacement, extra);
+            arena.Read(replacement, root, 0, read);
+            Require(read[0] == 17, "replacement reads existing root");
+            Require(!arena.Retire(), "turn and pins block retirement");
+            replacement.Dispose();
+            Require(!arena.IsReclaimed, "pins outlive physical turn");
+            loan.Dispose();
+            Require(!arena.IsReclaimed, "remaining pin blocks reclamation");
+            pin.Dispose();
+            Require(arena.IsReclaimed && arena.ReservedNativeBytes == 0, "quiescence reclaims");
+            var peer = sibling.AllocatePersistent(siblingTurn, 8);
+            sibling.Write(siblingTurn, peer, 0, new byte[] { 43 });
+            sibling.Read(siblingTurn, peer, 0, read);
+            Require(read[0] == 43, "sibling remains writable");
+            siblingTurn.Dispose();
+            Require(sibling.Retire(), "sibling reclaims independently");
+        }
+        Console.WriteLine("ARENA_TURN_CANCELLATION_PASS cycles=64");
     }
 
     private static void CrossArenaAuthorityAndGenerationFences()

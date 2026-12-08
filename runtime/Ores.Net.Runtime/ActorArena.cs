@@ -71,6 +71,7 @@ public sealed class ActorScratchHandle
 public sealed class ActorArenaTurn : IDisposable
 {
     private int _released;
+    private int _cancelled;
 
     internal ActorArenaTurn(ActorArena arena, Guid authority, ulong actorId,
         ulong incarnation, ulong epoch)
@@ -88,6 +89,11 @@ public sealed class ActorArenaTurn : IDisposable
     internal ulong Incarnation { get; }
     internal ulong Epoch { get; }
     internal bool Released => Volatile.Read(ref _released) != 0;
+    public bool IsCancellationRequested => Volatile.Read(ref _cancelled) != 0;
+    internal void MarkCancelled() => Volatile.Write(ref _cancelled, 1);
+
+    // Signal-only capability: exact active turn, no carrier transfer or memory access.
+    public bool RequestCancellation() => Arena.RequestTurnCancellation(this);
 
     // Physical turns must be closed by their admitting carrier. Validation and
     // the released flag transition happen atomically under the arena gate.
@@ -423,7 +429,7 @@ public unsafe sealed class ActorArena : IDisposable
         lock (_gate)
         {
             ValidateTurnLocked(turn);
-            EnsureAdmissionOpenLocked();
+            EnsureAdmissionOpenLocked(turn);
         }
     }
 
@@ -442,7 +448,7 @@ public unsafe sealed class ActorArena : IDisposable
         lock (_gate)
         {
             ValidateTurnLocked(turn);
-            EnsureAdmissionOpenLocked();
+            EnsureAdmissionOpenLocked(turn);
 
             int aligned = AlignUp(_persistentHighWater, alignment);
             if (aligned > _persistentCapacity ||
@@ -709,7 +715,7 @@ public unsafe sealed class ActorArena : IDisposable
         lock (_gate)
         {
             ValidateTurnLocked(turn);
-            EnsureAdmissionOpenLocked();
+            EnsureAdmissionOpenLocked(turn);
             if (_readLoans == _maxReadLoans)
                 throw new InvalidOperationException("Actor read-loan quota exhausted");
 
@@ -733,7 +739,7 @@ public unsafe sealed class ActorArena : IDisposable
         lock (_gate)
         {
             ValidateTurnLocked(turn);
-            EnsureAdmissionOpenLocked();
+            EnsureAdmissionOpenLocked(turn);
             if (_externalPins == _maxLifetimePins)
                 throw new InvalidOperationException("Actor lifetime-pin quota exhausted");
             var pin = new ActorArenaLifetimePin(this, _authority);
@@ -795,7 +801,7 @@ public unsafe sealed class ActorArena : IDisposable
         lock (_gate)
         {
             ValidateTurnLocked(turn);
-            EnsureAdmissionOpenLocked();
+            EnsureAdmissionOpenLocked(turn);
             int aligned = AlignUp(_scratchHighWater, alignment);
             if (aligned > _scratchCapacity || bytes > _scratchCapacity - aligned)
                 throw new InvalidOperationException("Actor scratch arena capacity exhausted");
@@ -874,6 +880,25 @@ public unsafe sealed class ActorArena : IDisposable
     public void Dispose()
     {
         Retire();
+    }
+
+    // Cancellation races admission under the same arena gate. Unlike memory
+    // operations, this signal is permitted from another trusted host thread.
+    // A stale or foreign exact turn cannot affect its replacement.
+    internal bool RequestTurnCancellation(ActorArenaTurn turn)
+    {
+        ArgumentNullException.ThrowIfNull(turn);
+        lock (_gate)
+        {
+            if (_reclaimed || !_turnActive || turn.Released ||
+                !ReferenceEquals(_activeTurn, turn) ||
+                !ReferenceEquals(turn.Arena, this) || turn.Authority != _authority ||
+                turn.ActorId != _actorId || turn.Incarnation != _incarnation ||
+                turn.Epoch != _turnEpoch || turn.IsCancellationRequested)
+                return false;
+            turn.MarkCancelled();
+            return true;
+        }
     }
 
     internal void ReleaseTurn(ActorArenaTurn turn)
@@ -978,7 +1003,7 @@ public unsafe sealed class ActorArena : IDisposable
         lock (_gate)
         {
             ValidateTurnLocked(turn);
-            EnsureAdmissionOpenLocked();
+            EnsureAdmissionOpenLocked(turn);
         }
     }
 
@@ -1004,10 +1029,12 @@ public unsafe sealed class ActorArena : IDisposable
             throw new InvalidOperationException("Stale or foreign actor turn");
     }
 
-    private void EnsureAdmissionOpenLocked()
+    private void EnsureAdmissionOpenLocked(ActorArenaTurn turn)
     {
         if (_retired)
             throw new InvalidOperationException("Actor arena admission is retired");
+        if (turn.IsCancellationRequested)
+            throw new InvalidOperationException("Actor arena turn admission is cancelled");
     }
 
     private void EnsureNotReclaimedLocked()
