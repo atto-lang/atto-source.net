@@ -260,6 +260,29 @@ internal static class FixedArrayOptionCompilerTests
         if (!shippingRejected)
             throw new Exception("Experimental Array<int> admitted in shipping i64 frontend");
 
+        // The default .atto CLI routes Array tokens to the verified structured
+        // parser, even when no Option or conditional token is present.
+        if (OresStructuredCfgLowering.TryLowerProductionModule(ordinary) is not null)
+            throw new Exception("Array comment must not select structured routing");
+        foreach (var (source, diagnostic) in new (string, string)[]
+        {
+            ("fnc main():int{let Array<int> a=Array.of(42);return 42;}", "E_ARRAY_IMMUTABLE_ONLY"),
+            ("fnc main():int{val Array<int> a=Array.of(42);return a[0];}", "E_SAFE_COLLECTION_ACCESS_UNSUPPORTED"),
+            ("fnc main():int{val Array<int> a=Array.of(0,1,2,3,4,5,6,7,8);return 42;}", "E_ARRAY_SIZE"),
+            ("fnc main():int{val Array<int> a=Array.of(42);return a.get_copy(true).unwrap_or(0);}", "Array<int>.get_copy index must be int"),
+        })
+        {
+            bool denied = false;
+            try { _ = OresStructuredCfgLowering.TryLowerProductionModule(source); }
+            catch (FormatException ex) when (ex.Message.Contains(diagnostic, StringComparison.Ordinal))
+            { denied = true; }
+            if (!denied) throw new Exception("Production array route missed expected denial: " + diagnostic);
+        }
+        var production = OresStructuredCfgLowering.TryLowerProductionModule(
+            "fnc main():int{val Array<int> a=Array.of(42);return a.get_copy(0).unwrap_or(0);}");
+        if (production is null || CfgReferenceEvaluator.Evaluate(production.Main) != 42)
+            throw new Exception("Production checked array route did not lower and evaluate to 42");
+
         Console.WriteLine("NET_FIXED_ARRAY_OPTION_GET_TESTS_EXECUTED|positive=" +
             positives.Length + "|negative=" + negatives.Length + "|ssa_mutants=" +
             mutants.Length + "|nativeaot_guest=UNVERIFIED");
