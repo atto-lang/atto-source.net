@@ -11,6 +11,10 @@ jobs:
   linux-fixed-array:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        lane: [structured, production]
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -50,10 +54,7 @@ jobs:
           project=compiler/Ores.Net.Compiler/Ores.Net.Compiler.csproj
           for fixture in contracts/collections/v1/array-inline-{some42,none42,empty42}.atto contracts/collections/v1/array-get-copy-{immutable42,signed-boundaries42,loop-option42}.atto; do
             dotnet run --project "$project" -c Release -- check-structured "$fixture"
-            if dotnet run --project "$project" -c Release -- check "$fixture"; then
-              echo "Shipping i64 compiler incorrectly admitted experimental array: $fixture" >&2
-              exit 1
-            fi
+            dotnet run --project "$project" -c Release -- check "$fixture"
           done
           for fixture in contracts/collections/v1/reject-array-{mutable,unsafe-index,oversize}.atto contracts/collections/v1/reject-array-get-copy-bool-index.atto; do
             if dotnet run --no-build --project "$project" -c Release -- check-structured "$fixture" > array-negative.stdout 2> array-negative.stderr; then
@@ -96,7 +97,9 @@ jobs:
               source=contracts/collections/v1/array-inline-$variant.atto
             fi
             output=artifacts/fixed-array-$variant
-            bash scripts/publish-linux.sh "$source" "$output" --structured
+            lane_args=()
+            if [[ '${{ matrix.lane }}' == structured ]]; then lane_args=(--structured); fi
+            bash scripts/publish-linux.sh "$source" "$output" "${lane_args[@]}"
             binary=$output/linux-x64/oreslang-app
             bash verification/assert-linux-native-release.sh "$binary"
             # A successful string comparison is not proof of a successful guest
@@ -111,7 +114,9 @@ jobs:
             denied=artifacts/rejected-fixed-array/OresGenerated.dll
             mkdir -p "$(dirname "$denied")"
             rm -f -- "$denied"
-            if "$compiler" compile-structured "$source" --out "$denied" > array-native-negative.stdout 2> array-native-negative.stderr; then
+            mode=compile
+            if [[ '${{ matrix.lane }}' == structured ]]; then mode=compile-structured; fi
+            if "$compiler" "$mode" "$source" --out "$denied" > array-native-negative.stdout 2> array-native-negative.stderr; then
               echo "Native compiler admitted unsafe array: $source" >&2
               exit 1
             else
@@ -138,6 +143,10 @@ jobs:
   windows-fixed-array:
     runs-on: windows-2022
     timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        lane: [structured, production]
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -180,7 +189,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Managed compiler/CFG/CIL regression failed' }
           foreach ($source in @('contracts/collections/v1/array-inline-some42.atto', 'contracts/collections/v1/array-get-copy-immutable42.atto', 'contracts/collections/v1/array-get-copy-signed-boundaries42.atto', 'contracts/collections/v1/array-get-copy-loop-option42.atto')) {
             dotnet run --project compiler/Ores.Net.Compiler/Ores.Net.Compiler.csproj -c Release -- check-structured $source
-            if ($LASTEXITCODE -ne 0) { throw "Experimental checked array source rejected: $source" }
+            if ($LASTEXITCODE -ne 0) { throw "Structured checked array source rejected: $source" }
+            dotnet run --project compiler/Ores.Net.Compiler/Ores.Net.Compiler.csproj -c Release -- check $source
+            if ($LASTEXITCODE -ne 0) { throw "Production checked array source rejected: $source" }
           }
       - name: Publish Linux-independent Windows NativeAOT guest binaries
         shell: pwsh
@@ -188,7 +199,8 @@ jobs:
           foreach ($variant in @('some42','none42','empty42','getcopy42','signed42','loop42')) {
             $source = if ($variant -eq 'getcopy42') { 'contracts/collections/v1/array-get-copy-immutable42.atto' } elseif ($variant -eq 'signed42') { 'contracts/collections/v1/array-get-copy-signed-boundaries42.atto' } elseif ($variant -eq 'loop42') { 'contracts/collections/v1/array-get-copy-loop-option42.atto' } else { "contracts/collections/v1/array-inline-$variant.atto" }
             $output = "artifacts/fixed-array-$variant"
-            ./scripts/publish-windows.ps1 -Source $source -Rid win-x64 -Output $output -Structured
+            $lane = '${{ matrix.lane }}'
+            ./scripts/publish-windows.ps1 -Source $source -Rid win-x64 -Output $output -Structured:($lane -ceq 'structured')
             if ($LASTEXITCODE -ne 0) { throw "NativeAOT publish failed: $variant" }
             $binary = Join-Path $output 'win-x64/oreslang-app.exe'
             ./verification/assert-native-release.ps1 -Binary $binary -Rid win-x64
@@ -215,8 +227,9 @@ jobs:
             $stderrPath = Join-Path $deniedDir 'rejection.stderr.log'
             $stdoutPath = Join-Path $deniedDir 'rejection.stdout.log'
             Remove-Item -LiteralPath $stderrPath, $stdoutPath -Force -ErrorAction SilentlyContinue
+            $mode = if ('${{ matrix.lane }}' -ceq 'structured') { 'compile-structured' } else { 'compile' }
             $process = Start-Process -FilePath (Resolve-Path -LiteralPath $compiler).Path `
-              -ArgumentList @('compile-structured', $source, '--out', $denied) `
+              -ArgumentList @($mode, $source, '--out', $denied) `
               -NoNewWindow -Wait -PassThru `
               -RedirectStandardError $stderrPath -RedirectStandardOutput $stdoutPath
             $compileExit = $process.ExitCode
