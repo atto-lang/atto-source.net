@@ -39,6 +39,24 @@ internal static class DisjointFieldPlaceAdmissionTests
             OresStructuredParser.Parse(accepted).Body.Count != 1)
             throw new Exception("Valid scalar control incorrectly denied");
 
+        // A later ownership token must not obscure the earlier nominal
+        // boundary. Ordinary scalar ownership prefixes still fail closed.
+        foreach (string verb in new[] { "copy!", "take!", "borrow!", "share!" })
+        {
+            string mixed = "/* borrow! ignored */ define class C as end " +
+                "pub fnc main(): int { return " + verb + "value; }";
+            RejectNominal(() => { _ = OresStructuredParser.Parse(mixed); },
+                "structured", verb, mixed.IndexOf("class C", StringComparison.Ordinal));
+            string scalar = "pub fnc main(): int { return " + verb + "value; }";
+            bool rejected = false;
+            try { _ = OresStructuredParser.Parse(scalar); }
+            catch (FormatException ex) when (ex.Message.StartsWith(
+                "OWNERSHIP_BANG_BACKEND_UNSUPPORTED:", StringComparison.Ordinal) &&
+                ex.Message.EndsWith("at offset " + scalar.IndexOf(verb, StringComparison.Ordinal),
+                    StringComparison.Ordinal)) { rejected = true; }
+            if (!rejected) throw new Exception("Missing exact scalar ownership denial: " + verb);
+        }
+
         var fixtures = new (string Kind, string Filename, string BlobSha)[] {
             ("pass", "two-disjoint-writers.atto", "b22a031b37d9722b8a7d20b48e81136ec4552099"),
             ("pass", "int-write-through.atto", "24a84848cb97bf3e72d5fe329e4b74b4b5826fa9"),
