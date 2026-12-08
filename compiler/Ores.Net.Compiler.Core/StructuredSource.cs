@@ -240,6 +240,9 @@ public static partial class OresStructuredParser
         }
     }
 
+    private static FormatException NominalUnsupported(int offset) => new(
+        $"NET_NOMINAL_METHODS_UNSUPPORTED: Nominal class/actor methods require receiver-erased method slots, type/borrow checking and Native AOT CIL lowering; unsupported in .NET structured frontend at offset {offset}");
+
     private static StructuredLinkedUnit ParseCore(string source, LinkedModuleContext? linking)
     {
         ValidateSourceInput(source);
@@ -346,7 +349,11 @@ public static partial class OresStructuredParser
                 if (braceDepth > 0)
                     throw new FormatException(
                         $"Local class/actor declarations are not permitted at offset {token.Offset}");
-                if (firstNominalOffset < 0) firstNominalOffset = token.Offset;
+                if (firstNominalOffset < 0)
+                {
+                    firstNominalOffset = token.Offset;
+                    lexer.EarlierNominalOffset = firstNominalOffset;
+                }
             }
             if (token.Text is "lex" or "nlex")
             {
@@ -459,8 +466,7 @@ public static partial class OresStructuredParser
             RejectDuplicateNominalMethodSlots(tokens);
             // Duplicate declarations are diagnosed above, but valid source
             // remains unsupported until typed owner/borrow and CIL lowering.
-            throw new FormatException(
-                $"NET_NOMINAL_METHODS_UNSUPPORTED: Nominal class/actor methods require receiver-erased method slots, type/borrow checking and Native AOT CIL lowering; unsupported in .NET structured frontend at offset {firstNominalOffset}");
+            throw NominalUnsupported(firstNominalOffset);
         }
         for (int i = 0; i + 1 < tokens.Count; i++)
         {
@@ -771,6 +777,9 @@ public static partial class OresStructuredParser
     {
         private int index;
         private bool previousWasWith;
+        // Set only by ParseCore after recognizing an actual unsupported
+        // top-level nominal declaration. Import discovery never sets it.
+        public int EarlierNominalOffset { get; set; } = -1;
         public Token Read()
         {
             while (index < source.Length)
@@ -894,8 +903,16 @@ public static partial class OresStructuredParser
                       (index + 3 == source.Length ||
                        !(char.IsLetterOrDigit(source[index + 3]) ||
                          source[index + 3] == '_'))))
+                {
+                    // A previously recognized nominal declaration already
+                    // makes this unit inadmissible. Preserve its exact
+                    // diagnostic when a later ownership token prevents
+                    // complete lexing. Never suppress the denial or resume.
+                    if (EarlierNominalOffset >= 0)
+                        throw NominalUnsupported(EarlierNominalOffset);
                     throw new FormatException(
                         $"OWNERSHIP_BANG_BACKEND_UNSUPPORTED: '{word}!' requires typed ownership and actor-arena Native AOT lowering at offset {offset}");
+                }
                 // The linked-module lexer also enforces the unsafe keyword
                 // reservation before typed module binding and CIL emission.
                 if (word == "unsafe")
