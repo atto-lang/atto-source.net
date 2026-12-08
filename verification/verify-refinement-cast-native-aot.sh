@@ -5,8 +5,8 @@ set -Eeuo pipefail
 command=compile
 strict=0
 tier=boundaries
-if [[ "${1:-}" == "--strict" || "${1:-}" == "--guards" ]]; then
-  if [[ "$1" == "--guards" ]]; then tier=guards; fi
+if [[ "${1:-}" == "--strict" || "${1:-}" == "--guards" || "${1:-}" == "--mixed" ]]; then
+  if [[ "$1" == "--guards" ]]; then tier=guards; elif [[ "$1" == "--mixed" ]]; then tier=mixed; fi
   command=compile-strict-i64; strict=1; shift; [[ "$#" -eq 1 ]]
 fi
 [[ "$#" -le 1 ]]
@@ -80,9 +80,9 @@ import {join} from 'node:path';
 const [corpus,out,tier]=process.argv.slice(2);
 const manifest=JSON.parse(readFileSync(corpus,'utf8'));
 assert.equal(manifest.profile,'verified-core-strict-i64-v1');
-assert.ok(['boundaries','guards'].includes(tier));
-const cases=manifest.cases.filter(c=>tier==='guards'?c.tier==='guards':['arithmetic','boundaries'].includes(c.tier));
-assert.equal(cases.length,tier==='guards'?10:21);
+assert.ok(['boundaries','guards','mixed'].includes(tier));
+const cases=manifest.cases.filter(c=>tier==='mixed'?c.tier==='mixed':tier==='guards'?c.tier==='guards':['arithmetic','boundaries'].includes(c.tier));
+assert.equal(cases.length,tier==='mixed'?8:tier==='guards'?10:21);
 const seen=new Set(),lines=[];
 for(const {id,source,expected:e} of cases){
  assert.match(id,/^[a-z0-9-]+$/);assert.ok(!seen.has(id));seen.add(id);
@@ -125,7 +125,7 @@ JS
     if [[ "$kind" == "reject" ]]; then reject "$name" "" "$expected"; else guest "$name" "" "$status" "$expected"; fi
   done <"$work/shared/cases.tsv"
   if [[ "$strict" -eq 1 ]]; then
-    if [[ "$tier" == guards ]]; then [[ "$cases" -eq 10 ]]; else [[ "$cases" -eq 21 ]]; fi
+    if [[ "$tier" == mixed ]]; then [[ "$cases" -eq 8 ]]; elif [[ "$tier" == guards ]]; then [[ "$cases" -eq 10 ]]; else [[ "$cases" -eq 21 ]]; fi
   else [[ "$cases" -eq 24 ]]; fi
 else
 guest prefix '(<Positive>(42.<Second>)) / 1<Second>' 0 42
