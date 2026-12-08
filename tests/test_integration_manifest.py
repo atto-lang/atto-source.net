@@ -18,7 +18,7 @@ def valid_manifest(repo=REPO_NAME):
     return {
         'schemaVersion': 1,
         'protocol': module.PROTOCOL,
-        'repository': 'ores-truffle-oreslang/' + repo,
+        'repository': ('atto-lang/' if repo == 'atto-source.net' else 'ores-truffle-oreslang/') + repo,
         'role': 'compiler',
         'upstreams': list(module.UPSTREAMS[repo]),
         'evidence': 'not-attested',
@@ -31,8 +31,8 @@ def encode(payload):
 
 
 class IntegrationManifestGateTests(unittest.TestCase):
-    def test_all_seven_source_backends(self):
-        self.assertEqual(len(module.UPSTREAMS), 7)
+    def test_all_declared_source_identities(self):
+        self.assertEqual(len(module.UPSTREAMS), 8)
         for repo in module.UPSTREAMS:
             with self.subTest(repo=repo):
                 self.assertEqual(module.verify_bytes(encode(valid_manifest(repo)), repo)['evidence'], 'not-attested')
@@ -53,6 +53,16 @@ class IntegrationManifestGateTests(unittest.TestCase):
 
     def test_repository_mismatch(self):
         self.assert_reject(encode(valid_manifest('oreslang-source.llvm')))
+
+    def test_canonical_migration_identity_is_not_a_wildcard(self):
+        value = valid_manifest('atto-source.net')
+        self.assertEqual(module.verify_bytes(encode(value), 'atto-source.net')['evidence'], 'not-attested')
+        for identity in ['ores-truffle-oreslang/oreslang-source.net', 'other/atto-source.net',
+                         'atto-lang/atto-source.rs', 'atto-lang/oreslang-source.net']:
+            bad = dict(value, repository=identity)
+            self.assert_reject(encode(bad), 'atto-source.net')
+        self.assert_reject(encode(dict(value, upstreams=['oreslang-common-source', 'oreslang-target-profiles'])), 'atto-source.net')
+        self.assert_reject(encode(value), 'atto-source.rs')
 
     def test_evidence_claim_rejected(self):
         value = valid_manifest()

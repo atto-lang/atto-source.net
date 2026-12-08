@@ -59,6 +59,23 @@ catch (FormatException ex) when (ex.Message == "Expected 'fnc' at offset 7") { }
 Reject(() => OresParser.Parse("fnc main():int { return 1=2; }"), "assignment expression");
 Reject(() => OresParser.Parse("fnc main():int { const x = 1; return x; }"), "local assignment");
 
+ActorArenaTests.Run();
+ActorPipelinePolicyTests.Run();
+
+// Actor host selectors are not guest source intrinsics on this backend yet.
+// Neither parser may accept unlowered self.* calls as no-op code.
+foreach (string method in new[] {
+    "forward", "forward_all", "forward_round_robin", "forward_to",
+    "forward_by_key", "backward", "reply"
+})
+{
+    string source = "fnc main():int{return self." + method + "(42);}";
+    Reject(() => OresParser.Parse(source),
+        "guest actor routing must fail closed: " + method);
+    Reject(() => OresStructuredParser.Parse(source),
+        "structured guest actor routing must fail closed: " + method);
+}
+
 ActorRefNoWireSelfTest.Run();
 ActorMailboxBoundsSelfTest.Run();
 ActorMailboxRestartAtomicitySelfTest.Run();
