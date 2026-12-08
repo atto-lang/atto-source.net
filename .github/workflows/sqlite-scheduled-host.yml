@@ -18,7 +18,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           repository: atto-lang/atto-db
-          ref: 660b293f93783bd14505feabc4bf159524848b69
+          ref: b23cddd8819aeb0ccb361c7f0d20651c5c197382
           path: .sqlite-provider
           persist-credentials: false
       - name: Run JIT and NativeAOT exact-provider witness
@@ -27,7 +27,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED"
-          test "$(git -C .sqlite-provider rev-parse HEAD)" = "660b293f93783bd14505feabc4bf159524848b69"
+          test "$(git -C .sqlite-provider rev-parse HEAD)" = "b23cddd8819aeb0ccb361c7f0d20651c5c197382"
           d=$(mktemp -d)
           trap 'rm -rf "$d"' EXIT
           cc -std=c11 -Wall -Wextra -Werror -O2 -fPIC -shared -I.sqlite-provider/native .sqlite-provider/native/sqlite_local_store.c .sqlite-provider/native/sqlite_scheduled_snapshot.c -lsqlite3 -o "$d/libatto_sqlite_schedule.so"
