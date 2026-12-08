@@ -75,6 +75,17 @@ static class StrictI64ProofTests
         Reject(pre+"fnc f(int x) -> int { if x > 0 { return 42; } } "+Main("f(0)"),"E_VERIFY_UNSUPPORTED");
         Reject(pre+"pub fnc main() -> int { while 1 < 2 { val x=42; } return 42; }","E_VERIFY_UNSUPPORTED");
         Reject(pre+header+" begin return 84/x; end "+Main("f(2)"),"E_SYNTAX");
+        // Join must retain a hole only if both continuing arms exclude that value.
+        _ = OresParser.LowerVerifiedStrict(pre+"fnc f(int x) -> int { let int d=1; if x>0 { d=-1; } return 42/d; } "+Main("f(0)"));
+        _ = OresParser.LowerVerifiedStrict(pre+"fnc f(int x) -> int { let int d=2; if x>0 { d=-2; } return -9223372036854775808/d; } "+Main("f(1)"));
+        Reject(pre+"fnc f(int x) -> int { let int d=2; if x>0 { d=-1; } return -9223372036854775808/d; } "+Main("f(1)"),"E_VERIFY_UNPROVEN");
+        Reject(pre+"fnc f(int x) -> int { let int d=2; if x>0 { d=0; } return 42/d; } "+Main("f(1)"),"E_VERIFY_UNPROVEN");
+        // Returning branches must not contaminate the continuation's range.
+        _ = OresParser.LowerVerifiedStrict(pre+"fnc f(int x) -> int { let int d=2; if x>0 { d=0; return 42; } return 84/d; } "+Main("f(0)"));
+        // Relational postconditions are intersected across live arms, not unioned.
+        _ = OresParser.LowerVerifiedStrict(pre+"fnc f(Bounded x, int flag) -> int ensures result <= x { let int d=x; if flag>0 { d=x-1; } return d; } "+Main("f(42,0)"));
+        Reject(pre+"fnc f(Bounded x, int flag) -> int ensures result <= x { let int d=x; if flag>0 { d=x+1; } return d; } "+Main("f(42,1)"),"E_REFINEMENT_POSTCONDITION");
+        _ = OresParser.LowerVerifiedStrict(pre+"fnc f(Bounded x, int flag) -> int ensures result <= x { let int d=x; if flag>0 { d=x+1; return 0; } return d; } "+Main("f(42,0)"));
         Reject(Main("42"),"E_VERIFY_UNSUPPORTED");
         Reject(pre+"type Narrow = i32 where self > 0; "+Main("42"),"E_VERIFY_UNSUPPORTED");
         Console.WriteLine("PASS strict signed-i64 source-to-CFG admission (not native guest execution)");
