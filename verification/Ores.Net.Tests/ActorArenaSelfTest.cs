@@ -25,6 +25,7 @@ internal static class ActorArenaSelfTest
         CancellationSealsTurnAdmissionWithoutRevokingPins();
         LexicalChildCancellationAndExitDebt();
         LexicalDepthBoundaryAndPinnedRetirement();
+        LexicalCancellationAdmissionRace();
         AllRetirementGateOrdersPreserveBudget();
         CrossArenaAuthorityAndGenerationFences();
         ForgedMetadataCannotAcquireMemoryAuthority();
@@ -1011,6 +1012,69 @@ internal static class ActorArenaSelfTest
                 Require(arena.Retire() && arena.TryReclaim(), "terminal reclaim remains idempotent");
         }
         Console.WriteLine("ARENA_LEXICAL_DEPTH_PIN_RETIREMENT_PASS rounds=4 depth=64 pins=4");
+    }
+
+    private static void LexicalCancellationAdmissionRace()
+    {
+        int accepted = 0, denied = 0;
+        for (int round = 0; round < 128; round++)
+        {
+            using var rootArena = new ActorArena(4401, 1, 1024, 256, 4, 2, 2);
+            using var childArena = new ActorArena(4402, 1, 1024, 256, 4, 2, 2);
+            using var leafArena = new ActorArena(4403, 1, 1024, 256, 4, 2, 2);
+            using var root = rootArena.EnterTurn(4401, 1);
+            using var child = childArena.EnterChildTurn(4402, 1, root);
+            using var barrier = new Barrier(2);
+            bool signalled = false;
+            Exception? signalError = null;
+            var worker = new Thread(() =>
+            {
+                try
+                {
+                    if (!barrier.SignalAndWait(TimeSpan.FromSeconds(5)))
+                        throw new TimeoutException("signal barrier");
+                    signalled = root.RequestCancellation();
+                }
+                catch (Exception error) { signalError = error; }
+            }) { IsBackground = true };
+            worker.Start();
+            ActorArenaTurn? leaf = null;
+            try
+            {
+                Require(barrier.SignalAndWait(TimeSpan.FromSeconds(5)), "admission barrier");
+                try { leaf = leafArena.EnterChildTurn(4403, 1, child); }
+                catch (InvalidOperationException) { }
+            }
+            finally
+            {
+                Require(worker.Join(TimeSpan.FromSeconds(10)), "cancellation worker completes");
+            }
+            if (signalError is not null)
+                System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(signalError).Throw();
+            Require(signalled && child.IsCancellationRequested, "ancestor signal visible after join");
+            if (leaf is not null)
+            {
+                accepted++;
+                Require(child.LiveChildren == 1 && leaf.IsCancellationRequested,
+                    "racing accepted child retains debt and inherits cancellation");
+                ExpectInvalid(child.Dispose, "accepted child blocks parent exit");
+                ExpectInvalid(() => leafArena.AcquireLifetimePin(leaf), "cancelled leaf cannot admit pin");
+                leaf.Dispose();
+                leaf.Dispose();
+            }
+            else { denied++; }
+            Require(child.LiveChildren == 0, "no missing or duplicated child debt");
+            ExpectInvalid(() => leafArena.EnterChildTurn(4403, 1, child),
+                "admission after completed cancellation denied");
+            Require(child.LiveChildren == 0, "post-cancellation rejection is neutral");
+            child.Dispose();
+            Require(root.LiveChildren == 0, "root debt returned exactly once");
+            root.Dispose();
+            Require(rootArena.Retire() && childArena.Retire() && leafArena.Retire(),
+                "race leaves no physical retirement obligation");
+        }
+        Require(accepted + denied == 128, "all races accounted");
+        Console.WriteLine($"ARENA_LEXICAL_CANCEL_ADMISSION_RACE_PASS accepted={accepted} denied={denied}");
     }
 
     private static void CrossArenaAuthorityAndGenerationFences()
