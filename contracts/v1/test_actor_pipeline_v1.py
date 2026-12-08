@@ -93,7 +93,7 @@ def guard_file_shapes(verifier: pathlib.Path, original: dict):
 def main():
     root = pathlib.Path(__file__).resolve().parent
     verifier = root / "verify_actor_pipeline_v1.py"
-    original = json.loads((root / "actor-pipeline-routing-v1.json").read_text())
+    original = json.loads((root / "actor-pipeline-routing-v1.json").read_text(encoding="utf-8"))
     if run(verifier, original).returncode != 0:
         raise AssertionError("canonical routing fixture fails the baseline validator")
     samples = []
