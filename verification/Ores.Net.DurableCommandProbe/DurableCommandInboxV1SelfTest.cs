@@ -50,6 +50,10 @@ internal static partial class DurableCommandInboxV1SelfTest
             using(var store=new DurableCommandInboxV1(path))
             {
                 store.GrantEpoch("tenant-a","bank-42",1);
+                // Independent Python and Node oracle for the original two-event command.
+                ExecRaw(path,"CREATE TRIGGER verify_proof_vector BEFORE INSERT ON durable_command_proof_v1 " +
+                    "WHEN NEW.actor='bank-42' AND NEW.op='op-42' AND lower(hex(NEW.digest))<>'619850eb674f05ab02c37481dc71ebbf6afeb84ac7a80b9af6a66fe65cce87e0' " +
+                    "BEGIN SELECT RAISE(ABORT,'proof vector mismatch'); END");
                 var original=store.Commit("tenant-a","bank-42","main",1,"op-42",0,
                     B("Deposit(100)"),new[] {
                         new DurableCommandEventV1(1,B("MoneyDeposited(60)")),
