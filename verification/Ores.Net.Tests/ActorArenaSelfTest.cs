@@ -24,6 +24,7 @@ internal static class ActorArenaSelfTest
         RetirementSealsAdmissionButAllowsTurnCleanup();
         CancellationSealsTurnAdmissionWithoutRevokingPins();
         LexicalChildCancellationAndExitDebt();
+        LexicalDepthBoundaryAndPinnedRetirement();
         AllRetirementGateOrdersPreserveBudget();
         CrossArenaAuthorityAndGenerationFences();
         ForgedMetadataCannotAcquireMemoryAuthority();
@@ -929,6 +930,87 @@ internal static class ActorArenaSelfTest
             Require(a.Retire() && b.Retire() && peer.Retire(), "all arenas reclaimed");
         }
         Console.WriteLine("ARENA_LEXICAL_CHILD_CANCELLATION_PASS cycles=64");
+    }
+
+    private static void LexicalDepthBoundaryAndPinnedRetirement()
+    {
+        const int depth = 64;
+        const int charge = 1280;
+        for (int round = 0; round < 4; round++)
+        {
+            var budget = new ActorArenaBudget((depth + 1L) * charge);
+            long processBefore = ActorArenaBudget.Process.ReservedBytes;
+            var arenas = new ActorArena[depth + 1];
+            var turns = new ActorArenaTurn[depth];
+            for (int i = 0; i <= depth; i++)
+                arenas[i] = new ActorArena((ulong)(4300 + i), 1, 1024, 256, 4, 4, 2, budget);
+
+            turns[0] = arenas[0].EnterTurn(4300, 1);
+            for (int i = 1; i < depth; i++)
+                turns[i] = arenas[i].EnterChildTurn((ulong)(4300 + i), 1, turns[i - 1]);
+            Require(turns[depth - 1].Signal.Depth == depth, "exact lexical depth boundary");
+            ExpectInvalid(() => arenas[depth].EnterChildTurn((ulong)(4300 + depth), 1, turns[depth - 1]),
+                "depth overflow rejected without parent debt");
+            Require(turns[depth - 1].LiveChildren == 0, "depth rejection preserves debt");
+            // A failed nested admission must not consume the independent destination.
+            using (var independent = arenas[depth].EnterTurn((ulong)(4300 + depth), 1))
+                Require(!independent.IsCancellationRequested, "destination remains independent");
+            Require(arenas[depth].Retire(), "unused destination reclaimed");
+
+            var leaf = arenas[depth - 1];
+            var leafTurn = turns[depth - 1];
+            var root = leaf.AllocatePersistent(leafTurn, 8);
+            leaf.Write(leafTurn, root, 0, new byte[] { 91 });
+            var pins = new ActorArenaLifetimePin[4];
+            for (int i = 0; i < pins.Length; i++)
+                pins[i] = leaf.AcquireLifetimePin(leafTurn);
+            ExpectInvalid(() => leaf.AcquireLifetimePin(leafTurn), "pin quota remains bounded");
+
+            OnAnotherCarrier(() => Require(turns[0].RequestCancellation(), "root cancellation commits"));
+            for (int i = 0; i < depth; i++)
+            {
+                int index = i;
+                Require(turns[i].IsCancellationRequested, "ancestor cancellation reaches every lexical depth");
+                ExpectInvalid(() => arenas[index].AcquireLifetimePin(turns[index]), "cancelled descendant pin denied");
+                Require(!arenas[i].Retire(), "active turn prevents physical reclaim");
+                if (i != depth - 1)
+                    ExpectInvalid(turns[i].Dispose, "parent cannot exit before child");
+            }
+            byte[] read = new byte[1];
+            leaf.Read(leafTurn, root, 0, read);
+            Require(read[0] == 91, "existing bytes survive cancellation and logical retirement");
+
+            for (int i = depth - 1; i >= 0; i--)
+            {
+                turns[i].Dispose();
+                turns[i].Dispose();
+                Require(!turns[i].RequestCancellation(), "exited turn cannot signal replacement");
+                if (i > 0)
+                    Require(turns[i - 1].LiveChildren == 0, "child debt returned exactly once");
+                Require(arenas[i].IsReclaimed == (i != depth - 1), "leaf pins alone retain backing");
+                long expected = (i + (i == depth - 1 ? 0 : 1L)) * charge;
+                // The leaf retains one charge until its last pin; all unexited ancestors retain theirs.
+                if (i == depth - 1) expected = depth * (long)charge;
+                Require(budget.ReservedBytes == expected &&
+                    ActorArenaBudget.Process.ReservedBytes == processBefore + expected,
+                    "exact tenant and process charges through reverse exit");
+            }
+            for (int k = 0; k < pins.Length; k++)
+            {
+                int i = (round + k) % pins.Length;
+                OnAnotherCarrier(() => { pins[i].Dispose(); pins[i].Dispose(); });
+                long expected = k == pins.Length - 1 ? 0 : charge;
+                Require(leaf.OutstandingLifetimePins == pins.Length - 1 - k &&
+                    leaf.IsReclaimed == (expected == 0) &&
+                    leaf.ReservedNativeBytes == expected &&
+                    budget.ReservedBytes == expected &&
+                    ActorArenaBudget.Process.ReservedBytes == processBefore + expected,
+                    "last pin alone completes physical reclaim and exact refund");
+            }
+            foreach (var arena in arenas)
+                Require(arena.Retire() && arena.TryReclaim(), "terminal reclaim remains idempotent");
+        }
+        Console.WriteLine("ARENA_LEXICAL_DEPTH_PIN_RETIREMENT_PASS rounds=4 depth=64 pins=4");
     }
 
     private static void CrossArenaAuthorityAndGenerationFences()
