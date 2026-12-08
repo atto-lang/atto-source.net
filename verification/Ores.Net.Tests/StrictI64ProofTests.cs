@@ -59,6 +59,22 @@ static class StrictI64ProofTests
         Reject(pre+"pub fnc main() -> int { val a=a; return 42; }","E_REFINEMENT_NAME");
         Reject(pre+"pub fnc main() -> int { val a=1; val a=2; return a; }","E_REFINEMENT_DUPLICATE");
         Reject(pre+"pub fnc main() -> int { val a=1; a=0; return a; }","E_VERIFY_UNSUPPORTED");
+        _ = OresParser.LowerVerifiedStrict(pre+"pub fnc main() -> int { let Bounded x=1; val int old=x; while x<42 { x=x+1; } return x+old-1; }");
+        _ = OresParser.LowerVerifiedStrict(pre+"pub fnc main() -> int { let Bounded x=1; x=2; val old=x; while x<42 { x=x+1; } val after: int=x; x=1; return old+after+x; }");
+        Reject(pre+"pub fnc main() -> int { let int x=1; val snapshot=x; x=0; return 42/x; }","E_VERIFY_UNPROVEN");
+        Reject(pre+"pub fnc main() -> int { let int x=1; val snapshot=x; snapshot=0; return snapshot; }","E_VERIFY_UNSUPPORTED");
+        Reject(pre+"pub fnc main() -> int { let int x=1; val snapshot=9223372036854775807+1; return x; }","E_VERIFY_UNPROVEN");
+        const string header="fnc f(int x) -> int requires x >= 1 requires x <= 42";
+        foreach (string body in new[]{" { return 84/x; }","\nbegin return 84/x; end"," :: return 84/x; end","\n:: return 84/x; end"})
+            _ = OresParser.LowerVerifiedStrict(pre+header+body+" "+Main("f(2)"));
+        // Both body closer spellings, branch-local scope and reachable joins.
+        _ = OresParser.LowerVerifiedStrict(pre+header+"\nbegin if x > 1 { return 84/x; } return 42; end "+Main("f(2)"));
+        _ = OresParser.LowerVerifiedStrict(pre+"fnc f(int x) -> int { let int d=1; if x > 0 { d=2; } return 42/d; } "+Main("f(0)"));
+        Reject(pre+"fnc f(int x) -> int { let int d=1; if x > 0 { d=0; } return 42/d; } "+Main("f(0)"),"E_VERIFY_UNPROVEN");
+        Reject(pre+"fnc f(int x) -> int { if x > 0 { val a=42; } return a; } "+Main("f(1)"),"E_REFINEMENT_NAME");
+        Reject(pre+"fnc f(int x) -> int { if x > 0 { return 42; } } "+Main("f(0)"),"E_VERIFY_UNSUPPORTED");
+        Reject(pre+"pub fnc main() -> int { while 1 < 2 { val x=42; } return 42; }","E_VERIFY_UNSUPPORTED");
+        Reject(pre+header+" begin return 84/x; end "+Main("f(2)"),"E_SYNTAX");
         Reject(Main("42"),"E_VERIFY_UNSUPPORTED");
         Reject(pre+"type Narrow = i32 where self > 0; "+Main("42"),"E_VERIFY_UNSUPPORTED");
         Console.WriteLine("PASS strict signed-i64 source-to-CFG admission (not native guest execution)");
