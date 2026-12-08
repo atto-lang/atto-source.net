@@ -55,8 +55,16 @@ internal static partial class DurableCommandInboxV1SelfTest
                         new DurableCommandEventV1(1,B("MoneyDeposited(60)")),
                         new DurableCommandEventV1(1,B("MoneyDeposited(40)")) },B("Ok(balance=100)"));
                 Require(!original.Duplicate&&original.FirstVersion==1&&original.LastVersion==2,"COMMIT");
+                Denied(()=>store.Commit("tenant-a","bank-42","main",1,"op-42",0,
+                    B("Deposit(100)"),new[] {new DurableCommandEventV1(1,B("wrong new reducer"))},B("wrong")),"CHANGED_BATCH");
+                Denied(()=>store.Commit("tenant-a","bank-42","main",1,"op-42",0,
+                    B("Deposit(100)"),new[] {new DurableCommandEventV1(1,B("MoneyDeposited(40)")),new DurableCommandEventV1(1,B("MoneyDeposited(60)"))},B("Ok(balance=100)")),"CHANGED_ORDER");
+                Denied(()=>store.Commit("tenant-a","bank-42","main",1,"op-42",0,
+                    B("Deposit(100)"),new[] {new DurableCommandEventV1(2,B("MoneyDeposited(60)")),new DurableCommandEventV1(1,B("MoneyDeposited(40)"))},B("Ok(balance=100)")),"CHANGED_SCHEMA");
+                Denied(()=>store.Commit("tenant-a","bank-42","main",1,"op-42",0,
+                    B("Deposit(100)"),new[] {new DurableCommandEventV1(1,B("MoneyDeposited(60)")),new DurableCommandEventV1(1,B("MoneyDeposited(40)"))},B("wrong")),"CHANGED_REPLY");
                 var repeated=store.Commit("tenant-a","bank-42","main",1,"op-42",0,
-                    B("Deposit(100)"),new[] {new DurableCommandEventV1(1,B("wrong new reducer"))},B("wrong"));
+                    B("Deposit(100)"),new[] {new DurableCommandEventV1(1,B("MoneyDeposited(60)")),new DurableCommandEventV1(1,B("MoneyDeposited(40)"))},B("Ok(balance=100)"));
                 Require(repeated.Duplicate&&repeated.LastVersion==2&&
                     repeated.Reply.AsSpan().SequenceEqual(original.Reply),"ORIGINAL_REPLY");
                 Denied(()=>store.Resolve("tenant-a","bank-42","main",1,"op-42",B("Deposit(200)")),"COMMAND_CONFLICT");
@@ -109,6 +117,21 @@ internal static partial class DurableCommandInboxV1SelfTest
                     throw new Exception("oversized event was accepted");
                 }
                 catch(ArgumentException) { /* bound enforcement proven */ }
+            }
+            using(var store=new DurableCommandInboxV1(path))
+            {
+                store.GrantEpoch("tenant-a","proof-fault",1);
+                ExecRaw(path,"CREATE TRIGGER abort_proof BEFORE INSERT ON durable_command_proof_v1 WHEN NEW.actor='proof-fault' BEGIN SELECT RAISE(ABORT,'injected'); END");
+                Denied(()=>store.Commit("tenant-a","proof-fault","main",1,"one",0,B("cmd"),new[]{new DurableCommandEventV1(1,Array.Empty<byte>())},Array.Empty<byte>()),"PROOF_ROLLBACK");
+                Require(store.Resolve("tenant-a","proof-fault","main",1,"one",B("cmd")) is null,"PROOF_FAILURE_RECEIPT");
+                ExecRaw(path,"DROP TRIGGER abort_proof");
+                Require(store.Commit("tenant-a","proof-fault","main",1,"one",0,B("cmd"),new[]{new DurableCommandEventV1(1,Array.Empty<byte>())},Array.Empty<byte>()).LastVersion==1,"EMPTY_BLOB");
+                ExecRaw(path,"UPDATE durable_command_inbox SET reply=' ' WHERE actor='proof-fault'");
+                Denied(()=>store.Resolve("tenant-a","proof-fault","main",1,"one",B("cmd")),"TEXT_REPLY");
+                ExecRaw(path,"UPDATE durable_command_inbox SET reply=X'01' WHERE actor='proof-fault'");
+                Denied(()=>store.Resolve("tenant-a","proof-fault","main",1,"one",B("cmd")),"CHANGED_STORED_REPLY");
+                ExecRaw(path,"DROP TRIGGER durable_command_proof_no_delete; DELETE FROM durable_command_proof_v1 WHERE actor='proof-fault'");
+                Denied(()=>store.Resolve("tenant-a","proof-fault","main",1,"one",B("cmd")),"MISSING_PROOF");
             }
             // Durable inbox reply must be rejected if its journal is corrupted.
             ExecRaw(path,"DELETE FROM durable_events WHERE actor='bank-42' AND version=1");
