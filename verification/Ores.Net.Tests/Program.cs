@@ -16,6 +16,12 @@ if (args.Length == 2 && args[0] == "--frozen-cil-cache-guests")
     return;
 }
 
+if (args.Length == 1 && args[0] == "--actor-owned-pair")
+{
+    ActorOwnedPairV1SelfTest.Run();
+    return;
+}
+
 if (args.Length == 1 && args[0] == "--inverted-f64-layout")
 {
     NativeInvertedF64LayoutPlanV1Tests.Run();
