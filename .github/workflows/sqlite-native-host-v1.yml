@@ -3,6 +3,7 @@ on:
   pull_request:
     paths:
       - 'host/Atto.SqliteNativeHost/**'
+      - 'verification/sqlite-host-mutations.py'
       - '.github/workflows/sqlite-native-host-v1.yml'
 permissions:
   contents: read
@@ -37,3 +38,7 @@ jobs:
           dotnet publish host/Atto.SqliteNativeHost/Atto.SqliteNativeHost.csproj -c Release -r linux-x64 -p:PublishAot=true -o "$d/aot"
           file "$d/aot/atto-sqlite-host-check" | grep ELF
           "$d/aot/atto-sqlite-host-check"
+      - name: Actual native mutation sensitivity (managed host)
+        run: |
+          set -euo pipefail
+          python3 verification/sqlite-host-mutations.py .sqlite-provider host/Atto.SqliteNativeHost/bin/Release/net10.0/atto-sqlite-host-check.dll
