@@ -459,7 +459,7 @@ internal static class DotnetHostImportTests
     private static void StructuredOverflowDifferential()
     {
         const string prefix = "import dotnet \"System.Math\" as Math; ";
-        const string handler = " } catch(err){if err is type ArithmeticOverflowError{return -73;}else{return -99;}fi} finally{} }";
+        const string handler = " } catch(err){if err is type ArithmeticOverflowError{return -9223372036854775808;}else{return 99;}fi} finally{} }";
         var values = new List<long> {
             long.MinValue, long.MinValue + 1, long.MinValue + 2,
             -4294967296L, -2147483649L, -2147483648L, -129L, -128L,
@@ -488,7 +488,7 @@ internal static class DotnetHostImportTests
                 // the exceptional return across two separately emitted methods.
                 var bounded = magnitude < 97 ? magnitude : new System.Numerics.BigInteger(97);
                 bounded = bounded > 11 ? bounded : new System.Numerics.BigInteger(11);
-                long expected = overflow ? -73L : (long)(mode == 0 ? magnitude : bounded);
+                long expected = overflow ? long.MinValue : (long)(mode == 0 ? magnitude : bounded);
                 string source = mode == 0
                     ? prefix + "pub fnc main():int{try{return Math.Abs(" + literal + ");" + handler
                     : prefix + "fnc inner(int x):int{return Math.Abs(x);} fnc outer(int x):int{return Math.Max(11,Math.Min(97,inner(x)));} pub fnc main():int{try{return outer(" + literal + ");" + handler;
