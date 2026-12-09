@@ -10,6 +10,7 @@ internal static class DotnetHostImportTests
         StructuredCfgMinMax();
         StructuredSourceMinMax();
         StructuredSourceAbs();
+        StructuredForeignOverflowRegion();
         const string source =
             "import dotnet \"System.Math\" as HostMath; " +
             "pub fnc main() -> int { return HostMath.Abs(-42); }";
@@ -381,6 +382,57 @@ internal static class DotnetHostImportTests
                 Check(calls.Select(m => m.Name).SequenceEqual(new[] { "Abs", "Abs", "Min", "Max" }),
                     "foreign calls preserve left-to-right order");
         }
+    }
+
+    private static void StructuredForeignOverflowRegion()
+    {
+        const string prefix = "import dotnet \"System.Math\" as Math; ";
+        var grant = DotnetHostImportPolicy.MathI64V0;
+        const string start = "pub fnc main():int{try{return ";
+        const string end = ";}catch(e){return 42;}finally{}}";
+        foreach (var test in new[] {
+            (prefix + start + "Math.Abs(-7)" + end, 7L),
+            (prefix + start + "Math.Abs(-9223372036854775808)" + end, 42L),
+            (prefix + "fnc helper(int x):int{return Math.Abs(x);} " + start + "helper(-9223372036854775808)" + end, 42L),
+            (prefix + start + "Math.Max(Math.Abs(-9223372036854775808),Math.Abs(-1))" + end, 42L)
+        })
+        {
+            var graph = OresStructuredCfgLowering.LowerModule(test.Item1, grant);
+            byte[] bytes = CilEmitter.BuildLibrary(graph);
+            Check(bytes.AsSpan().SequenceEqual(CilEmitter.BuildLibrary(graph)), "overflow region deterministic CIL");
+            using var stream = new MemoryStream(bytes);
+            using var assembly = AssemblyDefinition.ReadAssembly(stream);
+            var run = assembly.MainModule.Types.Single(x => x.FullName == "Oreslang.Generated.OresProgram")
+                .Methods.Single(x => x.Name == "Run");
+            var eh = run.Body.ExceptionHandlers.Single();
+            Check(eh.HandlerType == ExceptionHandlerType.Catch && eh.CatchType.FullName == "System.OverflowException" &&
+                eh.HandlerStart.OpCode == OpCodes.Pop && eh.TryEnd == eh.HandlerStart &&
+                run.Body.Instructions.Count(x => x.OpCode == OpCodes.Leave || x.OpCode == OpCodes.Leave_S) == 2,
+                "exact typed overflow region and empty-stack leaves");
+            var context = new System.Runtime.Loader.AssemblyLoadContext("overflow-region-test", isCollectible: true);
+            try
+            {
+                using var executable = new MemoryStream(bytes);
+                var loaded = context.LoadFromStream(executable);
+                var result = loaded.GetType("Oreslang.Generated.OresProgram", throwOnError: true)!
+                    .GetMethod("Run")!.Invoke(null, null);
+                Check(result is long actual && actual == test.Item2, "actual emitted CIL overflow recovery result");
+            }
+            finally { context.Unload(); }
+        }
+        Reject(() => OresStructuredCfgLowering.LowerModule(prefix + start + "Math.Abs(-7)" + end), "catch requires host grant");
+        // Exceptional paths may not observe a protected result which was never produced.
+        var valid = OresStructuredCfgLowering.LowerModule(prefix + start + "Math.Abs(-7)" + end, grant).Main;
+        var region = valid.Blocks.Single(b => b.OverflowTarget is not null);
+        var jump = (CfgJump)region.Terminator;
+        var badBlocks = valid.Blocks.Select(b => b.Name == jump.Target
+            ? b with { Terminator = new CfgReturn(jump.Arguments[0]) } : b).ToArray();
+        Reject(() => OresCfgVerifier.Verify(new CfgFunction(valid.Name, valid.ResultType, valid.Entry, badBlocks), hostPolicy: grant),
+            "protected SSA result cannot escape via exceptional join");
+        var bypass = valid.Blocks.Select(b => b.Name == valid.Entry
+            ? b with { Terminator = new CfgJump(region.OverflowTarget!, Array.Empty<int>()) } : b).ToArray();
+        Reject(() => OresCfgVerifier.Verify(new CfgFunction(valid.Name, valid.ResultType, valid.Entry, bypass), hostPolicy: grant),
+            "ordinary edge cannot enter handler");
     }
 
     private static void Check(bool ok, string description)

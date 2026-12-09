@@ -306,6 +306,7 @@ public static class OresCfgVerifier
         }
 
         int overflowRegionCount = 0;
+        var exceptionalEntries = new Dictionary<int, int>();
         for (int i = 0; i < blocks.Length; i++)
         {
             var block = blocks[i];
@@ -329,7 +330,8 @@ public static class OresCfgVerifier
                 if (++overflowRegionCount > 1 ||
                     block.Terminator is not CfgJump protectedExit ||
                     !indexes.TryGetValue(block.OverflowTarget, out int handlerIndex) ||
-                    handlerIndex != i + 1 ||
+                    handlerIndex != i + 1 || handlerIndex == entry ||
+                    protectedExit.Target == block.Name ||
                     block.OverflowTarget == protectedExit.Target)
                     throw new FormatException("Invalid CFG arithmetic-overflow region");
 
@@ -354,15 +356,20 @@ public static class OresCfgVerifier
                         CfgOpcode.ShiftLeftI64 or
                         CfgOpcode.ShiftRightLogicalI64 or
                         CfgOpcode.ShiftRightArithmeticI64 or
-                        CfgOpcode.Call))
+                        CfgOpcode.DotnetMathAbsI64 or CfgOpcode.Call))
                     throw new FormatException(
                         "Arithmetic-overflow region has no fallible numeric operation");
 
                 // The CLR exception object is an internal transport detail and
                 // carries no SSA value into the guest handler.
+                exceptionalEntries.Add(handlerIndex, i);
                 RegisterEdge(i, block.OverflowTarget, Array.Empty<int>());
             }
         }
+
+        foreach (var pair in exceptionalEntries)
+            if (predecessors[pair.Key].Count != 1 || predecessors[pair.Key][0] != pair.Value)
+                throw new FormatException("Ordinary CFG edge enters arithmetic-overflow handler");
 
         var visited = new bool[blocks.Length];
         var queue = new Queue<int>();
@@ -448,8 +455,6 @@ public static class OresCfgVerifier
                         hostPolicy.RequireMathI64();
                         RequireType(op.Type, IrValueType.I64);
                         CheckGuestOp(op);
-                        if (blocks.Any(b => b.OverflowTarget is not null))
-                            throw new FormatException("Structured foreign overflow handlers are not yet qualified");
                         Use(i, opIndex, op.Left!.Value, IrValueType.I64);
                         break;
                     case CfgOpcode.DotnetMathMinI64:
@@ -765,8 +770,15 @@ public static class OresCfgVerifier
                 if (definition.Instruction >= atInstruction)
                     throw new FormatException("CFG SSA use precedes definition");
             }
-            else if (!dominators[block].Contains(definition.Block))
-                throw new FormatException("CFG SSA use not dominated by definition");
+            else
+            {
+                // A protected instruction may not execute before an exception.
+                // Export its result only on the normal edge via a join parameter.
+                if (definition.Instruction >= 0 && blocks[definition.Block].OverflowTarget is not null)
+                    throw new FormatException("CFG protected SSA value escapes normal edge");
+                if (!dominators[block].Contains(definition.Block))
+                    throw new FormatException("CFG SSA use not dominated by definition");
+            }
         }
 
         void VerifyEdgeValues(int from, int at, string targetName, IReadOnlyList<int> args)
