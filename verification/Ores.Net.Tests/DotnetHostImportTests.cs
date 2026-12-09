@@ -7,6 +7,7 @@ internal static class DotnetHostImportTests
     public static void Run()
     {
         MinForwardPort();
+        StructuredCfgMinMax();
         const string source =
             "import dotnet \"System.Math\" as HostMath; " +
             "pub fnc main() -> int { return HostMath.Abs(-42); }";
@@ -230,6 +231,62 @@ internal static class DotnetHostImportTests
             Check(method.Name == "Min" && method.DeclaringType.FullName == "System.Math" && !method.HasThis &&
                   method.ReturnType.FullName == "System.Int64" && method.Parameters.Count == 2 &&
                   method.Parameters.All(p => p.ParameterType.FullName == "System.Int64"), "Min exact static CLR signature");
+        }
+        finally { Directory.Delete(dir, recursive: true); }
+    }
+
+    private static void StructuredCfgMinMax()
+    {
+        var grant = DotnetHostImportPolicy.MathI64V0;
+        CfgFunction Make(CfgInstruction call, bool leftBool = false) => new("main", IrValueType.I64,
+            "entry", new[]
+            {
+                new CfgBlock("entry", Array.Empty<CfgParameter>(), new[]
+                {
+                    leftBool ? new CfgInstruction(0, CfgOpcode.ConstantBool, IrValueType.Bool, BoolConstant: true)
+                             : new CfgInstruction(0, CfgOpcode.ConstantI64, IrValueType.I64, I64Constant: 10),
+                    new CfgInstruction(1, CfgOpcode.ConstantI64, IrValueType.I64, I64Constant: 42),
+                    call
+                }, new CfgReturn(2))
+            });
+        var min = new CfgInstruction(2, CfgOpcode.DotnetMathMinI64, IrValueType.I64, Left: 0, Right: 1);
+        var max = min with { Opcode = CfgOpcode.DotnetMathMaxI64 };
+        Reject(() => OresCfgVerifier.Verify(Make(min)), "CFG Min requires capability");
+        Reject(() => OresCfgVerifier.Verify(Make(max)), "CFG Max requires capability");
+        Reject(() => OresCfgVerifier.Verify(Make(min with { Right = null }), hostPolicy: grant), "CFG host call missing operand");
+        Reject(() => OresCfgVerifier.Verify(Make(min with { Right = 2 }), hostPolicy: grant), "CFG host call self use");
+        Reject(() => OresCfgVerifier.Verify(Make(min with { Right = 99 }), hostPolicy: grant), "CFG host call undefined operand");
+        Reject(() => OresCfgVerifier.Verify(Make(min, leftBool: true), hostPolicy: grant), "CFG host call bool operand");
+        Reject(() => OresCfgVerifier.Verify(Make(min with { Target = "Other" }), hostPolicy: grant), "CFG forged host target");
+        Reject(() => OresCfgVerifier.Verify(Make(min with { TextOperand = "Other" }), hostPolicy: grant), "CFG forged host text");
+        Reject(() => OresCfgVerifier.Verify(Make(min with { Arguments = new[] { 0, 1 } }), hostPolicy: grant), "CFG forged host arguments");
+        Reject(() => OresCfgVerifier.Verify(Make(min with { I64Constant = 7 }), hostPolicy: grant), "CFG forged host literal");
+        var verifiedMin = OresCfgVerifier.Verify(Make(min), hostPolicy: grant);
+        var verifiedMax = OresCfgVerifier.Verify(Make(max), hostPolicy: grant);
+        string dir = Path.Combine(Path.GetTempPath(), "atto-cfg-math-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            string minPath = Path.Combine(dir, "min.dll"), maxPath = Path.Combine(dir, "max.dll"), repeat = Path.Combine(dir, "repeat.dll");
+            CilEmitter.EmitLibrary(verifiedMin, minPath);
+            CilEmitter.EmitLibrary(verifiedMax, maxPath);
+            CilEmitter.EmitLibrary(verifiedMin, repeat);
+            Check(File.ReadAllBytes(minPath).AsSpan().SequenceEqual(File.ReadAllBytes(repeat)), "CFG Math deterministic bytes");
+            using var minAsm = AssemblyDefinition.ReadAssembly(minPath);
+            using var maxAsm = AssemblyDefinition.ReadAssembly(maxPath);
+            Check(minAsm.MainModule.Mvid != maxAsm.MainModule.Mvid, "CFG Min/Max MVID distinction");
+            foreach (var pair in new[] { (minAsm, "Min"), (maxAsm, "Max") })
+            {
+                var run = pair.Item1.MainModule.Types.Single(x => x.FullName == "Oreslang.Generated.OresProgram")
+                    .Methods.Single(x => x.Name == "Run");
+                var call = (MethodReference)run.Body.Instructions.Single(x => x.OpCode == OpCodes.Call).Operand;
+                Check(call.Name == pair.Item2 && call.DeclaringType.FullName == "System.Math" && !call.HasThis &&
+                    call.ReturnType.FullName == "System.Int64" && call.Parameters.Count == 2 &&
+                    call.Parameters.All(p => p.ParameterType.FullName == "System.Int64") &&
+                    call.DeclaringType.Scope is AssemblyNameReference reference &&
+                    reference.Name == "System.Runtime" && reference.Version.Major == 10,
+                    "CFG exact static Math signature");
+            }
         }
         finally { Directory.Delete(dir, recursive: true); }
     }

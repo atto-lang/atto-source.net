@@ -713,6 +713,15 @@ public static class CilEmitter
                 hash.AppendData(literalBytes);
             }
         }
+        // Preserve existing identities for modules without host calls. Include
+        // method position and exact member sequence for host-capable modules.
+        foreach (var method in methods)
+        {
+            var identity = CfgCilEmitter.HostCallIdentity(method);
+            if (identity.Length != 0)
+                hash.AppendData(System.Text.Encoding.UTF8.GetBytes(
+                    "atto-cfg-dotnet-host-v1\0" + method.Name + "\0" + identity + "\0"));
+        }
         var mvid = new Guid(hash.GetHashAndReset().AsSpan(0, 16));
         metadata.AddModule(0, metadata.GetOrAddString("OresGenerated.dll"),
             metadata.GetOrAddGuid(mvid), default, default);
