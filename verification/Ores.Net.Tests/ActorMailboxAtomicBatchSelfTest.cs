@@ -36,6 +36,30 @@ internal static class ActorMailboxAtomicBatchSelfTest
             !box.TryReceiveInto(output, out n) || n != 1 || output[0] != 42)
             throw new Exception("packed batch snapshot or FIFO violation");
         packed[0] = 7;
+        // Test-only physical pressure: reserve three of the four slots via
+        // the legacy pool path. The first staged native frame succeeds, the
+        // second must fail, and rollback must release exactly that first receipt.
+        var poolField = typeof(ActorMailbox).GetField("_nativePool",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
+            ?? throw new Exception("missing native test backing");
+        var pool = (NativeFixedBufferPoolV1)(poolField.GetValue(box)
+            ?? throw new Exception("missing native test pool"));
+        var owner = new FixedBufferActorIdentity(1, 96002, 1);
+        var held = new NativeFixedBufferPoolV1.Lease[3];
+        for (int i = 0; i < held.Length; ++i)
+            held[i] = pool.TryAcquire(owner) ?? throw new Exception("test pressure failed");
+        try
+        {
+            box.SendPackedBatchAtomic(cap, packed, lengths);
+            throw new Exception("physical exhaustion admitted partial batch");
+        }
+        catch (InvalidOperationException) { }
+        if (pool.InUse != held.Length || box.QueuedMessages != 0)
+            throw new Exception("partial stage failure leaked receipt or published prefix");
+        foreach (var lease in held) pool.Release(lease, owner);
+        if (pool.InUse != 0)
+            throw new Exception("physical pressure rollback leaked backing");
+        Console.WriteLine("MAILBOX_NATIVE_PACKED_ROLLBACK_PASS staged=1 published=0");
         for (int pass = 0; pass < 2; ++pass)
         {
             long before = GC.GetAllocatedBytesForCurrentThread();
