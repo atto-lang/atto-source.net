@@ -11,6 +11,7 @@ internal static class DotnetHostImportTests
         StructuredSourceMinMax();
         StructuredSourceAbs();
         StructuredForeignOverflowRegion();
+        StructuredForeignOverflowDifferential();
         const string source =
             "import dotnet \"System.Math\" as HostMath; " +
             "pub fnc main() -> int { return HostMath.Abs(-42); }";
@@ -473,6 +474,55 @@ internal static class DotnetHostImportTests
             ? b with { Terminator = new CfgJump(region.OverflowTarget!, Array.Empty<int>()) } : b).ToArray();
         Reject(() => OresCfgVerifier.Verify(new CfgFunction(valid.Name, valid.ResultType, valid.Entry, bypass), hostPolicy: grant),
             "ordinary edge cannot enter handler");
+    }
+
+    private static void StructuredForeignOverflowDifferential()
+    {
+        const string source = "import dotnet \"System.Math\" as Math; " +
+            "fnc eval(int a,int b,int c):int{try{return Math.Max(Math.Abs(a),Math.Min(Math.Abs(b),c));}" +
+            "catch(e){return -17;}finally{}} pub fnc main():int{return eval(-42,-7,9);}";
+        var graph = OresStructuredCfgLowering.LowerModule(source, DotnetHostImportPolicy.MathI64V0);
+        byte[] bytes = CilEmitter.BuildLibrary(graph);
+        Check(bytes.AsSpan().SequenceEqual(CilEmitter.BuildLibrary(graph)), "differential CIL deterministic bytes");
+        var context = new System.Runtime.Loader.AssemblyLoadContext("overflow-differential", isCollectible: true);
+        try
+        {
+            using var executable = new MemoryStream(bytes);
+            var loaded = context.LoadFromStream(executable);
+            var helper = loaded.GetType("Oreslang.Generated.OresProgram", throwOnError: true)!
+                .GetMethod("helper_eval", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
+            Check(helper is not null && helper.GetParameters().Length == 3, "compiled helper boundary");
+            long[] values = { long.MinValue, long.MinValue + 1, -42, -1, 0, 1, 42, long.MaxValue - 1, long.MaxValue };
+            int successes = 0, caught = 0;
+            foreach (long a in values)
+            foreach (long b in values)
+            foreach (long c in values)
+            {
+                // Independent wider arithmetic oracle: never uses System.Math.Abs(long),
+                // Min or Max; checks range before converting to the guest result.
+                System.Numerics.BigInteger wideA = a, wideB = b;
+                if (wideA.Sign < 0) wideA = -wideA;
+                if (wideB.Sign < 0) wideB = -wideB;
+                long expected;
+                if (wideA > long.MaxValue || wideB > long.MaxValue)
+                {
+                    expected = -17;
+                    caught++;
+                }
+                else
+                {
+                    long x = (long)wideA, y = (long)wideB;
+                    long min = y < c ? y : c;
+                    expected = x > min ? x : min;
+                    successes++;
+                }
+                object? result = helper!.Invoke(null, new object[] { a, b, c });
+                Check(result is long actual && actual == expected,
+                    $"generated CIL differential mismatch: {a},{b},{c}");
+            }
+            Check(successes == 576 && caught == 153, "complete signed-boundary differential corpus");
+        }
+        finally { context.Unload(); }
     }
 
     private static void Check(bool ok, string description)
