@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import {writeFileSync,mkdtempSync,rmSync,existsSync,readFileSync} from 'node:fs';
+import {writeFileSync,mkdtempSync,rmSync,existsSync,readFileSync,mkdirSync,copyFileSync} from 'node:fs';
+import {createHash} from 'node:crypto';
 import {spawnSync} from 'node:child_process';
 import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
@@ -36,17 +37,19 @@ if(process.argv[2]==='--manifest-only'){
     function emit(c,flag,dll){const file=dll+'.atto';writeFileSync(file,c.source);return run('dotnet',[compiler,flag,file,dll]);}
     function execute(c,flag,shift){const dll=join(dir,'guest-'+(++id)+'.dll');ok(emit(c,flag,dll));assert.ok(existsSync(dll));builds++;const r=run('dotnet',[host,dll,String(shift),...c.vectors.map(v=>String(v[0]))]);assert.equal(r.stderr,'');assert.deepEqual(ok(r).trim().split(/\r?\n/),c.vectors.map(v=>String(v[1])));}
     function aot(c,flag){
-        const d=join(dir,'aot-'+(++id));const project=d+'.csproj',dll=d+'.dll';
+        const d=join(dir,'aot-'+(++id));mkdirSync(d);const project=join(d,'Observer.csproj'),dll=join(d,'AttoI32Guest.dll');
         ok(emit(c,flag,dll));
-        // Each observer project has explicit compile items and distinct intermediate/output dirs.
-        const program=d+'.cs';writeFileSync(program,'using System; using System.Globalization; class Observer { static int Main(string[] args) { foreach(string arg in args) { int x=int.Parse(arg,CultureInfo.InvariantCulture); try { Console.WriteLine(AttoGenerated.Functions.main(x).ToString(CultureInfo.InvariantCulture)); } catch(OverflowException){Console.WriteLine("OVERFLOW");} } return 0; } }');
+        // Each observer has a separate project directory and a detached native runtime directory.
+        const program=join(d,'Program.cs');writeFileSync(program,'using System; using System.Globalization; class Observer { static int Main(string[] args) { foreach(string arg in args) { int x=int.Parse(arg,CultureInfo.InvariantCulture); try { Console.WriteLine(AttoGenerated.Functions.main(x).ToString(CultureInfo.InvariantCulture)); } catch(OverflowException){Console.WriteLine("OVERFLOW");} } return 0; } }');
         writeFileSync(project,`<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net8.0</TargetFramework><PublishAot>true</PublishAot><InvariantGlobalization>true</InvariantGlobalization><EnableDefaultCompileItems>false</EnableDefaultCompileItems><AssemblyName>Observer</AssemblyName></PropertyGroup><ItemGroup><Compile Include="${program}"/><Reference Include="AttoI32Guest"><HintPath>${dll}</HintPath></Reference></ItemGroup></Project>`);
-        const out=d+'-out';ok(run('dotnet',['publish',project,'-c','Release','-r','linux-x64','--self-contained','true','-o',out,`-p:BaseIntermediateOutputPath=${d}-obj/`],240000));
+        const out=join(d,'out');ok(run('dotnet',['publish',project,'-c','Release','-r','linux-x64','--self-contained','true','-o',out],240000));
         const exe=join(out,'Observer'),bytes=readFileSync(exe);assert.equal(bytes.subarray(0,4).toString('hex'),'7f454c46');assert.equal(bytes[4],2);assert.equal(bytes.readUInt16LE(18),62);assert.doesNotMatch(ok(run('ldd',[exe])),/libcoreclr|libhostfxr|libhostpolicy/);
-        const r=run(exe,c.vectors.map(v=>String(v[0])));assert.equal(r.stderr,'');assert.deepEqual(ok(r).trim().split(/\r?\n/),c.vectors.map(v=>String(v[1])));nativeBuilds++;nativeValues+=c.vectors.length;
+        const standalone=join(d,'standalone');mkdirSync(standalone);const detached=join(standalone,'Observer');copyFileSync(exe,detached);
+        const r=run(detached,c.vectors.map(v=>String(v[0])));assert.equal(r.stderr,'');assert.deepEqual(ok(r).trim().split(/\r?\n/),c.vectors.map(v=>String(v[1])));nativeBuilds++;nativeValues+=c.vectors.length;
+        console.log('NET_SCALE_NATIVE_ELF',flag,c.shift,createHash('sha256').update(bytes).digest('hex'));
     }
     try{
-        if(native){for(const c of [cases[0],cases[28],cases[58],cases[65]])for(const flag of flags)aot(c,flag);assert.equal(nativeBuilds,8);console.log(`NET_SCALE_NATIVE_AOT_PASS executables=${nativeBuilds} values=${nativeValues}`);}
+        if(native){for(const c of [cases[0],cases[28],cases[58],cases[65]])for(const flag of flags)aot(c,flag);assert.deepEqual([nativeBuilds,nativeValues],[8,74]);console.log(`NET_SCALE_NATIVE_AOT_PASS executables=${nativeBuilds} values=${nativeValues}`);}
         else{
             for(const c of cases){execute(c,flags[0],0);execute(c,flags[1],c.shift);pairs+=c.vectors.length;}
             for(const s of denials){const dll=join(dir,'denied-'+(++id)+'.dll');const r=emit({source:s},flags[1],dll);assert.equal(r.status,2);assert.ok(!existsSync(dll));assert.match(r.stderr,/E_CHECKED_I32_UNPROVEN/);denied++;}
