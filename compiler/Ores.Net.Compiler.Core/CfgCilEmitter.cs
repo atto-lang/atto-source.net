@@ -38,6 +38,13 @@ internal static class CfgCilEmitter
             throw new FormatException("CFG Option<int> ABI metadata mismatch");
     }
 
+    // Identity includes the ordered host member names: metadata tokens alone
+    // can be identical for different methods with the same signature.
+    internal static string HostCallIdentity(VerifiedCfgFunction graph) => string.Join(",",
+        graph.Blocks.SelectMany(block => block.Instructions)
+            .Where(op => op.Opcode is CfgOpcode.DotnetMathMinI64 or CfgOpcode.DotnetMathMaxI64)
+            .Select(op => op.Opcode == CfgOpcode.DotnetMathMinI64 ? "Min(i64,i64)" : "Max(i64,i64)"));
+
     public static void EmitLibrary(VerifiedCfgFunction graph, string outputFile)
     {
         ArgumentNullException.ThrowIfNull(graph);
@@ -49,7 +56,8 @@ internal static class CfgCilEmitter
         if (CfgGuestResultEmitter.Uses(graph))
             throw new FormatException("Guest Result requires module CIL emission");
         CilEmitter.EmitLibraryCore(outputFile, (metadata, bodies) =>
-            WriteMethod(graph, metadata, bodies, null, null));
+            WriteMethod(graph, metadata, bodies, null, null),
+            hostCallIdentity: HostCallIdentity(graph));
     }
 
     public static void EmitLibrary(VerifiedCfgModule module, string outputFile)
@@ -139,6 +147,33 @@ internal static class CfgCilEmitter
             var labels = new Dictionary<string, LabelHandle>(StringComparer.Ordinal);
             MemberReferenceHandle cooperate = default;
             MemberReferenceHandle deferredStdout = default;
+            var mathMembers = new Dictionary<CfgOpcode, MemberReferenceHandle>();
+            TypeReferenceHandle mathType = default;
+            MemberReferenceHandle MathMember(CfgOpcode opcode)
+            {
+                if (mathMembers.TryGetValue(opcode, out var cached)) return cached;
+                // Both CIL entry points reserve System.Runtime as AssemblyRef 1.
+                if (mathType.IsNil)
+                    mathType = metadata.AddTypeReference(MetadataTokens.AssemblyReferenceHandle(1),
+                        metadata.GetOrAddString("System"), metadata.GetOrAddString("Math"));
+                string name = opcode switch
+                {
+                    CfgOpcode.DotnetMathMinI64 => "Min",
+                    CfgOpcode.DotnetMathMaxI64 => "Max",
+                    _ => throw new FormatException("Unknown CFG Math member")
+                };
+                var blob = new BlobBuilder();
+                new BlobEncoder(blob).MethodSignature().Parameters(2,
+                    result => result.Type().Int64(), parameters =>
+                    {
+                        parameters.AddParameter().Type().Int64();
+                        parameters.AddParameter().Type().Int64();
+                    });
+                var member = metadata.AddMemberReference(mathType,
+                    metadata.GetOrAddString(name), metadata.GetOrAddBlob(blob));
+                mathMembers.Add(opcode, member);
+                return member;
+            }
             foreach (var block in blocks)
                 labels.Add(block.Name, il.DefineLabel());
 
@@ -192,6 +227,12 @@ internal static class CfgCilEmitter
                             foreach (int argument in op.Arguments)
                                 il.LoadLocal(argument);
                             il.Call(callee);
+                            break;
+                        case CfgOpcode.DotnetMathMinI64:
+                        case CfgOpcode.DotnetMathMaxI64:
+                            il.LoadLocal(op.Left!.Value);
+                            il.LoadLocal(op.Right!.Value);
+                            il.Call(MathMember(op.Opcode));
                             break;
                         case CfgOpcode.ConstantI64:
                             il.LoadConstantI8(op.I64Constant!.Value);

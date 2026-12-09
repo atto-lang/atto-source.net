@@ -71,7 +71,10 @@ public enum CfgOpcode
     BitXorI64,
     BitAndI64,
     DeferredStdoutLiteral,
-    TrapNormalizeOption
+    TrapNormalizeOption,
+    // Append-only opcode identity; closed capability-gated static scalar calls.
+    DotnetMathMinI64,
+    DotnetMathMaxI64
 }
 
 public readonly record struct CfgParameter(int Id, IrValueType Type);
@@ -162,9 +165,11 @@ public static class OresCfgVerifier
     private readonly record struct Definition(int Block, int Instruction, IrValueType Type);
 
     public static VerifiedCfgFunction Verify(CfgFunction function,
-        IReadOnlyDictionary<string, CfgCallSignature>? callees = null)
+        IReadOnlyDictionary<string, CfgCallSignature>? callees = null,
+        DotnetHostImportPolicy? hostPolicy = null)
     {
         ArgumentNullException.ThrowIfNull(function);
+        hostPolicy ??= DotnetHostImportPolicy.DenyAll;
         if (!FunctionIdentifier(function.Name) ||
             !(IsValueType(function.ResultType) || function.ResultType is IrValueType.Void or IrValueType.OptionI64) ||
             !Identifier(function.Entry))
@@ -438,6 +443,14 @@ public static class OresCfgVerifier
                             Use(i, opIndex, op.Arguments[arg], callee.ParameterTypes[arg]);
                         break;
                     }
+                    case CfgOpcode.DotnetMathMinI64:
+                    case CfgOpcode.DotnetMathMaxI64:
+                        hostPolicy.RequireMathI64();
+                        RequireType(op.Type, IrValueType.I64);
+                        CheckGuestOp(op, right: true);
+                        Use(i, opIndex, op.Left!.Value, IrValueType.I64);
+                        Use(i, opIndex, op.Right!.Value, IrValueType.I64);
+                        break;
                     case CfgOpcode.GuestErrorLiteral:
                     case CfgOpcode.GuestTextLiteral:
                         RequireType(op.Type, op.Opcode == CfgOpcode.GuestErrorLiteral
