@@ -8,6 +8,11 @@ namespace Ores.Net.Runtime;
 public delegate void ActorMessageHandler(
     ActorContext context, ReadOnlyMemory<byte> message);
 
+// Synchronous borrowed payload; unlike ReadOnlyMemory this cannot be retained
+// in ordinary safe C# heap state or cross a suspension.
+public delegate void ActorBorrowedMessageHandler(ActorContext context,
+    scoped ReadOnlySpan<byte> message);
+
 /// <summary>
 /// Host-substrate I/O continuation: executes on the actor's existing bounded
 /// carrier domain, with the same non-reentrant actor turn as mailbox DATA.
@@ -437,9 +442,9 @@ public sealed class ActorRuntime : IDisposable
         private readonly ActorRuntime _owner;
 
         internal ActorCell(ActorRuntime owner, ActorKind kind,
-            ActorMailbox mailbox, ActorArena arena, ActorMessageHandler handler,
+            ActorMailbox mailbox, ActorArena arena, ActorMessageHandler? handler,
             int stackBytes, int maxStackFrames, ActorIoBudget ioBudget,
-            ActorIoReadyHandler? ioReadyHandler)
+            ActorIoReadyHandler? ioReadyHandler, ActorBorrowedMessageHandler? borrowedHandler)
         {
             _owner = owner;
             Kind = kind;
@@ -447,6 +452,7 @@ public sealed class ActorRuntime : IDisposable
             Arena = arena;
             FrameStorage = new ActorFrameStorage(arena, stackBytes, maxStackFrames);
             Handler = handler;
+            BorrowedHandler = borrowedHandler;
             IoReadyHandler = ioReadyHandler;
             Reference = mailbox.CurrentRef;
             Io = new ActorIoEnvelope(mailbox, ioBudget);
@@ -463,7 +469,8 @@ public sealed class ActorRuntime : IDisposable
         internal ulong NextExecutionSequence;
         internal ActorIoEnvelope Io { get; }
         internal ActorIoHostPort HostIo { get; }
-        internal ActorMessageHandler Handler { get; }
+        internal ActorMessageHandler? Handler { get; }
+        internal ActorBorrowedMessageHandler? BorrowedHandler { get; }
         internal ActorIoReadyHandler? IoReadyHandler { get; }
         internal ActorRef Reference { get; }
         internal Action DispatchAction { get; }
@@ -530,17 +537,28 @@ public sealed class ActorRuntime : IDisposable
     public ActorRef Spawn(ActorKind kind, ActorMessageHandler handler) =>
         SpawnCore(kind, handler, null);
 
-    private ActorRef SpawnCore(ActorKind kind, ActorMessageHandler handler,
-        ActorIoReadyHandler? ioReadyHandler)
+    // Explicit restricted native profile; the existing retainable API is unchanged.
+    public ActorRef SpawnBorrowed(ActorKind kind, ActorBorrowedMessageHandler handler)
     {
         ArgumentNullException.ThrowIfNull(handler);
+        if (_options.NativeMailboxSlotBytes == 0)
+            throw new InvalidOperationException("Borrowed dispatch requires bounded native mailbox storage");
+        return SpawnCore(kind, null, null, handler);
+    }
+
+    private ActorRef SpawnCore(ActorKind kind, ActorMessageHandler? handler,
+        ActorIoReadyHandler? ioReadyHandler, ActorBorrowedMessageHandler? borrowedHandler = null)
+    {
+        if (borrowedHandler is null) ArgumentNullException.ThrowIfNull(handler);
+        Delegate selected = (Delegate?)borrowedHandler ?? handler!;
+
         // A C# async lambda can otherwise bind to this void-returning delegate
         // as async-void. It returns to RunCell at the first suspension, which
         // would end the physical actor turn and allow the next message to run
         // while the continuation later resumes outside actor admission.
         // Oreslang suspension requires a compiler/runtime-owned logical turn
         // ledger; until that exists on this host surface, fail closed.
-        if (handler.Method.IsDefined(typeof(AsyncStateMachineAttribute), inherit: false))
+        if (selected.GetInvocationList().Any(d => d.Method.IsDefined(typeof(AsyncStateMachineAttribute), inherit: false)))
             throw new ArgumentException(
                 "async/async-void host actor handlers are forbidden; suspension requires scheduler-owned logical actor continuation lowering",
                 nameof(handler));
@@ -582,7 +600,7 @@ public sealed class ActorRuntime : IDisposable
                     ? Math.Min(64 * 1024, Math.Max(1, _options.ActorPersistentBytes / 4))
                     : _options.ActorStackBytes;
                 var cell = new ActorCell(this, kind, mailbox, arena, handler,
-                    stackBytes, _options.ActorMaxStackFrames, _ioBudget, ioReadyHandler);
+                    stackBytes, _options.ActorMaxStackFrames, _ioBudget, ioReadyHandler, borrowedHandler);
                 _actors.Add(candidateId, cell);
                 try
                 {
@@ -877,11 +895,18 @@ public sealed class ActorRuntime : IDisposable
     // Call only while cell.Gate is held. Native queue delivery may allocate a
     // managed owned copy; a faulted dequeue stops the actor instead of leaking
     // native leases or rescheduling forever.
-    private bool TryReceiveMailbox(ActorCell cell, out byte[]? payload, out bool faulted)
+    private bool TryReceiveMailbox(ActorCell cell, scoped Span<byte> borrowed,
+        out byte[]? payload, out int length, out bool faulted)
     {
         faulted = false;
+        length = 0;
         try
         {
+            if (cell.BorrowedHandler is not null)
+            {
+                payload = null;
+                return cell.Mailbox.TryReceiveInto(borrowed, out length);
+            }
             return cell.Mailbox.TryReceive(out payload);
         }
         catch (Exception)
@@ -904,11 +929,14 @@ public sealed class ActorRuntime : IDisposable
 
         try
         {
+            // One bounded stack buffer per carrier dispatch, never per message.
+            Span<byte> borrowed = stackalloc byte[cell.BorrowedHandler is null ? 0 : _options.NativeMailboxSlotBytes];
             int processed = 0;
             while (processed < _options.MessagesPerDispatch)
             {
                 byte[] payload = Array.Empty<byte>();
                 bool ioReadyTurn;
+                int borrowedLength = 0;
                 ActorArenaTurn turn;
 
                 lock (cell.Gate)
@@ -928,10 +956,9 @@ public sealed class ActorRuntime : IDisposable
                         ioReadyTurn = true;
                         cell.PreferIo = false;
                     }
-                    else if (TryReceiveMailbox(cell, out byte[]? dequeued, out bool dequeueFaulted) &&
-                        dequeued is not null)
+                    else if (TryReceiveMailbox(cell, borrowed, out byte[]? dequeued, out borrowedLength, out bool dequeueFaulted))
                     {
-                        payload = dequeued;
+                        payload = dequeued ?? Array.Empty<byte>();
                         ioReadyTurn = false;
                         cell.PreferIo = true;
                     }
@@ -962,7 +989,10 @@ public sealed class ActorRuntime : IDisposable
                         // signal owns no buffer. Failed admission retires the
                         // actor and scrubs any pending I/O at finalization.
                         if (!ioReadyTurn)
+                        {
                             CryptographicOperations.ZeroMemory(payload);
+                            CryptographicOperations.ZeroMemory(borrowed);
+                        }
                         Interlocked.Increment(ref _faultedTurns);
                         cell.Faulted = true;
                         MarkStoppingLocked(cell);
@@ -991,8 +1021,10 @@ public sealed class ActorRuntime : IDisposable
                                 cell.IoReadyHandler!(context);
                                 inputRecordsRead = context.IoInputRecordsRead;
                             }
+                            else if (cell.BorrowedHandler is not null)
+                                cell.BorrowedHandler(context, borrowed[..borrowedLength]);
                             else
-                                cell.Handler(context, payload);
+                                cell.Handler!(context, payload);
                             // Swallowing a quota fault cannot turn this receive
                             // into successful completion of its actor generation.
                             execution.Stack.ValidateSynchronousTurnExit(turn);
@@ -1016,7 +1048,10 @@ public sealed class ActorRuntime : IDisposable
                 finally
                 {
                     if (!ioReadyTurn)
+                    {
                         CryptographicOperations.ZeroMemory(payload);
+                        CryptographicOperations.ZeroMemory(borrowed);
+                    }
                     if (succeeded)
                     {
                         if (ioReadyTurn)
