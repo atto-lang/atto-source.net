@@ -77,14 +77,19 @@ foreach ($mode in @('compile', 'emit-csharp', 'emit-fsharp')) {
         '7^3^1', '7^^(1+2)', '7^^3^^1', '7^ ^3',
         '-9223372036854775808^^-1'
     )) {
-        $inputFile = Join-Path $rejectDir "input-$negativeIndex.ores"
+        # Keep the canonical assembly basename while isolating each negative
+        # in a fresh directory. An invalid output name can mask a source error.
+        $negativeDir = Join-Path $rejectDir ("case-" + $negativeIndex)
+        New-Item -ItemType Directory -Path $negativeDir | Out-Null
+        $inputFile = Join-Path $negativeDir 'input.ores'
         [IO.File]::WriteAllText($inputFile, "fnc main():int{return $expression;}", [Text.UTF8Encoding]::new($false))
-        $extension = switch ($mode) { 'compile' { 'dll' } 'emit-csharp' { 'cs' } 'emit-fsharp' { 'fs' } }
-        $outputFile = Join-Path $rejectDir "OresGenerated-$negativeIndex.$extension"
-        $errorFile = Join-Path $rejectDir "rejection-$negativeIndex.stderr"
+        $outputName = switch ($mode) { 'compile' { 'OresGenerated.dll' } 'emit-csharp' { 'OresProgram.cs' } 'emit-fsharp' { 'OresProgram.fs' } }
+        $outputFile = Join-Path $negativeDir $outputName
+        $errorFile = Join-Path $negativeDir 'rejection.stderr'
+        if (Test-Path -LiteralPath $outputFile) { throw 'Negative output must not exist before invocation' }
         & $compiler $mode $inputFile --out $outputFile 2> $errorFile
         $code = $LASTEXITCODE
-        if ($code -ne 1 -or (Test-Path $outputFile)) {
+        if ($code -ne 1 -or (Test-Path -LiteralPath $outputFile)) {
             throw "$mode incorrectly admitted $expression or left an emitted artifact (exit=$code)"
         }
         $diagnostic = [IO.File]::ReadAllText($errorFile)
