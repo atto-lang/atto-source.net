@@ -53,7 +53,8 @@ public sealed class ActorMailbox : IDisposable
     // Control ticks must never be confused with user-supplied zero-byte
     // messages. The envelope kind is runtime-owned and not on the wire.
     // Native backing is never exposed to retainable ReadOnlyMemory handlers.
-    private sealed record Envelope(byte[]? Payload,
+    // Value metadata lives inside the bounded queue; payload ownership is unchanged.
+    private readonly record struct Envelope(byte[]? Payload,
         NativeFixedBufferPoolV1.Lease? NativeLease, int Length, bool IsControl);
     private readonly Queue<Envelope> _messages = new();
     private readonly ulong _id;
@@ -170,7 +171,7 @@ public sealed class ActorMailbox : IDisposable
             ValidateSendLocked(destination, data.Length);
             if (_nativePool is null)
             {
-                byte[] ownedCopy = data.ToArray();
+                byte[] ownedCopy = data.IsEmpty ? Array.Empty<byte>() : data.ToArray();
                 _messages.Enqueue(new Envelope(ownedCopy, null,
                     ownedCopy.Length, IsControl: false));
             }
@@ -298,7 +299,8 @@ public sealed class ActorMailbox : IDisposable
                 // and return every acquired native lease to the pool.
                 foreach (var envelope in staged)
                 {
-                    if (envelope is null) continue;
+                    // A default, uninitialized staged value has neither owned resource.
+                    // An admitted empty DATA envelope still has a non-null payload or lease.
                     if (envelope.Payload is not null)
                         CryptographicOperations.ZeroMemory(envelope.Payload);
                     if (envelope.NativeLease is not null)
