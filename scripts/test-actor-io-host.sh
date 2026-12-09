@@ -34,6 +34,8 @@ dotnet run --project "$project" -c Release --no-build | tee "$log"
 for receipt in \
   'PASS actor scalar frame ABI v1 host/compiler-boundary tests (NOT guest execution)' \
   'PASS .NET verified CFG scalar live-spill boundary plan (NOT generated actor CIL or guest execution)' \
+  'MAILBOX_NATIVE_VALUE_CYCLE_PASS cycles=4096 managed_bytes=0' \
+  'MAILBOX_VALUE_RECEIPT_BOUNDARY_PASS' \
   'MAILBOX_CALLER_RECEIVE_PASS native=False cycles=4096 managed_bytes=0' \
   'MAILBOX_CALLER_RECEIVE_PASS native=True cycles=4096 managed_bytes=0' \
   'MAILBOX_EMPTY_METADATA_PASS cycles=4096 managed_bytes=0' \
