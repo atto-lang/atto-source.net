@@ -42,6 +42,9 @@ public sealed record StructuredConditional(int At, StructuredExpr Test,
 public sealed record StructuredCall(int At, string Name,
     IReadOnlyList<StructuredExpr> Arguments, IrValueType ResultType)
     : StructuredExpr(At, ResultType);
+// Closed static host method; no runtime alias or receiver is represented.
+public sealed record StructuredDotnetMathBinary(int At, bool IsMin, StructuredExpr Left, StructuredExpr Right)
+    : StructuredExpr(At, IrValueType.I64);
 public sealed record StructuredParameter(string Name, IrValueType Type);
 public sealed record StructuredFunction(string Name,
     IReadOnlyList<StructuredParameter> Parameters, IrValueType ResultType,
@@ -219,6 +222,9 @@ public static partial class OresStructuredParser
     public static StructuredProgram Parse(string source)
         => ParseCore(source, null).Program;
 
+    public static StructuredProgram Parse(string source, DotnetHostImportPolicy policy)
+        => ParseCore(source, null, hostPolicy: policy).Program;
+
     // Explicit conditional-only strict source profile. Ordinary production and
     // migration entry points retain their existing admitted syntax.
     public static StructuredProgram ParseStrictConditionals(string source)
@@ -355,14 +361,16 @@ public static partial class OresStructuredParser
         string frozenMethodPrefix = "", Func<string,string,StructuredFunction>? frozenResolve = null,
         bool productionGuard = false,
         Func<string,string,Func<string,StructuredFunction>>? frozenNamespaceResolve = null,
-        bool strictConditionals = false, bool allowDeferredStdout = false)
+        bool strictConditionals = false, bool allowDeferredStdout = false,
+        DotnetHostImportPolicy? hostPolicy = null)
     {
         ValidateSourceInput(source);
         ActorPubSubSourceAdmission.RejectUnsupported(source);
         // No structural match lowering or readonly shape metadata in scalar CIL yet.
         StructuralShapeAdmission.RejectUnsupportedPatterns(source, allowCompileTimeRows: true);
         var lexer = new Lexer(source, linking is not null || frozenNamespace is not null,
-            allowStaticTupleProjection: linking is null && frozenNamespace is null);
+            allowStaticTupleProjection: linking is null && frozenNamespace is null,
+            allowDotnetImport: linking is null && frozenNamespace is null && hostPolicy?.AllowsMathI64 == true);
         var tokens = new List<Token>();
         // Distinguish a forbidden local nominal declaration from an
         // unsupported top-level class/actor before either reaches lowering.
@@ -701,7 +709,7 @@ public static partial class OresStructuredParser
         if (linking is null && frozenNamespace is null && !strictConditionals)
             tokens = ScheduleClosedScalarCallables(tokens);
         var reader = new Reader(tokens, linking, sourceText: source, productionGuard: productionGuard,
-            strictConditionals: strictConditionals, allowDeferredStdout: allowDeferredStdout);
+            strictConditionals: strictConditionals, allowDeferredStdout: allowDeferredStdout, hostPolicy: hostPolicy);
         if (frozenNamespace is not null)
             return reader.ReadFrozenNamespace(frozenNamespace, frozenExports!, frozenMethodPrefix, frozenResolve, frozenNamespaceResolve);
         return linking is null
@@ -1088,7 +1096,8 @@ public static partial class OresStructuredParser
 
     private readonly record struct Token(string Text, int Offset, bool NewlineBefore = false);
     private sealed class Lexer(string source, bool moduleMode = false,
-        bool allowStaticTupleProjection = false, bool attachedStructTarget = false, bool ownedUnwind = false)
+        bool allowStaticTupleProjection = false, bool attachedStructTarget = false, bool ownedUnwind = false,
+        bool allowDotnetImport = false)
     {
         private int index;
         private bool previousWasWith;
@@ -1428,7 +1437,7 @@ public static partial class OresStructuredParser
             }
             var tokenText = source[offset..index];
             if (tokenText is "susp" or "⧖" or "∂") tokenText = "suspends";
-            if (tokenText == "import" && !moduleMode)
+            if (tokenText == "import" && !moduleMode && !allowDotnetImport)
                 throw new FormatException("source imports require verified module graph lowering");
             if (tokenText == "enum")
                 throw new FormatException(
@@ -1462,7 +1471,8 @@ public static partial class OresStructuredParser
 
     private sealed partial class Reader(List<Token> tokens, LinkedModuleContext? linking = null,
         bool allowCoreNamespace = false, bool productionGuard = false,
-        bool strictConditionals = false, bool allowDeferredStdout = false, string? sourceText = null)
+        bool strictConditionals = false, bool allowDeferredStdout = false, string? sourceText = null,
+        DotnetHostImportPolicy? hostPolicy = null)
     {
         private sealed record LocalBinding(IrValueType Type, StructuredBindingKind Kind,
             long? ConstantValue, string? StorageName = null);
@@ -1503,6 +1513,7 @@ public static partial class OresStructuredParser
         private readonly Dictionary<string, string> scalarGenericParameters = new(StringComparer.Ordinal);
         private string? declaredModule;
         private bool namespaceHeader;
+        private string? dotnetAlias;
         private int index, statements, loopDepth;
         private IrValueType activeReturnType = IrValueType.I64;
         // Only the scalar binding clause of an explicit -> Type :: body
@@ -1566,6 +1577,25 @@ public static partial class OresStructuredParser
         private readonly HashSet<int> verifiedConditionalSelectorBrackets = new();
         public StructuredProgram ReadProgram()
         {
+            if (Take("import"))
+            {
+                (hostPolicy ?? DotnetHostImportPolicy.DenyAll).RequireMathI64();
+                Expect("dotnet");
+                Expect("\"System.Math\"");
+                Expect("as");
+                var alias = Name();
+                if (alias is "main" or "Integer" or "dotnet" or "Min" or "Max")
+                    throw Error("Invalid .NET host alias");
+                Expect(";");
+                dotnetAlias = alias;
+                // Reserve the alias for direct static call syntax throughout the
+                // file. No declaration, local shadow, value or member escape.
+                for (int i = index; i < tokens.Count; i++)
+                    if (tokens[i].Text == alias && (i + 3 >= tokens.Count ||
+                        tokens[i + 1].Text != "." || tokens[i + 2].Text is not ("Min" or "Max") ||
+                        tokens[i + 3].Text != "(" || i > 0 && tokens[i - 1].Text == "."))
+                        throw new FormatException($"Invalid .NET host alias use at offset {tokens[i].Offset}");
+            }
             // Preserve existing standalone scalar denotations unless the file
             // contains a Pattern declaration or a pattern-type union prefix.
             bool patternPrelude = tokens.Any(t => t.Text == "Pattern") ||
@@ -3752,6 +3782,8 @@ public static partial class OresStructuredParser
         {
             string name = Current.Text;
             int at = Current.Offset;
+            if (dotnetAlias is not null && name == dotnetAlias)
+                throw Error("Imported .NET alias is reserved for static calls");
             // A catalogued prelude type this backend cannot lower fails as
             // unsupported (it is a use, not a forgery); lowered identities such
             // as Option/Some/None/int cannot be redeclared.
@@ -4546,6 +4578,25 @@ public static partial class OresStructuredParser
                     NumberStyles.None, CultureInfo.InvariantCulture, out long n))
                     throw new FormatException($"Invalid i64 at offset {offset}");
                 return new StructuredInt(offset, n);
+            }
+            if (dotnetAlias is not null && Current.Text == dotnetAlias)
+            {
+                index++;
+                Expect(".");
+                bool isMin = Take("Min");
+                if (!isMin) Expect("Max");
+                Expect("(");
+                var left = Expr(depth + 1);
+                Require(left, IrValueType.I64, "System.Math requires int operands");
+                Expect(",");
+                var right = Expr(depth + 1);
+                Require(right, IrValueType.I64, "System.Math requires int operands");
+                Expect(")");
+                int height = Math.Max(Height(left), Height(right)) + 1;
+                if (height > MaxDepth) throw Error("Host call AST depth exceeds limit");
+                var host = new StructuredDotnetMathBinary(offset, isMin, left, right);
+                expressionHeights.Add(host, height);
+                return host;
             }
             var name = Name();
             var aggregate = FindAggregate(name);
