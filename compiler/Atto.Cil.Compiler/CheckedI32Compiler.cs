@@ -1,3 +1,4 @@
+using Range = Atto.Cil.Compiler.CheckedI32Interval.Bounds;
 using System.Globalization;
 using System.Reflection;
 using System.Reflection.Metadata;
@@ -13,7 +14,6 @@ namespace Atto.Cil.Compiler;
 internal sealed class CheckedI32Compiler
 {
     private const long Min = int.MinValue, Max = int.MaxValue;
-    private readonly record struct Range(long Lo, long Hi);
     private readonly record struct Scalar(int Slot, Range Range, string? Name = null);
     private sealed record Guard(int Slot, Dictionary<string,Range>? Yes, Dictionary<string,Range>? No);
     private readonly bool _static;
@@ -105,16 +105,12 @@ internal sealed class CheckedI32Compiler
     private Scalar Expr(int depth=0){var a=Product(depth);while(Peek() is "+" or "-"){string op=Peek();_at++;a=Arithmetic(op,a,Product(depth));}return a;}
     private static string Inverse(string op)=>op switch {"<"=>">=","<="=>">",">"=>"<=",">="=>"<","eq"=>"neq","neq"=>"eq",_=>throw SourceError("comparison")};
     private static string Reverse(string op)=>op switch {"<"=>">","<="=>">=",">"=>"<",">="=>"<=",_=>op};
-    private static bool Possible(string op,Range a,Range b)=>op switch {
-        "<"=>a.Lo<b.Hi,"<="=>a.Lo<=b.Hi,">"=>a.Hi>b.Lo,">="=>a.Hi>=b.Lo,
-        "eq"=>a.Lo<=b.Hi&&b.Lo<=a.Hi,"neq"=>!(a.Lo==a.Hi&&b.Lo==b.Hi&&a.Lo==b.Lo),
-        _=>throw SourceError("comparison")};
+    private static bool Possible(string op,Range a,Range b)=>CheckedI32Interval.Possible(op,a,b);
     private static Dictionary<string,Range>? Restrict(Dictionary<string,Range> env,string name,string op,long k)
     {
-        var r=env[name];long lo=r.Lo,hi=r.Hi;
-        switch(op){case "<":hi=Math.Min(hi,k-1);break;case "<=":hi=Math.Min(hi,k);break;case ">":lo=Math.Max(lo,k+1);break;case ">=":lo=Math.Max(lo,k);break;
-        case "eq":lo=Math.Max(lo,k);hi=Math.Min(hi,k);break;case "neq":if(lo==k)lo++;else if(hi==k)hi--;break;default:throw SourceError("comparison");}
-        if(lo>hi)return null;var copy=new Dictionary<string,Range>(env,StringComparer.Ordinal);copy[name]=new(lo,hi);return copy;
+        var bounds=CheckedI32Interval.Restrict(env[name],op,k);
+        if(bounds is null)return null;
+        var copy=new Dictionary<string,Range>(env,StringComparer.Ordinal);copy[name]=bounds.Value;return copy;
     }
     private Dictionary<string,Range>? Refine(string op,Scalar a,Scalar b)
     {
@@ -128,7 +124,7 @@ internal sealed class CheckedI32Compiler
     {
         if(a is null)return b;if(b is null)return a;
         var r=new Dictionary<string,Range>(a,StringComparer.Ordinal);
-        foreach(var (name,x) in a){var y=b[name];r[name]=new(Math.Min(x.Lo,y.Lo),Math.Max(x.Hi,y.Hi));}return r;
+        foreach(var (name,x) in a){var y=b[name];r[name]=CheckedI32Interval.Hull(x,y);}return r;
     }
     private Guard Comparison()
     {
