@@ -9,6 +9,7 @@ internal static class OwnerCompletionContended
         var reserveBytes=new long[n];var completeBytes=new long[n];long dispatchBytes=0,startTick=0;
         bool diagnostic=Environment.GetEnvironmentVariable("ATTO_ALLOC_ATTRIBUTION")=="1";
         bool poll=Environment.GetEnvironmentVariable("ATTO_OWNER_POLL")=="1";
+        bool measured=false;
         long callbackBytes=0,emptyPolls=0;
         int wait= poll?0:10000;
         OwnerCompletionPump.Outcome DrainOne(Action<ulong> cb){
@@ -21,7 +22,7 @@ internal static class OwnerCompletionContended
                 Thread.Yield();
             }
         }
-        var seen=new int[n];var workers=new Thread[n];bool measured=false;int pos=0;
+        var seen=new int[n];var workers=new Thread[n];int pos=0;
         long epoch=System.Diagnostics.Stopwatch.GetTimestamp();
         long Ticks()=>System.Diagnostics.Stopwatch.GetTimestamp()-epoch;
         double scale=1e9/System.Diagnostics.Stopwatch.Frequency;
