@@ -32,10 +32,33 @@ jobs:
         with:
           dotnet-version: 10.0.x
       - name: Publish and execute native select regressions
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
+          $head = (git rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $head -cne $env:EXPECTED_HEAD) { throw 'Wrong source head' }
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          if ($LASTEXITCODE -ne 0) { throw 'Missing source identity' }
           dotnet publish verification/Ores.Net.SelectProbe/Ores.Net.SelectProbe.csproj -c Release -r '${{ matrix.rid }}' -o artifacts/select-native -warnaserror
           if ($LASTEXITCODE -ne 0) { throw 'Native select publish failed' }
           $app = './artifacts/select-native/Ores.Net.SelectProbe${{ matrix.suffix }}'
-          $result = (& $app | Out-String).Trim()
-          if ($LASTEXITCODE -ne 0 -or $result -ne 'DOTNET_SELECT_NATIVE_PASS') { throw "Native select tests failed: $result" }
+          function Test-SelectReceipt([int]$exitCode, [string[]]$lines) {
+            return ($exitCode -eq 0 -and $lines.Count -eq 2 -and
+              $lines[0] -ceq 'NET_IMMEDIATE_FIFO_HISTORY_PASS histories=3072 capacities=3 negative_controls=1' -and
+              $lines[1] -ceq 'DOTNET_SELECT_NATIVE_PASS')
+          }
+          $history = 'NET_IMMEDIATE_FIFO_HISTORY_PASS histories=3072 capacities=3 negative_controls=1'
+          $marker = 'DOTNET_SELECT_NATIVE_PASS'
+          if (-not (Test-SelectReceipt 0 @($history, $marker))) { throw 'Valid receipt rejected' }
+          if ((Test-SelectReceipt 1 @($history, $marker)) -or
+              (Test-SelectReceipt 0 @($marker)) -or
+              (Test-SelectReceipt 0 @($marker, $history)) -or
+              (Test-SelectReceipt 0 @($history, $marker, 'extra')) -or
+              (Test-SelectReceipt 0 @($history.Replace('3072', '3071'), $marker)) -or
+              (Test-SelectReceipt 0 @($history, $marker.ToLowerInvariant()))) { throw 'Invalid receipt accepted' }
+          Write-Output 'SELECT_RECEIPT_CONTROLS_PASS positive=1 negative=6'
+          $result = @(& $app)
+          $exitCode = $LASTEXITCODE
+          if (-not (Test-SelectReceipt $exitCode $result)) { throw "Native select tests failed (exit $exitCode): $result" }
+          $result | Write-Output
           Get-FileHash $app -Algorithm SHA256
