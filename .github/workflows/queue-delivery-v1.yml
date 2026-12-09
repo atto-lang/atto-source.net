@@ -31,7 +31,7 @@ jobs:
           set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y clang zlib1g-dev binutils jq
-          test "$(git hash-object --no-filters contracts/queue-delivery-v1/lease-guards.atto)" = 2d2790c735c493afd2b03121d4dc706101fad500
+          test "$(git hash-object --no-filters contracts/queue-delivery-v1/lease-guards.atto)" = 3618b3090f30a25c727d47538b811ed82bd87175
           node contracts/queue-delivery-v1/generate.mjs "$RUNNER_TEMP/queue-guests"
           for input in "$RUNNER_TEMP/queue-guests/"*.atto; do
             name="$(basename "$input" .atto)"
