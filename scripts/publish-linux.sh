@@ -3,7 +3,7 @@
 set -Eeuo pipefail
 
 if [[ $# -lt 1 || $# -gt 3 ]]; then
-  echo 'usage: bash scripts/publish-linux.sh source.atto|source.ores [app-output-root] [--structured|--dotnet-math]' >&2
+  echo 'usage: bash scripts/publish-linux.sh source.atto|source.ores [app-output-root] [--structured|--dotnet-math|--structured-dotnet-math]' >&2
   exit 2
 fi
 for tool in dotnet file readelf realpath; do
@@ -21,6 +21,7 @@ compiler_args=()
 if [[ $# -eq 3 ]]; then
   case "$3" in
     --structured) compile_mode=compile-structured ;;
+    --structured-dotnet-math) compile_mode=compile-structured; compiler_args=(--capability interop.dotnet.math-i64) ;;
     --dotnet-math) compiler_args=(--capability interop.dotnet.math-i64) ;;
     *) echo 'unsupported native AOT publish mode' >&2; exit 2 ;;
   esac

@@ -157,7 +157,7 @@ if (explicitLanguageVersion.HasValue &&
 
 // The bootstrap CLR capability is a deliberate compiler invocation grant,
 // not an authority inferred from host type names or environment variables.
-// It is valid only for scalar check/compile, never module/structured/facts paths.
+// Valid for scalar or explicit structured check/compile, never module/facts paths.
 bool mathI64Granted = args.Length >= 4 &&
     args[^2] == "--capability" && args[^1] == "interop.dotnet.math-i64";
 if (mathI64Granted) args = args[..^2];
@@ -223,7 +223,7 @@ bool validActorPipePlan = args.Length == 2 && args[0] == "plan-actor-pipe";
 bool moduleCommand = args.Length >= 1 && args[0] is "check-modules" or "compile-modules";
 if ((deferredStdoutGranted && (mathI64Granted || explicitLanguageVersion.HasValue ||
         (!validCheck && !validCompile) || !string.Equals(Path.GetExtension(args[1]), ".atto", StringComparison.OrdinalIgnoreCase))) ||
-    (mathI64Granted && !validCheck && !validCompile) ||
+    (mathI64Granted && !validCheck && !validCompile && !validStructuredCheck && !validStructuredCompile) ||
     (!validScalarClassCompile && !validOwnedUnwind && !validCheck && !validAsyncRun && !validEnumCheck && !validEnumCompile && !validDeclaredReceiveSyntax && !validCompile && !validStructuredCheck && !validStructuredCompile &&
      !validStaticFacts && !validTaskCheck && !validTaskCompile && !validChannelTaskCheck && !validChannelTaskCompile &&
      !validCriticalTaskCheck && !validCriticalTaskCompile && !validIteratorCheck && !validIteratorCompile && !validUdpCheck && !validUdpCompile && !validActorPipePlan && !validDurableCounter && !validEmitActorSource && !validEmitHttpActors && !validExternalReceive && !validCounterMain && !validEmitSource && !moduleCommand))
@@ -532,7 +532,7 @@ try
         !explicitLanguageVersion.HasValue &&
         string.Equals(Path.GetExtension(args[1]), ".atto", StringComparison.OrdinalIgnoreCase);
     var verifiedCfg = validStructuredCheck || validStructuredCompile
-        ? OresStructuredCfgLowering.LowerModule(source)
+        ? OresStructuredCfgLowering.LowerModule(source, dotnetPolicy)
         : normalStructuredEntry ? OresStructuredCfgLowering.TryLowerProductionModule(source, deferredStdoutGranted) : null;
     if (verifiedCfg is not null)
     {

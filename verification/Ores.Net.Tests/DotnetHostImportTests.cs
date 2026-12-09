@@ -8,6 +8,7 @@ internal static class DotnetHostImportTests
     {
         MinForwardPort();
         StructuredCfgMinMax();
+        StructuredSourceMinMax();
         const string source =
             "import dotnet \"System.Math\" as HostMath; " +
             "pub fnc main() -> int { return HostMath.Abs(-42); }";
@@ -289,6 +290,46 @@ internal static class DotnetHostImportTests
             }
         }
         finally { Directory.Delete(dir, recursive: true); }
+    }
+
+    private static void StructuredSourceMinMax()
+    {
+        const string prefix = "import dotnet \"System.Math\" as Math; ";
+        var grant = DotnetHostImportPolicy.MathI64V0;
+        string[] guests = {
+            "pub fnc main():int{return Math.Max(Math.Min(42,70),9);}",
+            "fnc cap(int x):int{return Math.Min(x,42);} pub fnc main():int{if true{return cap(99);}else{return 0;}}",
+            "pub fnc main():int{let int i=0;while i<42{set i=Math.Min(i+1,42);}return Math.Max(i,0);}",
+        };
+        foreach (var guest in guests)
+        {
+            Reject(() => OresStructuredCfgLowering.LowerModule(prefix + guest), "structured host grant required");
+            var module = OresStructuredCfgLowering.LowerModule(prefix + guest, grant);
+            var bytes = CilEmitter.BuildLibrary(module);
+            Check(bytes.AsSpan().SequenceEqual(CilEmitter.BuildLibrary(module)), "structured source deterministic CIL");
+            using var stream = new MemoryStream(bytes);
+            using var asm = AssemblyDefinition.ReadAssembly(stream);
+            var calls = asm.MainModule.Types.Single(x => x.FullName == "Oreslang.Generated.OresProgram")
+                .Methods.SelectMany(m => m.Body.Instructions)
+                .Where(i => i.OpCode == OpCodes.Call).Select(i => (MethodReference)i.Operand)
+                .Where(m => m.DeclaringType.FullName == "System.Math").ToArray();
+            Check(calls.Length > 0 && calls.All(m => m.Name is "Min" or "Max" && !m.HasThis &&
+                m.ReturnType.FullName == "System.Int64" && m.Parameters.Count == 2 &&
+                m.Parameters.All(p => p.ParameterType.FullName == "System.Int64")), "structured exact Math call");
+        }
+        foreach (var guest in new[] {
+            "fnc main():int{return Math.Min(1);}",
+            "fnc main():int{return Math.Max(1,2,3);}",
+            "fnc main():int{return Math.Min(true,2);}",
+            "fnc main():int{return Math.Abs(1);}",
+            "fnc main():int{let int Math=1;return Math;}",
+            "fnc Math(int x):int{return x;} fnc main():int{return Math(42);}",
+            "fnc main():int{return Math;}",
+            "import dotnet \"System.Math\" as Other; fnc main():int{return 42;}"
+        })
+            Reject(() => OresStructuredCfgLowering.LowerModule(prefix + guest, grant), "unsupported structured import " + guest);
+        Reject(() => OresStructuredCfgLowering.LowerModule("import dotnet \"System.IO.File\" as File; fnc main():int{return 42;}", grant),
+            "structured unauthorized class");
     }
 
     private static void Check(bool ok, string description)
