@@ -9,6 +9,7 @@ internal static class DotnetHostImportTests
         MinForwardPort();
         StructuredCfgMinMax();
         StructuredSourceMinMax();
+        StructuredSourceAbs();
         const string source =
             "import dotnet \"System.Math\" as HostMath; " +
             "pub fnc main() -> int { return HostMath.Abs(-42); }";
@@ -321,7 +322,7 @@ internal static class DotnetHostImportTests
             "fnc main():int{return Math.Min(1);}",
             "fnc main():int{return Math.Max(1,2,3);}",
             "fnc main():int{return Math.Min(true,2);}",
-            "fnc main():int{return Math.Abs(1);}",
+            "fnc main():int{return Math.Pow(1,2);}",
             "fnc main():int{let int Math=1;return Math;}",
             "fnc Math(int x):int{return x;} fnc main():int{return Math(42);}",
             "fnc main():int{return Math;}",
@@ -330,6 +331,56 @@ internal static class DotnetHostImportTests
             Reject(() => OresStructuredCfgLowering.LowerModule(prefix + guest, grant), "unsupported structured import " + guest);
         Reject(() => OresStructuredCfgLowering.LowerModule("import dotnet \"System.IO.File\" as File; fnc main():int{return 42;}", grant),
             "structured unauthorized class");
+    }
+
+    private static void StructuredSourceAbs()
+    {
+        const string prefix = "import dotnet \"System.Math\" as Math; ";
+        var grant = DotnetHostImportPolicy.MathI64V0;
+        const string nested = "pub fnc main():int{return Math.Max(Math.Abs(-42),Math.Min(Math.Abs(-7),9));}";
+        Reject(() => OresStructuredCfgLowering.LowerModule(prefix + nested), "structured Abs requires grant");
+        foreach (var body in new[] {
+            "fnc main():int{return Math.Abs();}",
+            "fnc main():int{return Math.Abs(1,2);}",
+            "fnc main():int{return Math.Abs(true);}",
+            "fnc main():int{return Math.Abs(-42).GetType();}",
+            "fnc main():int{return trap Math.Abs(-1);}",
+            "fnc helper(int x):int{return Math.Abs(x);} fnc main():int{return trap helper(-1);}"
+        })
+            Reject(() => OresStructuredCfgLowering.LowerModule(prefix + body, grant), "structured Abs negative " + body);
+
+        CfgFunction Make(CfgInstruction op) => new("main", IrValueType.I64, "entry",
+            new[] { new CfgBlock("entry", Array.Empty<CfgParameter>(), new[] {
+                new CfgInstruction(0, CfgOpcode.ConstantI64, IrValueType.I64, I64Constant: -42), op
+            }, new CfgReturn(1)) });
+        var abs = new CfgInstruction(1, CfgOpcode.DotnetMathAbsI64, IrValueType.I64, Left: 0);
+        Reject(() => OresCfgVerifier.Verify(Make(abs)), "CFG Abs grant required");
+        Reject(() => OresCfgVerifier.Verify(Make(abs with { Right = 0 }), hostPolicy: grant), "CFG Abs wrong arity");
+        Reject(() => OresCfgVerifier.Verify(Make(abs with { Left = 1 }), hostPolicy: grant), "CFG Abs self reference");
+        Reject(() => OresCfgVerifier.Verify(Make(abs with { Left = 99 }), hostPolicy: grant), "CFG Abs undefined");
+        Reject(() => OresCfgVerifier.Verify(Make(abs with { Target = "Other" }), hostPolicy: grant), "CFG Abs forged target");
+        _ = OresCfgVerifier.Verify(Make(abs), hostPolicy: grant);
+
+        foreach (var body in new[] { nested,
+            "fnc main():int{return Math.Abs(-9223372036854775808);}",
+            "fnc main():int{return Math.Abs(-9223372036854775807);}" })
+        {
+            var module = OresStructuredCfgLowering.LowerModule(prefix + body, grant);
+            var bytes = CilEmitter.BuildLibrary(module);
+            Check(bytes.AsSpan().SequenceEqual(CilEmitter.BuildLibrary(module)), "Abs deterministic CIL");
+            using var stream = new MemoryStream(bytes);
+            using var assembly = AssemblyDefinition.ReadAssembly(stream);
+            var calls = assembly.MainModule.Types.Single(x => x.FullName == "Oreslang.Generated.OresProgram")
+                .Methods.Single(x => x.Name == "Run").Body.Instructions
+                .Where(i => i.OpCode == OpCodes.Call).Select(i => (MethodReference)i.Operand).ToArray();
+            Check(calls.Any(m => m.Name == "Abs") && calls.Where(m => m.Name == "Abs").All(m =>
+                m.DeclaringType.FullName == "System.Math" && !m.HasThis &&
+                m.ReturnType.FullName == "System.Int64" && m.Parameters.Count == 1 &&
+                m.Parameters[0].ParameterType.FullName == "System.Int64"), "exact Abs(Int64)");
+            if (body == nested)
+                Check(calls.Select(m => m.Name).SequenceEqual(new[] { "Abs", "Abs", "Min", "Max" }),
+                    "foreign calls preserve left-to-right order");
+        }
     }
 
     private static void Check(bool ok, string description)
