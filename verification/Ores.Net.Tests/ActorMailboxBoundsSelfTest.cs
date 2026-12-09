@@ -81,6 +81,30 @@ internal static class ActorMailboxBoundsSelfTest
         }
         catch (ObjectDisposedException) { }
 
+        // Warm the private queue once. Empty DATA uses the shared empty byte array,
+        // not a retainable nonempty buffer that could later expose another turn.
+        using var warmed = new ActorMailbox(5, maxMessages: 32, maxQueuedBytes: 32);
+        var cap = warmed.CurrentRef;
+        for (int i = 0; i < 32; ++i) warmed.Send(cap, ReadOnlySpan<byte>.Empty);
+        for (int i = 0; i < 32; ++i)
+            if (!warmed.TryReceive(out var emptyWarm) || emptyWarm is null || emptyWarm.Length != 0)
+                throw new Exception("warmup DATA lost");
+        for (int i = 0; i < 4096; ++i)
+        {
+            warmed.Send(cap, ReadOnlySpan<byte>.Empty);
+            if (!warmed.TryReceive(out _)) throw new Exception("warmup queue not drained");
+        }
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < 4096; ++i)
+        {
+            warmed.Send(cap, ReadOnlySpan<byte>.Empty);
+            if (!warmed.TryReceive(out var received) || received is null || received.Length != 0)
+                throw new Exception("measured empty DATA lost");
+        }
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        if (allocated != 0 || warmed.QueuedMessages != 0)
+            throw new Exception("warmed empty mailbox metadata allocated or leaked queue entries");
+        Console.WriteLine("MAILBOX_EMPTY_METADATA_PASS cycles=4096 managed_bytes=0");
         Console.WriteLine("PASS .NET mailbox limits, exact byte refund, empty data, restart, dispose scrub");
     }
 }
