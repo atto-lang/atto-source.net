@@ -124,6 +124,22 @@ internal static class StaticFactsV0Tests
             Root(IndexCfgV1.Emit(chain,"src/e\u0301")).GetProperty("unit").GetString(),
             "distinct normalized spellings remain distinct logical units");
 
+        // Receipt bounds are separate from logical identity. Exercise the API
+        // directly: OS command-line length limits must not mask these cases.
+        const int cfgReceiptLimit = 1_048_576;
+        int cfgFixedBytes = Encoding.UTF8.GetByteCount(IndexCfgV1.Emit(chain, "x")) - 1;
+        Require(cfgFixedBytes > 0 && cfgFixedBytes < cfgReceiptLimit, "CFG fixed receipt overhead");
+        string exactCfgKey = new('x', cfgReceiptLimit - cfgFixedBytes);
+        string exactCfgReceipt = IndexCfgV1.Emit(chain, exactCfgKey);
+        Require(Encoding.UTF8.GetByteCount(exactCfgReceipt) == cfgReceiptLimit &&
+            Root(exactCfgReceipt).GetProperty("unit").GetString() == exactCfgKey,
+            "exact CFG receipt budget and lossless identity");
+        Reject(() => IndexCfgV1.Emit(chain, exactCfgKey + "x"), "CFG receipt one byte over budget");
+        Reject(() => IndexCfgV1.Emit(chain, new string('x', cfgReceiptLimit + 1)), "CFG UTF-16 preflight");
+        Reject(() => IndexCfgV1.Emit(chain, new string('é', cfgReceiptLimit / 2 + 1)), "CFG UTF-8 preflight");
+        Reject(() => IndexCfgV1.Emit(chain, new string('"', cfgReceiptLimit / 2)), "CFG JSON escape expansion");
+
+
 
         const string scalar = "fnc main():int{return 2+3*4;}";
         var canonical = StaticFactsV0Exporter.IndexFactsV1(scalar, "src/main.atto");
