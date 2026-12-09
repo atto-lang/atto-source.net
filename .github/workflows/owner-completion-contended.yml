@@ -38,5 +38,10 @@ jobs:
               grep -Fx 'DOTNET_OWNER_CONTENDED_PASS cases=10 completions=620000' "$RUNNER_TEMP/result"
             done
           done
+          for mode in managed native; do
+            echo "ATTRIBUTION_MODE $mode"
+            if test "$mode" = managed; then ATTO_ALLOC_ATTRIBUTION=1 timeout 180 dotnet "$dll" --contended; else ATTO_ALLOC_ATTRIBUTION=1 timeout 180 "$bin" --contended; fi | tee "$RUNNER_TEMP/attribution"
+            test "$(grep -c '^DOTNET_ALLOC_ATTR ' "$RUNNER_TEMP/attribution")" = 10
+          done
           test -z "$(git status --porcelain --untracked-files=all)"
           git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'
