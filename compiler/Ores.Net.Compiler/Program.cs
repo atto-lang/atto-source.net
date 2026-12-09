@@ -3,6 +3,24 @@ using System.Text;
 using System.Globalization;
 using Ores.Net.Runtime;
 
+// Explicit bounded Array source emission; no default-mode fallback.
+if (args.Length > 0 && args[0] == "emit-growing-array-host-backed-v1")
+{
+    try
+    {
+        if (args.Length != 4 || args[2] != "--out" || Path.GetExtension(args[1]) != ".atto" || Path.GetExtension(args[3]) != ".cs")
+            throw new FormatException("E_GROWING_ARRAY_PROFILE: expected input.atto --out GuestN.cs");
+        string code = GrowingArrayGuestEmitterV1.Emit(ReadBoundedSource(args[1], rejectBom: true), Path.GetFileNameWithoutExtension(args[3]));
+        WriteAtomicSource(args[3], code);
+        return 0;
+    }
+    catch (Exception ex) when (ex is FormatException or IOException or UnauthorizedAccessException or ArgumentException)
+    {
+        Console.Error.WriteLine("oresnet: " + ex.Message);
+        return 1;
+    }
+}
+
 // Canonical compiler-checked declaration projection; no guest execution.
 if (args.Length > 0 && args[0] == "--index-cfg-v1")
 {

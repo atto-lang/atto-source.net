@@ -833,8 +833,111 @@ internal static class SelectableI64ChannelSelfTest
         Require(traces == 4662 && steps == 17730, "bounded history census");
     }
 
+    private enum FifoOp { Write0, Write1, Read, Close }
+    private readonly record struct FifoEvent(int Begin, int End, string Reply);
+    private static readonly int[][] FifoOrders =
+        { new[]{0,1,2}, new[]{0,2,1}, new[]{1,0,2}, new[]{1,2,0}, new[]{2,0,1}, new[]{2,1,0} };
+
+    private static bool FifoLinearizes(int cap, bool initialClosed, long[] initial,
+        FifoOp[] ops, FifoEvent[] history, bool finalClosed, long[] final)
+    {
+        foreach (var order in FifoOrders)
+        {
+            var valid = true;
+            for (int i=0;i<3;i++) for(int j=i+1;j<3;j++)
+                if(history[order[j]].End<history[order[i]].Begin) valid=false;
+            if(!valid) continue;
+            var queue=new Queue<long>(initial);
+            bool closed=initialClosed;
+            foreach(int k in order)
+            {
+                string reply;
+                switch(ops[k])
+                {
+                    case FifoOp.Write0: case FifoOp.Write1:
+                        if(closed) reply="Closed";
+                        else if(queue.Count==cap) reply="WouldBlock";
+                        else {queue.Enqueue(ops[k]==FifoOp.Write0?0:1); reply="Written";}
+                        break;
+                    case FifoOp.Read:
+                        reply=queue.Count!=0?"Value:"+queue.Dequeue():closed?"Eof":"WouldBlock";
+                        break;
+                    default: reply=(!closed).ToString(); closed=true; break;
+                }
+                if(reply!=history[k].Reply){valid=false;break;}
+            }
+            if(valid && closed==finalClosed && queue.SequenceEqual(final)) return true;
+        }
+        return false;
+    }
+
+    private static void ConcurrentImmediateFifoHistories()
+    {
+        var controlOps=new[]{FifoOp.Write0,FifoOp.Close,FifoOp.Read};
+        var control=new[]{new FifoEvent(0,1,"Written"),new FifoEvent(2,3,"True"),new FifoEvent(4,5,"Value:0")};
+        Require(FifoLinearizes(1,false,Array.Empty<long>(),controlOps,control,true,Array.Empty<long>()),"positive oracle control");
+        control[2]=new FifoEvent(4,5,"Eof");
+        Require(!FifoLinearizes(1,false,Array.Empty<long>(),controlOps,control,true,Array.Empty<long>()),"negative oracle control");
+        int histories=0;
+        foreach(int cap in new[]{1,2,3}) for(int seed=0;seed<4;seed++)
+        foreach(var a in Enum.GetValues<FifoOp>()) foreach(var b in Enum.GetValues<FifoOp>())
+        foreach(var c in Enum.GetValues<FifoOp>()) for(int rep=0;rep<4;rep++)
+        {
+            var channel=new SelectableI64Channel(cap,4);
+            int count=seed==0?0:seed==1?1:cap;
+            var initial=new long[count];
+            for(int k=0;k<count;k++){initial[k]=10+k;Require(channel.TryWrite(initial[k]),"seed");}
+            if(seed==3)Require(channel.Close(),"initial close");
+            var ops=new[]{a,b,c};
+            var events=new FifoEvent[3];
+            var errors=new Exception?[3];
+            int clock=0;
+            using var gate=new Barrier(3);
+            var threads=new Thread[3];
+            for(int i=0;i<3;i++)
+            {
+                int k=i, iteration=rep;
+                threads[i]=new Thread(()=>{
+                    try
+                    {
+                        int begin=Interlocked.Increment(ref clock);
+                        if(!gate.SignalAndWait(TimeSpan.FromSeconds(10)))throw new TimeoutException();
+                        if((k+iteration)%3==0)Thread.Yield();
+                        string reply;
+                        switch(ops[k])
+                        {
+                            case FifoOp.Write0:case FifoOp.Write1:
+                                reply=channel.TryWriteResult(ops[k]==FifoOp.Write0?0:1).ToString();break;
+                            case FifoOp.Read:
+                                var read=channel.TryReadResult();
+                                reply=read.Status==SelectableI64Channel.ReadStatus.Value?"Value:"+read.Value:read.Status.ToString();break;
+                            default:reply=channel.Close().ToString();break;
+                        }
+                        events[k]=new FifoEvent(begin,Interlocked.Increment(ref clock),reply);
+                    }
+                    catch(Exception e){errors[k]=e;}
+                }){IsBackground=true};
+                threads[i].Start();
+            }
+            foreach(var thread in threads)Require(thread.Join(TimeSpan.FromSeconds(15)),"worker join timeout");
+            foreach(var error in errors)if(error!=null)throw new Exception("FIFO worker failure",error);
+            bool closed=channel.Closed;
+            int size=channel.Count;
+            Require(size<=cap && channel.PendingReaders==0 && channel.PendingWriters==0,"bounded immediate state");
+            channel.Close();
+            var final=new long[size];
+            for(int i=0;i<size;i++){var r=channel.TryReadResult();Require(r.Status==SelectableI64Channel.ReadStatus.Value,"drain");final[i]=r.Value;}
+            Require(channel.TryReadResult().Status==SelectableI64Channel.ReadStatus.Eof,"terminal EOF");
+            Require(FifoLinearizes(cap,seed==3,initial,ops,events,closed,final),"nonlinearizable immediate FIFO history");
+            histories++;
+        }
+        Require(histories==3072,"concurrent history census");
+        Console.WriteLine("NET_IMMEDIATE_FIFO_HISTORY_PASS histories="+histories+" capacities=3 negative_controls=1");
+    }
+
     public static void Run()
     {
+        ConcurrentImmediateFifoHistories();
         BoundedBatchHistoryRefinement();
         RecycledWaiterSlotPreservesRegistrationAge();
         RecycledSlotDoesNotStealOlderWriterAdmission();

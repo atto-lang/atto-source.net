@@ -16,6 +16,18 @@ if (args.Length == 2 && args[0] == "--frozen-cil-cache-guests")
     return;
 }
 
+if (args.Length == 1 && args[0] == "--actor-owned-pair")
+{
+    ActorOwnedPairV1SelfTest.Run();
+    return;
+}
+
+if (args.Length == 1 && args[0] == "--inverted-f64-layout")
+{
+    NativeInvertedF64LayoutPlanV1Tests.Run();
+    return;
+}
+
 if (args.Length == 1 && args[0] == "--index-cfg-evidence")
 {
     StaticFactsV0Tests.Run();
@@ -1723,6 +1735,7 @@ SuiteLedger.Run("NominalEnumFunctionV2GuestTests.Run", () => NominalEnumFunction
 SuiteLedger.Run("ExplicitReturnFlowTests.Run", () => ExplicitReturnFlowTests.Run()); // nonvoid explicit + void fallthrough CIL proof
 SuiteLedger.Run("StaticFactsV0Tests.Run", () => StaticFactsV0Tests.Run());
 SuiteLedger.Run("ValueBoundaryTests.Run", () => ValueBoundaryTests.Run());
+SuiteLedger.Run("CpuGpuExecutionGraphTests.Run", () => CpuGpuExecutionGraphTests.Run());
 SuiteLedger.Finish();
 Console.WriteLine("Oreslang .NET bootstrap, CFG verifier, CIL stress and structured source tests passed");
 

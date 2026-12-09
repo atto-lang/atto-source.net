@@ -546,6 +546,31 @@ public unsafe sealed class ActorArena : IDisposable
         }
     }
 
+    // Fixed scalar inputs cannot alias arena storage or change during preflight.
+    // Both destinations are validated under one gate before either publication.
+    internal void WriteDisjointI64Pair(ActorArenaTurn turn, ActorArenaHandle handle,
+        int firstOffset, long first, int secondOffset, long second)
+    {
+        lock (_gate)
+        {
+            ValidateTurnLocked(turn);
+            ref Slot slot = ref ValidateHandleLocked(handle);
+            if (slot.ReadLoans != 0)
+                throw new InvalidOperationException("Cannot mutate actor allocation while a read loan is live");
+            const int width = sizeof(long);
+            ValidateRange(firstOffset, width, slot.Length);
+            ValidateRange(secondOffset, width, slot.Length);
+            if ((firstOffset & (width - 1)) != 0 || (secondOffset & (width - 1)) != 0)
+                throw new ArgumentException("Pair destinations must be aligned");
+            if (firstOffset == secondOffset)
+                throw new ArgumentException("Pair destinations overlap");
+            System.Buffers.Binary.BinaryPrimitives.WriteInt64LittleEndian(
+                new Span<byte>(_persistent + slot.Offset + firstOffset, width), first);
+            System.Buffers.Binary.BinaryPrimitives.WriteInt64LittleEndian(
+                new Span<byte>(_persistent + slot.Offset + secondOffset, width), second);
+        }
+    }
+
     public void Read(ActorArenaTurn turn, ActorArenaHandle handle, int offset,
         Span<byte> destination)
     {

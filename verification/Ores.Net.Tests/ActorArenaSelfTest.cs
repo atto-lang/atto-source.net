@@ -22,6 +22,7 @@ internal static class ActorArenaSelfTest
         PairedReservationReceiptRaces();
         PersistentRootWithTailTempsDoesNotExhaustArena();
         RetirementSealsAdmissionButAllowsTurnCleanup();
+        AllRetirementGateOrdersPreserveBudget();
         CrossArenaAuthorityAndGenerationFences();
         ForgedMetadataCannotAcquireMemoryAuthority();
         ActiveTurnRequiresExactTokenAndCarrier();
@@ -709,6 +710,78 @@ internal static class ActorArenaSelfTest
             arena.ReleasePersistent(turn, root);
         Require(arena.LiveAllocations == 0 && arena.PersistentLiveBytes == 0,
             "root finally drops without leaving transient arena allocations");
+    }
+
+    // Exhaust all 24 orders of four independently necessary retirement gates.
+    // Turn disposal stays on the admitting carrier; external receipts are
+    // released on completion workers. This is ordered host coverage, not
+    // a proof of all machine-level interleavings.
+    private static void AllRetirementGateOrdersPreserveBudget()
+    {
+        const long charge = 1280;
+        var budget = new ActorArenaBudget(charge);
+        long processBefore = ActorArenaBudget.Process.ReservedBytes;
+        int orders = 0, checkpoints = 0;
+        for (int a = 0; a < 4; ++a)
+        for (int b = 0; b < 4; ++b)
+        for (int c = 0; c < 4; ++c)
+        for (int d = 0; d < 4; ++d)
+        {
+            if (a == b || a == c || a == d || b == c || b == d || c == d)
+                continue;
+            ulong incarnation = (ulong)orders + 1;
+            using var arena = new ActorArena(4010, incarnation, 1024, 256,
+                4, 2, 2, budget);
+            using var turn = arena.EnterTurn(4010, incarnation);
+            var handle = arena.AllocatePersistent(turn, 8);
+            using var loan = arena.BorrowRead(turn, handle);
+            using var pin = arena.AcquireLifetimePin(turn);
+            int completed = 0;
+            foreach (int edge in new[] { a, b, c, d })
+            {
+                switch (edge)
+                {
+                    case 0:
+                        Require(arena.Retire() == (completed == 14),
+                            "retire can reclaim only when all other gates are closed");
+                        break;
+                    case 1: turn.Dispose(); break;
+                    case 2:
+                        Task.Run(loan.Dispose).WaitAsync(TimeSpan.FromSeconds(5))
+                            .GetAwaiter().GetResult();
+                        break;
+                    case 3:
+                        Task.Run(pin.Dispose).WaitAsync(TimeSpan.FromSeconds(5))
+                            .GetAwaiter().GetResult();
+                        break;
+                    default: throw new Exception("unknown retirement edge");
+                }
+                completed |= 1 << edge;
+                bool reclaimed = completed == 15;
+                long expected = reclaimed ? 0 : charge;
+                Require(arena.IsRetired == ((completed & 1) != 0),
+                    "logical seal agrees with retirement edge");
+                Require(arena.IsReclaimed == reclaimed &&
+                    arena.OutstandingReadLoans == ((completed & 4) == 0 ? 1 : 0) &&
+                    arena.OutstandingLifetimePins == ((completed & 8) == 0 ? 1 : 0) &&
+                    arena.ReservedNativeBytes == expected &&
+                    budget.ReservedBytes == expected &&
+                    ActorArenaBudget.Process.ReservedBytes == processBefore + expected,
+                    "every gate ordering preserves physical lifetime and both charges");
+                Require(arena.TryReclaim() == reclaimed,
+                    "explicit reclaim agrees with the four-gate oracle");
+                ++checkpoints;
+            }
+            // Repeat genuine terminal receipt operations; none may refund twice.
+            turn.Dispose(); loan.Dispose(); pin.Dispose();
+            Require(arena.Retire() && arena.TryReclaim() &&
+                budget.ReservedBytes == 0 &&
+                ActorArenaBudget.Process.ReservedBytes == processBefore,
+                "terminal receipt replay is accounting-neutral");
+            ++orders;
+        }
+        Require(orders == 24 && checkpoints == 96, "retirement order coverage");
+        Console.WriteLine("ATTO_NET_RETIREMENT_GATE_ORDERS_PASS orders=24 checkpoints=96");
     }
 
     private static void RetirementSealsAdmissionButAllowsTurnCleanup()
