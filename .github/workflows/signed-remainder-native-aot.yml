@@ -38,6 +38,6 @@ jobs:
           Write-Output "SOURCE_HEAD=$actual"
       - name: Verify parser, IR and CIL contracts
         run: dotnet run --project verification/Ores.Net.Tests/Ores.Net.Tests.csproj -c Release
-      - name: Execute 12 native canonical guests and reject 72 reserved-operator cases
+      - name: Execute 24 native canonical guests and reject 60 invalid-operator cases
         shell: pwsh
         run: ./verification/assert-native-remainder.ps1 -Rid '${{ matrix.rid }}'
