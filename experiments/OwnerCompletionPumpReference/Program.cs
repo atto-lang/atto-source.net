@@ -74,6 +74,12 @@ public sealed class OwnerCompletionPump
         }
     }
     public void Seal() { lock (gate) { sealedPump = true; Monitor.Pulse(gate); } }
+    // Owner-only advisory query, not an execution lease.
+    public bool CanDispatchHere()
+    {
+        if (!ReferenceEquals(Thread.CurrentThread, owner)) return false;
+        lock (gate) return !active;
+    }
     public Outcome RunOne(int timeoutMillis, Action<ulong> consume)
     {
         if (!ReferenceEquals(Thread.CurrentThread, owner)) return Outcome.Foreign;
@@ -197,7 +203,7 @@ internal static class Program
     }
     private static void Main()
     {
-        Lifecycle(); BoundariesAndChurn(); Concurrent();
+        Lifecycle(); BoundariesAndChurn(); Concurrent(); OwnerCompletionDifferential.Run();
         Console.WriteLine("DOTNET_OWNER_PUMP_PASS completions=20000 races=256 reservations=65536 boundary_cases=3");
     }
 }
