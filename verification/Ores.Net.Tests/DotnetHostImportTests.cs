@@ -393,7 +393,7 @@ internal static class DotnetHostImportTests
             (prefix + "pub fnc main():int{try{return Math.Abs(-42);" + handler, 42L),
             (prefix + "pub fnc main():int{try{return Math.Abs(-9223372036854775808);" + handler, 73L),
             (prefix + "fnc inner(int x):int{return Math.Abs(x);} fnc outer(int x):int{return inner(x);} pub fnc main():int{try{return outer(-9223372036854775808);" + handler, 73L),
-            ("pub fnc main():int{try{return 9223372036854775807+1;" + handler, 73L),
+            ("fnc add(int x):int{return x+1;} pub fnc main():int{try{return add(9223372036854775807);" + handler, 73L),
         };
         foreach (var (source, expected) in guests)
         {
@@ -415,6 +415,22 @@ internal static class DotnetHostImportTests
                 .GetMethod("Run")!.Invoke(null, null);
             Check(result is long value && value == expected, "executed guest overflow result");
         }
+
+        // A typed overflow catch must not consume a different CLR exception.
+        var differentError = OresStructuredCfgLowering.LowerModule(
+            prefix + "fnc divide(int x,int y):int{return Math.Abs(x)/y;} pub fnc main():int{try{return divide(-42,0);" + handler, grant);
+        var differentAssembly = System.Reflection.Assembly.Load(CilEmitter.BuildLibrary(differentError));
+        bool dividedByZero = false;
+        try
+        {
+            _ = differentAssembly.GetType("Oreslang.Generated.OresProgram", throwOnError: true)!
+                .GetMethod("Run")!.Invoke(null, null);
+        }
+        catch (System.Reflection.TargetInvocationException ex) when (ex.InnerException is DivideByZeroException)
+        {
+            dividedByZero = true;
+        }
+        Check(dividedByZero, "overflow catch must propagate divide-by-zero");
 
         // The exception edge must not pretend all protected instructions ran.
         CfgFunction Make(bool ordinaryHandlerEdge, bool escapingProtectedValue) => new("main", IrValueType.I64, "entry",
