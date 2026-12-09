@@ -35,7 +35,7 @@ jobs:
           grep -Fx 'NET_I32_GUARD_MATRIX_PASS values=327 traps=3 static_denials=2' "$RUNNER_TEMP/matrix.log"
           test "$(git hash-object compiler/Atto.Cil.Compiler/CheckedI32Compiler.cs)" = 9c623d9a9f9d2fce9974271198a5c2a7d89ea8cd
           test "$(git hash-object compiler/Atto.Cil.Compiler/Program.cs)" = f1bc50cfdfa4c0ba0447c4fcfaa493de5a66cbfa
-          test "$(git hash-object verification/GuardedI32Cil/scale-matrix.mjs)" = 0c4921dcdb75dc91349177bfc942692b14e821aa
+          test "$(git hash-object verification/GuardedI32Cil/scale-matrix.mjs)" = 6eb70f1472d4129c0c02ce0574e66e6ab959e858
           test "$(git hash-object verification/GuardedI32Cil/ScaleHost/Program.cs)" = 6e39272d954a2b0aa4741edefe84dd2b5cda2c44
           test "$(git hash-object verification/GuardedI32Cil/ScaleHost/ScaleHost.csproj)" = 6fc10bc9e8125f7d430711114571ac924adb2592
           dotnet build verification/GuardedI32Cil/ScaleHost/ScaleHost.csproj -c Release -o "$RUNNER_TEMP/scale-host"
