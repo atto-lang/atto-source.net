@@ -1,0 +1,40 @@
+name: Checked i32 strength reduction mathematical parity
+on:
+  pull_request:
+    paths:
+      - 'formal/checked-i32-scalar-strength-reduction.smt2'
+      - 'formal/checked-i32-strength-reduction-intervals.smt2'
+      - '.github/workflows/checked-i32-strength-reduction-proof.yml'
+permissions:
+  contents: read
+jobs:
+  qualify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify source and replay exact shared proofs
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object formal/checked-i32-scalar-strength-reduction.smt2)" = 545d214bbb1137d03b45792901889ad7e9019d33
+          test "$(git hash-object formal/checked-i32-strength-reduction-intervals.smt2)" = dd9f4fd54942437426de3c5de5a5d5edde2e8a01
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          z3 -version
+          printf '%s\n' unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat sat sat > "$RUNNER_TEMP/expected.log"
+          for model in checked-i32-scalar-strength-reduction checked-i32-strength-reduction-intervals; do
+            timeout 60s z3 "formal/$model.smt2" > "$RUNNER_TEMP/$model.log" 2> "$RUNNER_TEMP/$model.err"
+            test ! -s "$RUNNER_TEMP/$model.err"
+            diff -u "$RUNNER_TEMP/expected.log" "$RUNNER_TEMP/$model.log"
+          done
+          echo 'ABSTRACT_I32_STRENGTH_REDUCTION_ONLY 66 outcomes; NOT_BACKEND_CERTIFIED'
+      - name: Record final exact revision
+        run: |
+          git diff --exit-code HEAD --
+          git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'
