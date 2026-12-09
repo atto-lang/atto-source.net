@@ -6,6 +6,7 @@ internal static class DotnetHostImportTests
 {
     public static void Run()
     {
+        MinForwardPort();
         const string source =
             "import dotnet \"System.Math\" as HostMath; " +
             "pub fnc main() -> int { return HostMath.Abs(-42); }";
@@ -190,6 +191,47 @@ internal static class DotnetHostImportTests
                 new IrInstruction(1, IrOpcode.DotnetMathMaxI64, IrValueType.I64,
                     Left: 0, Right: 4)
             }, 1), grant), "forged forward SSA Max argument allowed");
+    }
+
+    private static void MinForwardPort()
+    {
+        const string prefix = "import dotnet \"System.Math\" as Math; pub fnc main() -> int { return ";
+        const string min = prefix + "Math.Min(10,42); }";
+        const string max = prefix + "Math.Max(10,42); }";
+        var grant = DotnetHostImportPolicy.MathI64V0;
+        Reject(() => OresParser.Parse(min), "Min requires explicit capability");
+        Reject(() => OresParser.Parse(prefix + "Math.Min(1); }", grant), "Min wrong arity");
+        Reject(() => OresParser.Parse(prefix + "Math.Min(1,2,3); }", grant), "Min extra operand");
+        Reject(() => OresIrLowering.Lower(new DotnetMathMinI64(new Literal(1), new Literal(2))), "Min forged AST requires capability");
+        var minIr = OresIrLowering.Lower(OresParser.Parse(min, grant), policy: grant);
+        var maxIr = OresIrLowering.Lower(OresParser.Parse(max, grant), policy: grant);
+        Check(minIr.Instructions.Count(x => x.Opcode == IrOpcode.DotnetMathMinI64) == 1, "Min exact SSA opcode");
+        Reject(() => StaticFactsV0Exporter.FromCompiledScalarSource(min, grant), "Min omitted from external call facts");
+        Reject(() => ManagedSourceEmitter.Emit(minIr, ManagedSourceTarget.CSharp), "Min unsupported managed source emission");
+        Reject(() => ManagedSourceEmitter.Emit(minIr, ManagedSourceTarget.FSharp), "Min unsupported managed source emission");
+        Reject(() => OresIrVerifier.Verify(new IrFunction("main", IrValueType.I64,
+            new[] { new IrInstruction(0, IrOpcode.ConstantI64, IrValueType.I64, Constant: 1),
+                    new IrInstruction(1, IrOpcode.DotnetMathMinI64, IrValueType.I64, Left: 0, Right: 1) }, 1), grant), "Min forward SSA reference");
+        string dir = Path.Combine(Path.GetTempPath(), "atto-min-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            string minPath = Path.Combine(dir, "min.dll"), maxPath = Path.Combine(dir, "max.dll"), repeat = Path.Combine(dir, "repeat.dll");
+            CilEmitter.EmitLibrary(minIr, minPath);
+            CilEmitter.EmitLibrary(maxIr, maxPath);
+            CilEmitter.EmitLibrary(minIr, repeat);
+            Check(File.ReadAllBytes(minPath).AsSpan().SequenceEqual(File.ReadAllBytes(repeat)), "Min deterministic CIL");
+            using var minAssembly = AssemblyDefinition.ReadAssembly(minPath);
+            using var maxAssembly = AssemblyDefinition.ReadAssembly(maxPath);
+            Check(minAssembly.MainModule.Mvid != maxAssembly.MainModule.Mvid, "Min/Max must have distinct MVIDs");
+            var call = minAssembly.MainModule.Types.Single(x => x.FullName == "Oreslang.Generated.OresProgram")
+                .Methods.Single(x => x.Name == "Run").Body.Instructions.Single(x => x.OpCode == OpCodes.Call);
+            var method = (MethodReference)call.Operand;
+            Check(method.Name == "Min" && method.DeclaringType.FullName == "System.Math" && !method.HasThis &&
+                  method.ReturnType.FullName == "System.Int64" && method.Parameters.Count == 2 &&
+                  method.Parameters.All(p => p.ParameterType.FullName == "System.Int64"), "Min exact static CLR signature");
+        }
+        finally { Directory.Delete(dir, recursive: true); }
     }
 
     private static void Check(bool ok, string description)
