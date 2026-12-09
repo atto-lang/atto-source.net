@@ -26,6 +26,7 @@ internal static class ActorArenaSelfTest
         LexicalChildCancellationAndExitDebt();
         LexicalDepthBoundaryAndPinnedRetirement();
         LexicalCancellationAdmissionRace();
+        ChildCancellationRacePreservesParentAndSibling();
         AllRetirementGateOrdersPreserveBudget();
         CrossArenaAuthorityAndGenerationFences();
         ForgedMetadataCannotAcquireMemoryAuthority();
@@ -1075,6 +1076,54 @@ internal static class ActorArenaSelfTest
         }
         Require(accepted + denied == 128, "all races accounted");
         Console.WriteLine($"ARENA_LEXICAL_CANCEL_ADMISSION_RACE_PASS accepted={accepted} denied={denied}");
+    }
+
+    private static void ChildCancellationRacePreservesParentAndSibling()
+    {
+        for (int round = 0; round < 64; round++)
+        {
+            using var a = new ActorArena(4501, 1, 1024, 256, 8, 4, 4);
+            using var b = new ActorArena(4502, 1, 1024, 256, 8, 4, 4);
+            using var c = new ActorArena(4503, 1, 1024, 256, 8, 4, 4);
+            using var root = a.EnterTurn(4501, 1);
+            using var child = b.EnterChildTurn(4502, 1, root);
+            using var leaf = c.EnterChildTurn(4503, 1, child);
+            var payload = c.AllocatePersistent(leaf, 8);
+            c.Write(leaf, payload, 0, new byte[] { 29 });
+            using var pin = c.AcquireLifetimePin(leaf);
+            using var gate = new Barrier(4);
+            var tasks = new Task<bool>[4];
+            for (int i = 0; i < tasks.Length; i++)
+                tasks[i] = Task.Factory.StartNew(() =>
+                {
+                    if (!gate.SignalAndWait(TimeSpan.FromSeconds(5)))
+                        throw new TimeoutException("child cancellation barrier");
+                    return child.RequestCancellation();
+                }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+            Require(Task.WaitAll(tasks, TimeSpan.FromSeconds(10)), "child signal workers finish");
+            Require(tasks.Count(t => t.Result) == 1, "exactly one child cancellation commits");
+            Require(child.IsCancellationRequested && leaf.IsCancellationRequested &&
+                !root.IsCancellationRequested, "child cancellation does not seal parent");
+            ExpectInvalid(() => c.AcquireLifetimePin(leaf), "cancelled leaf cannot admit pin");
+            var read = new byte[1];
+            c.Read(leaf, payload, 0, read);
+            Require(read[0] == 29, "existing pinned payload survives signal");
+            leaf.Dispose();
+            Require(child.LiveChildren == 0, "leaf debt returned");
+            child.Dispose();
+            Require(root.LiveChildren == 0, "child debt returned");
+            using var sibling = b.EnterChildTurn(4502, 1, root);
+            Require(!sibling.IsCancellationRequested && !child.RequestCancellation(),
+                "fresh sibling is isolated from old signal");
+            var fresh = b.AllocatePersistent(sibling, 8);
+            b.ReleasePersistent(sibling, fresh);
+            sibling.Dispose();
+            root.Dispose();
+            Require(!c.Retire(), "outstanding leaf pin retains backing");
+            pin.Dispose();
+            Require(c.IsReclaimed && a.Retire() && b.Retire(), "all arenas reclaim");
+        }
+        Console.WriteLine("ARENA_CHILD_SIGNAL_RACE_PASS cycles=64 competing_signals=256");
     }
 
     private static void CrossArenaAuthorityAndGenerationFences()
