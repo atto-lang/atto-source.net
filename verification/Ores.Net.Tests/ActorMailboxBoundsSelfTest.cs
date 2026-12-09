@@ -31,7 +31,7 @@ internal static class ActorMailboxBoundsSelfTest
                 box.TryReceiveInto(output, out n) || n != 0 || output[0] != 0xA5)
                 throw new Exception("empty DATA or empty FIFO misclassified");
             // Warm full queue and receive path; measure only the synchronous
-            // receive operation. Native Send still allocates lease objects.
+            // receive operation; also measure the complete native cycle below.
             input[0] = 42;
             for (int pass = 0; pass < 128; ++pass)
             {
@@ -52,6 +52,21 @@ internal static class ActorMailboxBoundsSelfTest
             }
             if (allocated != 0 || box.QueuedMessages != 0)
                 throw new Exception("caller-owned receive allocated or leaked FIFO entries");
+            if (native)
+            {
+                long cycleBefore = GC.GetAllocatedBytesForCurrentThread();
+                for (int pass = 0; pass < 128; ++pass)
+                {
+                    for (int i = 0; i < 32; ++i) box.Send(cap, input);
+                    for (int i = 0; i < 32; ++i)
+                        if (!box.TryReceiveInto(output, out n) || n != 3 || output[0] != 42)
+                            throw new Exception("native value cycle lost DATA");
+                }
+                if (GC.GetAllocatedBytesForCurrentThread() - cycleBefore != 0 ||
+                    box.QueuedMessages != 0)
+                    throw new Exception("native value send/receive cycle allocated");
+                Console.WriteLine("MAILBOX_NATIVE_VALUE_CYCLE_PASS cycles=4096 managed_bytes=0");
+            }
             box.Stop();
             output.Fill(0xA5);
             if (box.TryReceiveInto(output, out n) || n != 0 || output[0] != 0xA5 ||
@@ -59,6 +74,55 @@ internal static class ActorMailboxBoundsSelfTest
                 throw new Exception("stopped receive or native budget retirement failed");
             Console.WriteLine($"MAILBOX_CALLER_RECEIVE_PASS native={native} cycles=4096 managed_bytes=0");
         }
+    }
+
+    private static void ValueReceiptBoundaries()
+    {
+        static void Deny(Action action)
+        {
+            try { action(); }
+            catch (InvalidOperationException) { return; }
+            throw new Exception("invalid mailbox receipt was admitted");
+        }
+        var budget = new ActorArenaBudget(16);
+        using var pool = new NativeFixedBufferPoolV1(1, 8, budget);
+        using var foreign = new NativeFixedBufferPoolV1(1, 8, budget);
+        var owner = new FixedBufferActorIdentity(1, 6, 1);
+        var wrong = new FixedBufferActorIdentity(1, 6, 2);
+        var bytes = new byte[] { 42, 7, 8 };
+        var output = new byte[] { 99, 99, 99 };
+        var first = pool.TryStoreMailbox(owner, bytes) ?? throw new Exception("receipt missing");
+        var copy = first;
+        if (pool.TryAcquire(owner) is not null || pool.TryStoreMailbox(owner, bytes) is not null)
+            throw new Exception("mailbox and object lease double-admitted same slot");
+        Deny(() => foreign.ReleaseMailbox(first, owner));
+        Deny(() => pool.ReleaseMailbox(first, wrong));
+        Deny(() => pool.ReleaseMailbox(default, owner));
+        Deny(() => pool.CopyOutAndRelease(first, owner, output.AsSpan(0, 2)));
+        if (output[0] != 99 || pool.InUse != 1)
+            throw new Exception("denied copy changed caller or live count");
+        pool.CopyOutAndRelease(first, owner, output);
+        if (output[0] != 42 || output[1] != 7 || output[2] != 8 || pool.InUse != 0)
+            throw new Exception("value receipt failed exact copy/release");
+        Deny(() => pool.ReleaseMailbox(copy, owner));
+        var second = pool.TryStoreMailbox(owner, new byte[] { 11 }) ??
+            throw new Exception("slot did not reopen");
+        Deny(() => pool.ReleaseMailbox(copy, owner));
+        Deny(() => pool.CopyOutAndRelease(second with { Length = 3 }, owner, output));
+        if (pool.InUse != 1 || second.Generation <= first.Generation)
+            throw new Exception("generation or physical charge lost");
+        pool.Retire();
+        if (pool.TryStoreMailbox(owner, bytes) is not null || pool.IsQuiescent ||
+            budget.ReservedBytes != 16)
+            throw new Exception("retirement did not retain outstanding backing");
+        Deny(() => pool.CopyOutAndRelease(second, owner, output.AsSpan(0, 1)));
+        pool.ReleaseMailbox(second, owner);
+        if (!pool.IsQuiescent || budget.ReservedBytes != 8)
+            throw new Exception("physical reclaim missing");
+        Deny(() => pool.ReleaseMailbox(second, owner));
+        foreign.Retire();
+        if (budget.ReservedBytes != 0) throw new Exception("budget leak");
+        Console.WriteLine("MAILBOX_VALUE_RECEIPT_BOUNDARY_PASS");
     }
 
     public static void Run()
@@ -165,6 +229,7 @@ internal static class ActorMailboxBoundsSelfTest
             throw new Exception("warmed empty mailbox metadata allocated or leaked queue entries");
         Console.WriteLine("MAILBOX_EMPTY_METADATA_PASS cycles=4096 managed_bytes=0");
         CallerOwnedReceive();
+        ValueReceiptBoundaries();
         Console.WriteLine("PASS .NET mailbox limits, exact byte refund, empty data, restart, dispose scrub");
     }
 }
