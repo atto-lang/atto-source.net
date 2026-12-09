@@ -151,6 +151,8 @@ internal static class CfgCilEmitter
             var flow = new ControlFlowBuilder();
             var il = new InstructionEncoder(code, flow);
             var labels = new Dictionary<string, LabelHandle>(StringComparer.Ordinal);
+            var overflowHandlers = new Dictionary<string, (LabelHandle Start, LabelHandle End)>(StringComparer.Ordinal);
+            TypeReferenceHandle overflowType = default;
             MemberReferenceHandle cooperate = default;
             MemberReferenceHandle deferredStdout = default;
             var mathMembers = new Dictionary<CfgOpcode, MemberReferenceHandle>();
@@ -184,11 +186,15 @@ internal static class CfgCilEmitter
             foreach (var block in blocks)
                 labels.Add(block.Name, il.DefineLabel());
 
+            foreach (var block in blocks)
+                if (block.OverflowTarget is string target)
+                    overflowHandlers.Add(target, (il.DefineLabel(), il.DefineLabel()));
+
             // The input list is not required to put its entry block first.
             // A jump to the entry is explicit; there is no implicit fallthrough.
             il.Branch(ILOpCode.Br, labels[graph.Entry]);
 
-            void Transfer(string destination, IReadOnlyList<int> arguments)
+            void Transfer(string destination, IReadOnlyList<int> arguments, bool leave = false)
             {
                 var scratch = targetScratch[destination];
                 var destinationParameters = targetParameters[destination];
@@ -206,12 +212,26 @@ internal static class CfgCilEmitter
                     il.LoadLocal(scratch[i]);
                     il.StoreLocal(destinationParameters[i].Id);
                 }
-                il.Branch(ILOpCode.Br, labels[destination]);
+                il.Branch(leave ? ILOpCode.Leave : ILOpCode.Br, labels[destination]);
             }
 
             foreach (var block in blocks)
             {
                 il.MarkLabel(labels[block.Name]);
+                bool isHandler = overflowHandlers.TryGetValue(block.Name, out var handler);
+                bool isProtected = block.OverflowTarget is not null;
+                if (isProtected)
+                {
+                    var region = overflowHandlers[block.OverflowTarget!];
+                    // Ordinary CFG branches land outside the protected range.
+                    il.OpCode(ILOpCode.Nop);
+                    il.MarkLabel(region.Start);
+                }
+                if (isHandler)
+                {
+                    // Catch entry carries a CLR exception object, not a guest SSA value.
+                    il.OpCode(ILOpCode.Pop);
+                }
                 foreach (var op in block.Instructions)
                 {
                     switch (op.Opcode)
@@ -466,7 +486,7 @@ internal static class CfgCilEmitter
                         guest.WriteSignal(il, signal);
                         break;
                     case CfgJump jump:
-                        Transfer(jump.Target, jump.Arguments);
+                        Transfer(jump.Target, jump.Arguments, isProtected || isHandler);
                         break;
                     case CfgBranch conditional:
                         // brtrue consumes the condition and leaves an empty
@@ -480,6 +500,15 @@ internal static class CfgCilEmitter
                         break;
                     default:
                         throw new FormatException("Unverified CFG terminator");
+                }
+                if (isHandler)
+                {
+                    il.MarkLabel(handler.End);
+                    if (overflowType.IsNil)
+                        overflowType = metadata.AddTypeReference(MetadataTokens.AssemblyReferenceHandle(1),
+                            metadata.GetOrAddString("System"), metadata.GetOrAddString("OverflowException"));
+                    flow.AddCatchRegion(handler.Start, labels[block.Name],
+                        labels[block.Name], handler.End, overflowType);
                 }
             }
 
