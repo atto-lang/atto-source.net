@@ -233,6 +233,7 @@ internal static class Program
     private static void Main(string[] args)
     {
         if(args.Length==1&&args[0]=="--benchmark"){OwnerCompletionBenchmark.Run();return;}
+        if(args.Length==1&&args[0]=="--contended"){OwnerCompletionContended.Run();return;}
         Lifecycle(); BoundariesAndChurn(); Concurrent(); OwnerCompletionDifferential.Run(); AllocationProbe();
         Console.WriteLine("DOTNET_OWNER_PUMP_PASS completions=20000 races=256 reservations=65536 boundary_cases=3");
     }
