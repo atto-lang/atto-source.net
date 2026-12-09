@@ -6,6 +6,8 @@ on:
       - 'compiler/**'
       - 'host/**'
       - 'scripts/publish-linux.sh'
+      - 'verification/Ores.Net.Tests/DotnetHostImportTests.cs'
+      - 'formal/structured_overflow_region_v1.smt2'
   workflow_dispatch:
 permissions:
   contents: read
@@ -48,3 +50,51 @@ jobs:
             sha256sum "$work/case.atto" "$app"
           done
           echo 'FOREIGN_MATH_NATIVE_PARITY_PASS positive=5'
+
+      - name: Execute focused compiler and generated managed exception regressions
+        shell: bash
+        run: |
+          set -euo pipefail
+          dotnet run --project verification/Ores.Net.Tests/Ores.Net.Tests.csproj -c Release -- --dotnet-host-import | tee "$RUNNER_TEMP/host-overflow.txt"
+          grep -Fx NET_DOTNET_HOST_IMPORT_PASS "$RUNNER_TEMP/host-overflow.txt"
+      - name: Execute structured NativeAOT guest-local overflow recovery
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          work="$(mktemp -d)"
+          trap 'rm -rf -- "$work"' EXIT
+          prefix='import dotnet "System.Math" as Math; '
+          handler=' } catch(err){if err is type ArithmeticOverflowError{return 73;}else{return 99;}fi} finally{} }'
+          for mode in success direct helper uncaught; do
+            case "$mode" in
+              success) body="pub fnc main():int{try{return Math.Abs(-42);$handler"; expected=42 ;;
+              direct) body="pub fnc main():int{try{return Math.Abs(-9223372036854775808);$handler"; expected=73 ;;
+              helper) body="fnc inner(int x):int{return Math.Abs(x);} fnc outer(int x):int{return inner(x);} pub fnc main():int{try{return outer(-9223372036854775808);$handler"; expected=73 ;;
+              uncaught) body='pub fnc main():int{return Math.Abs(-9223372036854775808);}' ;;
+            esac
+            printf '%s%s\n' "$prefix" "$body" > "$work/$mode.atto"
+            out="artifacts/structured-overflow-$mode"
+            test ! -e "$out"
+            bash scripts/publish-linux.sh "$work/$mode.atto" "$out" --structured-dotnet-math
+            app="$out/linux-x64/oreslang-app"
+            bash verification/assert-linux-native-release.sh "$app"
+            status=0
+            "$app" > "$work/stdout" 2> "$work/stderr" || status=$?
+            if [ "$mode" = uncaught ]; then
+              test "$status" -eq 70
+              test ! -s "$work/stdout"
+              printf 'Oreslang arithmetic overflow\n' > "$work/expected"
+              cmp "$work/expected" "$work/stderr"
+            else
+              test "$status" -eq 0
+              test ! -s "$work/stderr"
+              printf '%s\n' "$expected" > "$work/expected"
+              cmp "$work/expected" "$work/stdout"
+            fi
+            sha256sum "$work/$mode.atto" "$app"
+            echo "NET_STRUCTURED_OVERFLOW_NATIVE_PASS $mode status=$status"
+          done
