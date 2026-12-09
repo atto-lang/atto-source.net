@@ -394,7 +394,13 @@ internal static class DotnetHostImportTests
             (prefix + start + "Math.Abs(-7)" + end, 7L),
             (prefix + start + "Math.Abs(-9223372036854775808)" + end, 42L),
             (prefix + "fnc helper(int x):int{return Math.Abs(x);} " + start + "helper(-9223372036854775808)" + end, 42L),
-            (prefix + start + "Math.Max(Math.Abs(-9223372036854775808),Math.Abs(-1))" + end, 42L)
+            (prefix + start + "Math.Max(Math.Abs(-9223372036854775808),Math.Abs(-1))" + end, 42L),
+            (prefix + start + "Math.Max(Math.Abs(-1),Math.Abs(-9223372036854775808))" + end, 42L),
+            (prefix + "fnc helper(int x):int{return Math.Abs(x);} " + start + "helper(-7)" + end, 7L),
+            (prefix + "fnc inner(int x):int{return Math.Abs(x);} fnc outer(int x):int{return inner(x);} " +
+                start + "outer(-9223372036854775808)" + end, 42L),
+            (prefix + start + "Math.Abs(-9223372036854775808)" +
+                ";}catch(e){if e is type ArithmeticOverflowError{return 42;}else{return -1;}fi}finally{}}", 42L)
         })
         {
             var graph = OresStructuredCfgLowering.LowerModule(test.Item1, grant);
@@ -409,6 +415,22 @@ internal static class DotnetHostImportTests
                 eh.HandlerStart.OpCode == OpCodes.Pop && eh.TryEnd == eh.HandlerStart &&
                 run.Body.Instructions.Count(x => x.OpCode == OpCodes.Leave || x.OpCode == OpCodes.Leave_S) == 2,
                 "exact typed overflow region and empty-stack leaves");
+            var instructions = run.Body.Instructions;
+            int tryStart = instructions.IndexOf(eh.TryStart), tryEnd = instructions.IndexOf(eh.TryEnd);
+            int handlerEnd = instructions.IndexOf(eh.HandlerEnd);
+            Check(tryStart > 0 && tryStart < tryEnd && tryEnd < handlerEnd &&
+                instructions[tryStart - 1].OpCode == OpCodes.Nop,
+                "protected entry follows ordinary-branch landing nop");
+            var leaves = instructions.Where(i => i.OpCode == OpCodes.Leave || i.OpCode == OpCodes.Leave_S).ToArray();
+            Check(instructions.IndexOf(leaves[0]) >= tryStart && instructions.IndexOf(leaves[0]) < tryEnd &&
+                instructions.IndexOf(leaves[1]) >= tryEnd && instructions.IndexOf(leaves[1]) < handlerEnd &&
+                leaves[0].Operand is Instruction normalJoin && leaves[1].Operand is Instruction catchJoin &&
+                normalJoin == catchJoin && instructions.IndexOf(normalJoin) >= handlerEnd,
+                "both normal and catch exits leave to the same unprotected join");
+            Check(instructions.Skip(tryStart).Take(tryEnd - tryStart).Any(i => i.OpCode == OpCodes.Call),
+                "protected range includes the fallible call");
+            Check(eh.CatchType.Scope is AssemblyNameReference reference && reference.Name == "System.Runtime",
+                "overflow transport uses pinned framework type");
             var context = new System.Runtime.Loader.AssemblyLoadContext("overflow-region-test", isCollectible: true);
             try
             {
@@ -420,6 +442,24 @@ internal static class DotnetHostImportTests
             }
             finally { context.Unload(); }
         }
+        // A distinct CLR arithmetic exception must bypass the overflow-only handler.
+        string otherFailure = prefix + "fnc div(int x):int{return 7/x;} " +
+            start + "div(Math.Abs(0))" + end;
+        var otherGraph = OresStructuredCfgLowering.LowerModule(otherFailure, grant);
+        var otherBytes = CilEmitter.BuildLibrary(otherGraph);
+        var otherContext = new System.Runtime.Loader.AssemblyLoadContext("overflow-type-isolation", isCollectible: true);
+        try
+        {
+            using var executable = new MemoryStream(otherBytes);
+            var loaded = otherContext.LoadFromStream(executable);
+            var entry = loaded.GetType("Oreslang.Generated.OresProgram", throwOnError: true)!.GetMethod("Run")!;
+            bool escaped = false;
+            try { entry.Invoke(null, null); }
+            catch (System.Reflection.TargetInvocationException ex) when (ex.InnerException is DivideByZeroException)
+            { escaped = true; }
+            Check(escaped, "non-overflow exception bypasses typed overflow handler");
+        }
+        finally { otherContext.Unload(); }
         Reject(() => OresStructuredCfgLowering.LowerModule(prefix + start + "Math.Abs(-7)" + end), "catch requires host grant");
         // Exceptional paths may not observe a protected result which was never produced.
         var valid = OresStructuredCfgLowering.LowerModule(prefix + start + "Math.Abs(-7)" + end, grant).Main;
