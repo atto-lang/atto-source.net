@@ -42,8 +42,14 @@ internal static class CfgCilEmitter
     // can be identical for different methods with the same signature.
     internal static string HostCallIdentity(VerifiedCfgFunction graph) => string.Join(",",
         graph.Blocks.SelectMany(block => block.Instructions)
-            .Where(op => op.Opcode is CfgOpcode.DotnetMathMinI64 or CfgOpcode.DotnetMathMaxI64)
-            .Select(op => op.Opcode == CfgOpcode.DotnetMathMinI64 ? "Min(i64,i64)" : "Max(i64,i64)"));
+            .Where(op => op.Opcode is CfgOpcode.DotnetMathMinI64 or CfgOpcode.DotnetMathMaxI64 or CfgOpcode.DotnetMathAbsI64)
+            .Select(op => op.Opcode switch
+            {
+                CfgOpcode.DotnetMathMinI64 => "Min(i64,i64)",
+                CfgOpcode.DotnetMathMaxI64 => "Max(i64,i64)",
+                CfgOpcode.DotnetMathAbsI64 => "Abs(i64)",
+                _ => throw new FormatException("Unknown CFG Math member")
+            }));
 
     public static void EmitLibrary(VerifiedCfgFunction graph, string outputFile)
     {
@@ -158,16 +164,17 @@ internal static class CfgCilEmitter
                         metadata.GetOrAddString("System"), metadata.GetOrAddString("Math"));
                 string name = opcode switch
                 {
+                    CfgOpcode.DotnetMathAbsI64 => "Abs",
                     CfgOpcode.DotnetMathMinI64 => "Min",
                     CfgOpcode.DotnetMathMaxI64 => "Max",
                     _ => throw new FormatException("Unknown CFG Math member")
                 };
                 var blob = new BlobBuilder();
-                new BlobEncoder(blob).MethodSignature().Parameters(2,
+                int arity = opcode == CfgOpcode.DotnetMathAbsI64 ? 1 : 2;
+                new BlobEncoder(blob).MethodSignature().Parameters(arity,
                     result => result.Type().Int64(), parameters =>
                     {
-                        parameters.AddParameter().Type().Int64();
-                        parameters.AddParameter().Type().Int64();
+                        for (int i = 0; i < arity; i++) parameters.AddParameter().Type().Int64();
                     });
                 var member = metadata.AddMemberReference(mathType,
                     metadata.GetOrAddString(name), metadata.GetOrAddBlob(blob));
@@ -227,6 +234,10 @@ internal static class CfgCilEmitter
                             foreach (int argument in op.Arguments)
                                 il.LoadLocal(argument);
                             il.Call(callee);
+                            break;
+                        case CfgOpcode.DotnetMathAbsI64:
+                            il.LoadLocal(op.Left!.Value);
+                            il.Call(MathMember(op.Opcode));
                             break;
                         case CfgOpcode.DotnetMathMinI64:
                         case CfgOpcode.DotnetMathMaxI64:

@@ -74,7 +74,8 @@ public enum CfgOpcode
     TrapNormalizeOption,
     // Append-only opcode identity; closed capability-gated static scalar calls.
     DotnetMathMinI64,
-    DotnetMathMaxI64
+    DotnetMathMaxI64,
+    DotnetMathAbsI64
 }
 
 public readonly record struct CfgParameter(int Id, IrValueType Type);
@@ -443,6 +444,14 @@ public static class OresCfgVerifier
                             Use(i, opIndex, op.Arguments[arg], callee.ParameterTypes[arg]);
                         break;
                     }
+                    case CfgOpcode.DotnetMathAbsI64:
+                        hostPolicy.RequireMathI64();
+                        RequireType(op.Type, IrValueType.I64);
+                        CheckGuestOp(op);
+                        if (blocks.Any(b => b.OverflowTarget is not null))
+                            throw new FormatException("Structured foreign overflow handlers are not yet qualified");
+                        Use(i, opIndex, op.Left!.Value, IrValueType.I64);
+                        break;
                     case CfgOpcode.DotnetMathMinI64:
                     case CfgOpcode.DotnetMathMaxI64:
                         hostPolicy.RequireMathI64();

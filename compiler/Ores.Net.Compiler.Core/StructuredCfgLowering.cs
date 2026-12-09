@@ -497,6 +497,12 @@ public static partial class OresStructuredCfgLowering
                         left: option.Tag, right: option.Payload,
                         arguments: new[] { fallback });
                 }
+                case StructuredDotnetMathAbs abs:
+                {
+                    (hostPolicy ?? DotnetHostImportPolicy.DenyAll).RequireMathI64();
+                    int operand = Expression(abs.Argument, ref block, variables);
+                    return Emit(block, CfgOpcode.DotnetMathAbsI64, IrValueType.I64, left: operand);
+                }
                 case StructuredDotnetMathBinary host:
                 {
                     (hostPolicy ?? DotnetHostImportPolicy.DenyAll).RequireMathI64();

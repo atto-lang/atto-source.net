@@ -43,6 +43,8 @@ public sealed record StructuredCall(int At, string Name,
     IReadOnlyList<StructuredExpr> Arguments, IrValueType ResultType)
     : StructuredExpr(At, ResultType);
 // Closed static host method; no runtime alias or receiver is represented.
+public sealed record StructuredDotnetMathAbs(int At, StructuredExpr Argument)
+    : StructuredExpr(At, IrValueType.I64);
 public sealed record StructuredDotnetMathBinary(int At, bool IsMin, StructuredExpr Left, StructuredExpr Right)
     : StructuredExpr(At, IrValueType.I64);
 public sealed record StructuredParameter(string Name, IrValueType Type);
@@ -1584,7 +1586,7 @@ public static partial class OresStructuredParser
                 Expect("\"System.Math\"");
                 Expect("as");
                 var alias = Name();
-                if (alias is "main" or "Integer" or "dotnet" or "Min" or "Max")
+                if (alias is "main" or "Integer" or "dotnet" or "Min" or "Max" or "Abs")
                     throw Error("Invalid .NET host alias");
                 Expect(";");
                 dotnetAlias = alias;
@@ -1592,9 +1594,17 @@ public static partial class OresStructuredParser
                 // file. No declaration, local shadow, value or member escape.
                 for (int i = index; i < tokens.Count; i++)
                     if (tokens[i].Text == alias && (i + 3 >= tokens.Count ||
-                        tokens[i + 1].Text != "." || tokens[i + 2].Text is not ("Min" or "Max") ||
+                        tokens[i + 1].Text != "." || tokens[i + 2].Text is not ("Min" or "Max" or "Abs") ||
                         tokens[i + 3].Text != "(" || i > 0 && tokens[i - 1].Text == "."))
                         throw new FormatException($"Invalid .NET host alias use at offset {tokens[i].Offset}");
+                // Until guest handler refinement is qualified, never admit a
+                // source containing a fallible foreign Abs and a catch/trap.
+                // Includes indirect calls through helpers in the same file.
+                bool usesAbs = false;
+                for (int i = index; i + 2 < tokens.Count; i++)
+                    usesAbs |= tokens[i].Text == alias && tokens[i + 1].Text == "." && tokens[i + 2].Text == "Abs";
+                if (usesAbs && tokens.Any(t => t.Text is "try" or "catch" or "trap" or "trap!"))
+                    throw Error("Structured foreign overflow handlers are not yet qualified");
             }
             // Preserve existing standalone scalar denotations unless the file
             // contains a Pattern declaration or a pattern-type union prefix.
@@ -4583,11 +4593,21 @@ public static partial class OresStructuredParser
             {
                 index++;
                 Expect(".");
-                bool isMin = Take("Min");
-                if (!isMin) Expect("Max");
+                bool isAbs = Take("Abs");
+                bool isMin = !isAbs && Take("Min");
+                if (!isAbs && !isMin) Expect("Max");
                 Expect("(");
                 var left = Expr(depth + 1);
                 Require(left, IrValueType.I64, "System.Math requires int operands");
+                if (isAbs)
+                {
+                    Expect(")");
+                    int absHeight = Height(left) + 1;
+                    if (absHeight > MaxDepth) throw Error("Host call AST depth exceeds limit");
+                    var abs = new StructuredDotnetMathAbs(offset, left);
+                    expressionHeights.Add(abs, absHeight);
+                    return abs;
+                }
                 Expect(",");
                 var right = Expr(depth + 1);
                 Require(right, IrValueType.I64, "System.Math requires int operands");
