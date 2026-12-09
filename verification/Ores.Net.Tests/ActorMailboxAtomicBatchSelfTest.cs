@@ -4,6 +4,66 @@ using Ores.Net.Runtime;
 // not actor guest CIL/NativeAOT source execution and not DAG-wide fan-out.
 internal static class ActorMailboxAtomicBatchSelfTest
 {
+    private static void NativePackedBatch()
+    {
+        var budget = new ActorArenaBudget(32);
+        using var box = new ActorMailbox(96002, 4, 16, 8, budget);
+        var cap = box.CurrentRef;
+        byte[] packed = { 7, 8, 42 };
+        int[] lengths = { 2, 0, 1 };
+        Span<byte> output = stackalloc byte[8];
+        box.Send(cap, new byte[] { 9 });
+        // Late invalid length must leave the already queued message intact.
+        try
+        {
+            box.SendPackedBatchAtomic(cap, packed, new int[] { 1, 9 });
+            throw new Exception("invalid packed frame accepted");
+        }
+        catch (ArgumentOutOfRangeException) { }
+        if (box.QueuedMessages != 1 || !box.TryReceiveInto(output, out int first) ||
+            first != 1 || output[0] != 9)
+            throw new Exception("late batch denial changed FIFO");
+        try
+        {
+            box.SendPackedBatchAtomic(cap, packed, new int[] { 1 });
+            throw new Exception("trailing packed bytes accepted");
+        }
+        catch (ArgumentException) { }
+        box.SendPackedBatchAtomic(cap, packed, lengths);
+        packed[0] = 99;
+        if (!box.TryReceiveInto(output, out int n) || n != 2 || output[0] != 7 ||
+            output[1] != 8 || !box.TryReceiveInto(output, out n) || n != 0 ||
+            !box.TryReceiveInto(output, out n) || n != 1 || output[0] != 42)
+            throw new Exception("packed batch snapshot or FIFO violation");
+        packed[0] = 7;
+        for (int pass = 0; pass < 2; ++pass)
+        {
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            for (int i = 0; i < 4096; ++i)
+            {
+                box.SendPackedBatchAtomic(cap, packed, lengths);
+                if (!box.TryReceiveInto(output, out n) || n != 2 || output[0] != 7 ||
+                    !box.TryReceiveInto(output, out n) || n != 0 ||
+                    !box.TryReceiveInto(output, out n) || n != 1 || output[0] != 42)
+                    throw new Exception("native packed batch lost frames");
+            }
+            if (pass == 1 && GC.GetAllocatedBytesForCurrentThread() - before != 0)
+                throw new Exception("warmed packed batch allocated");
+        }
+        box.SendPackedBatchAtomic(cap, packed, lengths);
+        try
+        {
+            box.SendPackedBatchAtomic(cap, packed, lengths);
+            throw new Exception("over-capacity packed batch accepted");
+        }
+        catch (InvalidOperationException) { }
+        if (box.QueuedMessages != 3) throw new Exception("capacity denial changed count");
+        box.Stop();
+        if (box.QueuedMessages != 0 || budget.ReservedBytes != 0)
+            throw new Exception("packed batch retirement leaked resources");
+        Console.WriteLine("MAILBOX_NATIVE_PACKED_BATCH_PASS batches=4096 frames=12288 managed_bytes=0");
+    }
+
     public static void Run()
     {
         static IReadOnlyList<ReadOnlyMemory<byte>> Frames(params byte[][] values) =>
@@ -77,6 +137,7 @@ internal static class ActorMailboxAtomicBatchSelfTest
             catch (InvalidOperationException) { continue; }
             throw new Exception("post-STOP batch admission bypass");
         }
+        NativePackedBatch();
         Console.WriteLine("PASS .NET bounded atomic actor-turn DATA, alias isolation, quota, stop/restart fence, 128 races (HOST_ONLY)");
     }
 }
