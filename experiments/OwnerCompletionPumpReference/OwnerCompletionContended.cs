@@ -6,6 +6,8 @@ internal static class OwnerCompletionContended
     private static void Bench(int cap,int n){
         var p=new OwnerCompletionPump(cap);using var barrier=new Barrier(n+1);
         var stamps=new long[n*Count];var latency=new long[n*Count];var alloc=new long[n+1];var retries=new long[n];
+        var reserveBytes=new long[n];var completeBytes=new long[n];long dispatchBytes=0,startTick=0;
+        bool diagnostic=Environment.GetEnvironmentVariable("ATTO_ALLOC_ATTRIBUTION")=="1";
         var seen=new int[n];var workers=new Thread[n];bool measured=false;int pos=0;
         long epoch=System.Diagnostics.Stopwatch.GetTimestamp();
         long Ticks()=>System.Diagnostics.Stopwatch.GetTimestamp()-epoch;
@@ -22,9 +24,13 @@ internal static class OwnerCompletionContended
                     if(m)barrier.SignalAndWait();
                     long before=GC.GetAllocatedBytesForCurrentThread();
                     for(int seq=0;seq<(m?Count:Warm);seq++){
+                        long r0=diagnostic&&m?GC.GetAllocatedBytesForCurrentThread():-1;
                         var t=p.Reserve();while(t is null){rejected++;Thread.Yield();t=p.Reserve();}
-                        if(m)stamps[id*Count+seq]=Ticks();
+                        if(r0>=0)reserveBytes[id]+=GC.GetAllocatedBytesForCurrentThread()-r0;
+                        if(m){stamps[id*Count+seq]=Ticks();Check(stamps[id*Count+seq]>=startTick);}
+                        long c0=diagnostic&&m?GC.GetAllocatedBytesForCurrentThread():-1;
                         Check(p.Complete(t,((ulong)id<<32)|(uint)seq));
+                        if(c0>=0)completeBytes[id]+=GC.GetAllocatedBytesForCurrentThread()-c0;
                     }
                     long after=GC.GetAllocatedBytesForCurrentThread();
                     if(m){alloc[id]=after-before;retries[id]=rejected;}
@@ -34,14 +40,23 @@ internal static class OwnerCompletionContended
         }
         for(int i=0;i<n*Warm;i++)Check(p.RunOne(10000,callback)==OwnerCompletionPump.Outcome.Ran);
         foreach(int x in seen)Check(x==Warm);Array.Clear(seen);measured=true;
-        barrier.SignalAndWait();barrier.SignalAndWait();
-        long before=GC.GetAllocatedBytesForCurrentThread(),start=Ticks();
-        for(int i=0;i<n*Count;i++)Check(p.RunOne(10000,callback)==OwnerCompletionPump.Outcome.Ran);
+        barrier.SignalAndWait();
+        long start=Ticks();startTick=start;
+        barrier.SignalAndWait();
+        long before=GC.GetAllocatedBytesForCurrentThread();
+        for(int i=0;i<n*Count;i++){
+            long d0=diagnostic?GC.GetAllocatedBytesForCurrentThread():-1;
+            Check(p.RunOne(10000,callback)==OwnerCompletionPump.Outcome.Ran);
+            if(d0>=0)dispatchBytes+=GC.GetAllocatedBytesForCurrentThread()-d0;
+        }
         long elapsed=(long)((Ticks()-start)*scale),after=GC.GetAllocatedBytesForCurrentThread();
         alloc[n]=after-before;barrier.SignalAndWait();foreach(var w in workers)w.Join();
         foreach(int x in seen)Check(x==Count);Check(pos==n*Count&&elapsed>0);
         p.Seal();Check(p.RunOne(0,callback)==OwnerCompletionPump.Outcome.Drained);
         Array.Sort(latency);long total=0,rejectedTotal=0;foreach(long x in alloc)total+=x;foreach(long x in retries)rejectedTotal+=x;
+        if(diagnostic){long r=0,c=0;foreach(long x in reserveBytes)r+=x;foreach(long x in completeBytes)c+=x;
+            Check(total>=r+c+dispatchBytes);
+            Console.WriteLine(FormattableString.Invariant($"DOTNET_ALLOC_ATTR producers={n} capacity={cap} reserve_retry={r} complete={c} dispatch_callback={dispatchBytes} residual={total-r-c-dispatchBytes} total={total}"));}
         long Percentile(int q)=>latency[(latency.Length*q+99)/100-1];
         Console.WriteLine(FormattableString.Invariant($"DOTNET_OWNER_CONTENDED producers={n} capacity={cap} completions={n*Count} elapsed_ns={elapsed} retry_attempts={rejectedTotal} p50_ns={Percentile(50)} p95_ns={Percentile(95)} p99_ns={Percentile(99)} allocated_bytes={total}"));
     }
