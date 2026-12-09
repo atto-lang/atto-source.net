@@ -389,6 +389,8 @@ internal static class ActorArenaExternalCompletionSelfTest
         Console.WriteLine("ATTO_NET_OVERLAPPING_FAULT_CANCEL_PASS cycles=64");
     }
 
+    // Keep pipe names to the full 32-character GUID: Unix CoreFxPipe_ paths
+    // also include the temporary-directory prefix and have a short socket limit.
     // Actual OS-backed pipe read; cancellation of an observer is not a
     // terminal receipt from the physical operation. No guest pointer crosses await.
     private static void PhysicalPipeCompletionAfterObserverCancellation()
@@ -400,7 +402,7 @@ internal static class ActorArenaExternalCompletionSelfTest
         {
             ulong epoch = (ulong)cycle + 1;
             using var arena = new ActorArena(3014, epoch, 1024, 256, 4, 2, 2, budget);
-            string pipeName = "atto-physical-" + Guid.NewGuid().ToString("N");
+            string pipeName = Guid.NewGuid().ToString("N");
             using var server = new NamedPipeServerStream(pipeName,
                 PipeDirection.In, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
             using var client = new NamedPipeClientStream(".", pipeName,
@@ -463,8 +465,8 @@ internal static class ActorArenaExternalCompletionSelfTest
         {
             ulong epoch = (ulong)cycle + 1;
             using var arena = new ActorArena(3015, epoch, 1024, 256, 4, 2, 2, budget);
-            string nameA = "atto-cancel-" + Guid.NewGuid().ToString("N");
-            string nameB = "atto-data-" + Guid.NewGuid().ToString("N");
+            string nameA = Guid.NewGuid().ToString("N");
+            string nameB = Guid.NewGuid().ToString("N");
             using var a = new NamedPipeServerStream(nameA, PipeDirection.In, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
             using var b = new NamedPipeServerStream(nameB, PipeDirection.In, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
             using var ac = new NamedPipeClientStream(".", nameA, PipeDirection.Out, PipeOptions.Asynchronous);
