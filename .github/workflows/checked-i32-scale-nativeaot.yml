@@ -29,7 +29,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED"
           test "$(git hash-object compiler/Atto.Cil.Compiler/CheckedI32Compiler.cs)" = 9c623d9a9f9d2fce9974271198a5c2a7d89ea8cd
           test "$(git hash-object compiler/Atto.Cil.Compiler/Program.cs)" = f1bc50cfdfa4c0ba0447c4fcfaa493de5a66cbfa
-          test "$(git hash-object verification/GuardedI32Cil/scale-matrix.mjs)" = 0c4921dcdb75dc91349177bfc942692b14e821aa
+          test "$(git hash-object verification/GuardedI32Cil/scale-matrix.mjs)" = 6eb70f1472d4129c0c02ce0574e66e6ab959e858
           sudo apt-get update -qq
           sudo apt-get install -y clang zlib1g-dev
           dotnet build compiler/Atto.Cil.Compiler/Atto.Cil.Compiler.csproj -c Release -o "$RUNNER_TEMP/compiler"
