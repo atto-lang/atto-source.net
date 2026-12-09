@@ -8,13 +8,29 @@ internal static class OwnerCompletionContended
         var stamps=new long[n*Count];var latency=new long[n*Count];var alloc=new long[n+1];var retries=new long[n];
         var reserveBytes=new long[n];var completeBytes=new long[n];long dispatchBytes=0,startTick=0;
         bool diagnostic=Environment.GetEnvironmentVariable("ATTO_ALLOC_ATTRIBUTION")=="1";
-        var seen=new int[n];var workers=new Thread[n];bool measured=false;int pos=0;
+        bool poll=Environment.GetEnvironmentVariable("ATTO_OWNER_POLL")=="1";
+        bool measured=false;
+        long callbackBytes=0,emptyPolls=0;
+        int wait= poll?0:10000;
+        OwnerCompletionPump.Outcome DrainOne(Action<ulong> cb){
+            long start=System.Diagnostics.Stopwatch.GetTimestamp();
+            while(true){
+                var outcome=p.RunOne(wait,cb);
+                if(!poll||outcome!=OwnerCompletionPump.Outcome.Timeout)return outcome;
+                if(measured)emptyPolls++;
+                Check(System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalSeconds<10);
+                Thread.Yield();
+            }
+        }
+        var seen=new int[n];var workers=new Thread[n];int pos=0;
         long epoch=System.Diagnostics.Stopwatch.GetTimestamp();
         long Ticks()=>System.Diagnostics.Stopwatch.GetTimestamp()-epoch;
         double scale=1e9/System.Diagnostics.Stopwatch.Frequency;
         Action<ulong> callback=v=>{
+            long cb0=diagnostic&&measured?GC.GetAllocatedBytesForCurrentThread():-1;
             int id=(int)(v>>32),seq=(int)(uint)v;Check(id>=0&&id<n&&seen[id]++==seq);
             if(measured){Check(seq<Count);long dt=Ticks()-stamps[id*Count+seq];Check(dt>=0);latency[pos++]=(long)(dt*scale);}
+            if(cb0>=0)callbackBytes+=GC.GetAllocatedBytesForCurrentThread()-cb0;
         };
         for(int i=0;i<n;i++){
             int id=i;
@@ -38,7 +54,7 @@ internal static class OwnerCompletionContended
                 }
             }){IsBackground=true};workers[i].Start();
         }
-        for(int i=0;i<n*Warm;i++)Check(p.RunOne(10000,callback)==OwnerCompletionPump.Outcome.Ran);
+        for(int i=0;i<n*Warm;i++)Check(DrainOne(callback)==OwnerCompletionPump.Outcome.Ran);
         foreach(int x in seen)Check(x==Warm);Array.Clear(seen);measured=true;
         barrier.SignalAndWait();
         long start=Ticks();startTick=start;
@@ -46,7 +62,7 @@ internal static class OwnerCompletionContended
         long before=GC.GetAllocatedBytesForCurrentThread();
         for(int i=0;i<n*Count;i++){
             long d0=diagnostic?GC.GetAllocatedBytesForCurrentThread():-1;
-            Check(p.RunOne(10000,callback)==OwnerCompletionPump.Outcome.Ran);
+            Check(DrainOne(callback)==OwnerCompletionPump.Outcome.Ran);
             if(d0>=0)dispatchBytes+=GC.GetAllocatedBytesForCurrentThread()-d0;
         }
         long elapsed=(long)((Ticks()-start)*scale),after=GC.GetAllocatedBytesForCurrentThread();
@@ -55,7 +71,8 @@ internal static class OwnerCompletionContended
         p.Seal();Check(p.RunOne(0,callback)==OwnerCompletionPump.Outcome.Drained);
         Array.Sort(latency);long total=0,rejectedTotal=0;foreach(long x in alloc)total+=x;foreach(long x in retries)rejectedTotal+=x;
         if(diagnostic){long r=0,c=0;foreach(long x in reserveBytes)r+=x;foreach(long x in completeBytes)c+=x;
-            Check(total>=r+c+dispatchBytes);
+            Check(total>=r+c+dispatchBytes&&dispatchBytes>=callbackBytes);
+            Console.WriteLine(FormattableString.Invariant($"DOTNET_DISPATCH_ATTR mode={(poll?"poll":"blocking")} producers={n} capacity={cap} dispatch_other={dispatchBytes-callbackBytes} callback={callbackBytes} empty_polls={emptyPolls}"));
             Console.WriteLine(FormattableString.Invariant($"DOTNET_ALLOC_ATTR producers={n} capacity={cap} reserve_retry={r} complete={c} dispatch_callback={dispatchBytes} residual={total-r-c-dispatchBytes} total={total}"));}
         long Percentile(int q)=>latency[(latency.Length*q+99)/100-1];
         Console.WriteLine(FormattableString.Invariant($"DOTNET_OWNER_CONTENDED producers={n} capacity={cap} completions={n*Count} elapsed_ns={elapsed} retry_attempts={rejectedTotal} p50_ns={Percentile(50)} p95_ns={Percentile(95)} p99_ns={Percentile(99)} allocated_bytes={total}"));
