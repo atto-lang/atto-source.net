@@ -17,6 +17,8 @@ internal static class OwnerCompletionDifferential
     public static void Run()
     {
         int decisions = 0;
+        ulong digest=14695981039346656037UL;
+        void Mix(ulong value){for(int i=0;i<8;i++)digest=unchecked((digest^((value>>(8*i))&255UL))*1099511628211UL);}
         foreach (int cap in new[]{1,2,4,8})
         foreach (ulong seed in new[]{0UL,(1UL<<63)-2,ulong.MaxValue-3,ulong.MaxValue})
         for (int trial=0;trial<8;trial++)
@@ -32,11 +34,12 @@ internal static class OwnerCompletionDifferential
             {
                 if(step==480){p.Seal();sealedPump=true;}
                 int op=rng.Mod(7),id=tickets.Count==0?0:rng.Mod(tickets.Count);ulong value=rng.Value();
+                Mix((ulong)op);Mix((ulong)id);Mix(value);
                 if(op<2)
                 {
                     Slot? chosen=null;
                     if(!sealedPump)foreach(var s in slots)if(s.Phase==0&&s.Generation!=ulong.MaxValue&&(chosen is null||s.Stamp>chosen.Stamp))chosen=s;
-                    var actual=p.Reserve();Check((actual is not null)==(chosen is not null));
+                    var actual=p.Reserve();Check((actual is not null)==(chosen is not null));Mix(actual is not null?1UL:0UL);
                     if(chosen is not null){chosen.Phase=1;chosen.Generation++;chosen.Id=tickets.Count;}
                     tickets.Add(actual);
                 }
@@ -44,14 +47,16 @@ internal static class OwnerCompletionDifferential
                 {
                     int chosen=Array.FindIndex(slots,s=>s.Phase==1&&s.Id==id);
                     var t=id<tickets.Count?tickets[id]:null;
-                    Check((op==2?p.Complete(t,value):p.Cancel(t))==(chosen>=0));
+                    bool actual=op==2?p.Complete(t,value):p.Cancel(t);Check(actual==(chosen>=0));Mix(actual?1UL:0UL);
                     if(chosen>=0){var s=slots[chosen];if(op==2){s.Phase=2;s.Value=value;ready.Enqueue(chosen);}else{s.Phase=0;s.Stamp=++stamp;}}
                 }
                 else
                 {
                     bool has=ready.TryDequeue(out int i);
                     var expected=has?OwnerCompletionPump.Outcome.Ran:sealedPump&&slots.All(s=>s.Phase==0)?OwnerCompletionPump.Outcome.Drained:OwnerCompletionPump.Outcome.Timeout;
-                    Check(p.RunOne(0,v=>{Check(has&&slots[i].Value==v);Check(!p.CanDispatchHere());Check(p.RunOne(0,No)==OwnerCompletionPump.Outcome.Busy);})==expected);
+                    ulong delivered=0;int callbacks=0;
+                    var actual=p.RunOne(0,v=>{delivered=v;callbacks++;Check(has&&slots[i].Value==v);Check(!p.CanDispatchHere());Check(p.RunOne(0,No)==OwnerCompletionPump.Outcome.Busy);});
+                    Check(actual==expected&&callbacks==(has?1:0));Mix(actual==OwnerCompletionPump.Outcome.Ran?1UL:actual==OwnerCompletionPump.Outcome.Drained?2UL:0UL);Mix(delivered);
                     if(has){slots[i].Phase=0;slots[i].Stamp=++stamp;}Check(p.CanDispatchHere());
                 }
                 decisions++;
@@ -68,6 +73,8 @@ internal static class OwnerCompletionDifferential
         try{pump.RunOne(0,_=>{Check(!pump.CanDispatchHere());throw new ApplicationException("callback");});throw new InvalidOperationException();}
         catch(ApplicationException e){Check(e.Message=="callback");}
         Check(pump.CanDispatchHere());Check(decisions==65536);
+        Check(digest==0x58e4eb32c7fc0937UL);
         Console.WriteLine("DOTNET_OWNER_DIFFERENTIAL_PASS decisions=65536 scenarios=128");
+        Console.WriteLine($"ATTO_OWNER_TRACE_V1_PASS decisions=65536 digest={digest:x16}");
     }
 }
