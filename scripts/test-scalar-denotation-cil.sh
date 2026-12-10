@@ -49,6 +49,6 @@ reject E_DENOTE_UNKNOWN 'denote type LocalScalar = Missing; pub fnc main(): int 
 reject E_DENOTE_CYCLE 'denote type LocalScalar = BaseScalar; denote type BaseScalar = LocalScalar; pub fnc main(): int { return 42; }'
 reject E_DENOTE_DUPLICATE 'denote type LocalScalar = int; denote type LocalScalar = bool; pub fnc main(): int { return 42; }'
 reject E_TYPE 'denote type LocalScalar = bool; fnc identity(LocalScalar x): LocalScalar { return x; } pub fnc main(): int { if identity(1) then return 42; fi return 0; }'
-reject E_TYPE 'denote type LocalScalar = int; fnc identity(LocalScalar x): LocalScalar { return true; } pub fnc main(): int { return identity(42); }'
+reject E_RETURN_TYPE 'denote type LocalScalar = int; fnc identity(LocalScalar x): LocalScalar { return true; } pub fnc main(): int { return identity(42); }'
 test "$positive" = 6 && test "$negative" = 5
 echo "DENOTE_CIL_PASS positive=$positive negative=$negative"
