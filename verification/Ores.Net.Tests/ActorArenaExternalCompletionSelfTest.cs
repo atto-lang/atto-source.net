@@ -400,7 +400,7 @@ internal static class ActorArenaExternalCompletionSelfTest
         {
             ulong epoch = (ulong)cycle + 1;
             using var arena = new ActorArena(3014, epoch, 1024, 256, 4, 2, 2, budget);
-            string pipeName = "atto-physical-" + Guid.NewGuid().ToString("N");
+            string pipeName = NewPhysicalPipeName();
             using var server = new NamedPipeServerStream(pipeName,
                 PipeDirection.In, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
             using var client = new NamedPipeClientStream(".", pipeName,
@@ -463,8 +463,9 @@ internal static class ActorArenaExternalCompletionSelfTest
         {
             ulong epoch = (ulong)cycle + 1;
             using var arena = new ActorArena(3015, epoch, 1024, 256, 4, 2, 2, budget);
-            string nameA = "atto-cancel-" + Guid.NewGuid().ToString("N");
-            string nameB = "atto-data-" + Guid.NewGuid().ToString("N");
+            string nameA = NewPhysicalPipeName();
+            string nameB = NewPhysicalPipeName();
+            Require(nameA != nameB, "independent physical pipe identities");
             using var a = new NamedPipeServerStream(nameA, PipeDirection.In, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
             using var b = new NamedPipeServerStream(nameB, PipeDirection.In, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
             using var ac = new NamedPipeClientStream(".", nameA, PipeDirection.Out, PipeOptions.Asynchronous);
@@ -520,6 +521,17 @@ internal static class ActorArenaExternalCompletionSelfTest
         catch (InvalidOperationException) { return; }
         throw new Exception("External completion unexpectedly admitted: " + scenario);
     }
+    // Unix named pipes add CoreFxPipe_ beneath TMPDIR. Keep the full GUID
+    // identity in a path-safe, 22-character base64url encoding, avoiding the
+    // macOS 104-byte socket-path limit on normal hosted runner TMPDIR paths.
+    private static string NewPhysicalPipeName()
+    {
+        string name = Convert.ToBase64String(Guid.NewGuid().ToByteArray())
+            .TrimEnd('=').Replace('+', '-').Replace('/', '_');
+        Require(name.Length == 22, "compact physical pipe identity");
+        return name;
+    }
+
     private static void Require(bool condition, string scenario)
     {
         if (!condition) throw new Exception("External completion regression: " + scenario);
