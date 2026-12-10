@@ -75,6 +75,19 @@ internal static class Program
         Task.WaitAll(producers);foreach(ulong n in seen)Check(n==5000);
         pump.Seal();Check(pump.RunOne(0,Unexpected)==OwnerCompletionPump.Outcome.Drained);
         Check(!pump.TryReserve(out _));
-        Console.WriteLine("NET_OWNER_PUMP_PASS records=20000 races=256 exhaustion=4");
+        foreach(int capacity in new int[]{1,2,3,8,17,64,65536})
+        {
+            var balanced=new OwnerCompletionPump(capacity,3);
+            for(ulong generation=1;generation<=3;generation++)
+                for(int slot=0;slot<capacity;slot++)
+                {
+                    Check(balanced.TryReserve(out var ticket));
+                    Check(ticket.Slot==slot&&ticket.Generation==generation);
+                    Check(balanced.Cancel(ticket));
+                }
+            Check(!balanced.TryReserve(out _));balanced.Seal();
+            Check(balanced.RunOne(0,Unexpected)==OwnerCompletionPump.Outcome.Drained);
+        }
+        Console.WriteLine("NET_OWNER_PUMP_PASS records=20000 races=256 exhaustion=4 balanced=196893");
     }
 }
