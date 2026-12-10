@@ -12,7 +12,7 @@ dotnet build "$project" -c Release
 compile(){ dotnet run --no-build --project "$project" -c Release -- "$1" "$2"; }
 positive=0
 negative=0
-for fixture in nested:42 mutable:1316 ordered:1336; do
+for fixture in nested:42 mutable:1316 ordered:1336 delegation:42 delegation-rank63:42; do
   name=${fixture%:*}
   expected=${fixture#*:}
   source="$fixtures/$name.atto"
@@ -45,6 +45,9 @@ done
 # code occurring anywhere in a combined stdout/stderr log.
 declare -A codes=(
   [cycle]=E_TYPE [duplicate-init]=E_STRUCT_INIT
+  [delegation-cycle]=E_STRUCT_INIT [delegation-unresolved]=E_STRUCT_INIT
+  [delegation-extra-body]=E_STRUCT_SYNTAX [delegation-computed]=E_STRUCT_INIT
+  [delegation-unused-terminal]=E_STRUCT_INIT [delegation-family65]=E_SOURCE_LIMIT
   [immutable-receiver]=E_BORROW_MUT_REQUIRED [invalid-projection]=E_TYPE
   [missing-init]=E_STRUCT_INIT [mutable-unsupported]=E_STRUCT_SYNTAX
   [mutation-as-expression]=E_STRUCT_SYNTAX [readonly-write]=E_STRUCT_SYNTAX
@@ -77,6 +80,6 @@ for input in "${inputs[@]}"; do
   echo "NET_ATTACHED_STRUCT_REJECT $name $expected"
   negative=$((negative+1))
 done
-test "$positive" = 3
-test "$negative" = 13
+test "$positive" = 5
+test "$negative" = 19
 echo "NET_ATTACHED_STRUCT_SUMMARY positive=$positive negative=$negative failures=0"
