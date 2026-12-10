@@ -25,7 +25,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          test "$(git hash-object runtime/Ores.Net.Runtime/OwnerCompletionPump.cs)" = 3b14b33c2dac275e483d341b4cca22b92df97dbd
+          test "$(git hash-object runtime/Ores.Net.Runtime/OwnerCompletionPump.cs)" = 5c1aeaa68ce4730ba68be97dcaa1307594bc592a
           test "$(git hash-object verification/OwnerCompletionPump/Program.cs)" = 31c37f151a1d52dda4494524c0d6361c74a1b66b
           dotnet --version
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
