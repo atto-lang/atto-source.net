@@ -230,8 +230,9 @@ internal static class Program
         pump.Seal();Check(pump.RunOne(0,Unexpected)==OwnerCompletionPump.Outcome.Drained);
         Console.WriteLine($"DOTNET_OWNER_VALUE_TICKET_PASS reservations=131072 completions=65536 cancellations=65536 thread_allocated_bytes={allocated}");
     }
-    private static void Main()
+    private static void Main(string[] args)
     {
+        if(args.Length==1&&args[0]=="--benchmark"){OwnerCompletionBenchmark.Run();return;}
         Lifecycle(); BoundariesAndChurn(); Concurrent(); OwnerCompletionDifferential.Run(); AllocationProbe();
         Console.WriteLine("DOTNET_OWNER_PUMP_PASS completions=20000 races=256 reservations=65536 boundary_cases=3");
     }
