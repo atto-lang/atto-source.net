@@ -533,6 +533,7 @@ internal static class DotnetHostImportTests
                     $"generated CIL differential mismatch: {a},{b},{c}");
             }
             Check(successes == 576 && caught == 153, "complete signed-boundary differential corpus");
+            Console.WriteLine($"NET_FOREIGN_OVERFLOW_DIFFERENTIAL_PASS cases={successes + caught} success={successes} recovery={caught}");
         }
         finally { context.Unload(); }
     }
