@@ -23,6 +23,10 @@ public static partial class OresStructuredCfgLowering
     public static VerifiedCfgModule LowerModule(string source)
         => LowerModule(OresStructuredParser.Parse(source));
 
+    // Separate opt-in profile: no default lowering or cache change.
+    public static (VerifiedCfgModule Module, int Count) LowerProjectedWrapperModule(string source)
+        => ScalarProjectedWrapperElision.Rewrite(LowerModule(source));
+
     public static VerifiedCfgModule? TryLowerGuardedModule(string source)
         => OresStructuredParser.HasGuardToken(source)
             ? LowerModule(OresStructuredParser.ParseProduction(source))
