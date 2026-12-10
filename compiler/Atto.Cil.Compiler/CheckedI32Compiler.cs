@@ -1,3 +1,4 @@
+using Range = Atto.Cil.Compiler.CheckedI32Interval.Bounds;
 using System.Globalization;
 using System.Reflection;
 using System.Reflection.Metadata;
@@ -13,10 +14,10 @@ namespace Atto.Cil.Compiler;
 internal sealed class CheckedI32Compiler
 {
     private const long Min = int.MinValue, Max = int.MaxValue;
-    private readonly record struct Range(long Lo, long Hi);
-    private readonly record struct Scalar(int Slot, Range Range, string? Name = null);
+    private readonly record struct Scalar(int Slot, Range Range, string? Name = null, long? Literal = null);
     private sealed record Guard(int Slot, Dictionary<string,Range>? Yes, Dictionary<string,Range>? No);
     private readonly bool _static;
+    private readonly bool _scale;
     private readonly List<string> _tokens = [];
     private readonly Dictionary<string,int> _slots = new(StringComparer.Ordinal);
     private Dictionary<string,Range>? _active = new(StringComparer.Ordinal);
@@ -28,9 +29,11 @@ internal sealed class CheckedI32Compiler
         { "pub","fnc","main","i32","int","const","return","do","if","then","else","fi","eq","neq" };
     private static CompilerError SourceError(string detail) => new("E_CHECKED_I32_SOURCE",detail);
     private static CompilerError Unproven() => new("E_CHECKED_I32_UNPROVEN","reachable arithmetic not proved in range");
-    private CheckedI32Compiler(string source,bool requireStatic)
+    private CheckedI32Compiler(string source,bool requireStatic,bool scale)
     {
         _static=requireStatic;
+        _scale=scale;
+        if(scale&&!requireStatic)throw SourceError("scale requires static admission");
         _il=new InstructionEncoder(_code,new ControlFlowBuilder());
         Lex(source);
     }
@@ -64,7 +67,7 @@ internal sealed class CheckedI32Compiler
     private Scalar Constant(long v)
     {
         int slot=Slot();_il.LoadConstantI4(checked((int)v));_il.StoreLocal(slot);
-        return new(slot,new(v,v));
+        return new(slot,new(v,v),Literal:v);
     }
     private long Magnitude()
     {
@@ -88,7 +91,28 @@ internal sealed class CheckedI32Compiler
             else if(op=="-")r=CheckedRange(x.Lo-y.Hi,x.Hi-y.Lo);
             else {long[] p=[x.Lo*y.Lo,x.Lo*y.Hi,x.Hi*y.Lo,x.Hi*y.Hi];r=CheckedRange(p.Min(),p.Max());}
         }
-        int slot=Slot();_il.LoadLocal(a.Slot);_il.LoadLocal(b.Slot);
+        int slot=Slot();
+        if(_scale&&_static&&_active is not null&&op=="*")
+        {
+            // Original evaluation has already stored both operands. Only a
+            // source literal and a local read qualify; no inferred singleton.
+            Scalar leaf=a, factor=b;
+            if(b.Name is not null&&a.Literal is not null){leaf=b;factor=a;}
+            if(leaf.Name is not null&&factor.Literal is long m&&m>=2&&m<=Max
+                &&(m&(m-1))==0&&leaf.Range.Lo>=Min/m&&leaf.Range.Hi<=Max/m)
+            {
+                int shift=0;for(long f=m;f>1;f/=2)shift++;
+                // Signed widen before shifting; product fits i64 for i32 x
+                // and shifts 1..30. Checked narrowing preserves overflow.
+                _il.LoadLocal(leaf.Slot);
+                _il.OpCode(ILOpCode.Conv_i8);
+                _il.LoadConstantI4(shift);
+                _il.OpCode(ILOpCode.Shl);
+                _il.OpCode(ILOpCode.Conv_ovf_i4);
+                _il.StoreLocal(slot);return new(slot,r);
+            }
+        }
+        _il.LoadLocal(a.Slot);_il.LoadLocal(b.Slot);
         _il.OpCode(op=="+"?ILOpCode.Add_ovf:op=="-"?ILOpCode.Sub_ovf:ILOpCode.Mul_ovf);
         _il.StoreLocal(slot);return new(slot,r);
     }
@@ -105,16 +129,12 @@ internal sealed class CheckedI32Compiler
     private Scalar Expr(int depth=0){var a=Product(depth);while(Peek() is "+" or "-"){string op=Peek();_at++;a=Arithmetic(op,a,Product(depth));}return a;}
     private static string Inverse(string op)=>op switch {"<"=>">=","<="=>">",">"=>"<=",">="=>"<","eq"=>"neq","neq"=>"eq",_=>throw SourceError("comparison")};
     private static string Reverse(string op)=>op switch {"<"=>">","<="=>">=",">"=>"<",">="=>"<=",_=>op};
-    private static bool Possible(string op,Range a,Range b)=>op switch {
-        "<"=>a.Lo<b.Hi,"<="=>a.Lo<=b.Hi,">"=>a.Hi>b.Lo,">="=>a.Hi>=b.Lo,
-        "eq"=>a.Lo<=b.Hi&&b.Lo<=a.Hi,"neq"=>!(a.Lo==a.Hi&&b.Lo==b.Hi&&a.Lo==b.Lo),
-        _=>throw SourceError("comparison")};
+    private static bool Possible(string op,Range a,Range b)=>CheckedI32Interval.Possible(op,a,b);
     private static Dictionary<string,Range>? Restrict(Dictionary<string,Range> env,string name,string op,long k)
     {
-        var r=env[name];long lo=r.Lo,hi=r.Hi;
-        switch(op){case "<":hi=Math.Min(hi,k-1);break;case "<=":hi=Math.Min(hi,k);break;case ">":lo=Math.Max(lo,k+1);break;case ">=":lo=Math.Max(lo,k);break;
-        case "eq":lo=Math.Max(lo,k);hi=Math.Min(hi,k);break;case "neq":if(lo==k)lo++;else if(hi==k)hi--;break;default:throw SourceError("comparison");}
-        if(lo>hi)return null;var copy=new Dictionary<string,Range>(env,StringComparer.Ordinal);copy[name]=new(lo,hi);return copy;
+        var bounds=CheckedI32Interval.Restrict(env[name],op,k);
+        if(bounds is null)return null;
+        var copy=new Dictionary<string,Range>(env,StringComparer.Ordinal);copy[name]=bounds.Value;return copy;
     }
     private Dictionary<string,Range>? Refine(string op,Scalar a,Scalar b)
     {
@@ -128,7 +148,7 @@ internal sealed class CheckedI32Compiler
     {
         if(a is null)return b;if(b is null)return a;
         var r=new Dictionary<string,Range>(a,StringComparer.Ordinal);
-        foreach(var (name,x) in a){var y=b[name];r[name]=new(Math.Min(x.Lo,y.Lo),Math.Max(x.Hi,y.Hi));}return r;
+        foreach(var (name,x) in a){var y=b[name];r[name]=CheckedI32Interval.Hull(x,y);}return r;
     }
     private Guard Comparison()
     {
@@ -171,7 +191,7 @@ internal sealed class CheckedI32Compiler
     {
         CompileBody();
         var metadata=new MetadataBuilder();var stream=new BlobBuilder();var bodies=new MethodBodyStreamEncoder(stream);
-        var mvid=new Guid(SHA256.HashData(Encoding.UTF8.GetBytes(source)).AsSpan(0,16));
+        var mvid=new Guid(SHA256.HashData(Encoding.UTF8.GetBytes(_scale?"checked-i32-scale-v1\0"+source:source)).AsSpan(0,16));
         metadata.AddModule(0,metadata.GetOrAddString("AttoI32Guest.dll"),metadata.GetOrAddGuid(mvid),default,default);
         metadata.AddAssembly(metadata.GetOrAddString("AttoI32Guest"),new Version(1,0,0,0),default,default,0,AssemblyHashAlgorithm.None);
         var runtime=metadata.AddAssemblyReference(metadata.GetOrAddString("System.Runtime"),new Version(8,0,0,0),default,
@@ -205,7 +225,8 @@ internal sealed class CheckedI32Compiler
             using(var stream=File.OpenRead(args[1])){int got;while(length<buffer.Length&&(got=stream.Read(buffer,length,buffer.Length-length))>0)length+=got;}
             if(length>65536)throw SourceError("source budget");
             string source=new UTF8Encoding(false,true).GetString(buffer,0,length);
-            byte[] output=new CheckedI32Compiler(source,args[0]=="--static-checked-i32-cil-v1").Emit(source);
+            bool scale=args[0]=="--static-checked-i32-scale-cil-v1";
+            byte[] output=new CheckedI32Compiler(source,scale||args[0]=="--static-checked-i32-cil-v1",scale).Emit(source);
             string final=Path.GetFullPath(args[2]),temp=final+"."+Guid.NewGuid().ToString("N")+".tmp";
             bool own=false;try{using(var f=new FileStream(temp,FileMode.CreateNew,FileAccess.Write,FileShare.None)){own=true;f.Write(output);}File.Move(temp,final,false);own=false;}
             finally{if(own)File.Delete(temp);}
