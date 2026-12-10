@@ -26,12 +26,17 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test "$(git hash-object runtime/Ores.Net.Runtime/OwnerCompletionPump.cs)" = 5c1aeaa68ce4730ba68be97dcaa1307594bc592a
-          test "$(git hash-object verification/OwnerCompletionPump/Program.cs)" = d33286b4a01a7f46523dac2a9d655b85c123dcea
+          test "$(git hash-object verification/OwnerCompletionPump/Program.cs)" = 31c37f151a1d52dda4494524c0d6361c74a1b66b
           dotnet --version
-          timeout 90 dotnet run --project verification/OwnerCompletionPump/OwnerCompletionPump.csproj -c Release
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          timeout 90 dotnet run --project verification/OwnerCompletionPump/OwnerCompletionPump.csproj -c Release | tee "$RUNNER_TEMP/pump-managed.log"
+          grep -Fx 'NET_OWNER_PUMP_PASS records=20000 races=256 exhaustion=4 balanced=196893' "$RUNNER_TEMP/pump-managed.log"
       - name: Publish and execute NativeAOT host regressions
         run: |
           set -euo pipefail
           dotnet publish verification/OwnerCompletionPump/OwnerCompletionPump.csproj -c Release -r linux-x64 -p:PublishAot=true -o "$RUNNER_TEMP/pump-aot"
-          timeout 90 "$RUNNER_TEMP/pump-aot/owner-completion-pump"
+          test -x "$RUNNER_TEMP/pump-aot/owner-completion-pump"
+          file "$RUNNER_TEMP/pump-aot/owner-completion-pump" | grep -F ELF
+          timeout 90 "$RUNNER_TEMP/pump-aot/owner-completion-pump" | tee "$RUNNER_TEMP/pump-native.log"
+          grep -Fx 'NET_OWNER_PUMP_PASS records=20000 races=256 exhaustion=4 balanced=196893' "$RUNNER_TEMP/pump-native.log"
           git diff --exit-code HEAD --
