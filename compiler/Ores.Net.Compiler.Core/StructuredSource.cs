@@ -3222,6 +3222,18 @@ public static partial class OresStructuredParser
                 Expect(")");
                 Expect("{");
 
+                // Unary minus is represented explicitly in the expression AST,
+                // except for the specially parsed Int64.MinValue literal.
+                // Admit signed literals without folding arbitrary expressions
+                // or negating a negative value (including Int64.MinValue).
+                long CatchLiteral(StructuredExpr value, string diagnostic) => value switch
+                {
+                    StructuredInt literal => literal.Value,
+                    StructuredNegate { Value: StructuredInt magnitude } when magnitude.Value >= 0
+                        => -magnitude.Value,
+                    _ => throw Error(diagnostic)
+                };
+
                 string? typeTest = null;
                 long matchValue;
                 long fallbackValue;
@@ -3238,18 +3250,14 @@ public static partial class OresStructuredParser
                     Expect("{");
                     Expect("return");
                     var matched = Expr(depth + 1);
-                    if (matched is not StructuredInt matchedInt)
-                        throw Error("Error type-match return must be integer literal");
-                    matchValue = matchedInt.Value;
+                    matchValue = CatchLiteral(matched, "Error type-match return must be integer literal");
                     Expect(";");
                     Expect("}");
                     Expect("else");
                     Expect("{");
                     Expect("return");
                     var fallback = Expr(depth + 1);
-                    if (fallback is not StructuredInt fallbackInt)
-                        throw Error("Error type-mismatch return must be integer literal");
-                    fallbackValue = fallbackInt.Value;
+                    fallbackValue = CatchLiteral(fallback, "Error type-mismatch return must be integer literal");
                     Expect(";");
                     Expect("}");
                     Expect("fi");
@@ -3258,10 +3266,8 @@ public static partial class OresStructuredParser
                 {
                     Expect("return");
                     var handled = Expr(depth + 1);
-                    if (handled is not StructuredInt handledInt)
-                        throw Error("Error catch v1 handler must be integer literal");
-                    matchValue = handledInt.Value;
-                    fallbackValue = handledInt.Value;
+                    matchValue = CatchLiteral(handled, "Error catch v1 handler must be integer literal");
+                    fallbackValue = matchValue;
                     Expect(";");
                 }
                 Expect("}");
