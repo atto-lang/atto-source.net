@@ -3243,8 +3243,15 @@ public static partial class OresStructuredParser
                         throw Error("Error type test must use catch catchBinding");
                     Expect("is");
                     Expect("type");
-                    typeTest = Name();
-                    if (typeTest is not ("ArithmeticOverflowError" or "Error"))
+                    // This restricted nominal test is not a general type use or
+                    // declaration. The verified overflow region alone admits
+                    // these two identities; Name() still rejects unsupported
+                    // prelude types and attempts to redeclare them everywhere else.
+                    if (Take("ArithmeticOverflowError"))
+                        typeTest = "ArithmeticOverflowError";
+                    else if (Take("Error"))
+                        typeTest = "Error";
+                    else
                         throw Error(
                             "Error catch v1 supports only ArithmeticOverflowError or Error");
                     Expect("{");
