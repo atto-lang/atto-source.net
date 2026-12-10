@@ -3,13 +3,14 @@ using System.Diagnostics;
 // Standalone managed host reference. Not production scheduler or zero-GC proof.
 public sealed class OwnerCompletionPump
 {
-    public interface ITicket {}
-    private sealed class Ticket : ITicket
+    // Typed value handle: no boxing at the reservation/settlement boundary.
+    // Assembly is trusted; reflection/unsafe or malicious same-assembly code is out of scope.
+    public readonly struct Ticket
     {
-        public readonly object Identity;
-        public readonly int Slot;
-        public readonly ulong Generation;
-        public Ticket(object identity, int slot, ulong generation)
+        internal readonly object? Identity;
+        internal readonly int Slot;
+        internal readonly ulong Generation;
+        internal Ticket(object identity, int slot, ulong generation)
         { Identity = identity; Slot = slot; Generation = generation; }
     }
     public enum Outcome { Ran, Timeout, Drained, Foreign, Busy }
@@ -43,19 +44,19 @@ public sealed class OwnerCompletionPump
         phases[i] = Phase.Free; values[i] = 0; live--;
         if (generations[i] != ulong.MaxValue) free[freeCount++] = i;
     }
-    public ITicket? Reserve()
+    public Ticket? Reserve()
     {
         lock (gate)
         {
             if (sealedPump || freeCount == 0) return null;
             int i = free[freeCount - 1];
-            // Construct before debit, including allocation failure.
+            // Construct checked value before debiting the free stack.
             var ticket = new Ticket(identity, i, checked(generations[i] + 1));
             freeCount--; generations[i] = ticket.Generation; phases[i] = Phase.Reserved; live++;
             return ticket;
         }
     }
-    public bool Complete(ITicket? handle, ulong value)
+    public bool Complete(Ticket? handle, ulong value)
     {
         lock (gate)
         {
@@ -65,7 +66,7 @@ public sealed class OwnerCompletionPump
             Monitor.Pulse(gate); return true;
         }
     }
-    public bool Cancel(ITicket? handle)
+    public bool Cancel(Ticket? handle)
     {
         lock (gate)
         {
@@ -107,16 +108,15 @@ public sealed class OwnerCompletionPump
 
 internal static class Program
 {
-    private sealed class Forged : OwnerCompletionPump.ITicket {}
     private static void Check(bool ok) { if (!ok) throw new InvalidOperationException("invariant"); }
-    private static OwnerCompletionPump.ITicket Reserve(OwnerCompletionPump p) =>
+    private static OwnerCompletionPump.Ticket Reserve(OwnerCompletionPump p) =>
         p.Reserve() ?? throw new InvalidOperationException("unexpected backpressure");
     private static void Unexpected(ulong _) => throw new InvalidOperationException("unexpected callback");
     private static void Lifecycle()
     {
         var p = new OwnerCompletionPump(1); var q = new OwnerCompletionPump(1);
         var a = Reserve(p); Check(p.Reserve() is null);
-        Check(!q.Complete(a, 1) && !q.Cancel(a) && !p.Cancel(new Forged()) && !p.Complete(null, 0));
+        Check(!q.Complete(a, 1) && !q.Cancel(a) && !p.Cancel(default(OwnerCompletionPump.Ticket)) && !p.Complete(null, 0));
         Check(p.Cancel(a)); var b = Reserve(p);
         Check(!p.Complete(a, 1) && !p.Cancel(a) && p.Complete(b, 42) && !p.Cancel(b));
         Check(Task.Run(() => p.RunOne(0, Unexpected)).Result == OwnerCompletionPump.Outcome.Foreign);
@@ -150,10 +150,10 @@ internal static class Program
         var none = new OwnerCompletionPump(2, ulong.MaxValue); Check(none.Reserve() is null);
         none.Seal(); Check(none.RunOne(0, Unexpected) == OwnerCompletionPump.Outcome.Drained);
         var pump = new OwnerCompletionPump(64);
-        OwnerCompletionPump.ITicket[] old = [];
+        OwnerCompletionPump.Ticket[] old = [];
         for (int round = 0; round < 1024; round++)
         {
-            var tickets = new OwnerCompletionPump.ITicket[64];
+            var tickets = new OwnerCompletionPump.Ticket[64];
             for (int i = 0; i < 64; i++) tickets[i] = Reserve(pump);
             Check(pump.Reserve() is null);
             foreach (var ticket in old) Check(!pump.Complete(ticket, 99) && !pump.Cancel(ticket));
@@ -187,7 +187,7 @@ internal static class Program
             workers[p] = Task.Run(() => {
                 for (int n = 1; n <= 5000; n++)
                 {
-                    OwnerCompletionPump.ITicket? ticket;
+                    OwnerCompletionPump.Ticket? ticket;
                     while ((ticket = pump.Reserve()) is null) Thread.Yield();
                     Check(pump.Complete(ticket, ((ulong)id << 32) | (uint)n));
                 }
@@ -201,9 +201,39 @@ internal static class Program
         Task.WaitAll(workers); foreach (int n in seen) Check(n == 5000);
         pump.Seal(); Check(pump.RunOne(0, Unexpected) == OwnerCompletionPump.Outcome.Drained);
     }
-    private static void Main()
+    // Count only the current thread during a warmed single-owner path.
+    // No timing assertion or claim about other threads, initialization, contention or exceptions.
+    private static void AllocationProbe()
     {
-        Lifecycle(); BoundariesAndChurn(); Concurrent(); OwnerCompletionDifferential.Run();
+        var pump = new OwnerCompletionPump(1);
+        ulong observed = 0;
+        Action<ulong> consume = v => observed = v;
+        void Batch(int count)
+        {
+            for (int i=0;i<count;i++)
+            {
+                var t=Reserve(pump);
+                Check(pump.Complete(t,(ulong)i));
+                Check(pump.RunOne(0,consume)==OwnerCompletionPump.Outcome.Ran);
+                Check(observed==(ulong)i);
+                var c=Reserve(pump);
+                Check(pump.Cancel(c));
+                Check(!pump.Complete(c,0));
+            }
+        }
+        Batch(32768);
+        _=GC.GetAllocatedBytesForCurrentThread();
+        long before=GC.GetAllocatedBytesForCurrentThread();
+        Batch(65536);
+        long allocated=GC.GetAllocatedBytesForCurrentThread()-before;
+        Check(allocated==0);
+        pump.Seal();Check(pump.RunOne(0,Unexpected)==OwnerCompletionPump.Outcome.Drained);
+        Console.WriteLine($"DOTNET_OWNER_VALUE_TICKET_PASS reservations=131072 completions=65536 cancellations=65536 thread_allocated_bytes={allocated}");
+    }
+    private static void Main(string[] args)
+    {
+        if(args.Length==1&&args[0]=="--benchmark"){OwnerCompletionBenchmark.Run();return;}
+        Lifecycle(); BoundariesAndChurn(); Concurrent(); OwnerCompletionDifferential.Run(); AllocationProbe();
         Console.WriteLine("DOTNET_OWNER_PUMP_PASS completions=20000 races=256 reservations=65536 boundary_cases=3");
     }
 }

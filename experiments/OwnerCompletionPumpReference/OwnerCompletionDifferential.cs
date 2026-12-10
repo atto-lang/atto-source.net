@@ -27,7 +27,7 @@ internal static class OwnerCompletionDifferential
             Check(!Task.Run(p.CanDispatchHere).Result);
             var slots=Enumerable.Range(0,cap).Select(i=>new Slot(cap-i,seed)).ToArray();
             var ready=new Queue<int>();
-            var tickets=new List<OwnerCompletionPump.ITicket?>();
+            var tickets=new List<OwnerCompletionPump.Ticket?>();
             var rng=new Rng(0x9e3779b9u^(uint)cap^unchecked((uint)trial*0x45d9f3bu));
             int stamp=cap;bool sealedPump=false;
             for(int step=0;step<512;step++)
