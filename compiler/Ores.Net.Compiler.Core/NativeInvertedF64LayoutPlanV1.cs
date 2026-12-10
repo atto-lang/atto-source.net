@@ -107,10 +107,14 @@ public static class NativeInvertedF64LayoutVerifierV1
             throw new FormatException("E_INVERTED_CLASS_NAME: bounded ASCII class identifier required");
         var names = request.FieldNames ??
             throw new FormatException("E_INVERTED_FIELDS: field schema required");
-        if (names.Count is < 1 or > MaximumFields)
+        // Capture the bounded schema once; IReadOnlyList is not immutable.
+        int count = names.Count;
+        if (count is < 1 or > MaximumFields)
             throw new FormatException("E_INVERTED_FIELDS: field budget 1..32");
+        var captured = new string[count];
+        for (int i = 0; i < count; ++i) captured[i] = names[i];
         var seen = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var name in names)
+        foreach (var name in captured)
             if (!Identifier(name) || !seen.Add(name))
                 throw new FormatException("E_INVERTED_FIELD_NAME: invalid or duplicated field");
 
@@ -128,12 +132,12 @@ public static class NativeInvertedF64LayoutVerifierV1
             ? checked(((long)request.Rows + request.Lanes - 1) /
                 request.Lanes * request.Lanes)
             : request.Rows;
-        long bytes = checked(physicalRows * names.Count * sizeof(double));
+        long bytes = checked(physicalRows * captured.Length * sizeof(double));
         if (bytes > ActorShardColumns.MaxShardBytes)
             throw new FormatException("E_INVERTED_BUDGET: native shard exceeds 16 MiB");
 
         return new VerifiedNativeInvertedF64LayoutV1(request.ClassName,
-            request.Rows, Array.AsReadOnly(names.ToArray()), request.Layout,
+            request.Rows, Array.AsReadOnly(captured), request.Layout,
             request.Lanes, checked((int)physicalRows), checked((int)bytes));
     }
 }
