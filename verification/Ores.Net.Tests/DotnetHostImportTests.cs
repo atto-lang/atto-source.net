@@ -456,6 +456,11 @@ internal static class DotnetHostImportTests
             Reject(() => OresStructuredCfgLowering.LowerModule(prefix + start +
                 "Math.Abs(-9223372036854775808);}catch(e){return " + invalid + ";}finally{}}", grant),
                 "nonliteral or unrepresentable catch return: " + invalid);
+        foreach (string invalidType in new[] { "DivisionByZeroError", "Option", "CustomError" })
+            Reject(() => OresStructuredCfgLowering.LowerModule(prefix + start +
+                "Math.Abs(-9223372036854775808);}catch(e){if e is type " + invalidType +
+                "{return 42;}else{return -1;}fi}finally{}}", grant),
+                "unsupported nominal overflow catch type: " + invalidType);
         // A distinct CLR arithmetic exception must bypass the overflow-only handler.
         string otherFailure = prefix + "fnc div(int x):int{return 7/x;} " +
             start + "div(Math.Abs(0))" + end;
