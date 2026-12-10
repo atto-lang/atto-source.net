@@ -1,9 +1,12 @@
 # Core slice, iter and cmp — .NET Native AOT compiler tier
 
-Compiler-owned, SHA-256-pinned `atto.core/{slice,iter,cmp}` resource identities
-resolve from `library/atto.core/*.atto`; each file matches the backend-owned
-`core/*.atto` source. Exact `ores.core/*` and `atto.core/*.atto` aliases
-resolve to the same module; unrecognized or traversal paths fail closed.
+Compiler-owned, SHA-256-pinned `atto.core/{slice,iter,cmp}` resources embed
+`slice` and `iter` from `library/atto.core/`, and `cmp` from `library/core/`.
+The comparison resource combines pinned upstream scalar functions with
+the existing .NET comparison exports. The lock is
+[`vendor/atto-stdlib/lock.json`](../vendor/atto-stdlib/lock.json).
+Existing admitted import spellings resolve to the same module. Unknown and
+traversal paths fail closed.
 
 The .NET typed source/CIL linker currently admits only a **scalar**
 `int`/`bool` contract. Exposed methods are checked index/range predicates,

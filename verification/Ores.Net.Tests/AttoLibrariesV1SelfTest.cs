@@ -44,7 +44,7 @@ internal static class AttoLibrariesV1SelfTest
     private static readonly Dictionary<string, string> PinnedLayeredSources = new(StringComparer.Ordinal)
     {
         ["@atto.core/num.atto"] = "42b0adc66e34c44918538e71b3b6de935ee2c48e0b047ac443191db35614e1e3",
-        ["@atto.core/cmp.atto"] = "bf5c656df7e539e077f6bd7cfbe4f80d0b4980c539b57e11c79414cb05501d3a",
+        ["@atto.core/cmp.atto"] = "798cc7fd12f6e679ed4c7bf6876c8685bd8c59f0168c06d8fdb0883a3b05dafe",
         ["@atto.core/mem.atto"] = "8450235b9d7194f44910423738dfb395ab15753860e78bb7abee36d51b094fe4",
         ["@atto.alloc/capacity_plan.atto"] = "1091afb10d0438ff19cbdde38c1a643543f45fe6dec275819063a12f09a2e428",
         ["@atto.std/stream_watermarks.atto"] = "70884bad65374bafe649eb7a99e3a9e45ec7149a22c9ebf164309d6a34f55edb"

@@ -5,3 +5,4 @@ contracts/** text eol=lf
 *.ores text eol=lf
 *.atto text eol=lf
 *.json text eol=lf
+/vendor/atto-stdlib/** text eol=lf

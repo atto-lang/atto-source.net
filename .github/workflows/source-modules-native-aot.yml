@@ -8,6 +8,10 @@ on:
       - 'examples/modules/**'
       - 'contracts/atto-core-v1/**'
       - 'library/atto.core/**'
+      - 'library/core/cmp.atto'
+      - 'vendor/atto-stdlib/**'
+      - 'tools/shared-stdlib.py'
+      - 'tests/atto_libraries/**'
       - '.gitattributes'
       - 'stdlib/math.ores'
       - 'verification/Ores.Net.Tests/**'
@@ -39,6 +43,8 @@ jobs:
       - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
         with:
           dotnet-version: '10.0.x'
+      - name: Verify pinned shared library source
+        run: python tools/shared-stdlib.py check
       - name: Install Linux native toolchain
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y clang zlib1g-dev binutils file
