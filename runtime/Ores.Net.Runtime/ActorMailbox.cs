@@ -316,6 +316,37 @@ public sealed class ActorMailbox : IDisposable
         }
     }
 
+    /// <summary>
+    /// Trusted synchronous copy into caller-owned storage. Never exposes a
+    /// pooled pointer or a retainable view. Empty, CONTROL-front and short
+    /// destinations return false without changing the FIFO or destination.
+    /// A successful empty DATA receive is distinguished by the true result.
+    /// </summary>
+    internal bool TryReceiveInto(scoped Span<byte> destination, out int written)
+    {
+        lock (_gate)
+        {
+            written = 0;
+            if (_closed || _messages.Count == 0)
+                return false;
+            Envelope front = _messages.Peek();
+            if (front.IsControl || front.Length > destination.Length)
+                return false;
+            if (front.NativeLease is not null)
+                _nativePool!.CopyOutAndRelease(front.NativeLease, _nativeIdentity,
+                    destination[..front.Length]);
+            else
+            {
+                front.Payload!.AsSpan().CopyTo(destination);
+                CryptographicOperations.ZeroMemory(front.Payload!);
+            }
+            _ = _messages.Dequeue();
+            _queuedBytes -= front.Length;
+            written = front.Length;
+            return true;
+        }
+    }
+
     public bool TryReceive(out byte[]? payload)
     {
         lock (_gate)

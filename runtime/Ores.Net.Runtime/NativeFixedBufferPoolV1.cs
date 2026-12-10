@@ -305,6 +305,26 @@ public unsafe sealed class NativeFixedBufferPoolV1 : IDisposable
         }
     }
 
+    // Trusted mailbox-only copy-and-consume. No loan object or native pointer
+    // escapes, and the same lock excludes retirement, escrow and other loans.
+    internal void CopyOutAndRelease(Lease lease, FixedBufferActorIdentity owner,
+        scoped Span<byte> destination)
+    {
+        lock (_gate)
+        {
+            ref Slot slot = ref CheckOwner(lease, owner);
+            if (_retiring || lease.Escrowed || slot.Readers != 0 || slot.Writer)
+                throw new InvalidOperationException("Exclusive mailbox consumption denied");
+            CheckRange(0, destination.Length);
+            new ReadOnlySpan<byte>(
+                _memory + checked(lease.SlotIndex * _slotSize),
+                destination.Length).CopyTo(destination);
+            // Monitor is reentrant; Release revalidates under this same gate,
+            // scrubs the entire slot, and advances its nonwrapping generation.
+            Release(lease, owner);
+        }
+    }
+
     public Escrow BeginTransfer(Lease lease, FixedBufferActorIdentity sender)
     {
         lock (_gate)
