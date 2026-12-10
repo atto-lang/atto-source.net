@@ -278,7 +278,8 @@ if(process.argv.length>2){
     // Canonical logical unit is not a physical filename. Preserve exact keys.
     const path=join(root,'chain.atto');
     const validUnits=['logical/日本😀/chain','main.ores','main.ATTO','x'.repeat(4096),
-      'é'.repeat(600),'src/é','src/e\u0301','src/a"b'];
+      'é'.repeat(600),'src/é','src/e\u0301','src/a"b',
+      'a'.repeat(1024),'a'.repeat(1025),'😀'.repeat(257),'src/space name','src/日本/😀'];
     for(const unit of validUnits){
       const raw=execFileSync('dotnet',[dll,'--index-cfg-v1',path,unit],
         {timeout:60000,maxBuffer:16*1024*1024});
@@ -291,7 +292,8 @@ if(process.argv.length>2){
     }
     console.log('CFG_UNIT_POSITIVE_LEDGER accepted='+validUnits.length);
     const invalidUnits=['src//main.atto','../main.atto','src/\u0085.atto',
-      '/root','a/','a/./b','a:b','a\\b',''];
+      '/root','a/','a/./b','a:b','a\\b','',
+      'src/../x','src/\u007f','src/\u001f','//','src/./'];
     let rejected=0;
     for(const unit of invalidUnits){
       try{

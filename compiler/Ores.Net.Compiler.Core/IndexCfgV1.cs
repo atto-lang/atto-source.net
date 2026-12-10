@@ -20,11 +20,10 @@ public static class IndexCfgV1
         ArgumentNullException.ThrowIfNull(source);
         ArgumentNullException.ThrowIfNull(unit);
         var utf8 = new UTF8Encoding(false, true);
-        // CFG receipts use the bounded .atto profile, unlike declaration indexes.
-        // Check logical identity first so malformed Unicode is rejected as a format error.
-        if (!IndexDeclarationsV1.Unit(unit) ||
-            !unit.EndsWith(".atto", StringComparison.Ordinal) ||
-            utf8.GetByteCount(unit) > 1_024)
+        // Logical unit identity is not a physical source filename. Match the
+        // declaration producer exactly, without suffix or normalization rules.
+        // Unit also rejects malformed UTF-16 before serialization.
+        if (!IndexDeclarationsV1.Unit(unit))
             throw new FormatException("Invalid CFG logical unit");
         if (source.Length > 1_048_576 || source.StartsWith('\uFEFF') || source.Contains('\0'))
             throw new FormatException("Invalid CFG source");

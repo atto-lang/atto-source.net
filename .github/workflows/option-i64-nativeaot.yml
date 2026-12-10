@@ -64,29 +64,39 @@ jobs:
           bash scripts/publish-linux.sh contracts/option-i64/v1/option-some42.atto artifacts/option-i64-some --structured
           binary=artifacts/option-i64-some/linux-x64/oreslang-app
           bash verification/assert-linux-native-release.sh "$binary"
-          test "$("$binary")" = 42
+          guest_stdout=$("$binary")
+          test "$guest_stdout" = 42
           bash scripts/publish-linux.sh contracts/option-i64/v1/option-none42.atto artifacts/option-i64-none --structured
           binary=artifacts/option-i64-none/linux-x64/oreslang-app
           bash verification/assert-linux-native-release.sh "$binary"
-          test "$("$binary")" = 42
+          guest_stdout=$("$binary")
+          test "$guest_stdout" = 42
           bash scripts/publish-linux.sh contracts/option-i64/v1/option-is-none42.atto artifacts/option-i64-is-none --structured
           binary=artifacts/option-i64-is-none/linux-x64/oreslang-app
           bash verification/assert-linux-native-release.sh "$binary"
-          test "$("$binary")" = 42
+          guest_stdout=$("$binary")
+          test "$guest_stdout" = 42
           bash scripts/publish-linux.sh contracts/option-i64/v1/option-equality42.atto artifacts/option-i64-equality --structured
           binary=artifacts/option-i64-equality/linux-x64/oreslang-app
           bash verification/assert-linux-native-release.sh "$binary"
-          test "$("$binary")" = 42
+          guest_stdout=$("$binary")
+          test "$guest_stdout" = 42
           compiler=artifacts/compiler/linux-x64/oresnet
           for source in contracts/option-i64/v1/reject-{nested-option,unsafe-unwrap}.atto; do
             rejected=artifacts/option-i64-negative/OresGenerated.dll
             mkdir -p "$(dirname "$rejected")"
             rm -f -- "$rejected"
-            if "$compiler" compile-structured "$source" --out "$rejected"; then
+            if "$compiler" compile-structured "$source" --out "$rejected" > option-negative.stdout 2> option-negative.stderr; then
               echo "Native compiler accepted forbidden Option source: $source" >&2
               exit 1
+            else
+              compile_exit=$?
             fi
+            test "$compile_exit" -eq 1
             test ! -e "$rejected"
+            test ! -s option-negative.stdout
+            grep -E '^oresnet: .+' option-negative.stderr
+            if grep -F 'Generated assembly must be named' option-negative.stderr; then exit 1; fi
           done
           sha256sum artifacts/compiler/linux-x64/oresnet artifacts/option-i64-{some,none,is-none,equality}/linux-x64/oreslang-app
           echo "NET_OPTION_I64_LINUX_NATIVE_AOT_GUEST_42|head=$(git rev-parse HEAD)|Some=42|None=42|IsNone=42|Equality=42"
@@ -152,11 +162,23 @@ jobs:
           $compiler = 'artifacts/compiler/win-x64/oresnet.exe'
           foreach ($negative in @('reject-nested-option','reject-unsafe-unwrap')) {
             $source = "contracts/option-i64/v1/$negative.atto"
-            $denied = 'artifacts/generated/RejectedOption.dll'
-            Remove-Item -LiteralPath $denied -Force -ErrorAction SilentlyContinue
-            & $compiler compile-structured $source --out $denied
-            if ($LASTEXITCODE -eq 0 -or (Test-Path -LiteralPath $denied)) {
-              throw "Native AOT compiler admitted forbidden Option source: $negative"
+            $deniedDir = "artifacts/rejected-option/$negative"
+            New-Item -ItemType Directory -Path $deniedDir -Force | Out-Null
+            $denied = Join-Path $deniedDir 'OresGenerated.dll'
+            $stderrPath = Join-Path $deniedDir 'rejection.stderr.log'
+            $stdoutPath = Join-Path $deniedDir 'rejection.stdout.log'
+            Remove-Item -LiteralPath $denied, $stderrPath, $stdoutPath -Force -ErrorAction SilentlyContinue
+            $process = Start-Process -FilePath (Resolve-Path -LiteralPath $compiler).Path `
+              -ArgumentList @('compile-structured', $source, '--out', $denied) `
+              -NoNewWindow -Wait -PassThru `
+              -RedirectStandardError $stderrPath -RedirectStandardOutput $stdoutPath
+            $diagnostic = Get-Content -LiteralPath $stderrPath -Raw
+            $unexpectedStdout = Get-Content -LiteralPath $stdoutPath -Raw
+            if ($process.ExitCode -ne 1 -or (Test-Path -LiteralPath $denied) -or
+                -not [string]::IsNullOrEmpty($unexpectedStdout) -or
+                $diagnostic -notmatch '(?m)^oresnet: .+' -or
+                $diagnostic -match 'Generated assembly must be named') {
+              throw "Native AOT compiler failed controlled Option denial: $negative; exit=$($process.ExitCode)"
             }
           }
           Write-Host "NET_OPTION_I64_WINDOWS_NATIVE_AOT_GUEST_42|head=$((& git rev-parse HEAD).Trim())|Some=42|None=42|IsNone=42|Equality=42"

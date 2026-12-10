@@ -279,11 +279,11 @@ class ScalarHarnessTest(unittest.TestCase):
                 "reject.structural": "oresforge: expected integer at byte 29",
             },
             "net": {
-                "reject.unknown": "oresnet: Expected integer at offset 29",
-                "reject.division": "oresnet: Division requires float result lowering; unsupported in the i64 source subset",
+                "reject.unknown": "oresnet: Unknown or unsupported scalar identifier at offset 29",
+                "reject.division": "oresnet: Checked integer division requires typed guest error lowering; unsupported in the i64 source subset",
                 "reject.actor": "oresnet: Source actor lowering requires sealed state/handle_state and scheduler-owned logical continuation frames at offset 7",
-                "reject.async": "oresnet: Expected 'fnc' at offset 4",
-                "reject.structural": "oresnet: Expected integer at offset 29",
+                "reject.async": "oresnet: E_CALLABLE_MODIFIERS: async fnc is removed; use suspends at offset 4",
+                "reject.structural": "oresnet: Unknown or unsupported scalar identifier at offset 29",
             },
         }
         for backend, cases in diagnostics.items():
@@ -326,7 +326,7 @@ class ScalarHarnessTest(unittest.TestCase):
         source = runner.HERE / "fixtures" / "reject-unknown.ores"
         bad = (
             ("forge", "oresforge: expected integer at byte 999999"),
-            ("net", "oresnet: Expected integer at offset 999999"),
+            ("net", "oresnet: Unknown or unsupported scalar identifier at offset 999999"),
         )
         for backend, diagnostic in bad:
             command = ("import sys;sys.stderr.write(" + repr(diagnostic + "\n")
