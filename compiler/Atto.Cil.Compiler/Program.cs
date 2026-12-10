@@ -8,9 +8,11 @@ using System.Text;
 
 namespace Atto.Cil.Compiler;
 
-internal sealed class CompilerError(string code, string message) : Exception(message)
+internal sealed class CompilerError(string code, string message, string? unresolvedValue = null) : Exception(message)
 {
     internal string Code { get; } = code;
+    // Resolver-owned detail, never reconstructed from legacy error text.
+    internal string? UnresolvedValue { get; } = unresolvedValue;
 }
 internal abstract record Expression;
 internal sealed record Literal(long Number) : Expression;
@@ -215,6 +217,19 @@ internal sealed class Parser
         return name;
     }
     internal IReadOnlyList<string> CountedTokens => _tokens;
+    internal bool OriginalPortableShape(out string subject, out int offset)
+    {
+        subject = ""; offset = 0;
+        if (!_originalTokenStream || _tokens.Count != 13) return false;
+        string[] expected = ["pub", "fnc", "main", "(", ")", ":", "int", "{", "return", "", ";", "}", "<eof>"];
+        for (int i = 0; i < expected.Length; i++)
+            if (i != 9 && _tokens[i] != expected[i]) return false;
+        subject = _tokens[9]; offset = _offsets[9];
+        return (PortableDiagnosticCheck.Identifier(subject) ||
+            (subject.Length > 0 && subject.All(ch => ch is >= '0' and <= '9'))) &&
+            offset >= 0 && offset + subject.Length <= _source.Length &&
+            _source.AsSpan(offset, subject.Length).SequenceEqual(subject.AsSpan());
+    }
     internal Parser(string source, bool countedReady = false, bool typedScalar = false)
     {
         _source = source;
@@ -2099,7 +2114,7 @@ internal sealed class CIL(List<Function> functions, bool allowStdio)
                 case Arg a:
                     int parameterIndex = owner.Args.IndexOf(a.Name);
                     if (bound.Contains(a.Name)) return CheckedType.Int;
-                    if (parameterIndex < 0) throw new CompilerError("E_SYMBOL", a.Name);
+                    if (parameterIndex < 0) throw new CompilerError("E_SYMBOL", a.Name, unresolvedValue: a.Name);
                     return owner.ParameterType(parameterIndex);
                 case Binary b:
                 {
@@ -2794,6 +2809,8 @@ internal static class Program
 {
     private static int Main(string[] args)
     {
+        if (args.Length > 0 && args[0] == "--diagnostic-format=jsonl")
+            return PortableDiagnosticCheck.Run(args);
         if (args.Contains("--venv-compiler-facts-v1", StringComparer.Ordinal))
         {
             if (args.Length != 1) { Console.Error.WriteLine("--venv-compiler-facts-v1 must be used alone"); return 64; }
