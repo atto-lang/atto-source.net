@@ -401,6 +401,14 @@ public static partial class OresStructuredCfgLowering
                     return Emit(block, CfgOpcode.GuestErrorLiteral, error.Type, text: error.Message);
                 case StructuredGuestText literal:
                     return Emit(block, CfgOpcode.GuestTextLiteral, literal.Type, text: literal.Text);
+                case StructuredTextReplaceLiteral replace:
+                {
+                    int text = Expression(replace.Text, ref block, variables);
+                    int needle = Expression(replace.Needle, ref block, variables);
+                    int replacement = Expression(replace.Replacement, ref block, variables);
+                    return Emit(block, CfgOpcode.GuestTextReplaceLiteral, replace.Type,
+                        arguments: new[] { text, needle, replacement });
+                }
                 case StructuredResultWiden widen:
                 {
                     int operand = Expression(widen.Operand, ref block, variables);
@@ -586,6 +594,7 @@ public static partial class OresStructuredCfgLowering
                         StructuredOperator.NotEqualGuestError => CfgOpcode.GuestErrorNotEqual,
                         StructuredOperator.EqualGuestText => CfgOpcode.GuestTextEqual,
                         StructuredOperator.NotEqualGuestText => CfgOpcode.GuestTextNotEqual,
+                        StructuredOperator.ConcatGuestText => CfgOpcode.GuestTextConcat,
                         StructuredOperator.BitXor => CfgOpcode.BitXorI64,
                         StructuredOperator.BitAnd => CfgOpcode.BitAndI64,
                         StructuredOperator.ShiftLeft => CfgOpcode.ShiftLeftI64,

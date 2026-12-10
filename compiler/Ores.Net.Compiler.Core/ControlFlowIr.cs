@@ -1,3 +1,5 @@
+using System.Text;
+
 namespace Ores.Net.Compiler;
 
 // Experimental typed CFG/CIL path is exposed only through opt-in oresnet
@@ -71,7 +73,9 @@ public enum CfgOpcode
     BitXorI64,
     BitAndI64,
     DeferredStdoutLiteral,
-    TrapNormalizeOption
+    TrapNormalizeOption,
+    GuestTextConcat,
+    GuestTextReplaceLiteral
 }
 
 public readonly record struct CfgParameter(int Id, IrValueType Type);
@@ -150,6 +154,7 @@ public sealed record CfgCallSignature(IrValueType ResultType,
 
 public static class OresCfgVerifier
 {
+    private static readonly UTF8Encoding StrictUtf8 = new(false, true);
     public const int MaxBlocks = 128;
     internal const int MaxMethodParameters = 16;
     public const int MaxValues = OresIrVerifier.MaxInstructions;
@@ -444,7 +449,15 @@ public static class OresCfgVerifier
                             ? IrValueType.GuestError : IrValueType.GuestText);
                         CheckGuestOp(op, left: false);
                         if (op.TextOperand is null || op.TextOperand.Length > 16_384)
-                            throw new FormatException("Invalid guest Error literal");
+                            throw new FormatException("Invalid guest text or Error literal");
+                        if (op.Opcode == CfgOpcode.GuestTextLiteral)
+                        {
+                            try { _ = StrictUtf8.GetByteCount(op.TextOperand); }
+                            catch (EncoderFallbackException failure)
+                            {
+                                throw new FormatException("Invalid Unicode in CFG String literal", failure);
+                            }
+                        }
                         break;
                     case CfgOpcode.GuestErrorIsType:
                     case CfgOpcode.GuestErrorHasMessage:
@@ -461,15 +474,26 @@ public static class OresCfgVerifier
                     case CfgOpcode.GuestErrorNotEqual:
                     case CfgOpcode.GuestTextEqual:
                     case CfgOpcode.GuestTextNotEqual:
+                    case CfgOpcode.GuestTextConcat:
                     {
-                        RequireType(op.Type, IrValueType.Bool);
+                        RequireType(op.Type, op.Opcode == CfgOpcode.GuestTextConcat
+                            ? IrValueType.GuestText : IrValueType.Bool);
                         CheckGuestOp(op, right: true);
-                        var type = op.Opcode is CfgOpcode.GuestTextEqual or CfgOpcode.GuestTextNotEqual
-                            ? IrValueType.GuestText : IrValueType.GuestError;
+                        var type = op.Opcode is CfgOpcode.GuestErrorEqual or CfgOpcode.GuestErrorNotEqual
+                            ? IrValueType.GuestError : IrValueType.GuestText;
                         Use(i, opIndex, op.Left!.Value, type);
                         Use(i, opIndex, op.Right!.Value, type);
                         break;
                     }
+                    case CfgOpcode.GuestTextReplaceLiteral:
+                        RequireType(op.Type, IrValueType.GuestText);
+                        if (op.Left is not null || op.Right is not null || op.Target is not null ||
+                            op.I64Constant is not null || op.BoolConstant is not null ||
+                            op.Arguments is not { Count: 3 } textArgs)
+                            throw new FormatException("Malformed CFG String.replace_literal");
+                        foreach (int arg in textArgs)
+                            Use(i, opIndex, arg, IrValueType.GuestText);
+                        break;
                     case CfgOpcode.ResultOk:
                         if (!op.Type.IsResult() || op.Type.Payload() != IrValueType.I64)
                             throw new FormatException("Result scalar success requires a verified scalar Result layout");

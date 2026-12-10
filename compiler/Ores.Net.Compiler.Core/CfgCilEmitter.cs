@@ -438,10 +438,10 @@ internal static class CfgCilEmitter
                 throw new FormatException("CFG CIL bytecode budget exceeded");
 
             // Every block is entered with an empty stack, each instruction
-            // stores its result immediately, and the maximum temporary depth
-            // is two (binary operation); control-flow edges never merge stacks.
+            // stores its result immediately. Only multi-operand calls exceed
+            // two stack slots; control-flow edges never merge stacks.
             int maxStack = Math.Max(2, blocks.SelectMany(b => b.Instructions)
-                .Where(op => op.Opcode is CfgOpcode.Call or CfgOpcode.TrapCall)
+                .Where(op => op.Opcode is CfgOpcode.Call or CfgOpcode.TrapCall or CfgOpcode.GuestTextReplaceLiteral)
                 .Select(op => op.Arguments!.Count).DefaultIfEmpty(0).Max());
             int offset = bodies.AddMethodBody(il, maxStack: maxStack,
                 localVariablesSignature: signature,

@@ -258,11 +258,16 @@ try
             throw new ArgumentException("Generated assembly must be named OresGenerated.dll");
         var compilation = OresSourceModuleCompiler.Compile(args[1], new[] { root }.Concat(dependencies).ToArray());
         if (output is not null) CilEmitter.EmitLibrary(compilation.Module, output);
+        bool usesText = compilation.Module.Helpers.Append(compilation.Module.Main).Any(method =>
+            method.ResultType == IrValueType.GuestText || method.Parameters.Contains(IrValueType.GuestText) ||
+            method.Blocks.Any(block => block.Instructions.Any(operation => operation.Type == IrValueType.GuestText)));
         using var witness = new MemoryStream();
         using (var json = new System.Text.Json.Utf8JsonWriter(witness))
         {
             json.WriteStartObject();
-            json.WriteString("scope", "verified-int-bool-modules-not-full-Spin");
+            json.WriteString("scope", usesText
+                ? "verified-int-bool-text-modules-not-full-Spin"
+                : "verified-int-bool-modules-not-full-Spin");
             json.WriteString("graph_sha256", compilation.GraphSha256);
             json.WriteStartArray("sources");
             foreach (var unit in compilation.Sources)
