@@ -389,6 +389,13 @@ internal static class ActorArenaExternalCompletionSelfTest
         Console.WriteLine("ATTO_NET_OVERLAPPING_FAULT_CANCEL_PASS cycles=64");
     }
 
+    // Keep the entire 128-bit GUID representation in a 22-character
+    // filesystem-safe name. Unix .NET adds a temporary-directory prefix;
+    // the longer descriptive name exceeds macOS sockaddr_un capacity.
+    private static string PhysicalPipeName() =>
+        Convert.ToBase64String(Guid.NewGuid().ToByteArray())
+            .TrimEnd('=').Replace('+', '-').Replace('/', '_');
+
     // Actual OS-backed pipe read; cancellation of an observer is not a
     // terminal receipt from the physical operation. No guest pointer crosses await.
     private static void PhysicalPipeCompletionAfterObserverCancellation()
@@ -400,7 +407,7 @@ internal static class ActorArenaExternalCompletionSelfTest
         {
             ulong epoch = (ulong)cycle + 1;
             using var arena = new ActorArena(3014, epoch, 1024, 256, 4, 2, 2, budget);
-            string pipeName = "atto-physical-" + Guid.NewGuid().ToString("N");
+            string pipeName = PhysicalPipeName();
             using var server = new NamedPipeServerStream(pipeName,
                 PipeDirection.In, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
             using var client = new NamedPipeClientStream(".", pipeName,
@@ -463,8 +470,8 @@ internal static class ActorArenaExternalCompletionSelfTest
         {
             ulong epoch = (ulong)cycle + 1;
             using var arena = new ActorArena(3015, epoch, 1024, 256, 4, 2, 2, budget);
-            string nameA = "atto-cancel-" + Guid.NewGuid().ToString("N");
-            string nameB = "atto-data-" + Guid.NewGuid().ToString("N");
+            string nameA = PhysicalPipeName();
+            string nameB = PhysicalPipeName();
             using var a = new NamedPipeServerStream(nameA, PipeDirection.In, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
             using var b = new NamedPipeServerStream(nameB, PipeDirection.In, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
             using var ac = new NamedPipeClientStream(".", nameA, PipeDirection.Out, PipeOptions.Asynchronous);
