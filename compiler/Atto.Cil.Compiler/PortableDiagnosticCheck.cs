@@ -38,6 +38,7 @@ internal static class PortableDiagnosticCheck
             int count = stream.ReadAtLeast(bytes, bytes.Length, false);
             if (count > 65536 || (count >= 3 && bytes[0] == 239 && bytes[1] == 187 && bytes[2] == 191)) return Io();
             source = encoding.GetString(bytes, 0, count);
+            if (source.Contains('\0')) return Io();
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or DecoderFallbackException)
         { return Io(); }
