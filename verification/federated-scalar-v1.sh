@@ -7,7 +7,7 @@ trap 'rm -rf "$work"' EXIT
 count=0
 while IFS='|' read -r expression expected; do
   printf 'pub fnc main(): int { return %s; }\n' "$expression" > "$work/main.ores"
-  out="$work/publish-$count"
+  out="artifacts/federated-q15-$count"
   bash scripts/publish-linux.sh "$work/main.ores" "$out"
   app="$out/linux-x64/oreslang-app"
   bash verification/assert-linux-native-release.sh "$app"
