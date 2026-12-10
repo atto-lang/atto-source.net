@@ -11,6 +11,9 @@ internal sealed record LinkedModuleContext(string UnitIdentity, bool Entry,
     IReadOnlyDictionary<string, StructuredFunction> Bindings,
     IReadOnlyDictionary<string, StructuredFunction> Methods, IReadOnlyList<string> MethodOrder)
 {
+    internal bool AllowsHostedText => !UnitIdentity.StartsWith('@') &&
+        UnitIdentity.EndsWith(".atto", StringComparison.Ordinal);
+
     internal string CanonicalName(string local) => "m_" +
         Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(UnitIdentity + "\0" + local)));
 }
@@ -31,7 +34,7 @@ public sealed class SourceModuleCompilation
 /// <summary>
 /// Build-time local module graph and typed AST linker. Files are parsed in
 /// their original scopes; no Oreslang source concatenation or rewriting occurs.
-/// This first executable slice admits the existing checked int/bool function ABI.
+/// Local .atto units support checked int/bool and immutable hosted text.
 /// </summary>
 public static class OresSourceModuleCompiler
 {
