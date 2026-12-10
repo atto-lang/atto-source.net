@@ -13,7 +13,12 @@ internal static class Program
         var other=new OwnerCompletionPump(1);
         Check(p.CanDispatchHere());
         Check(p.TryReserve(out var a));Check(!p.TryReserve(out _));
+        // Matching live slot and generation on two separate pumps.
+        Check(other.TryReserve(out var foreignTicket));
         Check(!other.Complete(a,1)&&!other.Cancel(a)&&!p.Complete(default,1));
+        Check(!p.Complete(foreignTicket,1)&&!p.Cancel(foreignTicket));
+        Check(other.Complete(foreignTicket,19));
+        Check(other.RunOne(0,v=>Check(v==19))==OwnerCompletionPump.Outcome.Ran);
         Check(p.Cancel(a));Check(p.TryReserve(out var b));
         Check(!p.Complete(a,2)&&!p.Cancel(a));
         Check(p.Complete(b,42)&&!p.Complete(b,43)&&!p.Cancel(b));
@@ -69,6 +74,7 @@ internal static class Program
         }
         Task.WaitAll(producers);foreach(ulong n in seen)Check(n==5000);
         pump.Seal();Check(pump.RunOne(0,Unexpected)==OwnerCompletionPump.Outcome.Drained);
+        Check(!pump.TryReserve(out _));
         Console.WriteLine("NET_OWNER_PUMP_PASS records=20000 races=256 exhaustion=4");
     }
 }
