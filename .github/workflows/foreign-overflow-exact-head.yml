@@ -46,4 +46,4 @@ jobs:
         run: |
           set -Eeuo pipefail
           bash verification/qualify-foreign-overflow-linux.sh "$EXPECTED_HEAD" "$EXPECTED_TREE" | tee "$RUNNER_TEMP/foreign-overflow.log"
-          grep -Fx "NET_FOREIGN_OVERFLOW_NATIVE_PASS count=9 head=$EXPECTED_HEAD tree=$EXPECTED_TREE" "$RUNNER_TEMP/foreign-overflow.log"
+          grep -Fx "NET_FOREIGN_OVERFLOW_NATIVE_PASS count=11 head=$EXPECTED_HEAD tree=$EXPECTED_TREE" "$RUNNER_TEMP/foreign-overflow.log"
