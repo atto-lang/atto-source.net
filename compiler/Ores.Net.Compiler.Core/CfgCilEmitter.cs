@@ -89,16 +89,21 @@ internal static class CfgCilEmitter
             var blocks = graph.Blocks;
             int valueCount = blocks.Sum(b => b.Parameters.Count + b.Instructions.Count);
             int scratchCount = blocks.Sum(b => b.Parameters.Count);
+            // Local operands have at most a 16-bit index. Enforce a conservative
+            // total slot cap before allocating or converting the combined count.
+            // Scratch slots are counted within the verified SSA definitions too.
+            long localCount = (long)valueCount + scratchCount;
             if ((valueCount == 0 && graph.ResultType != IrValueType.Void) ||
                 valueCount > OresCfgVerifier.MaxValues ||
-                scratchCount > OresCfgVerifier.MaxValues)
+                scratchCount > OresCfgVerifier.MaxValues ||
+                scratchCount > valueCount || localCount > ushort.MaxValue)
                 throw new FormatException("CFG CIL local slot budget exceeded");
 
             // First part of the local table is indexed by global dense SSA ID.
             // The second part reserves *target-typed* edge scratch slots.
             // Capturing all source values before touching block parameters
             // makes edge assignments simultaneous, including swaps.
-            var types = new IrValueType[valueCount + scratchCount];
+            var types = new IrValueType[(int)localCount];
             var targetScratch = new Dictionary<string, int[]>(StringComparer.Ordinal);
             var targetParameters = new Dictionary<string, IReadOnlyList<CfgParameter>>(
                 StringComparer.Ordinal);

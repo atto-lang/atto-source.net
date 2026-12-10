@@ -13,7 +13,14 @@ cd "$root"
 head="$(git rev-parse HEAD)"
 tree="$(git rev-parse HEAD^{tree})"
 [[ "$head" == "$1" && "$tree" == "$2" ]] || { echo 'source identity mismatch' >&2; exit 1; }
-git diff --quiet HEAD -- || { echo 'tracked checkout differs from HEAD' >&2; exit 1; }
+# A clean tracked diff is not enough: untracked or ignored project inputs
+# may enter SDK globbing, generated inputs or local build configuration.
+checkout_status="$(git status --porcelain --untracked-files=all --ignored=matching)" || {
+  echo 'cannot verify pristine checkout status' >&2; exit 1;
+}
+[[ -z "$checkout_status" ]] || {
+  echo 'qualification requires a pristine checkout (including ignored paths)' >&2; exit 1;
+}
 echo "SOURCE_HEAD_TREE $head $tree"
 dotnet --version
 work="$(mktemp -d)"
@@ -23,6 +30,8 @@ output="artifacts/foreign-overflow-${head:0:12}-$$"
 [[ ! -e "$output" && ! -L "$output" ]] || { echo 'output path already exists' >&2; exit 1; }
 dotnet run --project verification/Ores.Net.Tests/Ores.Net.Tests.csproj -c Release -- --dotnet-host-import | tee "$work/managed.log"
 grep -Fx NET_DOTNET_HOST_IMPORT_PASS "$work/managed.log"
+grep -Fx 'NET_FOREIGN_OVERFLOW_DIFFERENTIAL_PASS cases=729 success=576 recovery=153' "$work/managed.log"
+grep -Fx 'NET_CFG_EDGE_TRANSFER_PASS cases=81' "$work/managed.log"
 count=0
 run_case() {
   local name="$1" body="$2" expected_status="$3" expected_stdout="$4" expected_stderr="$5"
@@ -48,8 +57,10 @@ run_case nested-second 'pub fnc main():int{try{return Math.Max(Math.Abs(-1),Math
 run_case helper-success 'fnc helper(int x):int{return Math.Abs(x);} pub fnc main():int{try{return helper(-7);}catch(e){return 42;}finally{}}' 0 $'7\n' ''
 run_case two-helpers 'fnc inner(int x):int{return Math.Abs(x);} fnc outer(int x):int{return inner(x);} pub fnc main():int{try{return outer(-9223372036854775808);}catch(e){return 42;}finally{}}' 0 $'42\n' ''
 run_case nominal-catch 'pub fnc main():int{try{return Math.Abs(-9223372036854775808);}catch(e){if e is type ArithmeticOverflowError{return 42;}else{return -1;}fi}finally{}}' 0 $'42\n' ''
+run_case negative-recovery 'pub fnc main():int{try{return Math.Abs(-9223372036854775808);}catch(e){return -17;}finally{}}' 0 $'-17\n' ''
+run_case minimum-recovery 'pub fnc main():int{try{return Math.Abs(-9223372036854775808);}catch(e){return -9223372036854775808;}finally{}}' 0 $'-9223372036854775808\n' ''
 run_case uncaught 'pub fnc main():int{return Math.Abs(-9223372036854775808);}' 70 '' $'Oreslang arithmetic overflow\n'
-[[ "$count" == 9 ]]
+[[ "$count" == 11 ]]
 [[ "$(git rev-parse HEAD)" == "$head" && "$(git rev-parse HEAD^{tree})" == "$tree" ]]
 git diff --quiet HEAD -- || { echo 'tracked checkout changed during qualification' >&2; exit 1; }
 echo "NET_FOREIGN_OVERFLOW_NATIVE_PASS count=$count head=$head tree=$tree"
