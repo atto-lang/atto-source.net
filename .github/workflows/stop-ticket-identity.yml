@@ -1,0 +1,35 @@
+name: STOP ticket identity proof
+on:
+  pull_request:
+    paths:
+      - 'formal/StopTicketIdentity.smt2'
+      - 'formal/StopLedgerLifecycle.smt2'
+      - 'runtime/Ores.Net.Runtime/SupervisorStopLedger.cs'
+      - '.github/workflows/stop-ticket-identity.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - run: sudo apt-get update && sudo apt-get install -y z3
+      - name: Execute identity model and omission witnesses
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          z3 -smt2 formal/StopTicketIdentity.smt2 | tee "$RUNNER_TEMP/stop-ticket-proof.txt"
+          printf '%s\n' unsat unsat unsat unsat unsat sat sat sat sat sat > "$RUNNER_TEMP/stop-ticket-expected.txt"
+          diff -u "$RUNNER_TEMP/stop-ticket-expected.txt" "$RUNNER_TEMP/stop-ticket-proof.txt"
+          test "$(git hash-object formal/StopLedgerLifecycle.smt2)" = 6f4bb19e93891aa278515704d96d0d22ec0abaa4
+          z3 -smt2 formal/StopLedgerLifecycle.smt2 | tee "$RUNNER_TEMP/stop-lifecycle.txt"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat unsat unsat sat sat sat sat > "$RUNNER_TEMP/stop-lifecycle-expected.txt"
+          diff -u "$RUNNER_TEMP/stop-lifecycle-expected.txt" "$RUNNER_TEMP/stop-lifecycle.txt"
