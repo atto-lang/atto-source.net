@@ -5,6 +5,7 @@ on:
       - 'compiler/**'
       - 'scripts/publish-linux.sh'
       - 'verification/projected-wrapper-native.sh'
+      - 'verification/ProjectedWrapperProbe/**'
       - 'formal/ProjectedWrapper.smt2'
       - '.github/workflows/projected-wrapper-native.yml'
 permissions:
@@ -34,5 +35,7 @@ jobs:
           test ! -s "$RUNNER_TEMP/proof.err"
           cat "$RUNNER_TEMP/proof.log"
           printf '%s\n' unsat unsat sat sat | diff - "$RUNNER_TEMP/proof.log"
+          dotnet run --project verification/ProjectedWrapperProbe/ProjectedWrapperProbe.csproj -c Release | tee "$RUNNER_TEMP/cfg.log"
+          grep -Fx 'NET_PROJECTED_WRAPPER_CFG_PASS cases=5' "$RUNNER_TEMP/cfg.log"
           bash verification/projected-wrapper-native.sh | tee "$RUNNER_TEMP/native.log"
-          grep -Fx 'NET_PROJECTED_WRAPPER_NATIVE_PASS guests=10' "$RUNNER_TEMP/native.log"
+          grep -Fx 'NET_PROJECTED_WRAPPER_NATIVE_PASS guests=14' "$RUNNER_TEMP/native.log"
