@@ -10,6 +10,7 @@ dotnet build compiler/Atto.Cil.Compiler/Atto.Cil.Compiler.csproj -c Release
 compiler=compiler/Atto.Cil.Compiler/bin/Release/net8.0/Atto.Cil.Compiler.dll
 host=tests/Atto.Cil.Guest.Host/Atto.Cil.Guest.Host.csproj
 positive=0
+native=0
 negative=0
 for kind in int bool; do
   for shape in direct chain reverse; do
@@ -31,6 +32,18 @@ for kind in int bool; do
     rc=0
     timeout 30s dotnet "$work/managed-$kind-$shape/Atto.Cil.Guest.Host.dll" >"$work/stdout" 2>"$work/stderr" || rc=$?
     test "$rc" = 42 && test ! -s "$work/stdout" && test ! -s "$work/stderr"
+    if [[ "${QUALIFY_NATIVE_AOT:-0}" == 1 ]]; then
+      digest=$(sha256sum artifacts/AttoGuest.dll)
+      dotnet publish "$host" -c Release -r linux-x64 -p:PublishAot=true -t:Rebuild -o "$work/native-$kind-$shape"
+      test "$(sha256sum artifacts/AttoGuest.dll)" = "$digest"
+      app="$work/native-$kind-$shape/Atto.Cil.Guest.Host"
+      bash verification/assert-linux-native-release.sh "$app"
+      rc=0
+      timeout 30s "$app" >"$work/stdout" 2>"$work/stderr" || rc=$?
+      test "$rc" = 42 && test ! -s "$work/stdout" && test ! -s "$work/stderr"
+      native=$((native+1))
+      echo "DENOTE_NATIVEAOT_GUEST_PASS $kind $shape"
+    fi
     rm artifacts/AttoGuest.dll
     positive=$((positive+1))
     echo "DENOTE_CIL_GUEST_PASS $kind $shape"
@@ -51,4 +64,5 @@ reject E_DENOTE_DUPLICATE 'denote type LocalScalar = int; denote type LocalScala
 reject E_TYPE 'denote type LocalScalar = bool; fnc identity(LocalScalar x): LocalScalar { return x; } pub fnc main(): int { if identity(1) then return 42; fi return 0; }'
 reject E_RETURN_TYPE 'denote type LocalScalar = int; fnc identity(LocalScalar x): LocalScalar { return true; } pub fnc main(): int { return identity(42); }'
 test "$positive" = 6 && test "$negative" = 5
-echo "DENOTE_CIL_PASS positive=$positive negative=$negative"
+if [[ "${QUALIFY_NATIVE_AOT:-0}" == 1 ]]; then test "$native" = 6; fi
+echo "DENOTE_CIL_PASS positive=$positive negative=$negative native=$native"
