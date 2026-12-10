@@ -400,7 +400,13 @@ internal static class ActorArenaExternalCompletionSelfTest
         {
             ulong epoch = (ulong)cycle + 1;
             using var arena = new ActorArena(3014, epoch, 1024, 256, 4, 2, 2, budget);
-            string pipeName = "atto-physical-" + Guid.NewGuid().ToString("N");
+            // Unix NamedPipeServerStream prefixes the name with CoreFxPipe_ under
+            // TMPDIR. macOS limits the complete socket path to 104 bytes. Encode
+            // the same GUID in 22 path-safe characters instead of 46, retaining
+            // per-test uniqueness without weakening the physical I/O assertion.
+            string pipeName = Convert.ToBase64String(Guid.NewGuid().ToByteArray())
+                .TrimEnd('=').Replace('+', '-').Replace('/', '_');
+            Require(pipeName.Length == 22, "compact physical pipe identity");
             using var server = new NamedPipeServerStream(pipeName,
                 PipeDirection.In, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
             using var client = new NamedPipeClientStream(".", pipeName,
