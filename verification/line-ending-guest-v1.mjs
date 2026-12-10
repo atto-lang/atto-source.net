@@ -35,6 +35,8 @@ try{
       const built=invoke('bash',['scripts/publish-linux.sh',source,out],600000);
       assert.equal(built.status,0,c.id+' '+built.stderr);
       assert.ok(existsSync(app),c.id);
+      const verified=invoke('bash',['verification/assert-linux-native-release.sh',app],15000);
+      assert.equal(verified.status,0,c.id+' '+verified.stderr);
       const guest=invoke(app,[],15000);
       assert.equal(guest.status,0,c.id);
       assert.equal(guest.stdout,'42\n',c.id);
