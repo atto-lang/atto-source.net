@@ -225,7 +225,7 @@ public static class CilEmitter
                 attributes: MethodBodyAttributes.InitLocals);
             return (bodyOffset, methodCode, localsBlob);
         }, entryName, hostCallIdentity: string.Join(";", program.Instructions
-            .Where(op => op.Opcode is IrOpcode.DotnetMathAbsI64 or IrOpcode.DotnetMathMaxI64 or
+            .Where(op => op.Opcode is IrOpcode.DotnetMathAbsI64 or IrOpcode.DotnetMathMaxI64 or IrOpcode.DotnetMathMinI64 or
                 IrOpcode.StrictRem or IrOpcode.StrictMod or IrOpcode.StrictPow)
             .Select(op => op.Opcode.ToString()).Distinct().Order(StringComparer.Ordinal)),
             unsignedResult: unsignedResult, taskStep: scheduling is not null,
@@ -312,14 +312,16 @@ public static class CilEmitter
     private static int WriteVerifiedIr(VerifiedIrFunction program, InstructionEncoder il,
         MetadataBuilder metadata)
     {
-        // Only two exact, pure scalar framework signatures are available.
+        // Only three exact scalar framework signatures are available.
         // Reference assembly lookup is pinned to the existing System.Runtime
         // identity, never dynamic reflection or host object construction.
         MemberReferenceHandle mathAbs = default;
         MemberReferenceHandle mathMax = default;
+        MemberReferenceHandle mathMin = default;
         bool hasAbs = program.Instructions.Any(op => op.Opcode == IrOpcode.DotnetMathAbsI64);
         bool hasMax = program.Instructions.Any(op => op.Opcode == IrOpcode.DotnetMathMaxI64);
-        if (hasAbs || hasMax)
+        bool hasMin = program.Instructions.Any(op => op.Opcode == IrOpcode.DotnetMathMinI64);
+        if (hasAbs || hasMax || hasMin)
         {
             var math = metadata.AddTypeReference(
                 MetadataTokens.AssemblyReferenceHandle(1),
@@ -344,6 +346,18 @@ public static class CilEmitter
                     });
                 mathMax = metadata.AddMemberReference(math,
                     metadata.GetOrAddString("Max"), metadata.GetOrAddBlob(signature));
+            }
+            if (hasMin)
+            {
+                var signature = new BlobBuilder();
+                new BlobEncoder(signature).MethodSignature().Parameters(
+                    2, result => result.Type().Int64(), parameters =>
+                    {
+                        parameters.AddParameter().Type().Int64();
+                        parameters.AddParameter().Type().Int64();
+                    });
+                mathMin = metadata.AddMemberReference(math,
+                    metadata.GetOrAddString("Min"), metadata.GetOrAddBlob(signature));
             }
         }
         // Named signed-64 Integer.rem/mod/pow: closed static calls into the
@@ -416,6 +430,12 @@ public static class CilEmitter
                 case IrOpcode.DotnetMathAbsI64:
                     il.LoadLocal(operation.Left!.Value);
                     il.Call(mathAbs);
+                    break;
+                case IrOpcode.DotnetMathMinI64:
+                    il.LoadLocal(operation.Left!.Value);
+                    il.LoadLocal(operation.Right!.Value);
+                    il.Call(mathMin);
+                    maxStack = 2;
                     break;
                 case IrOpcode.DotnetMathMaxI64:
                     il.LoadLocal(operation.Left!.Value);
@@ -692,6 +712,15 @@ public static class CilEmitter
                 hash.AppendData(length.ToArray());
                 hash.AppendData(literalBytes);
             }
+        }
+        // Preserve existing identities for modules without host calls. Include
+        // method position and exact member sequence for host-capable modules.
+        foreach (var method in methods)
+        {
+            var identity = CfgCilEmitter.HostCallIdentity(method);
+            if (identity.Length != 0)
+                hash.AppendData(System.Text.Encoding.UTF8.GetBytes(
+                    "atto-cfg-dotnet-host-v1\0" + method.Name + "\0" + identity + "\0"));
         }
         var mvid = new Guid(hash.GetHashAndReset().AsSpan(0, 16));
         metadata.AddModule(0, metadata.GetOrAddString("OresGenerated.dll"),

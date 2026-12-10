@@ -3,6 +3,13 @@ using Mono.Cecil.Cil;
 using Ores.Net.Compiler;
 using Ores.Net.Runtime;
 
+if (args.Length == 1 && args[0] == "--dotnet-host-import")
+{
+    DotnetHostImportTests.Run();
+    Console.WriteLine("NET_DOTNET_HOST_IMPORT_PASS");
+    return;
+}
+
 if (args.Length == 2 && args[0] == "--incremental-declaration-identity")
 {
     IncrementalDeclarationIdentityTests.Run(args[1]);
