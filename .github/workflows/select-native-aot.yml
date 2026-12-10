@@ -36,6 +36,11 @@ jobs:
           dotnet publish verification/Ores.Net.SelectProbe/Ores.Net.SelectProbe.csproj -c Release -r '${{ matrix.rid }}' -o artifacts/select-native -warnaserror
           if ($LASTEXITCODE -ne 0) { throw 'Native select publish failed' }
           $app = './artifacts/select-native/Ores.Net.SelectProbe${{ matrix.suffix }}'
-          $result = (& $app | Out-String).Trim()
-          if ($LASTEXITCODE -ne 0 -or $result -ne 'DOTNET_SELECT_NATIVE_PASS') { throw "Native select tests failed: $result" }
+          $result = @(& $app)
+          $probeExit = $LASTEXITCODE
+          if ($probeExit -ne 0 -or $result.Count -ne 2 -or
+              $result[0] -cne 'NET_IMMEDIATE_FIFO_HISTORY_PASS histories=3072 capacities=3 negative_controls=1' -or
+              $result[1] -cne 'DOTNET_SELECT_NATIVE_PASS') {
+            throw "Native select tests failed: exit=$probeExit output=$($result -join '; ')"
+          }
           Get-FileHash $app -Algorithm SHA256
