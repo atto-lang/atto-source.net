@@ -88,7 +88,7 @@ public sealed record StructuredReturn(int At, StructuredExpr Value) : Structured
 // identity remains an internal CIL implementation detail.
 public sealed record StructuredOverflowCatchReturn(
     int At, StructuredExpr Protected, string? TypeTest,
-    long MatchValue, long FallbackValue) : StructuredStmt(At);
+    long MatchValue, long? FallbackValue) : StructuredStmt(At);
 // Explicit return; and compiler-inserted void fallthrough share a terminator.
 public sealed record StructuredReturnVoid(int At) : StructuredStmt(At);
 public sealed record StructuredIf(int At, StructuredExpr Condition,
@@ -1548,6 +1548,19 @@ public static partial class OresStructuredParser
             expressionHeights.Add(node, height);
             return node;
         }
+        // Unary minus normally remains an explicit checked AST operation.
+        // This terminal handler profile admits signed literals, not arbitrary
+        // expressions. MIN is already normalized by Unary; never negate MIN
+        // here, and never fold nested negations or other arithmetic.
+        private long CatchReturnLiteral(StructuredExpr expression, string diagnostic)
+        {
+            if (expression is StructuredInt integer) return integer.Value;
+            if (expression is StructuredNegate negate &&
+                negate.Value is StructuredInt magnitude && magnitude.Value >= 0)
+                return -magnitude.Value;
+            throw Error(diagnostic);
+        }
+
         private StructuredExpr CheckedNegate(int at, StructuredExpr value)
         {
             int height = Height(value) + 1;
@@ -3223,7 +3236,7 @@ public static partial class OresStructuredParser
 
                 string? typeTest = null;
                 long matchValue;
-                long fallbackValue;
+                long? fallbackValue;
                 if (Take("if"))
                 {
                     if (Name() != catchBinding)
@@ -3237,30 +3250,27 @@ public static partial class OresStructuredParser
                     Expect("{");
                     Expect("return");
                     var matched = Expr(depth + 1);
-                    if (matched is not StructuredInt matchedInt)
-                        throw Error("Error type-match return must be integer literal");
-                    matchValue = matchedInt.Value;
+                    matchValue = CatchReturnLiteral(matched, "Error type-match return must be integer literal");
                     Expect(";");
                     Expect("}");
                     Expect("else");
                     Expect("{");
-                    Expect("return");
-                    var fallback = Expr(depth + 1);
-                    if (fallback is not StructuredInt fallbackInt)
-                        throw Error("Error type-mismatch return must be integer literal");
-                    fallbackValue = fallbackInt.Value;
+                    // Only OverflowException is handled by this restricted
+                    // CIL region. A nonmatching explicit return is not a rethrow.
+                    Expect("throw");
+                    if (Name() != catchBinding)
+                        throw Error("Error mismatch must rethrow the caught binding");
+                    fallbackValue = null;
                     Expect(";");
                     Expect("}");
-                    Expect("fi");
+                    Take("fi");
                 }
                 else
                 {
                     Expect("return");
                     var handled = Expr(depth + 1);
-                    if (handled is not StructuredInt handledInt)
-                        throw Error("Error catch v1 handler must be integer literal");
-                    matchValue = handledInt.Value;
-                    fallbackValue = handledInt.Value;
+                    matchValue = CatchReturnLiteral(handled, "Error catch v1 handler must be integer literal");
+                    fallbackValue = matchValue;
                     Expect(";");
                 }
                 Expect("}");

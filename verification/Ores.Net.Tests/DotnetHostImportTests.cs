@@ -387,13 +387,16 @@ internal static class DotnetHostImportTests
     private static void StructuredOverflowRegions()
     {
         const string prefix = "import dotnet \"System.Math\" as Math; ";
-        const string handler = " } catch(err){if err is type ArithmeticOverflowError{return 73;}else{return 99;}fi} finally{} }";
+        const string handler = " } catch(err){if err is type ArithmeticOverflowError{return 73;}else{throw err;}} finally{} }";
         var grant = DotnetHostImportPolicy.MathI64V0;
         var guests = new[] {
             (prefix + "pub fnc main():int{try{return Math.Abs(-42);" + handler, 42L),
             (prefix + "pub fnc main():int{try{return Math.Abs(-9223372036854775808);" + handler, 73L),
             (prefix + "fnc inner(int x):int{return Math.Abs(x);} fnc outer(int x):int{return inner(x);} pub fnc main():int{try{return outer(-9223372036854775808);" + handler, 73L),
             ("fnc add(int x):int{return x+1;} pub fnc main():int{try{return add(9223372036854775807);" + handler, 73L),
+            ("pub fnc main():int{try{return 9223372036854775807+1;" + handler.Replace("return 73;", "return -91;"), -91L),
+            ("pub fnc main():int{try{return 9223372036854775807+1;" + handler.Replace("return 73;", "return -9223372036854775808;"), long.MinValue),
+            ("pub fnc main():int{try{return 9223372036854775807+1;}catch(err){return -91;}finally{}}", -91L),
         };
         foreach (var (source, expected) in guests)
         {
@@ -415,6 +418,19 @@ internal static class DotnetHostImportTests
                 .GetMethod("Run")!.Invoke(null, null);
             Check(result is long value && value == expected, "executed guest overflow result");
         }
+
+        // Signed literal admission is deliberately narrower than expression folding.
+        foreach (string invalid in new[] { "1+2", "-(1+2)", "--1", "-(-9223372036854775808)", "9223372036854775808" })
+        {
+            string malformed = "pub fnc main():int{try{return 1+2;" +
+                handler.Replace("return 73;", "return " + invalid + ";");
+            Reject(() => OresStructuredCfgLowering.LowerModule(malformed, grant), "nonliteral handler " + invalid);
+        }
+
+        foreach (string wrong in new[] { "return 99;", "return -99;", "throw other;" })
+            Reject(() => OresStructuredCfgLowering.LowerModule(
+                "pub fnc main():int{try{return 1+2;" + handler.Replace("throw err;", wrong), grant),
+                "nonmatching handler must rethrow exact binding");
 
         // A typed overflow catch must not consume a different CLR exception.
         var differentError = OresStructuredCfgLowering.LowerModule(
