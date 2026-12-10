@@ -31,6 +31,7 @@ output="artifacts/foreign-overflow-${head:0:12}-$$"
 dotnet run --project verification/Ores.Net.Tests/Ores.Net.Tests.csproj -c Release -- --dotnet-host-import | tee "$work/managed.log"
 grep -Fx NET_DOTNET_HOST_IMPORT_PASS "$work/managed.log"
 grep -Fx 'NET_FOREIGN_OVERFLOW_DIFFERENTIAL_PASS cases=729 success=576 recovery=153' "$work/managed.log"
+grep -Fx 'NET_STRUCTURED_OVERFLOW_DIFFERENTIAL_PASS cases=108' "$work/managed.log"
 grep -Fx 'NET_CFG_EDGE_TRANSFER_PASS cases=81' "$work/managed.log"
 count=0
 run_case() {
