@@ -42,6 +42,8 @@ internal static class Program
     {
         if(s[owner].Gen==long.MaxValue)return null;
         var gen=s[owner].Gen+1;
+        // Reserve the last representable generation for retirement.
+        if(node>=0&&gen==long.MaxValue)return null;
         var next=(Slot[])s.Clone();next[owner]=new Slot(node,gen);
         if(!Fits(Charges(next)))return null;
         s[owner]=next[owner];return new Handle(owner,gen);
@@ -49,22 +51,25 @@ internal static class Program
     private static Handle? Reserve(Slot[] s,int o,int n)=>s[o].Node<0?Replace(s,o,n):null;
     private static Handle? Transfer(Slot[] s,Handle h,int n)=>Valid(s,h)&&s[h.Owner].Node!=n?Replace(s,h.Owner,n):null;
     private static bool Retire(Slot[] s,Handle h)=>Valid(s,h)&&Replace(s,h.Owner,-1).HasValue;
-    // Boundary characterization of the existing fail-closed generation policy.
-    // At exhaustion an occupied owner cannot retire; do not claim drain liveness.
+    // Terminal generation is reserved for retirement, not occupancy.
     private static void CheckGenerationBoundary()
     {
-        Slot[] s={new(-1,long.MaxValue),new(-1,0)};
+        Slot[] s={new(-1,long.MaxValue-1),new(-1,0)};
         var before=(Slot[])s.Clone();
         Require(Reserve(s,0,0) is null && s.AsSpan().SequenceEqual(before));
-        s[0]=new(0,long.MaxValue);
+        s[0]=new(-1,long.MaxValue-2);
+        var h=Reserve(s,0,0)??throw new InvalidOperationException("last reservation");
+        Require(h.Gen==long.MaxValue-1);
         before=(Slot[])s.Clone();
-        var max=new Handle(0,long.MaxValue);
-        Require(Transfer(s,max,3) is null && s.AsSpan().SequenceEqual(before));
-        Require(!Retire(s,max) && s.AsSpan().SequenceEqual(before));
-        s[0]=new(-1,long.MaxValue-1);
-        Require(Reserve(s,0,0)==max);
+        Require(Transfer(s,h,3) is null && s.AsSpan().SequenceEqual(before));
+        Require(Retire(s,h));
+        Require(s[0]==new Slot(-1,long.MaxValue));
+        Require(Equal(Charges(s),new long[6,2]));
         before=(Slot[])s.Clone();
-        Require(!Retire(s,max) && s.AsSpan().SequenceEqual(before));
+        Require(!Retire(s,h)&&Transfer(s,h,3) is null&&Reserve(s,0,0) is null);
+        Require(s.AsSpan().SequenceEqual(before));
+        var other=Reserve(s,1,5)??throw new InvalidOperationException("other owner");
+        Require(Retire(s,other)&&s[0]==before[0]&&Equal(Charges(s),new long[6,2]));
     }
     private static void Main()
     {
@@ -129,7 +134,7 @@ internal static class Program
         Require(staleAttempts==2320);
         Require(fullDigest=="81b5a328d023c514e205324652befbb008b3ed38394a93f2808b78b61bc81056");
         Require(accepted==133524&&denied==286380);
-        Console.WriteLine($"CBC_FULL_STATE_PASS stale={staleAttempts} sha256={fullDigest} exhaustion=fail-closed-not-live");
+        Console.WriteLine($"CBC_FULL_STATE_PASS stale={staleAttempts} sha256={fullDigest} exhaustion=terminal-empty");
         Require(digest=="15b567505ebbe820d9af35bdb71ec495b41fd3f7c45cf8ed00f1bb846fbca913");
         Console.WriteLine($"CBC_TREE_PARITY_PASS histories={histories} operations={histories*4} accepted={accepted} denied={denied} sha256={digest}");
     }
