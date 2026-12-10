@@ -3,6 +3,7 @@ on:
   pull_request:
     paths:
       - 'formal/StopTicketIdentity.smt2'
+      - 'formal/StopLedgerLifecycle.smt2'
       - 'runtime/Ores.Net.Runtime/SupervisorStopLedger.cs'
       - '.github/workflows/stop-ticket-identity.yml'
   workflow_dispatch:
@@ -28,3 +29,7 @@ jobs:
           z3 -smt2 formal/StopTicketIdentity.smt2 | tee "$RUNNER_TEMP/stop-ticket-proof.txt"
           printf '%s\n' unsat unsat unsat unsat unsat sat sat sat sat sat > "$RUNNER_TEMP/stop-ticket-expected.txt"
           diff -u "$RUNNER_TEMP/stop-ticket-expected.txt" "$RUNNER_TEMP/stop-ticket-proof.txt"
+          test "$(git hash-object formal/StopLedgerLifecycle.smt2)" = 6f4bb19e93891aa278515704d96d0d22ec0abaa4
+          z3 -smt2 formal/StopLedgerLifecycle.smt2 | tee "$RUNNER_TEMP/stop-lifecycle.txt"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat unsat unsat sat sat sat sat > "$RUNNER_TEMP/stop-lifecycle-expected.txt"
+          diff -u "$RUNNER_TEMP/stop-lifecycle-expected.txt" "$RUNNER_TEMP/stop-lifecycle.txt"
