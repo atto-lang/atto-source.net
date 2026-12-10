@@ -6,6 +6,13 @@ internal static class DotnetHostImportTests
 {
     public static void Run()
     {
+        MinForwardPort();
+        StructuredCfgMinMax();
+        StructuredSourceMinMax();
+        StructuredSourceAbs();
+        StructuredForeignOverflowRegion();
+        StructuredForeignOverflowDifferential();
+        SimultaneousCfgEdgeTransfers();
         const string source =
             "import dotnet \"System.Math\" as HostMath; " +
             "pub fnc main() -> int { return HostMath.Abs(-42); }";
@@ -190,6 +197,433 @@ internal static class DotnetHostImportTests
                 new IrInstruction(1, IrOpcode.DotnetMathMaxI64, IrValueType.I64,
                     Left: 0, Right: 4)
             }, 1), grant), "forged forward SSA Max argument allowed");
+    }
+
+    private static void MinForwardPort()
+    {
+        const string prefix = "import dotnet \"System.Math\" as Math; pub fnc main() -> int { return ";
+        const string min = prefix + "Math.Min(10,42); }";
+        const string max = prefix + "Math.Max(10,42); }";
+        var grant = DotnetHostImportPolicy.MathI64V0;
+        Reject(() => OresParser.Parse(min), "Min requires explicit capability");
+        Reject(() => OresParser.Parse(prefix + "Math.Min(1); }", grant), "Min wrong arity");
+        Reject(() => OresParser.Parse(prefix + "Math.Min(1,2,3); }", grant), "Min extra operand");
+        Reject(() => OresIrLowering.Lower(new DotnetMathMinI64(new Literal(1), new Literal(2))), "Min forged AST requires capability");
+        var minIr = OresIrLowering.Lower(OresParser.Parse(min, grant), policy: grant);
+        var maxIr = OresIrLowering.Lower(OresParser.Parse(max, grant), policy: grant);
+        Check(minIr.Instructions.Count(x => x.Opcode == IrOpcode.DotnetMathMinI64) == 1, "Min exact SSA opcode");
+        Reject(() => StaticFactsV0Exporter.FromCompiledScalarSource(min, grant), "Min omitted from external call facts");
+        Reject(() => ManagedSourceEmitter.Emit(minIr, ManagedSourceTarget.CSharp), "Min unsupported managed source emission");
+        Reject(() => ManagedSourceEmitter.Emit(minIr, ManagedSourceTarget.FSharp), "Min unsupported managed source emission");
+        Reject(() => OresIrVerifier.Verify(new IrFunction("main", IrValueType.I64,
+            new[] { new IrInstruction(0, IrOpcode.ConstantI64, IrValueType.I64, Constant: 1),
+                    new IrInstruction(1, IrOpcode.DotnetMathMinI64, IrValueType.I64, Left: 0, Right: 1) }, 1), grant), "Min forward SSA reference");
+        string dir = Path.Combine(Path.GetTempPath(), "atto-min-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            string minPath = Path.Combine(dir, "min.dll"), maxPath = Path.Combine(dir, "max.dll"), repeat = Path.Combine(dir, "repeat.dll");
+            CilEmitter.EmitLibrary(minIr, minPath);
+            CilEmitter.EmitLibrary(maxIr, maxPath);
+            CilEmitter.EmitLibrary(minIr, repeat);
+            Check(File.ReadAllBytes(minPath).AsSpan().SequenceEqual(File.ReadAllBytes(repeat)), "Min deterministic CIL");
+            using var minAssembly = AssemblyDefinition.ReadAssembly(minPath);
+            using var maxAssembly = AssemblyDefinition.ReadAssembly(maxPath);
+            Check(minAssembly.MainModule.Mvid != maxAssembly.MainModule.Mvid, "Min/Max must have distinct MVIDs");
+            var call = minAssembly.MainModule.Types.Single(x => x.FullName == "Oreslang.Generated.OresProgram")
+                .Methods.Single(x => x.Name == "Run").Body.Instructions.Single(x => x.OpCode == OpCodes.Call);
+            var method = (MethodReference)call.Operand;
+            Check(method.Name == "Min" && method.DeclaringType.FullName == "System.Math" && !method.HasThis &&
+                  method.ReturnType.FullName == "System.Int64" && method.Parameters.Count == 2 &&
+                  method.Parameters.All(p => p.ParameterType.FullName == "System.Int64"), "Min exact static CLR signature");
+        }
+        finally { Directory.Delete(dir, recursive: true); }
+    }
+
+    private static void StructuredCfgMinMax()
+    {
+        var grant = DotnetHostImportPolicy.MathI64V0;
+        CfgFunction Make(CfgInstruction call, bool leftBool = false) => new("main", IrValueType.I64,
+            "entry", new[]
+            {
+                new CfgBlock("entry", Array.Empty<CfgParameter>(), new[]
+                {
+                    leftBool ? new CfgInstruction(0, CfgOpcode.ConstantBool, IrValueType.Bool, BoolConstant: true)
+                             : new CfgInstruction(0, CfgOpcode.ConstantI64, IrValueType.I64, I64Constant: 10),
+                    new CfgInstruction(1, CfgOpcode.ConstantI64, IrValueType.I64, I64Constant: 42),
+                    call
+                }, new CfgReturn(2))
+            });
+        var min = new CfgInstruction(2, CfgOpcode.DotnetMathMinI64, IrValueType.I64, Left: 0, Right: 1);
+        var max = min with { Opcode = CfgOpcode.DotnetMathMaxI64 };
+        Reject(() => OresCfgVerifier.Verify(Make(min)), "CFG Min requires capability");
+        Reject(() => OresCfgVerifier.Verify(Make(max)), "CFG Max requires capability");
+        Reject(() => OresCfgVerifier.Verify(Make(min with { Right = null }), hostPolicy: grant), "CFG host call missing operand");
+        Reject(() => OresCfgVerifier.Verify(Make(min with { Right = 2 }), hostPolicy: grant), "CFG host call self use");
+        Reject(() => OresCfgVerifier.Verify(Make(min with { Right = 99 }), hostPolicy: grant), "CFG host call undefined operand");
+        Reject(() => OresCfgVerifier.Verify(Make(min, leftBool: true), hostPolicy: grant), "CFG host call bool operand");
+        Reject(() => OresCfgVerifier.Verify(Make(min with { Target = "Other" }), hostPolicy: grant), "CFG forged host target");
+        Reject(() => OresCfgVerifier.Verify(Make(min with { TextOperand = "Other" }), hostPolicy: grant), "CFG forged host text");
+        Reject(() => OresCfgVerifier.Verify(Make(min with { Arguments = new[] { 0, 1 } }), hostPolicy: grant), "CFG forged host arguments");
+        Reject(() => OresCfgVerifier.Verify(Make(min with { I64Constant = 7 }), hostPolicy: grant), "CFG forged host literal");
+        var verifiedMin = OresCfgVerifier.Verify(Make(min), hostPolicy: grant);
+        var verifiedMax = OresCfgVerifier.Verify(Make(max), hostPolicy: grant);
+        string dir = Path.Combine(Path.GetTempPath(), "atto-cfg-math-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            string minPath = Path.Combine(dir, "min.dll"), maxPath = Path.Combine(dir, "max.dll"), repeat = Path.Combine(dir, "repeat.dll");
+            CilEmitter.EmitLibrary(verifiedMin, minPath);
+            CilEmitter.EmitLibrary(verifiedMax, maxPath);
+            CilEmitter.EmitLibrary(verifiedMin, repeat);
+            Check(File.ReadAllBytes(minPath).AsSpan().SequenceEqual(File.ReadAllBytes(repeat)), "CFG Math deterministic bytes");
+            using var minAsm = AssemblyDefinition.ReadAssembly(minPath);
+            using var maxAsm = AssemblyDefinition.ReadAssembly(maxPath);
+            Check(minAsm.MainModule.Mvid != maxAsm.MainModule.Mvid, "CFG Min/Max MVID distinction");
+            foreach (var pair in new[] { (minAsm, "Min"), (maxAsm, "Max") })
+            {
+                var run = pair.Item1.MainModule.Types.Single(x => x.FullName == "Oreslang.Generated.OresProgram")
+                    .Methods.Single(x => x.Name == "Run");
+                var call = (MethodReference)run.Body.Instructions.Single(x => x.OpCode == OpCodes.Call).Operand;
+                Check(call.Name == pair.Item2 && call.DeclaringType.FullName == "System.Math" && !call.HasThis &&
+                    call.ReturnType.FullName == "System.Int64" && call.Parameters.Count == 2 &&
+                    call.Parameters.All(p => p.ParameterType.FullName == "System.Int64") &&
+                    call.DeclaringType.Scope is AssemblyNameReference reference &&
+                    reference.Name == "System.Runtime" && reference.Version.Major == 10,
+                    "CFG exact static Math signature");
+            }
+        }
+        finally { Directory.Delete(dir, recursive: true); }
+    }
+
+    private static void StructuredSourceMinMax()
+    {
+        const string prefix = "import dotnet \"System.Math\" as Math; ";
+        var grant = DotnetHostImportPolicy.MathI64V0;
+        string[] guests = {
+            "pub fnc main():int{return Math.Max(Math.Min(42,70),9);}",
+            "fnc cap(int x):int{return Math.Min(x,42);} pub fnc main():int{if true{return cap(99);}else{return 0;}}",
+            "pub fnc main():int{let int i=0;while i<42{set i=Math.Min(i+1,42);}return Math.Max(i,0);}",
+        };
+        foreach (var guest in guests)
+        {
+            Reject(() => OresStructuredCfgLowering.LowerModule(prefix + guest), "structured host grant required");
+            var module = OresStructuredCfgLowering.LowerModule(prefix + guest, grant);
+            var bytes = CilEmitter.BuildLibrary(module);
+            Check(bytes.AsSpan().SequenceEqual(CilEmitter.BuildLibrary(module)), "structured source deterministic CIL");
+            using var stream = new MemoryStream(bytes);
+            using var asm = AssemblyDefinition.ReadAssembly(stream);
+            var calls = asm.MainModule.Types.Single(x => x.FullName == "Oreslang.Generated.OresProgram")
+                .Methods.SelectMany(m => m.Body.Instructions)
+                .Where(i => i.OpCode == OpCodes.Call).Select(i => (MethodReference)i.Operand)
+                .Where(m => m.DeclaringType.FullName == "System.Math").ToArray();
+            Check(calls.Length > 0 && calls.All(m => m.Name is "Min" or "Max" && !m.HasThis &&
+                m.ReturnType.FullName == "System.Int64" && m.Parameters.Count == 2 &&
+                m.Parameters.All(p => p.ParameterType.FullName == "System.Int64")), "structured exact Math call");
+        }
+        foreach (var guest in new[] {
+            "fnc main():int{return Math.Min(1);}",
+            "fnc main():int{return Math.Max(1,2,3);}",
+            "fnc main():int{return Math.Min(true,2);}",
+            "fnc main():int{return Math.Pow(1,2);}",
+            "fnc main():int{let int Math=1;return Math;}",
+            "fnc Math(int x):int{return x;} fnc main():int{return Math(42);}",
+            "fnc main():int{return Math;}",
+            "import dotnet \"System.Math\" as Other; fnc main():int{return 42;}"
+        })
+            Reject(() => OresStructuredCfgLowering.LowerModule(prefix + guest, grant), "unsupported structured import " + guest);
+        Reject(() => OresStructuredCfgLowering.LowerModule("import dotnet \"System.IO.File\" as File; fnc main():int{return 42;}", grant),
+            "structured unauthorized class");
+    }
+
+    private static void StructuredSourceAbs()
+    {
+        const string prefix = "import dotnet \"System.Math\" as Math; ";
+        var grant = DotnetHostImportPolicy.MathI64V0;
+        const string nested = "pub fnc main():int{return Math.Max(Math.Abs(-42),Math.Min(Math.Abs(-7),9));}";
+        Reject(() => OresStructuredCfgLowering.LowerModule(prefix + nested), "structured Abs requires grant");
+        foreach (var body in new[] {
+            "fnc main():int{return Math.Abs();}",
+            "fnc main():int{return Math.Abs(1,2);}",
+            "fnc main():int{return Math.Abs(true);}",
+            "fnc main():int{return Math.Abs(-42).GetType();}",
+            "fnc main():int{return trap Math.Abs(-1);}",
+            "fnc helper(int x):int{return Math.Abs(x);} fnc main():int{return trap helper(-1);}"
+        })
+            Reject(() => OresStructuredCfgLowering.LowerModule(prefix + body, grant), "structured Abs negative " + body);
+
+        CfgFunction Make(CfgInstruction op) => new("main", IrValueType.I64, "entry",
+            new[] { new CfgBlock("entry", Array.Empty<CfgParameter>(), new[] {
+                new CfgInstruction(0, CfgOpcode.ConstantI64, IrValueType.I64, I64Constant: -42), op
+            }, new CfgReturn(1)) });
+        var abs = new CfgInstruction(1, CfgOpcode.DotnetMathAbsI64, IrValueType.I64, Left: 0);
+        Reject(() => OresCfgVerifier.Verify(Make(abs)), "CFG Abs grant required");
+        Reject(() => OresCfgVerifier.Verify(Make(abs with { Right = 0 }), hostPolicy: grant), "CFG Abs wrong arity");
+        Reject(() => OresCfgVerifier.Verify(Make(abs with { Left = 1 }), hostPolicy: grant), "CFG Abs self reference");
+        Reject(() => OresCfgVerifier.Verify(Make(abs with { Left = 99 }), hostPolicy: grant), "CFG Abs undefined");
+        Reject(() => OresCfgVerifier.Verify(Make(abs with { Target = "Other" }), hostPolicy: grant), "CFG Abs forged target");
+        _ = OresCfgVerifier.Verify(Make(abs), hostPolicy: grant);
+
+        foreach (var body in new[] { nested,
+            "fnc main():int{return Math.Abs(-9223372036854775808);}",
+            "fnc main():int{return Math.Abs(-9223372036854775807);}" })
+        {
+            var module = OresStructuredCfgLowering.LowerModule(prefix + body, grant);
+            var bytes = CilEmitter.BuildLibrary(module);
+            Check(bytes.AsSpan().SequenceEqual(CilEmitter.BuildLibrary(module)), "Abs deterministic CIL");
+            using var stream = new MemoryStream(bytes);
+            using var assembly = AssemblyDefinition.ReadAssembly(stream);
+            var calls = assembly.MainModule.Types.Single(x => x.FullName == "Oreslang.Generated.OresProgram")
+                .Methods.Single(x => x.Name == "Run").Body.Instructions
+                .Where(i => i.OpCode == OpCodes.Call).Select(i => (MethodReference)i.Operand).ToArray();
+            Check(calls.Any(m => m.Name == "Abs") && calls.Where(m => m.Name == "Abs").All(m =>
+                m.DeclaringType.FullName == "System.Math" && !m.HasThis &&
+                m.ReturnType.FullName == "System.Int64" && m.Parameters.Count == 1 &&
+                m.Parameters[0].ParameterType.FullName == "System.Int64"), "exact Abs(Int64)");
+            if (body == nested)
+                Check(calls.Select(m => m.Name).SequenceEqual(new[] { "Abs", "Abs", "Min", "Max" }),
+                    "foreign calls preserve left-to-right order");
+        }
+    }
+
+    private static void StructuredForeignOverflowRegion()
+    {
+        const string prefix = "import dotnet \"System.Math\" as Math; ";
+        var grant = DotnetHostImportPolicy.MathI64V0;
+        const string start = "pub fnc main():int{try{return ";
+        const string end = ";}catch(e){return 42;}finally{}}";
+        foreach (var test in new[] {
+            (prefix + start + "Math.Abs(-7)" + end, 7L),
+            (prefix + start + "Math.Abs(-9223372036854775808)" + end, 42L),
+            (prefix + "fnc helper(int x):int{return Math.Abs(x);} " + start + "helper(-9223372036854775808)" + end, 42L),
+            (prefix + start + "Math.Max(Math.Abs(-9223372036854775808),Math.Abs(-1))" + end, 42L),
+            (prefix + start + "Math.Max(Math.Abs(-1),Math.Abs(-9223372036854775808))" + end, 42L),
+            (prefix + "fnc helper(int x):int{return Math.Abs(x);} " + start + "helper(-7)" + end, 7L),
+            (prefix + "fnc inner(int x):int{return Math.Abs(x);} fnc outer(int x):int{return inner(x);} " +
+                start + "outer(-9223372036854775808)" + end, 42L),
+            (prefix + start + "Math.Abs(-9223372036854775808)" +
+                ";}catch(e){if e is type ArithmeticOverflowError{return 42;}else{return -1;}fi}finally{}}", 42L),
+            (prefix + start + "Math.Abs(-9223372036854775808)" +
+                ";}catch(e){return -17;}finally{}}", -17L),
+            (prefix + start + "Math.Abs(-9223372036854775808)" +
+                ";}catch(e){return -9223372036854775807;}finally{}}", long.MinValue + 1),
+            (prefix + start + "Math.Abs(-9223372036854775808)" +
+                ";}catch(e){return -9223372036854775808;}finally{}}", long.MinValue),
+            (prefix + start + "Math.Abs(-9223372036854775808)" +
+                ";}catch(e){if e is type Error{return -17;}else{return -1;}fi}finally{}}", -17L)
+        })
+        {
+            var graph = OresStructuredCfgLowering.LowerModule(test.Item1, grant);
+            byte[] bytes = CilEmitter.BuildLibrary(graph);
+            Check(bytes.AsSpan().SequenceEqual(CilEmitter.BuildLibrary(graph)), "overflow region deterministic CIL");
+            using var stream = new MemoryStream(bytes);
+            using var assembly = AssemblyDefinition.ReadAssembly(stream);
+            var run = assembly.MainModule.Types.Single(x => x.FullName == "Oreslang.Generated.OresProgram")
+                .Methods.Single(x => x.Name == "Run");
+            var eh = run.Body.ExceptionHandlers.Single();
+            Check(eh.HandlerType == ExceptionHandlerType.Catch && eh.CatchType.FullName == "System.OverflowException" &&
+                eh.HandlerStart.OpCode == OpCodes.Pop && eh.TryEnd == eh.HandlerStart &&
+                run.Body.Instructions.Count(x => x.OpCode == OpCodes.Leave || x.OpCode == OpCodes.Leave_S) == 2,
+                "exact typed overflow region and empty-stack leaves");
+            var instructions = run.Body.Instructions;
+            int tryStart = instructions.IndexOf(eh.TryStart), tryEnd = instructions.IndexOf(eh.TryEnd);
+            int handlerEnd = instructions.IndexOf(eh.HandlerEnd);
+            Check(tryStart > 0 && tryStart < tryEnd && tryEnd < handlerEnd &&
+                instructions[tryStart - 1].OpCode == OpCodes.Nop,
+                "protected entry follows ordinary-branch landing nop");
+            var leaves = instructions.Where(i => i.OpCode == OpCodes.Leave || i.OpCode == OpCodes.Leave_S).ToArray();
+            Check(instructions.IndexOf(leaves[0]) >= tryStart && instructions.IndexOf(leaves[0]) < tryEnd &&
+                instructions.IndexOf(leaves[1]) >= tryEnd && instructions.IndexOf(leaves[1]) < handlerEnd &&
+                leaves[0].Operand is Instruction normalJoin && leaves[1].Operand is Instruction catchJoin &&
+                normalJoin == catchJoin && instructions.IndexOf(normalJoin) >= handlerEnd,
+                "both normal and catch exits leave to the same unprotected join");
+            Check(instructions.Skip(tryStart).Take(tryEnd - tryStart).Any(i => i.OpCode == OpCodes.Call),
+                "protected range includes the fallible call");
+            Check(eh.CatchType.Scope is AssemblyNameReference reference && reference.Name == "System.Runtime",
+                "overflow transport uses pinned framework type");
+            var context = new System.Runtime.Loader.AssemblyLoadContext("overflow-region-test", isCollectible: true);
+            try
+            {
+                using var executable = new MemoryStream(bytes);
+                var loaded = context.LoadFromStream(executable);
+                var result = loaded.GetType("Oreslang.Generated.OresProgram", throwOnError: true)!
+                    .GetMethod("Run")!.Invoke(null, null);
+                Check(result is long actual && actual == test.Item2, "actual emitted CIL overflow recovery result");
+            }
+            finally { context.Unload(); }
+        }
+        foreach (string invalid in new[] { "1+2", "--1", "-(-9223372036854775808)", "-9223372036854775809" })
+            Reject(() => OresStructuredCfgLowering.LowerModule(prefix + start +
+                "Math.Abs(-9223372036854775808);}catch(e){return " + invalid + ";}finally{}}", grant),
+                "nonliteral or unrepresentable catch return: " + invalid);
+        foreach (string invalidType in new[] { "DivisionByZeroError", "Option", "CustomError" })
+            Reject(() => OresStructuredCfgLowering.LowerModule(prefix + start +
+                "Math.Abs(-9223372036854775808);}catch(e){if e is type " + invalidType +
+                "{return 42;}else{return -1;}fi}finally{}}", grant),
+                "unsupported nominal overflow catch type: " + invalidType);
+        // A distinct CLR arithmetic exception must bypass the overflow-only handler.
+        string otherFailure = prefix + "fnc div(int x):int{return 7/x;} " +
+            start + "div(Math.Abs(0))" + end;
+        var otherGraph = OresStructuredCfgLowering.LowerModule(otherFailure, grant);
+        var otherBytes = CilEmitter.BuildLibrary(otherGraph);
+        var otherContext = new System.Runtime.Loader.AssemblyLoadContext("overflow-type-isolation", isCollectible: true);
+        try
+        {
+            using var executable = new MemoryStream(otherBytes);
+            var loaded = otherContext.LoadFromStream(executable);
+            var entry = loaded.GetType("Oreslang.Generated.OresProgram", throwOnError: true)!.GetMethod("Run")!;
+            bool escaped = false;
+            try { entry.Invoke(null, null); }
+            catch (System.Reflection.TargetInvocationException ex) when (ex.InnerException is DivideByZeroException)
+            { escaped = true; }
+            Check(escaped, "non-overflow exception bypasses typed overflow handler");
+        }
+        finally { otherContext.Unload(); }
+        Reject(() => OresStructuredCfgLowering.LowerModule(prefix + start + "Math.Abs(-7)" + end), "catch requires host grant");
+        // Exceptional paths may not observe a protected result which was never produced.
+        var valid = OresStructuredCfgLowering.LowerModule(prefix + start + "Math.Abs(-7)" + end, grant).Main;
+        var region = valid.Blocks.Single(b => b.OverflowTarget is not null);
+        var jump = (CfgJump)region.Terminator;
+        var badBlocks = valid.Blocks.Select(b => b.Name == jump.Target
+            ? b with { Terminator = new CfgReturn(jump.Arguments[0]) } : b).ToArray();
+        Reject(() => OresCfgVerifier.Verify(new CfgFunction(valid.Name, valid.ResultType, valid.Entry, badBlocks), hostPolicy: grant),
+            "protected SSA result cannot escape via exceptional join");
+        var bypass = valid.Blocks.Select(b => b.Name == valid.Entry
+            ? b with { Terminator = new CfgJump(region.OverflowTarget!, Array.Empty<int>()) } : b).ToArray();
+        Reject(() => OresCfgVerifier.Verify(new CfgFunction(valid.Name, valid.ResultType, valid.Entry, bypass), hostPolicy: grant),
+            "ordinary edge cannot enter handler");
+    }
+
+    private static void StructuredForeignOverflowDifferential()
+    {
+        const string source = "import dotnet \"System.Math\" as Math; " +
+            "fnc eval(int a,int b,int c):int{try{return Math.Max(Math.Abs(a),Math.Min(Math.Abs(b),c));}" +
+            "catch(e){return -17;}finally{}} pub fnc main():int{return eval(-42,-7,9);}";
+        var graph = OresStructuredCfgLowering.LowerModule(source, DotnetHostImportPolicy.MathI64V0);
+        byte[] bytes = CilEmitter.BuildLibrary(graph);
+        Check(bytes.AsSpan().SequenceEqual(CilEmitter.BuildLibrary(graph)), "differential CIL deterministic bytes");
+        var context = new System.Runtime.Loader.AssemblyLoadContext("overflow-differential", isCollectible: true);
+        try
+        {
+            using var executable = new MemoryStream(bytes);
+            var loaded = context.LoadFromStream(executable);
+            var helper = loaded.GetType("Oreslang.Generated.OresProgram", throwOnError: true)!
+                .GetMethod("helper_eval", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
+            Check(helper is not null && helper.GetParameters().Length == 3, "compiled helper boundary");
+            long[] values = { long.MinValue, long.MinValue + 1, -42, -1, 0, 1, 42, long.MaxValue - 1, long.MaxValue };
+            int successes = 0, caught = 0;
+            foreach (long a in values)
+            foreach (long b in values)
+            foreach (long c in values)
+            {
+                // Independent wider arithmetic oracle: never uses System.Math.Abs(long),
+                // Min or Max; checks range before converting to the guest result.
+                System.Numerics.BigInteger wideA = a, wideB = b;
+                if (wideA.Sign < 0) wideA = -wideA;
+                if (wideB.Sign < 0) wideB = -wideB;
+                long expected;
+                if (wideA > long.MaxValue || wideB > long.MaxValue)
+                {
+                    expected = -17;
+                    caught++;
+                }
+                else
+                {
+                    long x = (long)wideA, y = (long)wideB;
+                    long min = y < c ? y : c;
+                    expected = x > min ? x : min;
+                    successes++;
+                }
+                object? result = helper!.Invoke(null, new object[] { a, b, c });
+                Check(result is long actual && actual == expected,
+                    $"generated CIL differential mismatch: {a},{b},{c}");
+            }
+            Check(successes == 576 && caught == 153, "complete signed-boundary differential corpus");
+            Console.WriteLine($"NET_FOREIGN_OVERFLOW_DIFFERENTIAL_PASS cases={successes + caught} success={successes} recovery={caught}");
+        }
+        finally { context.Unload(); }
+    }
+
+    // Exercise the real verified CFG -> CIL emitter and execution engine.
+    // Source arguments may alias destination locals on a loop back edge.
+    private static void SimultaneousCfgEdgeTransfers()
+    {
+        const IrValueType i64 = IrValueType.I64;
+        CfgInstruction Literal(int id, long value) =>
+            new(id, CfgOpcode.ConstantI64, i64, I64Constant: value);
+        CfgInstruction Binary(int id, CfgOpcode opcode, int left, int right,
+            IrValueType type = IrValueType.I64) =>
+            new(id, opcode, type, Left: left, Right: right);
+        string dir = Path.Combine(Path.GetTempPath(), "atto-edge-copy-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            int cases = 0;
+            foreach (int turns in new[] { 0, 1, 3 })
+            for (int a = 0; a < 3; a++)
+            for (int b = 0; b < 3; b++)
+            for (int c = 0; c < 3; c++)
+            {
+                int[] mapping = { a, b, c };
+                var blocks = new[]
+                {
+                    new CfgBlock("entry", Array.Empty<CfgParameter>(),
+                        new[] { Literal(0, 1), Literal(1, 2), Literal(2, 3), Literal(3, 0) },
+                        new CfgJump("loop", new[] { 0, 1, 2, 3 })),
+                    new CfgBlock("loop",
+                        new[] { new CfgParameter(4, i64), new CfgParameter(5, i64),
+                                new CfgParameter(6, i64), new CfgParameter(7, i64) },
+                        new[] { Literal(8, turns), Literal(9, 1),
+                            Binary(10, CfgOpcode.LessThanI64, 7, 8, IrValueType.Bool),
+                            Binary(11, CfgOpcode.CheckedAdd, 7, 9) },
+                        new CfgBranch(10, "loop", new[] { 4 + a, 4 + b, 4 + c, 11 },
+                            "done", new[] { 4, 5, 6 })),
+                    new CfgBlock("done",
+                        new[] { new CfgParameter(12, i64), new CfgParameter(13, i64),
+                                new CfgParameter(14, i64) },
+                        new[] { Literal(15, 100), Literal(16, 10),
+                            Binary(17, CfgOpcode.CheckedMultiply, 12, 15),
+                            Binary(18, CfgOpcode.CheckedMultiply, 13, 16),
+                            Binary(19, CfgOpcode.CheckedAdd, 17, 18),
+                            Binary(20, CfgOpcode.CheckedAdd, 19, 14) },
+                        new CfgReturn(20))
+                };
+                var verified = OresCfgVerifier.Verify(new CfgFunction("main", i64, "entry", blocks));
+                string path = Path.Combine(dir, "edge-" + cases + ".dll");
+                CilEmitter.EmitLibrary(verified, path);
+                byte[] bytes = File.ReadAllBytes(path);
+                using (var stream = new MemoryStream(bytes))
+                using (var assembly = AssemblyDefinition.ReadAssembly(stream))
+                {
+                    var run = assembly.MainModule.Types.Single(t => t.FullName == "Oreslang.Generated.OresProgram")
+                        .Methods.Single(m => m.Name == "Run");
+                    // 21 dense SSA IDs and 7 distinct target-typed scratch slots.
+                    Check(run.Body.Variables.Count == 28, "edge scratch layout size");
+                    Check(run.Body.Variables.Skip(21).All(v => v.VariableType.FullName == "System.Int64"),
+                        "edge scratch slots preserve destination types");
+                }
+                // Independent snapshot oracle: each iteration reads the old array only.
+                long[] expected = { 1, 2, 3 };
+                for (int step = 0; step < turns; step++)
+                    expected = mapping.Select(index => expected[index]).ToArray();
+                long packed = 100 * expected[0] + 10 * expected[1] + expected[2];
+                var context = new System.Runtime.Loader.AssemblyLoadContext("cfg-edge-transfer", isCollectible: true);
+                try
+                {
+                    using var executable = new MemoryStream(bytes);
+                    var loaded = context.LoadFromStream(executable);
+                    var result = loaded.GetType("Oreslang.Generated.OresProgram", throwOnError: true)!
+                        .GetMethod("Run")!.Invoke(null, null);
+                    Check(result is long actual && actual == packed,
+                        $"simultaneous CFG transfer mismatch: {a},{b},{c} turns={turns}");
+                }
+                finally { context.Unload(); }
+                cases++;
+            }
+            Check(cases == 81, "complete simultaneous CFG transfer corpus");
+            Console.WriteLine("NET_CFG_EDGE_TRANSFER_PASS cases=81");
+        }
+        finally { Directory.Delete(dir, recursive: true); }
     }
 
     private static void Check(bool ok, string description)
