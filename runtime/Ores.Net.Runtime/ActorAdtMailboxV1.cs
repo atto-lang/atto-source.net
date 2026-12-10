@@ -24,7 +24,7 @@ public sealed class ActorAdtMailboxV1 : IDisposable
     {
         if (!_mailbox.Authorizes(destination)) throw new InvalidOperationException("stale or closed actor");
         byte[] frame = ActorAdtDataWireV1.Encode(value);
-        try { _mailbox.Send(destination, frame); }
+        try { _mailbox.AdmitMailboxMessage(destination, frame); }
         finally { CryptographicOperations.ZeroMemory(frame); }
     }
     // A complete typed batch is staged before any publication. The raw
