@@ -2,7 +2,7 @@ name: Managed and NativeAOT owner completion pump
 on:
   pull_request:
     paths:
-      - 'runtime/Ores.Net.Runtime/OwnerCompletionPump.cs'
+      - 'verification/OwnerCompletionPump/OwnerCompletionPump.cs'
       - 'verification/OwnerCompletionPump/**'
       - '.github/workflows/owner-completion-pump.yml'
 permissions:
@@ -25,7 +25,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          test "$(git hash-object runtime/Ores.Net.Runtime/OwnerCompletionPump.cs)" = 5c1aeaa68ce4730ba68be97dcaa1307594bc592a
+          test "$(git hash-object verification/OwnerCompletionPump/OwnerCompletionPump.cs)" = 5c1aeaa68ce4730ba68be97dcaa1307594bc592a
           test "$(git hash-object verification/OwnerCompletionPump/Program.cs)" = d33286b4a01a7f46523dac2a9d655b85c123dcea
           dotnet --version
           timeout 90 dotnet run --project verification/OwnerCompletionPump/OwnerCompletionPump.csproj -c Release
