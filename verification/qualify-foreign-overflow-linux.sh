@@ -15,7 +15,10 @@ tree="$(git rev-parse HEAD^{tree})"
 [[ "$head" == "$1" && "$tree" == "$2" ]] || { echo 'source identity mismatch' >&2; exit 1; }
 # A clean tracked diff is not enough: untracked or ignored project inputs
 # may enter SDK globbing, generated inputs or local build configuration.
-[[ -z "$(git status --porcelain --untracked-files=all --ignored=matching)" ]] || {
+checkout_status="$(git status --porcelain --untracked-files=all --ignored=matching)" || {
+  echo 'cannot verify pristine checkout status' >&2; exit 1;
+}
+[[ -z "$checkout_status" ]] || {
   echo 'qualification requires a pristine checkout (including ignored paths)' >&2; exit 1;
 }
 echo "SOURCE_HEAD_TREE $head $tree"
@@ -28,6 +31,7 @@ output="artifacts/foreign-overflow-${head:0:12}-$$"
 dotnet run --project verification/Ores.Net.Tests/Ores.Net.Tests.csproj -c Release -- --dotnet-host-import | tee "$work/managed.log"
 grep -Fx NET_DOTNET_HOST_IMPORT_PASS "$work/managed.log"
 grep -Fx 'NET_FOREIGN_OVERFLOW_DIFFERENTIAL_PASS cases=729 success=576 recovery=153' "$work/managed.log"
+grep -Fx 'NET_CFG_EDGE_TRANSFER_PASS cases=81' "$work/managed.log"
 count=0
 run_case() {
   local name="$1" body="$2" expected_status="$3" expected_stdout="$4" expected_stderr="$5"
