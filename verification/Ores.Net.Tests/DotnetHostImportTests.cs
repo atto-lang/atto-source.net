@@ -12,6 +12,7 @@ internal static class DotnetHostImportTests
         StructuredSourceAbs();
         StructuredForeignOverflowRegion();
         StructuredForeignOverflowDifferential();
+        SimultaneousCfgEdgeTransfers();
         const string source =
             "import dotnet \"System.Math\" as HostMath; " +
             "pub fnc main() -> int { return HostMath.Abs(-42); }";
@@ -536,6 +537,88 @@ internal static class DotnetHostImportTests
             Console.WriteLine($"NET_FOREIGN_OVERFLOW_DIFFERENTIAL_PASS cases={successes + caught} success={successes} recovery={caught}");
         }
         finally { context.Unload(); }
+    }
+
+    // Exercise the real verified CFG -> CIL emitter and execution engine.
+    // Source arguments may alias destination locals on a loop back edge.
+    private static void SimultaneousCfgEdgeTransfers()
+    {
+        const IrValueType i64 = IrValueType.I64;
+        CfgInstruction Literal(int id, long value) =>
+            new(id, CfgOpcode.ConstantI64, i64, I64Constant: value);
+        CfgInstruction Binary(int id, CfgOpcode opcode, int left, int right,
+            IrValueType type = IrValueType.I64) =>
+            new(id, opcode, type, Left: left, Right: right);
+        string dir = Path.Combine(Path.GetTempPath(), "atto-edge-copy-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            int cases = 0;
+            foreach (int turns in new[] { 0, 1, 3 })
+            for (int a = 0; a < 3; a++)
+            for (int b = 0; b < 3; b++)
+            for (int c = 0; c < 3; c++)
+            {
+                int[] mapping = { a, b, c };
+                var blocks = new[]
+                {
+                    new CfgBlock("entry", Array.Empty<CfgParameter>(),
+                        new[] { Literal(0, 1), Literal(1, 2), Literal(2, 3), Literal(3, 0) },
+                        new CfgJump("loop", new[] { 0, 1, 2, 3 })),
+                    new CfgBlock("loop",
+                        new[] { new CfgParameter(4, i64), new CfgParameter(5, i64),
+                                new CfgParameter(6, i64), new CfgParameter(7, i64) },
+                        new[] { Literal(8, turns), Literal(9, 1),
+                            Binary(10, CfgOpcode.LessThanI64, 7, 8, IrValueType.Bool),
+                            Binary(11, CfgOpcode.CheckedAdd, 7, 9) },
+                        new CfgBranch(10, "loop", new[] { 4 + a, 4 + b, 4 + c, 11 },
+                            "done", new[] { 4, 5, 6 })),
+                    new CfgBlock("done",
+                        new[] { new CfgParameter(12, i64), new CfgParameter(13, i64),
+                                new CfgParameter(14, i64) },
+                        new[] { Literal(15, 100), Literal(16, 10),
+                            Binary(17, CfgOpcode.CheckedMultiply, 12, 15),
+                            Binary(18, CfgOpcode.CheckedMultiply, 13, 16),
+                            Binary(19, CfgOpcode.CheckedAdd, 17, 18),
+                            Binary(20, CfgOpcode.CheckedAdd, 19, 14) },
+                        new CfgReturn(20))
+                };
+                var verified = OresCfgVerifier.Verify(new CfgFunction("main", i64, "entry", blocks));
+                string path = Path.Combine(dir, "edge-" + cases + ".dll");
+                CilEmitter.EmitLibrary(verified, path);
+                byte[] bytes = File.ReadAllBytes(path);
+                using (var stream = new MemoryStream(bytes))
+                using (var assembly = AssemblyDefinition.ReadAssembly(stream))
+                {
+                    var run = assembly.MainModule.Types.Single(t => t.FullName == "Oreslang.Generated.OresProgram")
+                        .Methods.Single(m => m.Name == "Run");
+                    // 21 dense SSA IDs and 7 distinct target-typed scratch slots.
+                    Check(run.Body.Variables.Count == 28, "edge scratch layout size");
+                    Check(run.Body.Variables.Skip(21).All(v => v.VariableType.FullName == "System.Int64"),
+                        "edge scratch slots preserve destination types");
+                }
+                // Independent snapshot oracle: each iteration reads the old array only.
+                long[] expected = { 1, 2, 3 };
+                for (int step = 0; step < turns; step++)
+                    expected = mapping.Select(index => expected[index]).ToArray();
+                long packed = 100 * expected[0] + 10 * expected[1] + expected[2];
+                var context = new System.Runtime.Loader.AssemblyLoadContext("cfg-edge-transfer", isCollectible: true);
+                try
+                {
+                    using var executable = new MemoryStream(bytes);
+                    var loaded = context.LoadFromStream(executable);
+                    var result = loaded.GetType("Oreslang.Generated.OresProgram", throwOnError: true)!
+                        .GetMethod("Run")!.Invoke(null, null);
+                    Check(result is long actual && actual == packed,
+                        $"simultaneous CFG transfer mismatch: {a},{b},{c} turns={turns}");
+                }
+                finally { context.Unload(); }
+                cases++;
+            }
+            Check(cases == 81, "complete simultaneous CFG transfer corpus");
+            Console.WriteLine("NET_CFG_EDGE_TRANSFER_PASS cases=81");
+        }
+        finally { Directory.Delete(dir, recursive: true); }
     }
 
     private static void Check(bool ok, string description)
