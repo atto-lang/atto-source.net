@@ -35,7 +35,7 @@ internal static class PortableDiagnosticCheck
             if (info.LinkTarget != null || !info.Exists || info.Length > 65536) return Io();
             using var stream = File.OpenRead(args[2]);
             byte[] bytes = new byte[65537];
-            int count = stream.ReadAtLeast(bytes, bytes.Length, throwIfEndOfStream: false);
+            int count = stream.ReadAtLeast(bytes, bytes.Length, false);
             if (count > 65536 || (count >= 3 && bytes[0] == 239 && bytes[1] == 187 && bytes[2] == 191)) return Io();
             source = encoding.GetString(bytes, 0, count);
         }
