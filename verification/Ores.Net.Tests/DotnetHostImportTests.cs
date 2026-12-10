@@ -401,7 +401,15 @@ internal static class DotnetHostImportTests
             (prefix + "fnc inner(int x):int{return Math.Abs(x);} fnc outer(int x):int{return inner(x);} " +
                 start + "outer(-9223372036854775808)" + end, 42L),
             (prefix + start + "Math.Abs(-9223372036854775808)" +
-                ";}catch(e){if e is type ArithmeticOverflowError{return 42;}else{return -1;}fi}finally{}}", 42L)
+                ";}catch(e){if e is type ArithmeticOverflowError{return 42;}else{return -1;}fi}finally{}}", 42L),
+            (prefix + start + "Math.Abs(-9223372036854775808)" +
+                ";}catch(e){return -17;}finally{}}", -17L),
+            (prefix + start + "Math.Abs(-9223372036854775808)" +
+                ";}catch(e){return -9223372036854775807;}finally{}}", long.MinValue + 1),
+            (prefix + start + "Math.Abs(-9223372036854775808)" +
+                ";}catch(e){return -9223372036854775808;}finally{}}", long.MinValue),
+            (prefix + start + "Math.Abs(-9223372036854775808)" +
+                ";}catch(e){if e is type Error{return -17;}else{return -1;}fi}finally{}}", -17L)
         })
         {
             var graph = OresStructuredCfgLowering.LowerModule(test.Item1, grant);
@@ -443,6 +451,10 @@ internal static class DotnetHostImportTests
             }
             finally { context.Unload(); }
         }
+        foreach (string invalid in new[] { "1+2", "--1", "-(-9223372036854775808)", "-9223372036854775809" })
+            Reject(() => OresStructuredCfgLowering.LowerModule(prefix + start +
+                "Math.Abs(-9223372036854775808);}catch(e){return " + invalid + ";}finally{}}", grant),
+                "nonliteral or unrepresentable catch return: " + invalid);
         // A distinct CLR arithmetic exception must bypass the overflow-only handler.
         string otherFailure = prefix + "fnc div(int x):int{return 7/x;} " +
             start + "div(Math.Abs(0))" + end;
