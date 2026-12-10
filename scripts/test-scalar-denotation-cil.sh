@@ -2,9 +2,10 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 work=$(mktemp -d)
-trap 'rm -f "$PWD/artifacts/AttoGuest.dll"; rm -rf "$work"' EXIT
+trap 'rm -rf "$work"' EXIT
 mkdir -p artifacts
 test ! -e artifacts/AttoGuest.dll && test ! -L artifacts/AttoGuest.dll
+trap 'rm -f "$PWD/artifacts/AttoGuest.dll"; rm -rf "$work"' EXIT
 dotnet build compiler/Atto.Cil.Compiler/Atto.Cil.Compiler.csproj -c Release
 compiler=compiler/Atto.Cil.Compiler/bin/Release/net8.0/Atto.Cil.Compiler.dll
 host=tests/Atto.Cil.Guest.Host/Atto.Cil.Guest.Host.csproj
