@@ -82,10 +82,18 @@ public unsafe sealed class NativeFixedBufferPoolV1 : IDisposable
         }
     }
 
+    // Trusted in-assembly mailbox receipt; copied values are validated against
+    // pool identity, exact slot generation and the owner's current binding.
+    internal readonly record struct MailboxReceipt(NativeFixedBufferPoolV1 Pool,
+        int SlotIndex, ulong Generation, FixedBufferActorIdentity Owner, int Length);
+
     private struct Slot
     {
         internal ulong Generation;
         internal Lease? Issued;
+        internal bool MailboxIssued;
+        internal FixedBufferActorIdentity MailboxOwner;
+        internal int MailboxLength;
         internal int Readers;
         internal bool Writer;
         internal bool Disabled;
@@ -150,7 +158,7 @@ public unsafe sealed class NativeFixedBufferPoolV1 : IDisposable
             for (int i = 0; i < _slots.Length; ++i)
             {
                 ref Slot slot = ref _slots[i];
-                if (slot.Issued != null || slot.Disabled) continue;
+                if (slot.Issued != null || slot.MailboxIssued || slot.Disabled) continue;
                 var lease = new Lease(this, i, slot.Generation, owner);
                 slot.Issued = lease;
                 ++_inUse;
@@ -305,23 +313,77 @@ public unsafe sealed class NativeFixedBufferPoolV1 : IDisposable
         }
     }
 
-    // Trusted mailbox-only copy-and-consume. No loan object or native pointer
-    // escapes, and the same lock excludes retirement, escrow and other loans.
-    internal void CopyOutAndRelease(Lease lease, FixedBufferActorIdentity owner,
+    // No public loan or escrow can be formed from a mailbox receipt.
+    // Copy before publishing the exclusive slot under the pool gate.
+    internal MailboxReceipt? TryStoreMailbox(FixedBufferActorIdentity owner,
+        scoped ReadOnlySpan<byte> source)
+    {
+        ValidateIdentity(owner);
+        lock (_gate)
+        {
+            CheckRange(0, source.Length);
+            if (_retiring) return null;
+            for (int i = 0; i < _slots.Length; ++i)
+            {
+                ref Slot slot = ref _slots[i];
+                if (slot.Issued != null || slot.MailboxIssued || slot.Disabled) continue;
+                source.CopyTo(new Span<byte>(_memory + checked(i * _slotSize), source.Length));
+                slot.MailboxOwner = owner;
+                slot.MailboxLength = source.Length;
+                slot.MailboxIssued = true;
+                ++_inUse;
+                return new MailboxReceipt(this, i, slot.Generation, owner, source.Length);
+            }
+            return null;
+        }
+    }
+
+    private ref Slot CheckMailbox(MailboxReceipt receipt, FixedBufferActorIdentity owner)
+    {
+        ValidateIdentity(owner);
+        if (!ReferenceEquals(receipt.Pool, this) || receipt.Owner != owner ||
+            (uint)receipt.SlotIndex >= (uint)_slots.Length)
+            throw new InvalidOperationException("Foreign mailbox receipt");
+        ref Slot slot = ref _slots[receipt.SlotIndex];
+        if (!slot.MailboxIssued || slot.Issued != null || slot.Disabled ||
+            slot.Generation != receipt.Generation || slot.MailboxOwner != owner ||
+            slot.MailboxLength != receipt.Length)
+            throw new InvalidOperationException("Stale or invalid mailbox receipt");
+        return ref slot;
+    }
+
+    private void FinishMailbox(ref Slot slot, int index)
+    {
+        NativeMemory.Clear(_memory + checked(index * _slotSize), (nuint)_slotSize);
+        slot.MailboxIssued = false;
+        slot.MailboxOwner = default;
+        slot.MailboxLength = 0;
+        if (slot.Generation == ulong.MaxValue) slot.Disabled = true;
+        else ++slot.Generation;
+        --_inUse;
+        TryReclaim();
+    }
+
+    internal void ReleaseMailbox(MailboxReceipt receipt, FixedBufferActorIdentity owner)
+    {
+        lock (_gate)
+        {
+            ref Slot slot = ref CheckMailbox(receipt, owner);
+            FinishMailbox(ref slot, receipt.SlotIndex);
+        }
+    }
+
+    internal void CopyOutAndRelease(MailboxReceipt receipt, FixedBufferActorIdentity owner,
         scoped Span<byte> destination)
     {
         lock (_gate)
         {
-            ref Slot slot = ref CheckOwner(lease, owner);
-            if (_retiring || lease.Escrowed || slot.Readers != 0 || slot.Writer)
-                throw new InvalidOperationException("Exclusive mailbox consumption denied");
-            CheckRange(0, destination.Length);
-            new ReadOnlySpan<byte>(
-                _memory + checked(lease.SlotIndex * _slotSize),
-                destination.Length).CopyTo(destination);
-            // Monitor is reentrant; Release revalidates under this same gate,
-            // scrubs the entire slot, and advances its nonwrapping generation.
-            Release(lease, owner);
+            ref Slot slot = ref CheckMailbox(receipt, owner);
+            if (_retiring || destination.Length != slot.MailboxLength)
+                throw new InvalidOperationException("Mailbox consumption denied");
+            new ReadOnlySpan<byte>(_memory + checked(receipt.SlotIndex * _slotSize),
+                slot.MailboxLength).CopyTo(destination);
+            FinishMailbox(ref slot, receipt.SlotIndex);
         }
     }
 
