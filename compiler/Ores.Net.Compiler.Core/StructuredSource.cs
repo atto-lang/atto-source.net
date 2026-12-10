@@ -51,7 +51,7 @@ public enum StructuredOperator { Add, Subtract, Multiply, EqualI64, LessThanI64,
     EqualBool, NotEqualBool, LogicalAnd, LogicalOr, LogicalXor,
     // atto-spec bitwise-and-stream-operators-v1: <<<, >>> and infix ashr.
     ShiftLeft, ShiftRightLogical, ShiftRightArithmetic,
-    Divide, EqualGuestError, NotEqualGuestError, EqualGuestText, NotEqualGuestText, Remainder, Modulo, BitXor, BitAnd }
+    Divide, EqualGuestError, NotEqualGuestError, EqualGuestText, NotEqualGuestText, Remainder, Modulo, BitXor, BitAnd, BitOr }
 public sealed record StructuredBinary(int At, StructuredOperator Operator,
     StructuredExpr Left, StructuredExpr Right, IrValueType ResultType)
     : StructuredExpr(At, ResultType);
@@ -3835,6 +3835,7 @@ public static partial class OresStructuredParser
                         StructuredOperator.Modulo => Ores.Net.Runtime.StrictSigned64Arithmetic.Mod(left, right),
                         StructuredOperator.BitXor => left ^ right,
                         StructuredOperator.BitAnd => left & right,
+                        StructuredOperator.BitOr => left | right,
                         StructuredOperator.ShiftLeft => left << ConstantShiftDistance(right),
                         StructuredOperator.ShiftRightLogical => (long)((ulong)left >> ConstantShiftDistance(right)),
                         StructuredOperator.ShiftRightArithmetic => left >> ConstantShiftDistance(right),
@@ -4139,12 +4140,12 @@ public static partial class OresStructuredParser
         private StructuredExpr LogicalAnd(int depth)
         {
             Budget(depth);
-            var left = IntegerXor(depth + 1);
+            var left = IntegerOr(depth + 1);
             while (Current.Text is "and" or "&&")
             {
                 int at = Current.Offset;
                 index++;
-                var right = IntegerXor(depth + 1);
+                var right = IntegerOr(depth + 1);
                 Require(left, IrValueType.Bool, "Logical operator requires bool operands");
                 Require(right, IrValueType.Bool, "Logical operator requires bool operands");
                 left = CheckedBinary(at, StructuredOperator.LogicalAnd,
@@ -4182,6 +4183,21 @@ public static partial class OresStructuredParser
         }
         // Equality binds more tightly than integer XOR, which binds more
         // tightly than logical conjunction. Boolean punctuation XOR is invalid.
+        private StructuredExpr IntegerOr(int depth)
+        {
+            Budget(depth);
+            var left = IntegerXor(depth + 1);
+            while (Current.Text == "|")
+            {
+                int at = Current.Offset;
+                index++;
+                var right = IntegerXor(depth + 1);
+                Require(left, IrValueType.I64, "Integer OR requires int operands");
+                Require(right, IrValueType.I64, "Integer OR requires int operands");
+                left = CheckedBinary(at, StructuredOperator.BitOr, left, right, IrValueType.I64);
+            }
+            return left;
+        }
         private StructuredExpr IntegerXor(int depth)
         {
             Budget(depth);

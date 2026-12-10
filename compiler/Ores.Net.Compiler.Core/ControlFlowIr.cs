@@ -70,6 +70,7 @@ public enum CfgOpcode
     InlineCooperate,
     BitXorI64,
     BitAndI64,
+    BitOrI64,
     DeferredStdoutLiteral,
     TrapNormalizeOption
 }
@@ -647,6 +648,7 @@ public static class OresCfgVerifier
                     case CfgOpcode.CheckedDivide:
                     case CfgOpcode.BitXorI64:
                     case CfgOpcode.BitAndI64:
+                    case CfgOpcode.BitOrI64:
                     case CfgOpcode.ShiftLeftI64:
                     case CfgOpcode.ShiftRightLogicalI64:
                     case CfgOpcode.ShiftRightArithmeticI64:
