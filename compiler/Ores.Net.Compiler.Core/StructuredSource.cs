@@ -88,7 +88,7 @@ public sealed record StructuredReturn(int At, StructuredExpr Value) : Structured
 // identity remains an internal CIL implementation detail.
 public sealed record StructuredOverflowCatchReturn(
     int At, StructuredExpr Protected, string? TypeTest,
-    long MatchValue, long FallbackValue) : StructuredStmt(At);
+    long MatchValue, long? FallbackValue) : StructuredStmt(At);
 // Explicit return; and compiler-inserted void fallthrough share a terminator.
 public sealed record StructuredReturnVoid(int At) : StructuredStmt(At);
 public sealed record StructuredIf(int At, StructuredExpr Condition,
@@ -3236,7 +3236,7 @@ public static partial class OresStructuredParser
 
                 string? typeTest = null;
                 long matchValue;
-                long fallbackValue;
+                long? fallbackValue;
                 if (Take("if"))
                 {
                     if (Name() != catchBinding)
@@ -3255,12 +3255,15 @@ public static partial class OresStructuredParser
                     Expect("}");
                     Expect("else");
                     Expect("{");
-                    Expect("return");
-                    var fallback = Expr(depth + 1);
-                    fallbackValue = CatchReturnLiteral(fallback, "Error type-mismatch return must be integer literal");
+                    // Only OverflowException is handled by this restricted
+                    // CIL region. A nonmatching explicit return is not a rethrow.
+                    Expect("throw");
+                    if (Name() != catchBinding)
+                        throw Error("Error mismatch must rethrow the caught binding");
+                    fallbackValue = null;
                     Expect(";");
                     Expect("}");
-                    Expect("fi");
+                    Take("fi");
                 }
                 else
                 {

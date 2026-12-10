@@ -68,7 +68,7 @@ jobs:
           work="$(mktemp -d)"
           trap 'rm -rf -- "$work"' EXIT
           prefix='import dotnet "System.Math" as Math; '
-          handler=' } catch(err){if err is type ArithmeticOverflowError{return 73;}else{return 99;}fi} finally{} }'
+          handler=' } catch(err){if err is type ArithmeticOverflowError{return 73;}else{throw err;}} finally{} }'
           for mode in success direct helper uncaught; do
             case "$mode" in
               success) body="pub fnc main():int{try{return Math.Abs(-42);$handler"; expected=42 ;;
@@ -98,3 +98,42 @@ jobs:
             sha256sum "$work/$mode.atto" "$app"
             echo "NET_STRUCTURED_OVERFLOW_NATIVE_PASS $mode status=$status"
           done
+      - name: Execute unchanged v3 nested Native AOT sources
+        run: |
+          set -euo pipefail
+          export GIT_TERMINAL_PROMPT=0
+          fixture="$RUNNER_TEMP/recovery-corpus"
+          git init -q "$fixture"
+          git -C "$fixture" -c credential.helper= fetch --depth=1 https://github.com/atto-lang/atto-platform-conformance.git 9b092f4281961405e9e1a872f73b35101ca471c8
+          git -C "$fixture" checkout -q --detach FETCH_HEAD
+          test "$(git -C "$fixture" rev-parse HEAD)" = 9b092f4281961405e9e1a872f73b35101ca471c8
+          test "$(git -C "$fixture" rev-parse HEAD^{tree})" = 8aa11452d3605f98fa9153cb20237f71034b8357
+          git -C "$fixture" fsck --full
+          dir="$fixture/fixtures/nested-typed-recovery/v3"
+          test "$(git hash-object "$dir/expected.tsv")" = 83ee26c95723a519f9d4a1a2e6c7cd779624da8d
+          count=0
+          while IFS=$'\t' read -r label category expected; do
+            if [[ "$label" == case ]]; then continue; fi
+            out="artifacts/nested-v3-$label"
+            bash scripts/publish-linux.sh "$dir/$label.atto" "$out"
+            app="$out/linux-x64/oreslang-app"
+            bash verification/assert-linux-native-release.sh "$app"
+            rc=0
+            timeout 30 "$app" > "$RUNNER_TEMP/guest.out" 2> "$RUNNER_TEMP/guest.err" || rc=$?
+            if [[ "$category" == ok ]]; then
+              test "$rc" = 0
+              test ! -s "$RUNNER_TEMP/guest.err"
+              printf '%s\n' "$expected" | diff - "$RUNNER_TEMP/guest.out"
+            else
+              test "$category" = divide-zero
+              test "$rc" = 70
+              test ! -s "$RUNNER_TEMP/guest.out"
+              printf '%s\n' 'Oreslang division by zero' | diff - "$RUNNER_TEMP/guest.err"
+            fi
+            echo "NET_NESTED_V3_PASS $label status=$rc"
+            count=$((count+1))
+          done < "$dir/expected.tsv"
+          test "$count" = 10
+          git diff --exit-code HEAD --
+          git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'
+          echo 'NET_NESTED_V3_TOTAL cases=10'

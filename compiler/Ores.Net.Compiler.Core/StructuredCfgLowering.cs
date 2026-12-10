@@ -882,8 +882,11 @@ public static partial class OresStructuredCfgLowering
             // OverflowException is an internal transport detail: only
             // checked arithmetic overflow may enter this handler, therefore
             // both ArithmeticOverflowError and its Error root select the
-            // source match arm. The source mismatch literal is retained in
-            // the AST for future multi-error regions but is unreachable here.
+            // source match arm. Nonmatching errors propagate; a supplied
+            // typed AST must not smuggle in an ignored mismatch return.
+            // Untyped legacy overflow-only handlers are unchanged.
+            if (statement.TypeTest is not null && statement.FallbackValue is not null)
+                throw new FormatException("Typed overflow mismatch requires explicit rethrow");
             var protectedBlock = NewBlock();
             var handlerBlock = NewBlock();
             var joinBlock = NewBlock();
