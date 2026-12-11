@@ -305,6 +305,7 @@ public static class OresCfgVerifier
         }
 
         int overflowRegionCount = 0;
+        var overflowHandlers = new Dictionary<int, int>();
         for (int i = 0; i < blocks.Length; i++)
         {
             var block = blocks[i];
@@ -332,6 +333,9 @@ public static class OresCfgVerifier
                     block.OverflowTarget == protectedExit.Target)
                     throw new FormatException("Invalid CFG arithmetic-overflow region");
 
+                if (handlerIndex == entry)
+                    throw new FormatException("CFG overflow handler cannot be entry");
+                overflowHandlers.Add(handlerIndex, i);
                 var handler = blocks[handlerIndex];
                 if (handler.Parameters.Count != 0 ||
                     handler.OverflowTarget is not null ||
@@ -362,6 +366,10 @@ public static class OresCfgVerifier
                 RegisterEdge(i, block.OverflowTarget, Array.Empty<int>());
             }
         }
+
+        foreach (var (handler, source) in overflowHandlers)
+            if (predecessors[handler].Count != 1 || predecessors[handler][0] != source)
+                throw new FormatException("CFG overflow handler has an ordinary predecessor");
 
         var visited = new bool[blocks.Length];
         var queue = new Queue<int>();
@@ -767,8 +775,15 @@ public static class OresCfgVerifier
                 if (definition.Instruction >= atInstruction)
                     throw new FormatException("CFG SSA use precedes definition");
             }
-            else if (!dominators[block].Contains(definition.Block))
-                throw new FormatException("CFG SSA use not dominated by definition");
+            else
+            {
+                // An exceptional edge can leave before a protected SSA definition.
+                // Export protected results only via the checked normal-edge join.
+                if (blocks[definition.Block].OverflowTarget is not null)
+                    throw new FormatException("CFG protected SSA value escapes exceptional region");
+                if (!dominators[block].Contains(definition.Block))
+                    throw new FormatException("CFG SSA use not dominated by definition");
+            }
         }
 
         void VerifyEdgeValues(int from, int at, string targetName, IReadOnlyList<int> args)

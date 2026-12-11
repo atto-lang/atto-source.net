@@ -866,16 +866,13 @@ public static partial class OresStructuredCfgLowering
         private Block? OverflowCatch(StructuredOverflowCatchReturn statement,
             Block origin, Dictionary<string, Binding> variables)
         {
-            if (statement.TypeTest is not null &&
-                statement.TypeTest is not ("ArithmeticOverflowError" or "Error"))
+            if (statement.TypeTest is not null && statement.TypeTest != "ArithmeticOverflowError")
                 throw new FormatException("Unsupported structured guest Error type");
+            if (statement.TypeTest is not null && statement.FallbackValue is not null)
+                throw new FormatException("Typed overflow mismatch requires explicit rethrow");
 
-            // V1 is intentionally terminal and result-only. The CLR
-            // OverflowException is an internal transport detail: only
-            // checked arithmetic overflow may enter this handler, therefore
-            // both ArithmeticOverflowError and its Error root select the
-            // source match arm. The source mismatch literal is retained in
-            // the AST for future multi-error regions but is unreachable here.
+            // V1 is terminal and overflow-only; other CLR errors propagate.
+            // General Error-root matching requires multi-error lowering.
             var protectedBlock = NewBlock();
             var handlerBlock = NewBlock();
             var joinBlock = NewBlock();
