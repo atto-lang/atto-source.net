@@ -3,6 +3,12 @@ using Mono.Cecil.Cil;
 using Ores.Net.Compiler;
 using Ores.Net.Runtime;
 
+if (args is ["--par-filesession-denial"])
+{
+    ParFileSessionDenialTests.Run();
+    return;
+}
+
 if (args.Length == 2 && args[0] == "--incremental-declaration-identity")
 {
     IncrementalDeclarationIdentityTests.Run(args[1]);

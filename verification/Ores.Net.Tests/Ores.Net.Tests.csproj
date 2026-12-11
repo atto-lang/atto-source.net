@@ -7,6 +7,9 @@
     <DefineConstants>$(DefineConstants);ENSEMBLE_SEQUENCE_BOUNDARY_HOST_TEST</DefineConstants>
   </PropertyGroup>
   <ItemGroup>
+    <None Include="../../tests/fixtures/actor-protocol-typestate-v1/*.atto"
+          Link="actor-protocol-typestate-v1/%(Filename)%(Extension)"
+          CopyToOutputDirectory="PreserveNewest" />
     <!-- Rust #477 exact-blob field-loan parity; reject-only in .NET until typed lowering. -->
     <None Include="../../tests/fixtures/field-place-loan-parity-v1/**/*.atto"
           Link="field-place-loan-parity-v1/%(RecursiveDir)%(Filename)%(Extension)"
