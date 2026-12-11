@@ -116,11 +116,13 @@ public static partial class OresParser
             var headers = new List<HttpHeader>();
             ReadHeaders(exchange, headers);
             string? body = null;
+            int? readBodyBeforeHeader = null;
             if (Take("val"))
             {
                 body = Identifier();
                 if (body == exchange || body == mail) throw Deny("body must have a distinct binding");
                 Sequence("=", "await", exchange, ".", "body_text", "(", ")", ";");
+                readBodyBeforeHeader = headers.Count;
                 ReadHeaders(exchange, headers);
             }
             Sequence("await", exchange, ".", "respond", "(");
@@ -142,7 +144,7 @@ public static partial class OresParser
             }
             else Expect(body);
             Sequence(")", ";", "self", ".", "end", "(", ")", ";", "return", ";", "}", "end");
-            handlers.Add(new HttpHandler(name, isolated, headers, status, contentType, response));
+            handlers.Add(new HttpHandler(name, isolated, headers, readBodyBeforeHeader, status, contentType, response));
         }
         if (handlers.Count == 0) throw Deny("expected an HTTP actor definition");
 
@@ -164,8 +166,12 @@ public static partial class OresParser
                 .Append(handler.Isolated ? "Private" : "Shared")
                 .AppendLine(", static (actor, exchange) =>")
                 .AppendLine("        {");
-            foreach (var header in handler.Headers)
+            for (int i = 0; i <= handler.Headers.Count; i++)
             {
+                if (handler.ReadBodyBeforeHeader == i)
+                    output.AppendLine("            string body = exchange.ReadBodyText(actor);");
+                if (i == handler.Headers.Count) break;
+                var header = handler.Headers[i];
                 output.Append("            exchange.SetResponseHeader(actor, ")
                     .Append(HttpCSharpLiteral(header.Name)).Append(", ")
                     .Append(header.Value is null ? "exchange.RequestId(actor)" : HttpCSharpLiteral(header.Value))
@@ -174,7 +180,7 @@ public static partial class OresParser
             output.Append("            exchange.Respond(actor, ")
                 .Append(handler.Status.ToString(CultureInfo.InvariantCulture)).Append(", ")
                 .Append(HttpCSharpLiteral(handler.ContentType)).Append(", ")
-                .Append(handler.Response is null ? "exchange.ReadBodyText(actor)" : HttpCSharpLiteral(handler.Response))
+                .Append(handler.Response is null ? "body" : HttpCSharpLiteral(handler.Response))
                 .AppendLine(");")
                 .AppendLine("        }) { AfterResponse = static (actor, runtime) => runtime.Stop(actor.Self) },");
         }
@@ -183,7 +189,7 @@ public static partial class OresParser
     }
 
     private sealed record HttpHeader(string Name, string? Value);
-    private sealed record HttpHandler(string Name, bool Isolated, List<HttpHeader> Headers,
+    private sealed record HttpHandler(string Name, bool Isolated, List<HttpHeader> Headers, int? ReadBodyBeforeHeader,
         int Status, string ContentType, string? Response);
 
     // JSON string escaping emits a subset of the C# ordinary string literal grammar.

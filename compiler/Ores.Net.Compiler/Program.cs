@@ -205,7 +205,7 @@ bool validEnumCompile = args.Length == 4 &&
     args[0] == "compile-enum-v1" && args[2] == "--out";
 bool validStructuredCheck = args.Length == 2 && args[0] == "check-structured";
 bool validStructuredCompile = args.Length == 4 &&
-    args[0] == "compile-structured" && args[2] == "--out";
+    (args[0] == "compile-structured" || args[0] == "compile-projected-wrapper-v1") && args[2] == "--out";
 bool scalarCodec = args.Length == 4 && args[0] == "emit-durable-scalar-codec-v1" && args[2] == "--out";
 bool validDurableCounter = scalarCodec || (args.Length == 4 && args[0] == "emit-durable-counter-v1" && args[2] == "--out");
 bool validEmitActorSource = args.Length == 4 && args[0] == "emit-actor-csharp" && args[2] == "--out";
@@ -258,11 +258,16 @@ try
             throw new ArgumentException("Generated assembly must be named OresGenerated.dll");
         var compilation = OresSourceModuleCompiler.Compile(args[1], new[] { root }.Concat(dependencies).ToArray());
         if (output is not null) CilEmitter.EmitLibrary(compilation.Module, output);
+        bool usesText = compilation.Module.Helpers.Append(compilation.Module.Main).Any(method =>
+            method.ResultType == IrValueType.GuestText || method.Parameters.Contains(IrValueType.GuestText) ||
+            method.Blocks.Any(block => block.Instructions.Any(operation => operation.Type == IrValueType.GuestText)));
         using var witness = new MemoryStream();
         using (var json = new System.Text.Json.Utf8JsonWriter(witness))
         {
             json.WriteStartObject();
-            json.WriteString("scope", "verified-int-bool-modules-not-full-Spin");
+            json.WriteString("scope", usesText
+                ? "verified-int-bool-text-modules-not-full-Spin"
+                : "verified-int-bool-modules-not-full-Spin");
             json.WriteString("graph_sha256", compilation.GraphSha256);
             json.WriteStartArray("sources");
             foreach (var unit in compilation.Sources)
@@ -532,7 +537,7 @@ try
         !explicitLanguageVersion.HasValue &&
         string.Equals(Path.GetExtension(args[1]), ".atto", StringComparison.OrdinalIgnoreCase);
     var verifiedCfg = validStructuredCheck || validStructuredCompile
-        ? OresStructuredCfgLowering.LowerModule(source)
+        ? (args[0] == "compile-projected-wrapper-v1" ? OresStructuredCfgLowering.LowerProjectedWrapperModule(source).Module : OresStructuredCfgLowering.LowerModule(source))
         : normalStructuredEntry ? OresStructuredCfgLowering.TryLowerProductionModule(source, deferredStdoutGranted) : null;
     if (verifiedCfg is not null)
     {
