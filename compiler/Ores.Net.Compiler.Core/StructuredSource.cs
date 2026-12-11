@@ -3201,9 +3201,12 @@ public static partial class OresStructuredParser
                         throw Error("Error type test must use catch catchBinding");
                     Expect("is");
                     Expect("type");
-                    typeTest = Name();
-                    if (typeTest != "ArithmeticOverflowError")
+                    // Inspect the nominal type token before declaration-name validation.
+                    // Error is compiler-owned, but here it is a type use, not a declaration.
+                    if (Current.Text != "ArithmeticOverflowError")
                         throw Error("Error catch v1 supports only ArithmeticOverflowError");
+                    typeTest = Current.Text;
+                    Expect("ArithmeticOverflowError");
                     Expect("{");
                     Expect("return");
                     var matched = Expr(depth + 1);

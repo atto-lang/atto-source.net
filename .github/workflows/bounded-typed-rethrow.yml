@@ -76,6 +76,7 @@ jobs:
             test "$rc" = 1
             test ! -e "$work/OresGenerated.dll"
             test -s "$work/err"
+            cat "$work/err"
             case "$label" in
               unmatched) grep -Fi 'throw' "$work/err" ;;
               wrong-binding) grep -F 'Error mismatch must rethrow the caught binding' "$work/err" ;;
