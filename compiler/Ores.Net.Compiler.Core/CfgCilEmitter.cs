@@ -141,12 +141,15 @@ internal static class CfgCilEmitter
             MemberReferenceHandle deferredStdout = default;
             foreach (var block in blocks)
                 labels.Add(block.Name, il.DefineLabel());
+            var protectedBlock = blocks.SingleOrDefault(b => b.OverflowTarget is not null);
+            var tryStart = protectedBlock is null ? default : il.DefineLabel();
+            var handlerEnd = protectedBlock is null ? default : il.DefineLabel();
 
             // The input list is not required to put its entry block first.
             // A jump to the entry is explicit; there is no implicit fallthrough.
             il.Branch(ILOpCode.Br, labels[graph.Entry]);
 
-            void Transfer(string destination, IReadOnlyList<int> arguments)
+            void Transfer(string destination, IReadOnlyList<int> arguments, bool leave = false)
             {
                 var scratch = targetScratch[destination];
                 var destinationParameters = targetParameters[destination];
@@ -164,12 +167,21 @@ internal static class CfgCilEmitter
                     il.LoadLocal(scratch[i]);
                     il.StoreLocal(destinationParameters[i].Id);
                 }
-                il.Branch(ILOpCode.Br, labels[destination]);
+                il.Branch(leave ? ILOpCode.Leave : ILOpCode.Br, labels[destination]);
             }
 
             foreach (var block in blocks)
             {
                 il.MarkLabel(labels[block.Name]);
+                bool isProtected = block.OverflowTarget is not null;
+                bool isHandler = protectedBlock?.OverflowTarget == block.Name;
+                if (isProtected)
+                {
+                    // Ordinary branches land just outside the protected range.
+                    il.OpCode(ILOpCode.Nop);
+                    il.MarkLabel(tryStart);
+                }
+                if (isHandler) il.OpCode(ILOpCode.Pop);
                 foreach (var op in block.Instructions)
                 {
                     switch (op.Opcode)
@@ -414,7 +426,7 @@ internal static class CfgCilEmitter
                         guest.WriteSignal(il, signal);
                         break;
                     case CfgJump jump:
-                        Transfer(jump.Target, jump.Arguments);
+                        Transfer(jump.Target, jump.Arguments, isProtected || isHandler);
                         break;
                     case CfgBranch conditional:
                         // brtrue consumes the condition and leaves an empty
@@ -429,6 +441,14 @@ internal static class CfgCilEmitter
                     default:
                         throw new FormatException("Unverified CFG terminator");
                 }
+                if (isHandler) il.MarkLabel(handlerEnd);
+            }
+            if (protectedBlock is not null)
+            {
+                var overflowType = metadata.AddTypeReference(MetadataTokens.AssemblyReferenceHandle(1),
+                    metadata.GetOrAddString("System"), metadata.GetOrAddString("OverflowException"));
+                var handlerStart = labels[protectedBlock.OverflowTarget!];
+                flow.AddCatchRegion(tryStart, handlerStart, handlerStart, handlerEnd, overflowType);
             }
 
             // An explicit byte budget keeps CIL assembly serialization
