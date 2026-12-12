@@ -47,7 +47,7 @@ internal static class AttoLibrariesV1SelfTest
         ["@atto.core/cmp.atto"] = "798cc7fd12f6e679ed4c7bf6876c8685bd8c59f0168c06d8fdb0883a3b05dafe",
         ["@atto.core/mem.atto"] = "8450235b9d7194f44910423738dfb395ab15753860e78bb7abee36d51b094fe4",
         ["@atto.alloc/capacity_plan.atto"] = "1091afb10d0438ff19cbdde38c1a643543f45fe6dec275819063a12f09a2e428",
-        ["@atto.std/stream_watermarks.atto"] = "70884bad65374bafe649eb7a99e3a9e45ec7149a22c9ebf164309d6a34f55edb"
+        ["@atto.std/stream_watermarks.atto"] = "e68572c4e9af518416894bcdae6cad20bed7f9d464793f84be795e8901f60eae"
     };
 
     private static void VerifyLayeredWitnesses(string name, SourceModuleCompilation compiled)
