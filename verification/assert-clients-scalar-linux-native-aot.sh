@@ -66,7 +66,7 @@ for name in 07-unknown-reject 08-overflow-reject 09-syntax-reject; do
     07-unknown-reject)
       grep -Eqi 'unknown|undefined|undeclared|unresolved|symbol|identifier|not found' "$diagnostic" ;;
     08-overflow-reject)
-      grep -Eqi 'range|overflow|literal|integer|64.bit' "$diagnostic" ;;
+      grep -Eq 'E_I64_LITERAL_RANGE: integer literal outside signed i64 range at offset [0-9]+' "$diagnostic" ;;
     09-syntax-reject)
       grep -Eqi 'syntax|parse|expected|unexpected|token|expression' "$diagnostic" ;;
   esac || {

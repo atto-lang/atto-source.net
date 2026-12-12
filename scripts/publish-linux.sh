@@ -3,7 +3,7 @@
 set -Eeuo pipefail
 
 if [[ $# -lt 1 || $# -gt 3 ]]; then
-  echo 'usage: bash scripts/publish-linux.sh source.atto|source.ores [app-output-root] [--structured|--dotnet-math]' >&2
+  echo 'usage: bash scripts/publish-linux.sh source.atto|source.ores [app-output-root] [--structured|--projected-wrapper-v1|--dotnet-math]' >&2
   exit 2
 fi
 for tool in dotnet file readelf realpath; do
@@ -21,6 +21,7 @@ compiler_args=()
 if [[ $# -eq 3 ]]; then
   case "$3" in
     --structured) compile_mode=compile-structured ;;
+    --projected-wrapper-v1) compile_mode=compile-projected-wrapper-v1 ;;
     --dotnet-math) compiler_args=(--capability interop.dotnet.math-i64) ;;
     *) echo 'unsupported native AOT publish mode' >&2; exit 2 ;;
   esac
@@ -65,6 +66,9 @@ bash verification/assert-linux-native-release.sh "$compiler"
 "$compiler" "$compile_mode" "$source_file" --out "$generated" "${compiler_args[@]}"
 [[ -s "$generated" ]] || { echo 'native compiler did not emit CIL' >&2; exit 1; }
 # Stable OresGenerated assembly identity requires clearing previous host inputs.
+# A prior CoreCLR build may have left an assets file without the native RID.
+# Restore the exact RID before clean so MSBuild can resolve its target graph.
+dotnet restore "$host" -r "$rid" "-p:GeneratedAssembly=$generated"
 dotnet clean "$host" -c Release -r "$rid" "-p:GeneratedAssembly=$generated"
 dotnet publish "$host" -c Release -r "$rid" -o "$app_dir" \
   "-p:GeneratedAssembly=$generated" -warnaserror

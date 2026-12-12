@@ -9,10 +9,15 @@ assemblies.
 The provider atomically commits 1–256 contiguous event rows, journal head,
 original canonical command bytes and original serialized reply. It enforces
 an actor/tenant/slot fence and stores each operation ID exactly once.
-After an authenticated new activation epoch, a retry with identical request
-bytes can verify every retained journal event and recover the original
-reply. Changed request bytes, stale epoch or missing journal rows fail
-closed. Event framing is big-endian: count:u32, then repeated schema:u32,
+After an authenticated new activation epoch, receipt-only Resolve with identical
+request bytes can verify every retained journal event and recover the original
+reply. Commit retries additionally require the identical canonical event batch
+(including event order and schemas) and reply bytes. Call Resolve before rerunning
+a reducer after an ambiguous outcome. Changed retries, stale epochs, missing
+journal rows or missing/mismatching durable proof rows fail closed. The new
+proof covers scope, original epoch, version range, request, batch and reply
+with length-delimited SHA-256. It is not a MAC or independent rollback anchor.
+Pre-upgrade rows require explicitly verified migration; no silent proof backfill. Event framing is big-endian: count:u32, then repeated schema:u32,
 size:u32 and exact owned bytes; max batch 1 MiB, request/reply 64 KiB.
 
 `Ores.Net.DurableCommandProbe` is a dedicated **Native AOT host** executable

@@ -1,0 +1,37 @@
+name: Managed and NativeAOT owner completion pump
+on:
+  pull_request:
+    paths:
+      - 'verification/OwnerCompletionPump/OwnerCompletionPump.cs'
+      - 'verification/OwnerCompletionPump/**'
+      - '.github/workflows/owner-completion-pump.yml'
+permissions:
+  contents: read
+jobs:
+  pump:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
+        with:
+          dotnet-version: '10.0.x'
+      - name: Verify exact head and execute managed host regressions
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object verification/OwnerCompletionPump/OwnerCompletionPump.cs)" = 5c1aeaa68ce4730ba68be97dcaa1307594bc592a
+          test "$(git hash-object verification/OwnerCompletionPump/Program.cs)" = d33286b4a01a7f46523dac2a9d655b85c123dcea
+          dotnet --version
+          timeout 90 dotnet run --project verification/OwnerCompletionPump/OwnerCompletionPump.csproj -c Release
+      - name: Publish and execute NativeAOT host regressions
+        run: |
+          set -euo pipefail
+          dotnet publish verification/OwnerCompletionPump/OwnerCompletionPump.csproj -c Release -r linux-x64 -p:PublishAot=true -o "$RUNNER_TEMP/pump-aot"
+          timeout 90 "$RUNNER_TEMP/pump-aot/owner-completion-pump"
+          git diff --exit-code HEAD --

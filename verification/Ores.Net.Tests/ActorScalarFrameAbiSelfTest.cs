@@ -207,6 +207,7 @@ internal static class ActorScalarFrameAbiSelfTest
             // Corrupt headers cannot authorize high-level Pop; exact-issued
             // underlying frame cleanup is still possible on the live turn.
             context.PopStackFrame(reused);
+            ScalarEdgeStackScratchChecks.Run(context);
         });
 
         runtime.Send(actor, new byte[] { 1 });

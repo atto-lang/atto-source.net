@@ -437,7 +437,7 @@ test('all CI workflow actions use immutable 40-hex commit SHAs',()=>{
   assert.ok(names.length>=14,"expected complete current workflow inventory");
   const refs=source=>[...source.matchAll(/^\s*-?\s*uses:\s+([^\s#]+)/gm)]
     .map(m=>m[1]).filter(ref=>!ref.startsWith("./"));
-  const pinned=ref=>/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+@[a-f0-9]{40}$/i.test(ref);
+  const pinned=ref=>/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+(?:\/\.github\/workflows\/[A-Za-z0-9_.-]+\.ya?ml)?@[a-f0-9]{40}$/i.test(ref);
   let count=0;
   for(const name of names){
     const source=readFileSync(new URL("../.github/workflows/"+name,import.meta.url),"utf8");
@@ -447,6 +447,10 @@ test('all CI workflow actions use immutable 40-hex commit SHAs',()=>{
     }
   }
   assert.ok(count>=25,"workflow action inventory incomplete");
+  assert.ok(pinned("atto-lang/.github/.github/workflows/ci-zero-step-watcher.yml@e0a022de558b1fdc6b2dcbd01d9bcb66a359a2c2"));
+  assert.ok(!pinned("atto-lang/.github/.github/workflows/ci-zero-step-watcher.yml@main"));
+  assert.ok(!pinned("atto-lang/.github/other/ci-zero-step-watcher.yml@e0a022de558b1fdc6b2dcbd01d9bcb66a359a2c2"));
+  assert.ok(!pinned("atto-lang/.github/.github/workflows/ci-zero-step-watcher.yml@e0a022de558b1fdc6b2dcbd01d9bcb66a359a2c"));
   assert.ok(!pinned("actions/checkout@11bd71901bbe5b1630ceea73d27597364c9a"),
     "truncated revision must fail the full-length pin validator");
 });

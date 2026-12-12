@@ -79,6 +79,7 @@ internal static class ActorNativeArenaSelfTest
         OutOfOrderDropsCoalesceNativeTail();
         SteadyStateManagedAllocationBudget();
         PersistentRootManagedAllocationBudget();
+        ActorMemoryE2EV1SelfTest.Run(); // host-only: NOT guest or NativeAOT certification
         Console.WriteLine("PASS .NET unmanaged actor arena, primitive handles, stack cleanup scopes");
     }
 

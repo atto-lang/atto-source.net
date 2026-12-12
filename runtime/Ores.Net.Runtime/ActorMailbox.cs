@@ -53,14 +53,16 @@ public sealed class ActorMailbox : IDisposable
     // Control ticks must never be confused with user-supplied zero-byte
     // messages. The envelope kind is runtime-owned and not on the wire.
     // Native backing is never exposed to retainable ReadOnlyMemory handlers.
-    private sealed record Envelope(byte[]? Payload,
-        NativeFixedBufferPoolV1.Lease? NativeLease, int Length, bool IsControl);
+    // Value metadata lives inside the bounded queue; payload ownership is unchanged.
+    private readonly record struct Envelope(byte[]? Payload,
+        NativeFixedBufferPoolV1.MailboxReceipt? NativeLease, int Length, bool IsControl);
     private readonly Queue<Envelope> _messages = new();
     private readonly ulong _id;
     private readonly int _maxMessages;
     private readonly int _maxQueuedBytes;
     private readonly NativeFixedBufferPoolV1? _nativePool;
     private readonly FixedBufferActorIdentity _nativeIdentity;
+    private readonly Envelope[]? _nativeBatchStage;
     private ulong _generation = 1;
     private Guid _nonce;
     private Func<Guid> _nextNonce = Guid.NewGuid;
@@ -99,6 +101,8 @@ public sealed class ActorMailbox : IDisposable
             nativeSlotBytes > maxQueuedBytes)
             throw new ArgumentOutOfRangeException(nameof(nativeSlotBytes));
         ArgumentNullException.ThrowIfNull(nativeBudget);
+        // Allocate bounded metadata before reserving native storage.
+        _nativeBatchStage = new Envelope[maxMessages];
         _nativePool = new NativeFixedBufferPoolV1(
             maxMessages, nativeSlotBytes, nativeBudget);
         _nativeIdentity = new FixedBufferActorIdentity(1, id, _generation);
@@ -170,23 +174,21 @@ public sealed class ActorMailbox : IDisposable
             ValidateSendLocked(destination, data.Length);
             if (_nativePool is null)
             {
-                byte[] ownedCopy = data.ToArray();
+                byte[] ownedCopy = data.IsEmpty ? Array.Empty<byte>() : data.ToArray();
                 _messages.Enqueue(new Envelope(ownedCopy, null,
                     ownedCopy.Length, IsControl: false));
             }
             else
             {
-                var lease = _nativePool.TryAcquire(_nativeIdentity) ??
+                var lease = _nativePool.TryStoreMailbox(_nativeIdentity, data) ??
                     throw new InvalidOperationException("Native mailbox capacity exhausted");
                 try
                 {
-                    using (var write = _nativePool.BorrowWrite(lease, _nativeIdentity))
-                        _nativePool.WriteBytes(write, 0, data);
                     _messages.Enqueue(new Envelope(null, lease, data.Length, IsControl: false));
                 }
                 catch
                 {
-                    _nativePool.Release(lease, _nativeIdentity);
+                    _nativePool.ReleaseMailbox(lease, _nativeIdentity);
                     throw;
                 }
             }
@@ -282,11 +284,10 @@ public sealed class ActorMailbox : IDisposable
                     }
                     else
                     {
-                        var lease = _nativePool.TryAcquire(_nativeIdentity) ??
+                        var message = messages[i];
+                        var lease = _nativePool.TryStoreMailbox(_nativeIdentity, message.Span) ??
                             throw new InvalidOperationException("Native mailbox capacity exhausted");
-                        staged[i] = new Envelope(null, lease, messages[i].Length, IsControl: false);
-                        using (var write = _nativePool.BorrowWrite(lease, _nativeIdentity))
-                            _nativePool.WriteBytes(write, 0, messages[i].Span);
+                        staged[i] = new Envelope(null, lease, message.Length, IsControl: false);
                     }
                 }
                 _messages.EnsureCapacity(checked(_messages.Count + staged.Length));
@@ -298,11 +299,12 @@ public sealed class ActorMailbox : IDisposable
                 // and return every acquired native lease to the pool.
                 foreach (var envelope in staged)
                 {
-                    if (envelope is null) continue;
+                    // A default, uninitialized staged value has neither owned resource.
+                    // An admitted empty DATA envelope still has a non-null payload or lease.
                     if (envelope.Payload is not null)
                         CryptographicOperations.ZeroMemory(envelope.Payload);
                     if (envelope.NativeLease is not null)
-                        _nativePool!.Release(envelope.NativeLease, _nativeIdentity);
+                        _nativePool!.ReleaseMailbox(envelope.NativeLease.Value, _nativeIdentity);
                 }
                 throw;
             }
@@ -311,6 +313,104 @@ public sealed class ActorMailbox : IDisposable
             foreach (var envelope in staged)
                 _messages.Enqueue(envelope);
             _queuedBytes += total;
+        }
+    }
+
+    /// <summary>
+    /// Trusted synchronous native-only batch admission. Packed bytes and frame
+    /// lengths are borrowed for this call; callers must not mutate them
+    /// concurrently. No arbitrary list callbacks run under the mailbox gate.
+    /// The staged metadata is owned by this mailbox and cleared on every exit.
+    /// </summary>
+    internal void SendPackedBatchAtomic(ActorRef destination,
+        scoped ReadOnlySpan<byte> packed, scoped ReadOnlySpan<int> lengths)
+    {
+        lock (_gate)
+        {
+            ValidateSendLocked(destination, 0);
+            if (_nativePool is null || _nativeBatchStage is null)
+                throw new InvalidOperationException("Packed batch requires native storage");
+            if (lengths.Length > _maxMessages - _messages.Count)
+                throw new InvalidOperationException("Mailbox capacity exceeded");
+            int total = 0;
+            foreach (int length in lengths)
+            {
+                if (length < 0 || length > _nativePool.SlotSize ||
+                    length > packed.Length - total)
+                    throw new ArgumentOutOfRangeException(nameof(lengths));
+                if (length > _maxQueuedBytes - _queuedBytes - total)
+                    throw new InvalidOperationException("Mailbox capacity exceeded");
+                total += length;
+            }
+            if (total != packed.Length)
+                throw new ArgumentException("Packed length mismatch", nameof(packed));
+            if (lengths.IsEmpty) return;
+
+            // Grow the queue, if necessary, before acquiring any receipt.
+            _messages.EnsureCapacity(checked(_messages.Count + lengths.Length));
+            int staged = 0;
+            int offset = 0;
+            try
+            {
+                for (int i = 0; i < lengths.Length; ++i)
+                {
+                    int length = lengths[i];
+                    var receipt = _nativePool.TryStoreMailbox(_nativeIdentity,
+                        packed.Slice(offset, length)) ??
+                        throw new InvalidOperationException("Native mailbox capacity exhausted");
+                    _nativeBatchStage[staged++] = new Envelope(null, receipt, length, false);
+                    offset += length;
+                }
+            }
+            catch
+            {
+                for (int i = 0; i < staged; ++i)
+                {
+                    _nativePool.ReleaseMailbox(_nativeBatchStage[i].NativeLease!.Value, _nativeIdentity);
+                    _nativeBatchStage[i] = default;
+                }
+                throw;
+            }
+
+            // Queue capacity was ensured before staging and no external code
+            // runs in this locked section. Publication cannot observe a prefix.
+            for (int i = 0; i < staged; ++i)
+            {
+                _messages.Enqueue(_nativeBatchStage[i]);
+                _nativeBatchStage[i] = default;
+            }
+            _queuedBytes += total;
+        }
+    }
+
+    /// <summary>
+    /// Trusted synchronous copy into caller-owned storage. Never exposes a
+    /// pooled pointer or a retainable view. Empty, CONTROL-front and short
+    /// destinations return false without changing the FIFO or destination.
+    /// A successful empty DATA receive is distinguished by the true result.
+    /// </summary>
+    internal bool TryReceiveInto(scoped Span<byte> destination, out int written)
+    {
+        lock (_gate)
+        {
+            written = 0;
+            if (_closed || _messages.Count == 0)
+                return false;
+            Envelope front = _messages.Peek();
+            if (front.IsControl || front.Length > destination.Length)
+                return false;
+            if (front.NativeLease is not null)
+                _nativePool!.CopyOutAndRelease(front.NativeLease.Value, _nativeIdentity,
+                    destination[..front.Length]);
+            else
+            {
+                front.Payload!.AsSpan().CopyTo(destination);
+                CryptographicOperations.ZeroMemory(front.Payload!);
+            }
+            _ = _messages.Dequeue();
+            _queuedBytes -= front.Length;
+            written = front.Length;
+            return true;
         }
     }
 
@@ -335,9 +435,7 @@ public sealed class ActorMailbox : IDisposable
                 // The guest callback can retain ReadOnlyMemory. A dedicated
                 // managed array is mandatory until a borrow-only Span ABI.
                 byte[] delivered = new byte[front.Length];
-                using (var read = _nativePool!.BorrowRead(front.NativeLease, _nativeIdentity))
-                    _nativePool.ReadBytes(read, 0, delivered);
-                _nativePool.Release(front.NativeLease, _nativeIdentity);
+                _nativePool!.CopyOutAndRelease(front.NativeLease.Value, _nativeIdentity, delivered);
                 payload = delivered;
             }
             else
@@ -411,7 +509,7 @@ public sealed class ActorMailbox : IDisposable
         foreach (var envelope in _messages)
         {
             if (envelope.NativeLease is not null)
-                _nativePool!.Release(envelope.NativeLease, _nativeIdentity);
+                _nativePool!.ReleaseMailbox(envelope.NativeLease.Value, _nativeIdentity);
             else if (envelope.Payload is not null)
                 CryptographicOperations.ZeroMemory(envelope.Payload);
         }

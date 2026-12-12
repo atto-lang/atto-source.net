@@ -1,0 +1,40 @@
+name: Managed native growable Array backing
+on:
+  pull_request:
+    paths: ['runtime/Ores.Net.Runtime/*V1.cs','verification/GrowingArrayBacking/**','.github/workflows/managed-growing-array-backing.yml']
+  push:
+    branches: [main]
+    paths: ['runtime/Ores.Net.Runtime/*V1.cs','verification/GrowingArrayBacking/**','.github/workflows/managed-growing-array-backing.yml']
+permissions:
+  contents: read
+jobs:
+  backing:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Qualify real native backing and owner boundary
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object 'runtime/Ores.Net.Runtime/MultiPoolReservationLedgerV1.cs')" = 2bf695acd00b0e76e3b8f50d23d71efbc15fb246
+          test "$(git hash-object 'runtime/Ores.Net.Runtime/MultiPoolScopedAllocationV1.cs')" = f621f17901f8f2e268ccf3ae7cd8091b8163b656
+          test "$(git hash-object 'runtime/Ores.Net.Runtime/GrowingArrayBackingV1.cs')" = 5489148dd71225b3c432da365b148eddcbac23f6
+          test "$(git hash-object 'verification/GrowingArrayBacking/Program.cs')" = 3260957aab4f2b854b316a0d905724a2a442d475
+          test "$(git hash-object 'verification/GrowingArrayBacking/GrowingArrayBacking.csproj')" = 96043d1f21d2d1295eb7070679e26900a7854235
+          d=verification/GrowingArrayBacking
+          for mode in Debug Release; do
+           dotnet build "$d/GrowingArrayBacking.csproj" -c "$mode" --nologo
+           dotnet "$d/bin/$mode/net8.0/GrowingArrayBacking.dll" | tee "$RUNNER_TEMP/$mode.out"
+           grep -Fx 'MANAGED_ARRAY_BACKING_PASS cases=482 adds=2752 denials=482 foreign=964' "$RUNNER_TEMP/$mode.out"
+          done
+          dotnet publish "$d/GrowingArrayBacking.csproj" -c Release -r linux-x64 --self-contained true -p:PublishAot=true -o "$RUNNER_TEMP/native"
+          file "$RUNNER_TEMP/native/GrowingArrayBacking" | grep -F 'ELF 64-bit'
+          "$RUNNER_TEMP/native/GrowingArrayBacking" | tee "$RUNNER_TEMP/native.out"
+          grep -Fx 'MANAGED_ARRAY_BACKING_PASS cases=482 adds=2752 denials=482 foreign=964' "$RUNNER_TEMP/native.out"

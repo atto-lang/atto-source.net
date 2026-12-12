@@ -507,8 +507,11 @@ internal static class StructuredStaticAbiTests
             "fnc main():int{return 0;}", "hidden unverified call in unused helper");
 
         Reject("fnc main():int{return missing();}", "unknown function");
-        Reject("fnc first():int{return second();}fnc second():int{return 1;}" +
-            "fnc main():int{return first();}", "forward call");
+        // #892 admits closed scalar forward calls; verify exact independent MethodDefs.
+        Check("fnc first():int{return second();}fnc second():int{return 1;}" +
+            "fnc main():int{return first();}", 1, 2, "closed scalar forward call");
+        Reject("fnc first():int{return second();}fnc second():int{return first();}" +
+            "fnc main():int{return first();}", "mutually recursive forward calls");
         Reject("fnc rec():int{return rec();}fnc main():int{return 1;}",
             "recursion");
         Reject("fnc wrong(bool a):int{return 42;}fnc main():int{return wrong(3);}",
