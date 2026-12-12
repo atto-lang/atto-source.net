@@ -339,7 +339,7 @@ public static class OresIrLowering
                             results.Count < pattern.Roots.Count)
                             throw new FormatException("Invalid scalar pattern arity");
                         // Root instructions have already executed in source order.
-                        // Their SSA IDs, not AST expressions, are bound into the body.
+                        // Bind the lowered operand and its unit without reevaluating the root.
                         for (int i=pattern.Slots.Count-1;i>=0;i--)
                         {
                             Operand value = results.Pop();
