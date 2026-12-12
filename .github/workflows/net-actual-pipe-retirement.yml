@@ -17,7 +17,7 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
-      - name: Execute actual actor arena and native pipe completion
+      - name: Execute actor arena, native pipe, and TCP retirement
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha || github.sha }}"
@@ -29,5 +29,6 @@ jobs:
           timeout 180 "$RUNNER_TEMP/native/Ores.Net.ActorExternalCompletionProbe" | tee "$RUNNER_TEMP/pipe"
           grep -Fx 'ATTO_NET_PIPE_PHYSICAL_COMPLETION_PASS cycles=32 data=16 eof=16' "$RUNNER_TEMP/pipe"
           grep -Fx 'ATTO_NET_DUAL_PIPE_PHYSICAL_CANCEL_PASS cycles=32 cancel_first=16 data_first=16' "$RUNNER_TEMP/pipe"
+          grep -Fx 'ATTO_NET_ACTOR_TCP_TERMINATION_SETTLEMENT_PASS stop=1 drain=1 fault=1' "$RUNNER_TEMP/pipe"
           grep -Fx 'ATTO_NET_EXTERNAL_COMPLETION_PIN_BEFORE_START_PASS' "$RUNNER_TEMP/pipe"
           git diff --exit-code HEAD --
