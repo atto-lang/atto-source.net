@@ -7,8 +7,68 @@ internal static class Program
 {
     private static void Check(bool ok){if(!ok)throw new Exception("pump regression");}
     private static void Unexpected(ulong _) => throw new Exception("unexpected callback");
+    private static void SnapshotWaitParity()
+    {
+        static void Inv(OwnerCompletionPump.ResourceSnapshot s) {
+            Check(s.Free>=0&&s.Reserved>=0&&s.Ready>=0&&s.Running is 0 or 1&&s.Retired>=0);
+            Check(s.Capacity==s.Free+s.Reserved+s.Ready+s.Running+s.Retired);
+            Check(s.Drained==(s.Sealed&&s.Reserved+s.Ready+s.Running==0));
+        }
+        static void Expect(OwnerCompletionPump p,int f,int r,int q,int a,int x,bool seal,bool drain) {
+            var s=p.Snapshot();Inv(s);
+            Check(s.Free==f&&s.Reserved==r&&s.Ready==q&&s.Running==a&&s.Retired==x&&s.Sealed==seal&&s.Drained==drain);
+        }
+        var e=new OwnerCompletionPump(2,1);
+        Expect(e,2,0,0,0,0,false,false);
+        Check(e.TryReserve(out var first));Check(e.TryReserve(out var second));
+        Expect(e,0,2,0,0,0,false,false);
+        Check(e.Cancel(first));Expect(e,0,1,0,0,1,false,false);
+        Check(e.Complete(second,7));Expect(e,0,0,1,0,1,false,false);
+        e.Seal();Expect(e,0,0,1,0,1,true,false);
+        Check(e.RunOne(int.MaxValue,v=>{Check(v==7);Expect(e,0,0,0,1,1,true,false);})==OwnerCompletionPump.Outcome.Ran);
+        Expect(e,0,0,0,0,2,true,true);
+        Check(e.RunOne(int.MaxValue,Unexpected)==OwnerCompletionPump.Outcome.Drained);
+        for(int mode=0;mode<4;mode++)for(int round=0;round<128;round++){
+            var p=new OwnerCompletionPump(1);Check(p.TryReserve(out var ticket));
+            if(mode<2)p.Seal();
+            using var gate=new Barrier(2);
+            int m=mode;ulong value=(ulong)round;
+            var producer=Task.Run(()=>{
+                gate.SignalAndWait();
+                if(m%2==0){Check(p.Complete(ticket,value));Check(!p.Complete(ticket,999));}
+                else {Check(p.Cancel(ticket));Check(!p.Cancel(ticket));}
+                if(m>=2)p.Seal();
+            });
+            gate.SignalAndWait();
+            int calls=0;
+            var outcome=p.RunOne(3000,v=>{calls++;Check(v==value);var s=p.Snapshot();Inv(s);Check(s.Running==1&&!s.Drained);});
+            producer.GetAwaiter().GetResult();
+            Check(m%2==0?outcome==OwnerCompletionPump.Outcome.Ran&&calls==1:outcome==OwnerCompletionPump.Outcome.Drained&&calls==0);
+            Expect(p,1,0,0,0,0,true,true);
+            Check(p.RunOne(0,Unexpected)==OwnerCompletionPump.Outcome.Drained);
+        }
+        for(int round=0;round<32;round++){
+            var p=new OwnerCompletionPump(8);Check(p.TryReserve(out var anchor));
+            using var gate=new Barrier(3);
+            void Sample(){
+                gate.SignalAndWait();
+                for(int i=0;i<1024;i++){
+                    if(p.TryReserve(out var ticket))Check(p.Cancel(ticket));
+                    Inv(p.Snapshot());
+                }
+            }
+            var a=Task.Run(Sample);var b=Task.Run(Sample);gate.SignalAndWait();
+            for(int i=0;i<1024;i++){if(i==512)p.Seal();var s=p.Snapshot();Inv(s);Check(s.Reserved>=1&&!s.Drained);}
+            Task.WaitAll(a,b);Expect(p,7,1,0,0,0,true,false);
+            Check(p.Complete(anchor,1));
+            Check(p.RunOne(0,v=>{Check(v==1);Expect(p,7,0,0,1,0,true,false);})==OwnerCompletionPump.Outcome.Ran);
+            Expect(p,8,0,0,0,0,true,true);
+        }
+        Console.WriteLine("NET_OWNER_SNAPSHOT_WAIT_PASS cases=512 samples=98304 guest=no");
+    }
     private static void Main()
     {
+        SnapshotWaitParity();
         var p=new OwnerCompletionPump(1,3);
         var other=new OwnerCompletionPump(1);
         Check(p.CanDispatchHere());
