@@ -172,7 +172,7 @@ public sealed partial class OresVmHost
                         } else {
                             if (TryReceiveActor(handle, actor, out var payload) && payload is not null)
                                 segment = scope => onData(scope, payload);
-                            else if (actor.Mailbox.TryReceiveEmptyDispatch())
+                            else if (TryTakeOrdinaryDispatch(state, actor))
                                 segment = onReceipt;
                             else throw new InvalidOperationException("ordinary selection changed under host gate");
                             actor.SupervisorControlBurst = 0;
