@@ -1191,10 +1191,13 @@ internal static class ActorRuntimeSelfTest
     {
         using var runtime = new ActorRuntime(Options());
         using var pinned = new ManualResetEventSlim();
+        using var successorDone = new ManualResetEventSlim();
         ActorArenaLifetimePin? lifetimePin = null;
+        ActorArenaHandle? retiredHandle = null;
 
         var actor = runtime.Spawn(ActorKind.Private, (context, _) =>
         {
+            retiredHandle = context.AllocatePersistent(1);
             lifetimePin = context.PinLifetime();
             pinned.Set();
         });
@@ -1214,10 +1217,42 @@ internal static class ActorRuntimeSelfTest
         Require(runtime.NativeReservedBytes == reserved,
             "lifetime pin delays physical arena reclaim after actor stop");
 
-        Task.Run(() => lifetimePin!.Dispose()).GetAwaiter().GetResult();
-        lifetimePin!.Dispose();
+        try
+        {
+            var successor = runtime.Spawn(ActorKind.Private, (context, _) =>
+            {
+                Span<byte> value = stackalloc byte[1];
+                bool foreignDenied = false;
+                try { context.Read(retiredHandle!, 0, value); }
+                catch (InvalidOperationException) { foreignDenied = true; }
+                Require(foreignDenied, "successor cannot read the pinned old arena");
+                var own = context.AllocatePersistent(1);
+                value[0] = 42;
+                context.Write(own, 0, value);
+                value[0] = 0;
+                context.Read(own, 0, value);
+                Require(value[0] == 42, "successor can use its own native arena");
+                successorDone.Set();
+            });
+            runtime.Send(successor, new byte[] { 2 });
+            Require(successorDone.Wait(TimeSpan.FromSeconds(5)) &&
+                    WaitUntil(() => runtime.CompletedMessages == 2),
+                "successor finishes while the old backing remains pinned");
+            Require(runtime.NativeReservedBytes == 2 * reserved,
+                "successor and pinned old backing have separate charges");
+            runtime.Stop(successor);
+            Require(WaitUntil(() => runtime.LiveActors == 0 &&
+                                  runtime.NativeReservedBytes == reserved),
+                "successor retires without releasing the old backing charge");
+        }
+        finally
+        {
+            Task.Run(() => lifetimePin!.Dispose()).GetAwaiter().GetResult();
+            lifetimePin!.Dispose();
+        }
         Require(WaitUntil(() => runtime.NativeReservedBytes == 0),
             "off-carrier pin release performs final physical reclaim");
+        Console.WriteLine("NET_STOP_PINNED_PEER_PASS own_value=42 foreign_denied=1 outstanding_bytes=0");
     }
 
     private static void HandlerFaultRetiresOnlyThatActor()
