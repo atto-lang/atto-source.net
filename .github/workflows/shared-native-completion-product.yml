@@ -1,0 +1,31 @@
+name: Shared native completion actual lifecycle
+on:
+  pull_request:
+    paths: ['verification/CompletionProduct/Program.cs','runtime/Ores.Net.Runtime/SelectContinuationFence.cs','.github/workflows/shared-native-completion-product.yml', 'verification/CompletionProduct/**', 'verification/Ores.Net.Tests/SelectContinuationFenceSelfTest.cs']
+permissions:
+  contents: read
+jobs:
+  product:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
+        with:
+          dotnet-version: '10.0.x'
+      - name: Verify exact source and execute common projection
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object runtime/Ores.Net.Runtime/SelectContinuationFence.cs)" = 11e2420add6ea67308c8d382367ce3d33523d742
+          test "$(git hash-object verification/CompletionProduct/Program.cs)" = 1ae84c2fca4bdd64ff22f7a1be8e802d7ef39f44
+          dotnet run --project verification/CompletionProduct/CompletionProduct.csproj -c Release
+          git diff --exit-code HEAD --
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'

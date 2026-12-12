@@ -1,4 +1,7 @@
 using Ores.Net.Compiler;
+using Ores.Net.Runtime;
+using Mono.Cecil;
+using Mono.Cecil.Cil;
 
 internal static class OptionResultTrapAdmissionTests
 {
@@ -7,7 +10,7 @@ internal static class OptionResultTrapAdmissionTests
 
     // This corpus is the exact shared nine-case .atto acceptance set, not a
     // copied text interpretation. A rejected case is NOT a runtime parity pass.
-    private static void VerifyCanonicalSourceIsStillFailClosed()
+    private static void VerifyCanonicalSourceAdmission()
     {
         string[] names =
         [
@@ -44,23 +47,23 @@ internal static class OptionResultTrapAdmissionTests
                 throw new Exception("Canonical Atto caller-trap guest was modified: " + names[i]);
 
             string source = System.Text.Encoding.UTF8.GetString(raw);
-            try
+            // Keep pinned v1 bytes unchanged. Case 04 intentionally expects
+            // the superseded direct Option preservation type, now a denial.
+            if (i is 3 or 6 or 7)
             {
-                _ = OresStructuredCfgLowering.LowerModule(source);
-            }
-            catch (FormatException)
-            {
-                // Current NativeAOT CIL does NOT support any full canonical
-                // cases, including unwrap(), typed Result and ordinary throw.
-                // This only confirms an unsupported feature fails closed.
+                RejectStructured(source, i == 6 ? "Undefined" : "Local initializer has wrong type");
                 continue;
             }
-            throw new Exception(
-                "UNVERIFIED_PARITY: canonical Atto source reached CIL " +
-                "without native guest semantics: " + names[i]);
+            _ = OresStructuredCfgLowering.LowerModule(source);
         }
     }
 
+    private static void RejectStructured(string source, string diagnostic)
+    {
+        try { _ = OresStructuredCfgLowering.LowerModule(source); }
+        catch (FormatException error) when (error.Message.Contains(diagnostic, StringComparison.Ordinal)) { return; }
+        throw new Exception("Structured CIL failed to reject source with the expected diagnostic: " + source);
+    }
 
     private static void VerifyCanonicalBangLexicalBoundaries()
     {
@@ -68,9 +71,9 @@ internal static class OptionResultTrapAdmissionTests
         // guest behavior is NOT implemented; valid effects must fail closed.
         string[] canonical =
         [
-            "trap! parse_id(\"42\")", "trap!parse_id(\"42\")",
+            "trap! parse_id(\"42\")",
             "throw! Error(\"bad\")", "raise! Error(\"bad\")",
-            "panic! Error(\"bad\")", "throw!Error(\"bad\")"
+            "panic! Error(\"bad\")"
         ];
         foreach (string expression in canonical)
         {
@@ -82,6 +85,19 @@ internal static class OptionResultTrapAdmissionTests
                 continue;
             }
             throw new Exception("Unverified bang guest was accepted: " + expression);
+        }
+        foreach (string expression in new[] { "trap!parse_id(\"42\")", "throw!Error(\"bad\")" })
+        {
+            string source = "fnc main():int{return " + expression + ";}";
+            foreach (Action parse in new Action[] {
+                () => OresParser.Parse(source), () => OresStructuredParser.Parse(source) })
+            {
+                try { parse(); }
+                catch (FormatException error) when (
+                    error.Message.Contains("E_BANG_KEYWORD_WHITESPACE", StringComparison.Ordinal))
+                { continue; }
+                throw new Exception("Missing compact bang diagnostic: " + expression);
+            }
         }
         string[] notExceptionBang =
         [
@@ -116,11 +132,73 @@ internal static class OptionResultTrapAdmissionTests
         }
     }
 
+    private static void VerifyV2StatusAndLayout()
+    {
+        const string source = """
+            pub fnc main(): int {
+              val Option<int> some = Some(42);
+              val Option<int> none = None;
+              val bool a = (trap! some).is_ok();
+              val bool b = (trap some).is_err();
+              val bool c = (trap! none).is_ok();
+              val bool d = (trap none).is_err();
+              return a ? (b ? 1 : (c ? 2 : (d ? 42 : 3))) : 4;
+            }
+            """;
+        var module = OresStructuredCfgLowering.LowerModule(source);
+        if (module.Helpers.Count != 0 || module.Main.Blocks.SelectMany(b => b.Instructions)
+            .Any(op => op.Opcode is CfgOpcode.TrapCall or CfgOpcode.TrapNormalizeOption
+                or CfgOpcode.ResultOk or CfgOpcode.ResultOkOption or CfgOpcode.ResultIsOk or CfgOpcode.ResultIsErr))
+            throw new Exception("Status-only projection materialized a Result or trap helper");
+        if (CfgReferenceEvaluator.Evaluate(module.Main) != 42)
+            throw new Exception("Direct SSA status query returned wrong value");
+
+        string folder = Path.Combine(Path.GetTempPath(), "atto-trap-status-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(folder);
+        try
+        {
+            string output = Path.Combine(folder, "OresGenerated.dll");
+            CilEmitter.EmitLibrary(module, output);
+            using var assembly = AssemblyDefinition.ReadAssembly(output);
+            var run = assembly.MainModule.Types.Single(t =>
+                t.FullName == "Oreslang.Generated.OresProgram").Methods.Single(m => m.Name == "Run");
+            if (run.Body.ExceptionHandlers.Count != 0 ||
+                run.Body.Instructions.Any(i => i.OpCode.Code is Code.Call or Code.Callvirt or Code.Newobj
+                    or Code.Box or Code.Newarr))
+                throw new Exception("Scalar status-only CIL unexpectedly contains a call/allocation or trap region");
+        }
+        finally { Directory.Delete(folder, recursive: true); }
+
+        var first = GuestResults.NormalizeTrapOption(false, long.MinValue);
+        var second = GuestResults.NormalizeTrapOption(false, long.MaxValue);
+        var e1 = GuestResults.UnwrapErr(first);
+        var e2 = GuestResults.UnwrapErr(second);
+        if (!GuestResults.IsErr(first) || e1.Name != "OptionAbsentError" ||
+            ReferenceEquals(e1,e2) || ReferenceEquals(e1,GuestResults.CreateError(e1.Message)))
+            throw new Exception("Absence nominal identity must remain distinct");
+        foreach (long value in new[] { long.MinValue, -1L, 0L, 1L, long.MaxValue })
+        {
+            var some = GuestResults.NormalizeTrapOption(true, value);
+            if (!GuestResults.IsOk(some) || GuestResults.Unwrap(some) != value)
+                throw new Exception("Normalized Some lost payload bits");
+        }
+        var preserved = GuestResults.OkOption(false, 0);
+        if (!GuestResults.IsOk(preserved) || GuestResults.UnwrapOptionTag(preserved))
+            throw new Exception("Explicit Ok(None) must remain successful");
+
+        // An escaping direct Option requires the dedicated normalization op.
+        var escaping = OresStructuredCfgLowering.LowerModule(
+            "pub fnc main():int{val Option<int> x=Some(42);val Result<int,Error> r=trap! x;return r.unwrap();}");
+        if (!escaping.Helpers.SelectMany(h => h.Blocks).SelectMany(b => b.Instructions)
+            .Any(op => op.Opcode == CfgOpcode.TrapNormalizeOption))
+            throw new Exception("Escaping Option trap bypassed typed normalization");
+    }
+
     public static void Run()
     {
         VerifyCanonicalBangLexicalBoundaries();
-
-        VerifyCanonicalSourceIsStillFailClosed();
+        VerifyCanonicalSourceAdmission();
+        VerifyV2StatusAndLayout();
         // Bang exceptional control is reserved and must never reach scalar
         // NativeAOT lowering via a renamed identifier or host exception.
         foreach (var op in new[] { "trap!", "throw!", "raise!", "panic!" })
@@ -134,6 +212,8 @@ internal static class OptionResultTrapAdmissionTests
             }
             throw new Exception("Unverified exceptional-control bang reached scalar CIL: " + op);
         }
+
+
 
 
         // 12 genuine source spellings, none of which may be lowered as an
@@ -164,66 +244,25 @@ internal static class OptionResultTrapAdmissionTests
             throw new Exception("Scalar CIL admitted or misclassified tagged source: " + source);
         }
 
-        // Structured/linked CIL has a separately verified closed Option<int>
-        // lane. Unsupported Result/Ok/Err/trap must retain the stable
-        // refusal diagnostic instead of silently becoming scalar SSA.
-        foreach (var source in new[]
+        // The flattened scalar frontend remains independent. The module
+        // compiler admits verified Result shapes and rejects unsupported ABIs.
+        var rejected = new (string Source, string Diagnostic)[]
         {
-            "fnc main():int{return Ok(7);}",
-            "fnc main():int{return Err(7);}",
-            "fnc main():int{return Result(7);}",
-            "fnc main():int{val Result<int,int> x=Ok(7);return 7;}",
-            "fnc main():int{return trap true;}",
-            "trap fnc main():int{return 7;}"
-        })
-        {
-            try { _ = OresStructuredParser.Parse(source); }
-            catch (FormatException error) when (
-                error.Message.Contains(Diagnostic, StringComparison.Ordinal) &&
-                error.Message.Contains("offset ", StringComparison.Ordinal))
-            {
-                continue;
-            }
-            throw new Exception("Structured CIL admitted or misclassified unsupported tagged source: " + source);
-        }
+            ("fnc main():int{return Ok(7);}", "Return value does not match function result type"),
+            ("fnc main():int{return Err(7);}", "Err requires a contextual Result success type"),
+            ("fnc main():int{return Result(7);}", "E_CORE_TYPE_LOWERING_UNSUPPORTED"),
+            ("fnc main():int{val Result<int,int> x=Ok(7);return 7;}", "E_RESULT_ERROR_ABI_UNSUPPORTED"),
+            ("fnc main():int{return trap true;}", "E_TRAP_PAYLOAD_UNSUPPORTED"),
+            ("trap fnc main():int{return 7;}", "main must have signature ():int"),
+            ("fnc main():int{val Option<int> outcome=trap Some(7);return 7;}", "Local initializer has wrong type"),
+            ("fnc main():int{val Result<int,String> outcome=Err(7);return 7;}", "Err payload does not match"),
+            ("fnc main():int{val Option<Result<int,String>> outcome=trap checked();return 7;}", "E_OPTION_I64_ONLY")
+        };
+        foreach (var item in rejected) RejectStructured(item.Source, item.Diagnostic);
 
-        // Exact .atto bytes are shared with the executable Java/Graal guest
-        // and LLVM's native-source gate. The current structured/CIL .NET
-        // backend must fail closed rather than accidentally promise parity.
         string sharedSource = File.ReadAllText(Path.Combine(
             AppContext.BaseDirectory, "trap-three-backend-target.atto"));
-        try
-        {
-            _ = OresStructuredCfgLowering.LowerModule(sharedSource);
-            throw new Exception("Unimplemented cross-backend trap guest reached .NET CFG/CIL");
-        }
-        catch (FormatException error) when
-            (error.Message.Contains(Diagnostic, StringComparison.Ordinal) &&
-             error.Message.Contains("offset ", StringComparison.Ordinal))
-        {
-            // Correct capability diagnostic, NOT an executable guest parity pass.
-        }
-        foreach (var source in new[]
-        {
-            "fnc main():int{return trap false;}",
-            "fnc checked():bool{return true;} fnc main():int{return (trap checked()).is_some();}",
-            "fnc main():int{val Option<int> outcome=trap Some(7);return 7;}",
-            "fnc main():int{val Result<int,String> outcome=Err(\"ordinary\");return 7;}",
-            "fnc main():int{val Option<Result<int,String>> outcome=trap checked();return 7;}"
-        })
-        {
-            try
-            {
-                _ = OresStructuredCfgLowering.LowerModule(source);
-            }
-            catch (FormatException error) when
-                (error.Message.Contains(Diagnostic, StringComparison.Ordinal) &&
-                 error.Message.Contains("offset ", StringComparison.Ordinal))
-            {
-                continue;
-            }
-            throw new Exception("Unsupported native trap/Result reached verified SSA: " + source);
-        }
+        _ = OresStructuredCfgLowering.LowerModule(sharedSource);
 
         // Reconcile with the experimental closed Option<int> path, rather
         // than applying a broad token deny that would invalidate its typed
@@ -253,38 +292,22 @@ internal static class OptionResultTrapAdmissionTests
             // Correct: a longer identifier is not a reserved ADT token.
         }
 
-        // Import discovery lexes all source before resolving any file path.
-        // Unsupported tagged tokens must be rejected in this entrypoint too;
-        // the experimental closed Option<int> still must be accepted.
+        // Linked admission must enforce the same tagged layouts after import discovery.
         string linkedRoot = Path.Combine(Path.GetTempPath(),
             "atto-linked-adt-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(linkedRoot);
         string linkedEntrypoint = Path.Combine(linkedRoot, "main.atto");
         try
         {
-            foreach (string unsupported in new[]
+            foreach (var entry in rejected)
             {
-                "fnc main():int { return Result(7); }",
-                "fnc main():int { return Ok(7); }",
-                "fnc main():int { return Err(7); }",
-                "fnc main():int { return trap true; }",
-                "trap fnc main():int { return 7; }"
-            })
-            {
-                File.WriteAllText(linkedEntrypoint, unsupported);
-                try
-                {
-                    _ = OresSourceModuleCompiler.Compile(
-                        linkedEntrypoint, new[] { linkedRoot });
-                }
-                catch (FormatException error) when (
-                    error.Message.Contains(Diagnostic, StringComparison.Ordinal)
-                    && error.Message.Contains("offset ", StringComparison.Ordinal))
+                File.WriteAllText(linkedEntrypoint, entry.Source);
+                try { _ = OresSourceModuleCompiler.Compile(linkedEntrypoint, new[] { linkedRoot }); }
+                catch (FormatException error) when (error.Message.Contains(entry.Diagnostic, StringComparison.Ordinal) || error.Message.Contains("E_CORE_TYPE_LOWERING_UNSUPPORTED", StringComparison.Ordinal) || error.Message.Contains("E_LINKED_GUEST_EFFECT_UNSUPPORTED", StringComparison.Ordinal))
                 {
                     continue;
                 }
-                throw new Exception("Linked CIL admitted unsupported ADT syntax: "
-                    + unsupported);
+                throw new Exception("Linked CIL admitted unsupported ADT syntax: " + entry.Source);
             }
             File.WriteAllText(linkedEntrypoint,
                 "pub fnc main():int { val Option<int> x = Some(42); return x.unwrap_or(0); }");

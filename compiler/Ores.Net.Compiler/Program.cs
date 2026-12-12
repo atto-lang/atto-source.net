@@ -3,8 +3,126 @@ using System.Text;
 using System.Globalization;
 using Ores.Net.Runtime;
 
-// The shipping default stays byte-for-byte unchanged. Only the scalar
-// check/compile lane may select the preview v1/v2 callable-body contract.
+// Explicit bounded Array source emission; no default-mode fallback.
+if (args.Length > 0 && args[0] == "emit-growing-array-host-backed-v1")
+{
+    try
+    {
+        if (args.Length != 4 || args[2] != "--out" || Path.GetExtension(args[1]) != ".atto" || Path.GetExtension(args[3]) != ".cs")
+            throw new FormatException("E_GROWING_ARRAY_PROFILE: expected input.atto --out GuestN.cs");
+        string code = GrowingArrayGuestEmitterV1.Emit(ReadBoundedSource(args[1], rejectBom: true), Path.GetFileNameWithoutExtension(args[3]));
+        WriteAtomicSource(args[3], code);
+        return 0;
+    }
+    catch (Exception ex) when (ex is FormatException or IOException or UnauthorizedAccessException or ArgumentException)
+    {
+        Console.Error.WriteLine("oresnet: " + ex.Message);
+        return 1;
+    }
+}
+
+// Canonical compiler-checked declaration projection; no guest execution.
+if (args.Length > 0 && args[0] == "--index-cfg-v1")
+{
+    try
+    {
+        if (args.Length != 3 || Path.GetExtension(args[1]) != ".atto")
+            throw new ArgumentException("usage: oresnet --index-cfg-v1 SOURCE.atto LOGICAL_UNIT");
+        Console.WriteLine(IndexCfgV1.Emit(ReadBoundedSource(args[1], rejectBom: true), args[2]));
+        return 0;
+    }
+    catch (Exception ex) when (ex is FormatException or IOException or UnauthorizedAccessException or ArgumentException)
+    {
+        Console.Error.WriteLine("oresnet: " + ex.Message);
+        return 1;
+    }
+}
+
+if (args.Length > 0 && args[0] == "--index-facts-v1")
+{
+    try
+    {
+        if (args.Length != 3 || args[1].StartsWith("-", StringComparison.Ordinal) ||
+            Path.GetExtension(args[1]) != ".atto")
+            throw new FormatException("usage: oresnet --index-facts-v1 SOURCE.atto LOGICAL_UNIT");
+        string facts = IndexDeclarationsV1.Emit(ReadBoundedSource(args[1], rejectBom: true), args[2]);
+        Console.Write(facts);
+        return 0;
+    }
+    catch (Exception ex) when (ex is FormatException or IOException or UnauthorizedAccessException or ArgumentException)
+    {
+        Console.Error.WriteLine("oresnet: " + ex.Message);
+        return 1;
+    }
+}
+
+// Linkage is an explicit build choice, not an execution-profile switch.
+// The bounded module and frozen-package compiler paths produce a single
+// source-linked CIL assembly. NativeAOT linking is a separate host step.
+// Refuse unsupported requests before reading any package or source.
+string? packageLinkage = null;
+var linkageArgs = new List<string>();
+foreach (string arg in args)
+{
+    if (arg == "--link" || arg.StartsWith("--link=", StringComparison.Ordinal))
+    {
+        if (packageLinkage is not null || arg == "--link")
+        {
+            Console.Error.WriteLine("E_LINK_MODE: expected one --link=static|dynamic|hybrid");
+            return 2;
+        }
+        packageLinkage = arg["--link=".Length..];
+        if (packageLinkage is "dynamic" or "hybrid")
+        {
+            Console.Error.WriteLine("E_LINK_MODE_UNSUPPORTED: separate package ABI is not admitted");
+            return 2;
+        }
+        if (packageLinkage != "static")
+        {
+            Console.Error.WriteLine("E_LINK_MODE: expected static|dynamic|hybrid");
+            return 2;
+        }
+    }
+    else linkageArgs.Add(arg);
+}
+args = linkageArgs.ToArray();
+if (packageLinkage is not null &&
+    (args.Length == 0 || args[0] is not ("compile-modules" or "compile-frozen" or "compile")))
+{
+    Console.Error.WriteLine("E_LINK_MODE: explicit linkage is supported only for source-linked compilation");
+    return 2;
+}
+
+
+if (args.Length > 0 && args[0] == "emit-readonly-reference-csharp")
+{
+    try
+    {
+        if (args.Length != 4 || args[2] != "--out" || Path.GetExtension(args[1]) != ".atto" || Path.GetExtension(args[3]) != ".cs")
+            throw new ArgumentException("usage: oresnet emit-readonly-reference-csharp guest.atto --out Guest.cs");
+        string code = ReadonlyReferenceV1.Emit(ReadBoundedSource(args[1], rejectBom: true));
+        WriteAtomicSource(args[3], code);
+        return 0;
+    }
+    catch (Exception ex) when (ex is FormatException or IOException or UnauthorizedAccessException or ArgumentException)
+    {
+        Console.Error.WriteLine("oresnet: " + ex.Message);
+        return 1;
+    }
+}
+
+if(args.Length>0 && args[0] is "check-frozen" or "compile-frozen")
+{
+    try { return FrozenPackageCommand.Run(args); }
+    catch(Exception ex) when(ex is FormatException or IOException or UnauthorizedAccessException or ArgumentException or System.IO.InvalidDataException)
+    {
+        Console.Error.WriteLine("oresnet: "+ex.Message);
+        return 1;
+    }
+}
+
+// Only the scalar check/compile lane may select the preview v1/v2
+// callable-body contract.
 int? explicitLanguageVersion = null;
 var retainedArgs = new List<string>();
 for (int index = 0; index < args.Length; index++)
@@ -43,12 +161,16 @@ if (explicitLanguageVersion.HasValue &&
 bool mathI64Granted = args.Length >= 4 &&
     args[^2] == "--capability" && args[^1] == "interop.dotnet.math-i64";
 if (mathI64Granted) args = args[..^2];
+bool deferredStdoutGranted = args.Length >= 4 &&
+    args[^2] == "--capability" && args[^1] == "stdio.out.write";
+if (deferredStdoutGranted) args = args[..^2];
 var dotnetPolicy = mathI64Granted
     ? DotnetHostImportPolicy.MathI64V0
     : DotnetHostImportPolicy.DenyAll;
 
 // Reject invalid shapes before indexing args[3]. Previously "compile file.ores"
 // passed validation then crashed with IndexOutOfRangeException instead of usage.
+bool validOwnedUnwind = args.Length == 4 && args[0] == "emit-owned-unwind-v1" && args[2] == "--out";
 bool validCheck = args.Length == 2 && args[0] == "check";
 bool validAsyncRun = args.Length == 2 && args[0] == "run-async";
 bool validDeclaredReceiveSyntax = args.Length == 2 &&
@@ -66,18 +188,29 @@ bool validDeclaredReceiveSyntax = args.Length == 2 &&
 // FFI pins and hot swap, plus transitive native/PInvoke allocation closure.
 bool validCompile = args.Length == 4 && args[0] == "compile" && args[2] == "--out";
 bool validStrictCompile = args.Length == 4 && args[0] == "compile-strict-i64" && args[2] == "--out";
+bool validScalarClassCompile = args.Length == 4 && args[0] == "compile-class-scalar-v1" && args[2] == "--out";
+bool validUdpCheck = args.Length == 2 && args[0] == "check-udp-task-i64";
+bool validUdpCompile = args.Length == 4 && args[0] == "compile-udp-task-i64" && args[2] == "--out";
+bool validIteratorCheck = args.Length == 2 && args[0] == "check-async-iterator-i64";
+bool validIteratorCompile = args.Length == 4 && args[0] == "compile-async-iterator-i64" && args[2] == "--out";
+bool validChannelTaskCheck = args.Length == 2 && args[0] == "check-channel-task-i64";
+bool validChannelTaskCompile = args.Length == 4 && args[0] == "compile-channel-task-i64" && args[2] == "--out";
+bool validCriticalTaskCheck = args.Length == 2 && args[0] == "check-critical-task-i64";
+bool validCriticalTaskCompile = args.Length == 4 && args[0] == "compile-critical-task-i64" && args[2] == "--out";
 bool validTaskCheck = args.Length == 2 && args[0] == "check-task-i64";
 bool validTaskCompile = args.Length == 4 && args[0] == "compile-task-i64" && args[2] == "--out";
-// Opt-in verification lane only: never silently broaden shipping scalar check/compile.
-// Separate opt-in nominal enum guest/compiler slice; shipping scalar and
-// structured entrypoints retain their fail-closed ADT admission boundaries.
+// Nominal enums are a separate opt-in guest compiler slice. Normal
+// check/compile only admit guards via the verified standalone CFG profile.
 bool validEnumCheck = args.Length == 2 && args[0] == "check-enum-v1";
 bool validEnumCompile = args.Length == 4 &&
     args[0] == "compile-enum-v1" && args[2] == "--out";
 bool validStructuredCheck = args.Length == 2 && args[0] == "check-structured";
 bool validStructuredCompile = args.Length == 4 &&
-    args[0] == "compile-structured" && args[2] == "--out";
+    (args[0] == "compile-structured" || args[0] == "compile-projected-wrapper-v1") && args[2] == "--out";
+bool scalarCodec = args.Length == 4 && args[0] == "emit-durable-scalar-codec-v1" && args[2] == "--out";
+bool validDurableCounter = scalarCodec || (args.Length == 4 && args[0] == "emit-durable-counter-v1" && args[2] == "--out");
 bool validEmitActorSource = args.Length == 4 && args[0] == "emit-actor-csharp" && args[2] == "--out";
+bool validEmitHttpActors = args.Length == 4 && args[0] == "emit-http-actors-csharp" && args[2] == "--out";
 // This separate mode only binds the verified external receive slice of the
 // Counter v2 package; it never claims compiled async main or general actors.
 bool validExternalReceive = args.Length == 4 && args[0] == "emit-external-counter-csharp" && args[2] == "--out";
@@ -89,11 +222,19 @@ bool validStaticFacts = args.Length == 2 &&
 // Explicit source-only preview. Never accept actor pipes in normal check/compile.
 bool validActorPipePlan = args.Length == 2 && args[0] == "plan-actor-pipe";
 bool moduleCommand = args.Length >= 1 && args[0] is "check-modules" or "compile-modules";
-if ((mathI64Granted && !validCheck && !validCompile) ||
-    (!validCheck && !validAsyncRun && !validEnumCheck && !validEnumCompile && !validDeclaredReceiveSyntax && !validCompile && !validStrictCompile && !validStructuredCheck && !validStructuredCompile &&
-     !validStaticFacts && !validTaskCheck && !validTaskCompile && !validActorPipePlan && !validEmitActorSource && !validExternalReceive && !validCounterMain && !validEmitSource && !moduleCommand))
+if ((deferredStdoutGranted && (mathI64Granted || explicitLanguageVersion.HasValue ||
+        (!validCheck && !validCompile) || !string.Equals(Path.GetExtension(args[1]), ".atto", StringComparison.OrdinalIgnoreCase))) ||
+    (mathI64Granted && !validCheck && !validCompile) ||
+    (!validScalarClassCompile && !validOwnedUnwind && !validCheck && !validAsyncRun && !validEnumCheck && !validEnumCompile && !validDeclaredReceiveSyntax && !validCompile && !validStrictCompile && !validStructuredCheck && !validStructuredCompile &&
+     !validStaticFacts && !validTaskCheck && !validTaskCompile && !validChannelTaskCheck && !validChannelTaskCompile &&
+     !validCriticalTaskCheck && !validCriticalTaskCompile && !validIteratorCheck && !validIteratorCompile && !validUdpCheck && !validUdpCompile && !validActorPipePlan && !validDurableCounter && !validEmitActorSource && !validEmitHttpActors && !validExternalReceive && !validCounterMain && !validEmitSource && !moduleCommand))
 {
-    Console.Error.WriteLine("usage: oresnet check-enum-v1 FILE.atto | oresnet compile-enum-v1 FILE.atto --out path/OresGenerated.dll | oresnet check input.atto|input.ores | oresnet run-async input.ores | oresnet compile input.atto|input.ores --out path/OresGenerated.dll | oresnet check-task-i64 input.ores | oresnet compile-task-i64 input.ores --out path/OresGenerated.dll | oresnet check-structured input.atto|input.ores | oresnet compile-structured input.atto|input.ores --out path/OresGenerated.dll | oresnet emit-csharp input.atto|input.ores --out path/OresProgram.cs | oresnet emit-fsharp input.atto|input.ores --out path/OresProgram.fs | oresnet static-facts input.atto|input.ores | oresnet static-facts-structured input.atto|input.ores | oresnet plan-actor-pipe input.atto (typed plan only, not executable actors) | oresnet emit-actor-csharp Counter.atto --out path/Actor_Counter.g.cs | oresnet emit-external-counter-csharp ROOT --out path/DeclaredActor_Counter.g.cs | oresnet emit-counter-main-csharp ROOT --out path/GeneratedCounterMainV2.g.cs | oresnet check-declared-receive-syntax receive.atto (syntax only, NOT guest execution)");
+    Console.Error.WriteLine("       oresnet compile-class-scalar-v1 input.atto --out path/OresGenerated.dll");
+    Console.Error.WriteLine("       oresnet emit-http-actors-csharp input.atto --out path/HttpActors.g.cs");
+    Console.Error.WriteLine("       oresnet check-udp-task-i64 input.atto | oresnet compile-udp-task-i64 input.atto --out path/OresGenerated.dll");
+    Console.Error.WriteLine("       oresnet check-async-iterator-i64 input.atto | oresnet compile-async-iterator-i64 input.atto --out path/OresGenerated.dll");
+    Console.Error.WriteLine("       oresnet check-critical-task-i64 input.atto | oresnet compile-critical-task-i64 input.atto --out path/OresGenerated.dll");
+    Console.Error.WriteLine("usage: oresnet check-channel-task-i64 FILE.atto | oresnet compile-channel-task-i64 FILE.atto --out path/OresGenerated.dll | oresnet check-enum-v1 FILE.atto | oresnet compile-enum-v1 FILE.atto --out path/OresGenerated.dll | oresnet check input.atto|input.ores | oresnet run-async input.ores | oresnet compile input.atto|input.ores --out path/OresGenerated.dll | oresnet check-task-i64 input.ores | oresnet compile-task-i64 input.ores --out path/OresGenerated.dll | oresnet check-structured input.atto|input.ores | oresnet compile-structured input.atto|input.ores --out path/OresGenerated.dll | oresnet emit-csharp input.atto|input.ores --out path/OresProgram.cs | oresnet emit-fsharp input.atto|input.ores --out path/OresProgram.fs | oresnet static-facts input.atto|input.ores | oresnet static-facts-structured input.atto|input.ores | oresnet plan-actor-pipe input.atto (typed plan only, not executable actors) | oresnet emit-actor-csharp Counter.atto --out path/Actor_Counter.g.cs | oresnet emit-external-counter-csharp ROOT --out path/DeclaredActor_Counter.g.cs | oresnet emit-counter-main-csharp ROOT --out path/GeneratedCounterMainV2.g.cs | oresnet check-declared-receive-syntax receive.atto (syntax only, NOT guest execution)");
     return 2;
 }
 
@@ -118,11 +259,16 @@ try
             throw new ArgumentException("Generated assembly must be named OresGenerated.dll");
         var compilation = OresSourceModuleCompiler.Compile(args[1], new[] { root }.Concat(dependencies).ToArray());
         if (output is not null) CilEmitter.EmitLibrary(compilation.Module, output);
+        bool usesText = compilation.Module.Helpers.Append(compilation.Module.Main).Any(method =>
+            method.ResultType == IrValueType.GuestText || method.Parameters.Contains(IrValueType.GuestText) ||
+            method.Blocks.Any(block => block.Instructions.Any(operation => operation.Type == IrValueType.GuestText)));
         using var witness = new MemoryStream();
         using (var json = new System.Text.Json.Utf8JsonWriter(witness))
         {
             json.WriteStartObject();
-            json.WriteString("scope", "verified-int-bool-modules-not-full-Spin");
+            json.WriteString("scope", usesText
+                ? "verified-int-bool-text-modules-not-full-Spin"
+                : "verified-int-bool-modules-not-full-Spin");
             json.WriteString("graph_sha256", compilation.GraphSha256);
             json.WriteStartArray("sources");
             foreach (var unit in compilation.Sources)
@@ -188,7 +334,84 @@ try
         !string.Equals(Path.GetExtension(args[1]), ".atto", StringComparison.OrdinalIgnoreCase) &&
         !string.Equals(Path.GetExtension(args[1]), ".ores", StringComparison.OrdinalIgnoreCase))
         throw new FormatException("Static-facts export requires a .atto or .ores source file");
-    var source = ReadBoundedSource(args[1], rejectBom: validStaticFacts);
+    var source = ReadBoundedSource(args[1], rejectBom: validStaticFacts || validDurableCounter);
+    if (validOwnedUnwind)
+    {
+        if (Path.GetExtension(args[1]) != ".atto" || Path.GetExtension(args[3]) != ".cs")
+            throw new ArgumentException("usage: oresnet emit-owned-unwind-v1 input.atto --out Guest.g.cs");
+        WriteAtomicSource(args[3], OresStructuredParser.EmitOwnedUnwindV1(source));
+        return 0;
+    }
+    if (validDurableCounter)
+    {
+        if (Path.GetExtension(args[1]) != ".atto" || Path.GetExtension(args[3]) != ".cs")
+            throw new ArgumentException("usage: oresnet "+args[0]+" input.atto --out path/Codec.g.cs");
+        // Unlike normal managed-source publication, require a fresh output
+        // path: a rejected source must not leave a previously admitted guest.
+        if (File.Exists(args[3]) || Directory.Exists(args[3]))
+            throw new FormatException("E_DURABLE_COUNTER_ACTOR_ABI: output must not exist");
+        WriteAtomicSource(args[3], scalarCodec ? OresParser.EmitDurableScalarV1(source) : OresParser.EmitDurableCounterV1(source));
+        return 0;
+    }
+    if (validEmitHttpActors)
+    {
+        if (Path.GetExtension(args[1]) != ".atto" || Path.GetExtension(args[3]) != ".cs")
+            throw new ArgumentException("usage: oresnet emit-http-actors-csharp input.atto --out path/HttpActors.g.cs");
+        WriteAtomicSource(args[3], OresParser.EmitHttpActorHandlers(source));
+        return 0;
+    }
+    if (validUdpCheck || validUdpCompile)
+    {
+        var program = UdpTaskI64Source.Check(source);
+        if (validUdpCompile)
+        {
+            if (!string.Equals(Path.GetFileName(args[3]), "OresGenerated.dll", StringComparison.OrdinalIgnoreCase))
+                throw new ArgumentException("Generated assembly must be named OresGenerated.dll");
+            CilEmitter.EmitUdpTaskI64Library(program, args[3]);
+            Console.WriteLine("Emitted UDP Task-i64 CIL; pass UdpTaskI64=true to the TaskI64 native host");
+        }
+        else Console.WriteLine("Closed UDP Task-i64 socket and child verified: OK");
+        return 0;
+    }
+    if (validIteratorCheck || validIteratorCompile)
+    {
+        var program = AsyncIteratorI64Source.Check(source);
+        if (validIteratorCompile)
+        {
+            if (!string.Equals(Path.GetFileName(args[3]), "OresGenerated.dll", StringComparison.OrdinalIgnoreCase))
+                throw new ArgumentException("Generated assembly must be named OresGenerated.dll");
+            CilEmitter.EmitAsyncIteratorI64Library(program, args[3]);
+            Console.WriteLine("Emitted async iterator i64 CIL; pass AsyncIteratorI64=true to the TaskI64 native host");
+        }
+        else Console.WriteLine("Closed async iterator i64 producer and consumer verified: OK");
+        return 0;
+    }
+    if (validChannelTaskCheck || validChannelTaskCompile)
+    {
+        var program = ChannelTaskI64Source.Check(source);
+        if (validChannelTaskCompile)
+        {
+            if (!string.Equals(Path.GetFileName(args[3]), "OresGenerated.dll", StringComparison.OrdinalIgnoreCase))
+                throw new ArgumentException("Generated assembly must be named OresGenerated.dll");
+            CilEmitter.EmitChannelTaskI64Library(program, args[3]);
+            Console.WriteLine("Emitted closed channel Task-i64 CIL; pass ChannelTaskI64=true to the TaskI64 native host");
+        }
+        else Console.WriteLine("Closed channel Task-i64 frame and channel flow verified: OK");
+        return 0;
+    }
+    if (validCriticalTaskCheck || validCriticalTaskCompile)
+    {
+        var program = CriticalTaskI64Source.Check(source);
+        if (validCriticalTaskCompile)
+        {
+            if (!string.Equals(Path.GetFileName(args[3]), "OresGenerated.dll", StringComparison.OrdinalIgnoreCase))
+                throw new ArgumentException("Generated assembly must be named OresGenerated.dll");
+            CilEmitter.EmitCriticalTaskI64Library(program, args[3]);
+            Console.WriteLine("Emitted critical Task-i64 CIL; pass CriticalTaskI64=true to the TaskI64 native host");
+        }
+        else Console.WriteLine("Closed critical Task-i64 gate and guarded effects verified: OK");
+        return 0;
+    }
     if (validTaskCheck || validTaskCompile)
     {
         var taskProgram = TaskI64Source.Check(source);
@@ -197,7 +420,11 @@ try
             if (!string.Equals(Path.GetFileName(args[3]), "OresGenerated.dll", StringComparison.OrdinalIgnoreCase))
                 throw new ArgumentException("Generated assembly must be named OresGenerated.dll");
             CilEmitter.EmitTaskI64Library(taskProgram, args[3]);
-            Console.WriteLine("Emitted closed Task-i64 producer CIL; requires TaskI64 native host");
+            Console.WriteLine(taskProgram.TimerHandoffs > 0
+                ? "Emitted timed Task-i64 step CIL; pass TimedTaskI64=true to the TaskI64 native host"
+                : taskProgram.CooperativeHandoffs > 0
+                    ? "Emitted scheduled Task-i64 step CIL; pass ScheduledTaskI64=true to the TaskI64 native host"
+                    : "Emitted closed Task-i64 producer CIL; requires TaskI64 native host");
         }
         else Console.WriteLine("Closed root Task-i64 profile and verified producer IR: OK");
         return 0;
@@ -327,21 +554,39 @@ try
         Console.WriteLine("Emitted strict verified signed-i64 CIL");
         return 0;
     }
+    if (validScalarClassCompile)
+    {
+        if (!string.Equals(Path.GetExtension(args[1]), ".atto", StringComparison.OrdinalIgnoreCase) ||
+            !string.Equals(Path.GetFileName(args[3]), "OresGenerated.dll", StringComparison.OrdinalIgnoreCase))
+            throw new ArgumentException("Scalar class profile requires .atto input and OresGenerated.dll output");
+        var verifiedClass = OresStructuredCfgLowering.LowerScalarClassConstructor(source);
+        CilEmitter.EmitLibrary(verifiedClass, args[3]);
+        Console.WriteLine("Emitted verified scalar-class constructor CFG CIL (restricted profile)");
+        return 0;
+    }
+    bool normalStructuredEntry = (validCheck || validCompile) && !mathI64Granted &&
+        !explicitLanguageVersion.HasValue &&
+        string.Equals(Path.GetExtension(args[1]), ".atto", StringComparison.OrdinalIgnoreCase);
+    // The verified refinement profile is shape-gated and takes precedence
+    // when the source carries its prefix; otherwise fall through to the
+    // structured/projected-wrapper or production-module profiles.
     var verifiedRefinement = validCheck || validCompile || validStructuredCheck || validStructuredCompile
         ? OresParser.TryLowerVerifiedRefinementModule(source) : null;
-    if (validStructuredCheck || validStructuredCompile || verifiedRefinement is not null)
+    var verifiedCfg = verifiedRefinement ??
+        (validStructuredCheck || validStructuredCompile
+            ? (args[0] == "compile-projected-wrapper-v1" ? OresStructuredCfgLowering.LowerProjectedWrapperModule(source).Module : OresStructuredCfgLowering.LowerModule(source))
+            : normalStructuredEntry ? OresStructuredCfgLowering.TryLowerProductionModule(source, deferredStdoutGranted) : null);
+    if (verifiedCfg is not null)
     {
-        // Both source profiles use the verified CFG and deterministic CIL emitter.
-        var verifiedCfg = verifiedRefinement ?? OresStructuredCfgLowering.LowerModule(source);
-        if (validStructuredCompile || validCompile)
+        if (validCompile || validStructuredCompile)
         {
             if (!string.Equals(Path.GetFileName(args[3]), "OresGenerated.dll",
                 StringComparison.OrdinalIgnoreCase))
                 throw new ArgumentException("Generated assembly must be named OresGenerated.dll");
             CilEmitter.EmitLibrary(verifiedCfg, args[3]);
-            Console.WriteLine($"Emitted experimental structured CIL: {Path.GetFullPath(args[3])}");
+            Console.WriteLine($"Emitted verified CFG CIL: {Path.GetFullPath(args[3])}");
         }
-        else Console.WriteLine("Experimental structured source and verified CFG: OK");
+        else Console.WriteLine("AttoLang source and verified CFG: OK");
         return 0;
     }
     var expression = OresParser.Parse(source, dotnetPolicy, explicitLanguageVersion);
@@ -418,7 +663,17 @@ static string ReadBoundedSource(string path, bool rejectBom = false)
     // Never sign source *after* silently discarding bytes from an input.
     if (rejectBom && start != 0)
         throw new FormatException("Static-facts export rejects BOM to preserve exact byte identity");
-    return new UTF8Encoding(false, true).GetString(buffer, start, read - start);
+    // All CLI modes share this authenticated UTF-8 source boundary.
+    // Reject text-reordering characters before any parser or codegen sees them.
+    string decoded = new UTF8Encoding(false, true).GetString(buffer, start, read - start);
+    foreach (char c in decoded)
+    {
+        if (c == 0x061c || c == 0x200e || c == 0x200f ||
+            (c >= 0x202a && c <= 0x202e) ||
+            (c >= 0x2066 && c <= 0x2069))
+            throw new FormatException("Source contains bidirectional Unicode control");
+    }
+    return decoded;
 }
 
 
