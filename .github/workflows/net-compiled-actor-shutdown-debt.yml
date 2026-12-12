@@ -31,7 +31,7 @@ jobs:
           dotnet publish "$project" -c Release -r linux-x64 --self-contained true -p:PublishAot=true -o "$RUNNER_TEMP/native"
           file "$RUNNER_TEMP/native/Ores.Net.ActorAwaitProbe" | grep -F 'ELF 64-bit'
           timeout 180 "$RUNNER_TEMP/native/Ores.Net.ActorAwaitProbe" | tee "$RUNNER_TEMP/result"
-          for marker in NET_EXTERNAL_TCP_COMPILED_ACTOR_TERMINAL_PASS NET_COMPILED_TCP_PIN_ACCOUNTING_PASS NET_VM_QUIESCING_EXTERNAL_DEBT_PASS NET_VM_SHUTDOWN_DEBT_SNAPSHOT_PASS; do
+          for marker in NET_EXTERNAL_TCP_COMPILED_ACTOR_TERMINAL_PASS NET_COMPILED_TCP_PIN_ACCOUNTING_PASS NET_VM_QUIESCING_EXTERNAL_DEBT_PASS NET_VM_SHUTDOWN_DEBT_SNAPSHOT_PASS NET_VM_DURABLE_SHUTDOWN_DEBT_PASS; do
             grep -Fx "$marker" "$RUNNER_TEMP/result"
           done
           git diff --exit-code HEAD --
