@@ -53,4 +53,26 @@ jobs:
           echo "MANAGED_COMPILED_ARRAY_PASS mode=NativeAOT"
           cat "$d/counts.txt"
           node -e 'const c=JSON.parse(require("fs").readFileSync(process.argv[1])); if(c.programs!==36||c.runs!==11556||c.rejected!==14||c.success+c.indexErrors+c.budgetErrors!==c.runs)process.exit(1)' "$d/counts.txt"
+          test "$(git hash-object verification/managed-array-guest-v1/pressure.atto)" = 75751952f49c9a01bf7c3abe54d2c962a30508e7
+          test "$(git hash-object verification/managed-array-guest-v1/GuestPressureCheck.cs)" = 2eda7c079874167e00c75cad36c8b8823d2edab8
+          test "$(git hash-object verification/managed-array-guest-v1/GuestPressureGeometry.smt2)" = d8dcebbf3012cbe465bfc4b9d07ce975a9cb27e1
+          p="$RUNNER_TEMP/pressure"
+          mkdir -p "$p"
+          "$RUNNER_TEMP/compiler/oresnet" emit-growing-array-host-backed-v1 verification/managed-array-guest-v1/pressure.atto --out "$p/Guest0.cs"
+          cp "$d/MultiPoolReservationLedgerV1.cs" "$d/MultiPoolScopedAllocationV1.cs" "$d/GrowingArrayBackingV1.cs" "$p/"
+          cp verification/managed-array-guest-v1/GuestPressureCheck.cs "$p/"
+          cp "$d/GuestCorpus.csproj" "$p/GuestPressure.csproj"
+          for mode in Debug Release; do
+            dotnet build "$p/GuestPressure.csproj" -c "$mode" --nologo
+            dotnet "$p/bin/$mode/net8.0/GuestPressure.dll" | tee "$p/$mode.out"
+            grep -Fx 'MANAGED_GUEST_PRESSURE_PASS runs=1928 denied=482 retries=482' "$p/$mode.out"
+          done
+          dotnet publish "$p/GuestPressure.csproj" -c Release -r linux-x64 --self-contained true -p:PublishAot=true -o "$RUNNER_TEMP/pressure-native"
+          file "$RUNNER_TEMP/pressure-native/GuestPressure" | grep -F 'ELF 64-bit'
+          "$RUNNER_TEMP/pressure-native/GuestPressure" | tee "$p/native.out"
+          grep -Fx 'MANAGED_GUEST_PRESSURE_PASS runs=1928 denied=482 retries=482' "$p/native.out"
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          printf '%s\n' unsat unsat unsat sat sat > "$p/proof.expected"
+          z3 -T:60 verification/managed-array-guest-v1/GuestPressureGeometry.smt2 | diff -u "$p/proof.expected" -
           git diff --exit-code HEAD --
