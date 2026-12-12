@@ -235,6 +235,61 @@ static class Program
         Check(cases == 30);
         Console.WriteLine("PASS colliding authority cases=30 HOST_ONLY");
     }
+    private static void CapacityMatrix()
+    {
+        int cases = 0;
+        for (int capacity = 1; capacity <= 4; capacity++)
+        for (int extra = 1; extra <= 4; extra++)
+        for (int settlement = 0; settlement < 5; settlement++)
+        {
+            var l = Loop(capacity + extra, capacity);
+            var handles = new List<L.Handle>();
+            for (int i = 0; i < capacity; i++) handles.Add(Need(l.Open()));
+            for (int i = 0; i < 3; i++) Check(l.Open() is null);
+            var victim = handles[^1]; handles.RemoveAt(handles.Count - 1);
+            if (settlement == 0) Check(l.Abort(victim));
+            else
+            {
+                var p = Need(l.Prepare(victim, "Close"));
+                Check(l.Open() is null);
+                if (settlement >= 2) Check(l.Admit(p) && l.Open() is null);
+                if (settlement >= 3) Check(l.Commit(p) && l.Open() is null);
+                if (settlement == 4)
+                {
+                    var h = Need(l.Reply(p, typeof(Closed)));
+                    Check(l.Open() is null && l.Complete(h));
+                }
+                else
+                {
+                    var expected = settlement switch
+                    {
+                        1 => L.Cancellation.NotAdmitted,
+                        2 => L.Cancellation.OutcomeUnknown,
+                        _ => L.Cancellation.Committed
+                    };
+                    Check(l.CancelOutcome(p) == expected);
+                }
+                Check(!l.Cancel(p) && l.Reply(p, typeof(Closed)) is null);
+            }
+            Check(!l.Abort(victim));
+            for (int i = 0; i < extra; i++)
+            {
+                var h = Need(l.Open());
+                Check(l.Open() is null && l.Abort(h));
+            }
+            Check(l.Open() is null);
+            foreach (var h in handles)
+            {
+                var p = Need(l.Prepare(h, "Close"));
+                Check(l.Admit(p) && l.Commit(p));
+                Check(l.Complete(Need(l.Reply(p, typeof(Closed)))));
+            }
+            Check(l.Open() is null);
+            cases++;
+        }
+        Check(cases == 80);
+        Console.WriteLine("PASS capacity matrix cases=80 HOST_ONLY");
+    }
     private static void Race(Action left, Action right)
     {
         using var gate = new Barrier(2);
@@ -267,7 +322,7 @@ static class Program
     }
     public static void Main()
     {
-        Boundaries(); Differential(); RestartMatrix(); OrdinalMatrix(); CollidingAuthorities(); Races();
+        Boundaries(); Differential(); RestartMatrix(); OrdinalMatrix(); CollidingAuthorities(); CapacityMatrix(); Races();
         Console.WriteLine("ATTO_PROTOCOL_HOST_ONLY_PASS");
         Console.WriteLine("ATTO_PROTOCOL_GUEST_NOT_EXECUTED");
     }
