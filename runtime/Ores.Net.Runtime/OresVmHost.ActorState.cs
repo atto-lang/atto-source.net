@@ -398,7 +398,9 @@ public sealed partial class OresVmHost
                 throw new InvalidOperationException("tenant actor admission closed");
             // Only the trusted host may enqueue typed control envelopes.
             // Empty user Send() cannot forge a dispatch ticket.
+            CheckMailRecordAdmission(tenant);
             actor.Mailbox.EnqueueTrustedDispatch(actor.Mailbox.CurrentRef);
+            ChargeMailRecord(tenant, actor);
             SignalActorPump(actor);
         }
     }
@@ -439,7 +441,7 @@ public sealed partial class OresVmHost
             CheckOrdinaryDispatchPriority(tenant, actor);
             // Do not dequeue nonempty messages or start a turn without
             // consuming exactly one admitted, FIFO-head control tick.
-            if (!actor.Mailbox.TryReceiveEmptyDispatch())
+            if (!TryTakeOrdinaryDispatch(tenant, actor))
                 throw new InvalidOperationException(
                     "actor dispatch requires queued empty control message");
             // _gate remains held across dequeue and logical-turn admission.
