@@ -102,8 +102,62 @@ internal static class Program
         Check(histories==2240&&steps==17920&&claims==4480);
         Console.WriteLine($"OWNER_COMPOSED_DRAIN_PASS histories={histories} steps={steps} claims={claims} guest=no");
     }
+    private sealed class ScanFault : Exception {}
+    private static void SealedScanParity()
+    {
+        static int Rank(OwnerCompletionPump p){
+            var s=p.Snapshot();
+            Check(s.Sealed&&s.Free>=0&&s.Reserved>=0&&s.Ready>=0&&s.Running>=0&&s.Running<=1&&s.Retired>=0);
+            Check(s.Capacity==s.Free+s.Reserved+s.Ready+s.Running+s.Retired);
+            int r=3*s.Reserved+2*s.Ready+s.Running;Check(s.Drained==(r==0));return r;
+        }
+        int cases=0;
+        for(int mode=0;mode<8;mode++)for(int round=0;round<32;round++){
+            int m=mode;
+            var a=new OwnerCompletionPump(2,1);
+            var made=new TaskCompletionSource<OwnerCompletionPump>(TaskCreationOptions.RunContinuationsAsynchronously);
+            using var start=new ManualResetEventSlim();using var entered=new ManualResetEventSlim();using var release=new ManualResetEventSlim();
+            var worker=Task.Factory.StartNew(()=>{
+                var b=new OwnerCompletionPump(2,1);made.SetResult(b);Check(start.Wait(5000));
+                try{
+                    var result=b.RunOne(0,v=>{Check(v==7&&Rank(b)==1);entered.Set();Check(release.Wait(5000));Check(Rank(b)==1);if((m&2)!=0)throw new ScanFault();});
+                    Check((m&2)==0&&result==OwnerCompletionPump.Outcome.Ran);
+                }catch(ScanFault){Check((m&2)!=0);}
+                Check(Rank(b)==0);
+            },CancellationToken.None,TaskCreationOptions.LongRunning,TaskScheduler.Default);
+            try{
+                var b=made.Task.WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult();
+                Check(a.TryReserve(out var x));Check(a.TryReserve(out var xc));
+                Check(b.TryReserve(out var y));Check(b.TryReserve(out var yc));
+                a.Seal();b.Seal();Check(Rank(a)+Rank(b)==12);
+                Check(a.Cancel(xc)&&b.Cancel(yc)&&a.Complete(x,42)&&b.Complete(y,7));
+                int first=(m&4)!=0?Rank(b):Rank(a);Check(first==2);
+                start.Set();Check(entered.Wait(5000));
+                try{
+                    var result=a.RunOne(0,v=>{
+                        Check(v==42&&Rank(a)==1&&Rank(b)==1);
+                        int second=(m&4)!=0?Rank(a):Rank(b);
+                        Check(second==1&&first+second==3&&Rank(a)+Rank(b)==2);
+                        Check(!a.TryReserve(out _)&&!b.TryReserve(out _)&&!a.Cancel(x)&&!b.Cancel(y));
+                        release.Set();if((m&1)!=0)throw new ScanFault();
+                    });
+                    Check((m&1)==0&&result==OwnerCompletionPump.Outcome.Ran);
+                }catch(ScanFault){Check((m&1)!=0);}
+                worker.WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult();
+                Check(Rank(a)+Rank(b)==0&&a.Snapshot().Drained&&b.Snapshot().Drained);
+                Check(a.Snapshot().Retired==2&&b.Snapshot().Retired==2);
+                Check(!a.Complete(x,99)&&!b.Complete(y,99));cases++;
+            }finally{
+                start.Set();release.Set();
+                worker.WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult();
+            }
+        }
+        Check(cases==256);
+        Console.WriteLine("SEALED_SCAN_PASS cases=256 conservative=256 active=256 guest=no");
+    }
     private static void Main()
     {
+        SealedScanParity();
         ComposedDrainParity();
         SnapshotWaitParity();
         var p=new OwnerCompletionPump(1,3);
