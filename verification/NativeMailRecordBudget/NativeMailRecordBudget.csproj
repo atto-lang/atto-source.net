@@ -9,6 +9,6 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../Ores.Net.Tests/VmMailRecordBudgetTests.cs" Link="VmMailRecordBudgetTests.cs" />
-    <ProjectReference Include="../../runtime/Ores.Net.Runtime/Ores.Net.Runtime.csproj" />
+    <ProjectReference Include="../../runtime/Ores.Net.Runtime/Ores.Net.Runtime.csproj" AdditionalProperties="VerifyMailRecordBudget=true" />
   </ItemGroup>
 </Project>
