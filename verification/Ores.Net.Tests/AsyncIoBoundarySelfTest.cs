@@ -50,6 +50,16 @@ internal static class AsyncIoBoundarySelfTest
             !Forbidden.Any(r => r.Pattern.IsMatch(ReviewedMailboxCode(actor, "OresVmHost.cs"))) ||
             !Forbidden.Any(r => r.Pattern.IsMatch(ReviewedMailboxCode(tenant, "OtherRuntime.cs"))))
             throw new Exception("FAILED: tenant host mailbox exception became broader than its reviewed site");
+        // The typed ADT transport exempts only its own private ActorMailbox field.
+        const string adt = "private readonly ActorMailbox _mailbox; void Send() { _mailbox.Send(destination, frame); }";
+        if (Forbidden.Any(r => r.Pattern.IsMatch(ReviewedMailboxCode(adt, "ActorAdtMailboxV1.cs"))))
+            throw new Exception("FAILED: ADT mailbox field mistaken for socket I/O");
+        if (!Forbidden.Any(r => r.Pattern.IsMatch(ReviewedMailboxCode(adt + socket, "ActorAdtMailboxV1.cs"))) ||
+            !Forbidden.Any(r => r.Pattern.IsMatch(ReviewedMailboxCode(adt.Replace("ActorMailbox", "Socket"), "ActorAdtMailboxV1.cs"))) ||
+            !Forbidden.Any(r => r.Pattern.IsMatch(ReviewedMailboxCode(adt.Replace("_mailbox.Send", "other._mailbox.Send"), "ActorAdtMailboxV1.cs"))) ||
+            !Forbidden.Any(r => r.Pattern.IsMatch(ReviewedMailboxCode(adt, "ActorRuntime.cs"))) ||
+            !Forbidden.Any(r => r.Pattern.IsMatch(ReviewedMailboxCode(adt, "OtherRuntime.cs"))))
+            throw new Exception("FAILED: ADT mailbox exception became broader than its reviewed site");
         string root = FindRepositoryRoot();
         string runtime = Path.Combine(root, "runtime");
         int scanned = 0;
@@ -75,27 +85,31 @@ internal static class AsyncIoBoundarySelfTest
             throw new Exception("FAILED: async-I/O boundary audit scanned no .NET runtime sources");
     }
 
-    // Each reviewed file may exempt exactly one receiver spelling of the
-    // bounded in-memory ActorMailbox.Send call.
-    private static readonly (string File, string Receiver)[] ReviewedMailboxSites =
+    // Each reviewed file may exempt exactly one spelling of the bounded
+    // in-memory ActorMailbox.Send call, and only while the file declares that
+    // ActorMailbox exactly as reviewed and mentions no socket/System.Net type.
+    private const string MailboxProperty = @"\binternal\s+ActorMailbox\s+Mailbox\s*\{\s*get\s*;\s*\}";
+    private static readonly (string File, string Declaration, string Call)[] ReviewedMailboxSites =
     {
-        ("ActorRuntime.cs", "cell"),
-        ("OresVmHost.cs", "actor"),
+        ("ActorRuntime.cs", MailboxProperty, @"\bcell\s*\.\s*Mailbox\s*\.\s*Send\s*\("),
+        ("OresVmHost.cs", MailboxProperty, @"\bactor\s*\.\s*Mailbox\s*\.\s*Send\s*\("),
+        // Typed ADT copy transport: a private readonly ActorMailbox field.
+        ("ActorAdtMailboxV1.cs", @"\bprivate\s+readonly\s+ActorMailbox\s+_mailbox\s*;",
+            @"(?<![\w.])_mailbox\s*\.\s*Send\s*\("),
     };
 
     private static string ReviewedMailboxCode(string code, string fileName)
     {
-        string? receiver = null;
-        foreach (var site in ReviewedMailboxSites)
-            if (site.File == fileName) receiver = site.Receiver;
-        if (receiver is null ||
-            !Regex.IsMatch(code, @"\binternal\s+ActorMailbox\s+Mailbox\s*\{\s*get\s*;\s*\}",
-                RegexOptions.CultureInvariant) ||
+        (string File, string Declaration, string Call)? site = null;
+        foreach (var candidate in ReviewedMailboxSites)
+            if (candidate.File == fileName) site = candidate;
+        if (site is null ||
+            !Regex.IsMatch(code, site.Value.Declaration, RegexOptions.CultureInvariant) ||
             Regex.IsMatch(code, @"\bSocket\b|\bSystem\s*\.\s*Net\b", RegexOptions.CultureInvariant))
             return code;
         // No file-wide exemption: only this concrete bounded-memory call is
         // removed from this lexical socket audit. All other calls still scan.
-        return Regex.Replace(code, @"\b" + receiver + @"\s*\.\s*Mailbox\s*\.\s*Send\s*\(",
+        return Regex.Replace(code, site.Value.Call,
             "VerifiedActorMailboxAdmission(", RegexOptions.CultureInvariant);
     }
 

@@ -71,10 +71,46 @@ public sealed class ActorScratchHandle
 public sealed class ActorArenaTurn : IDisposable
 {
     private int _released;
+    // Signal state retains no arena or turn. All phases are monotonic.
+    internal sealed class SignalState
+    {
+        private int _phase;
+        internal readonly SignalState? Parent;
+        internal readonly int Depth;
+        internal SignalState(SignalState? parent)
+        {
+            Parent = parent;
+            Depth = parent is null ? 1 : parent.Depth + 1;
+        }
+        internal bool IsSealed
+        {
+            get
+            {
+                for (SignalState? cursor = this; cursor is not null; cursor = cursor.Parent)
+                    if (Volatile.Read(ref cursor._phase) != 0) return true;
+                return false;
+            }
+        }
+        internal bool OwnActive => Volatile.Read(ref _phase) == 0;
+        internal void Cancel() => Volatile.Write(ref _phase, 1);
+        internal void Exit() => Volatile.Write(ref _phase, 2);
+    }
+    internal const int MaxLexicalDepth = 64;
+    internal readonly SignalState Signal;
+    // These fields are touched only by the authenticated admitting carrier
+    // under the corresponding arena gate. No nested arena locks.
+    internal int LiveChildren;
+    internal ActorArenaTurn? LexicalParent;
 
     internal ActorArenaTurn(ActorArena arena, Guid authority, ulong actorId,
         ulong incarnation, ulong epoch)
+        : this(arena, authority, actorId, incarnation, epoch, null) { }
+
+    internal ActorArenaTurn(ActorArena arena, Guid authority, ulong actorId,
+        ulong incarnation, ulong epoch, ActorArenaTurn? parent)
     {
+        Signal = new SignalState(parent?.Signal);
+        LexicalParent = parent;
         Arena = arena;
         Authority = authority;
         ActorId = actorId;
@@ -88,13 +124,23 @@ public sealed class ActorArenaTurn : IDisposable
     internal ulong Incarnation { get; }
     internal ulong Epoch { get; }
     internal bool Released => Volatile.Read(ref _released) != 0;
+    // Includes ancestor cancellation and terminal exit (admission sealed).
+    public bool IsCancellationRequested => Signal.IsSealed;
+    internal void MarkCancelled() => Signal.Cancel();
+
+    // Signal-only capability: exact active turn, no carrier transfer or memory access.
+    public bool RequestCancellation() => Arena.RequestTurnCancellation(this);
 
     // Physical turns must be closed by their admitting carrier. Validation and
     // the released flag transition happen atomically under the arena gate.
     // A stolen Dispose must not poison this token or free scratch memory.
     public void Dispose() => Arena.ReleaseTurn(this);
 
-    internal void MarkReleased() => Volatile.Write(ref _released, 1);
+    internal void MarkReleased()
+    {
+        Signal.Exit();
+        Volatile.Write(ref _released, 1);
+    }
 }
 
 /// <summary>
@@ -246,7 +292,7 @@ public unsafe sealed class ActorArena : IDisposable
     private bool _retired;
     private bool _reclaimed;
     private bool _budgetRefunded;
-    private bool _processBudgetReserved;
+    private ActorArenaBudget.Reservation? _eagerReservation, _persistentReservation, _scratchReservation;
 
     public ActorArena(ulong actorId, ulong incarnation,
         int persistentBytes = 8 * 1024 * 1024,
@@ -300,16 +346,9 @@ public unsafe sealed class ActorArena : IDisposable
             return;
         }
 
-        _budget.Reserve(_budgetBytes);
+        _eagerReservation = _budget.ReservePair(_budgetBytes);
         try
         {
-            // Runtime/tenant budgets cannot bypass the process-wide cap.
-            if (!ReferenceEquals(_budget, ActorArenaBudget.Process))
-            {
-                ActorArenaBudget.Process.Reserve(_budgetBytes);
-                _processBudgetReserved = true;
-            }
-
             _authority = Guid.NewGuid();
             if (_authority == Guid.Empty)
                 throw new InvalidOperationException(
@@ -343,12 +382,8 @@ public unsafe sealed class ActorArena : IDisposable
                 NativeMemory.AlignedFree(_persistent);
                 _persistent = null;
             }
-            if (_processBudgetReserved)
-            {
-                ActorArenaBudget.Process.Refund(_budgetBytes);
-                _processBudgetReserved = false;
-            }
-            _budget.Refund(_budgetBytes);
+            _eagerReservation.AcknowledgeReclaim();
+            _eagerReservation = null;
             _budgetRefunded = true;
             throw;
         }
@@ -399,7 +434,53 @@ public unsafe sealed class ActorArena : IDisposable
     /// across turns, but each live turn is bound to its admitting carrier.
     /// Async suspension must end the physical turn and resume in a new turn.
     /// </summary>
-    public ActorArenaTurn EnterTurn(ulong actorId, ulong incarnation)
+    public ActorArenaTurn EnterTurn(ulong actorId, ulong incarnation) =>
+        EnterTurnCore(actorId, incarnation, null);
+
+    /// <summary>Explicit synchronous lexical child on the parent's carrier.
+    /// An independent actor turn does not inherit cancellation. A child
+    /// admitted before a racing signal remains a cleanup obligation.</summary>
+    public ActorArenaTurn EnterChildTurn(ulong actorId, ulong incarnation,
+        ActorArenaTurn parent)
+    {
+        ArgumentNullException.ThrowIfNull(parent);
+        if (ReferenceEquals(parent.Arena, this))
+            throw new InvalidOperationException("Same arena cannot admit a lexical child");
+        parent.Arena.ReserveChild(parent);
+        try { return EnterTurnCore(actorId, incarnation, parent); }
+        catch
+        {
+            parent.Arena.ReturnChild(parent);
+            throw;
+        }
+    }
+
+    private void ReserveChild(ActorArenaTurn parent)
+    {
+        lock (_gate)
+        {
+            ValidateTurnLocked(parent);
+            EnsureAdmissionOpenLocked(parent);
+            if (parent.Signal.Depth >= ActorArenaTurn.MaxLexicalDepth ||
+                parent.LiveChildren == int.MaxValue)
+                throw new InvalidOperationException("Lexical child capacity exhausted");
+            ++parent.LiveChildren;
+        }
+    }
+
+    private void ReturnChild(ActorArenaTurn parent)
+    {
+        lock (_gate)
+        {
+            ValidateTurnLocked(parent);
+            if (parent.LiveChildren <= 0)
+                throw new InvalidOperationException("Missing lexical child obligation");
+            --parent.LiveChildren;
+        }
+    }
+
+    private ActorArenaTurn EnterTurnCore(ulong actorId, ulong incarnation,
+        ActorArenaTurn? parent)
     {
         lock (_gate)
         {
@@ -415,7 +496,7 @@ public unsafe sealed class ActorArena : IDisposable
 
             ulong nextEpoch = _turnEpoch + 1;
             var admitted = new ActorArenaTurn(
-                this, _authority, _actorId, _incarnation, nextEpoch);
+                this, _authority, _actorId, _incarnation, nextEpoch, parent);
             _turnEpoch = nextEpoch;
             _activeTurn = admitted;
             _activeCarrier = Thread.CurrentThread;
@@ -434,7 +515,7 @@ public unsafe sealed class ActorArena : IDisposable
         lock (_gate)
         {
             ValidateTurnLocked(turn);
-            EnsureAdmissionOpenLocked();
+            EnsureAdmissionOpenLocked(turn);
         }
     }
 
@@ -453,7 +534,7 @@ public unsafe sealed class ActorArena : IDisposable
         lock (_gate)
         {
             ValidateTurnLocked(turn);
-            EnsureAdmissionOpenLocked();
+            EnsureAdmissionOpenLocked(turn);
 
             int aligned = AlignUp(_persistentHighWater, alignment);
             if (aligned > _persistentCapacity ||
@@ -475,7 +556,7 @@ public unsafe sealed class ActorArena : IDisposable
             ulong generation = slot.Generation == 0 ? 1 : slot.Generation;
             var issued = new ActorArenaHandle(_authority, slotId, generation,
                 _actorId, _incarnation, bytes);
-            EnsureBackingLocked(ref _persistent, ref _persistentCommitted,
+            EnsureBackingLocked(ref _persistent, ref _persistentCommitted, ref _persistentReservation,
                 checked(aligned + bytes), _persistentPhysicalBytes, _persistentHighWater);
             Zero(_persistent + aligned, bytes);
 
@@ -554,6 +635,31 @@ public unsafe sealed class ActorArena : IDisposable
                     "Cannot mutate actor allocation while a read loan is live");
             ValidateRange(offset, source.Length, slot.Length);
             source.CopyTo(new Span<byte>(_persistent + slot.Offset + offset, source.Length));
+        }
+    }
+
+    // Fixed scalar inputs cannot alias arena storage or change during preflight.
+    // Both destinations are validated under one gate before either publication.
+    internal void WriteDisjointI64Pair(ActorArenaTurn turn, ActorArenaHandle handle,
+        int firstOffset, long first, int secondOffset, long second)
+    {
+        lock (_gate)
+        {
+            ValidateTurnLocked(turn);
+            ref Slot slot = ref ValidateHandleLocked(handle);
+            if (slot.ReadLoans != 0)
+                throw new InvalidOperationException("Cannot mutate actor allocation while a read loan is live");
+            const int width = sizeof(long);
+            ValidateRange(firstOffset, width, slot.Length);
+            ValidateRange(secondOffset, width, slot.Length);
+            if ((firstOffset & (width - 1)) != 0 || (secondOffset & (width - 1)) != 0)
+                throw new ArgumentException("Pair destinations must be aligned");
+            if (firstOffset == secondOffset)
+                throw new ArgumentException("Pair destinations overlap");
+            System.Buffers.Binary.BinaryPrimitives.WriteInt64LittleEndian(
+                new Span<byte>(_persistent + slot.Offset + firstOffset, width), first);
+            System.Buffers.Binary.BinaryPrimitives.WriteInt64LittleEndian(
+                new Span<byte>(_persistent + slot.Offset + secondOffset, width), second);
         }
     }
 
@@ -695,7 +801,7 @@ public unsafe sealed class ActorArena : IDisposable
         lock (_gate)
         {
             ValidateTurnLocked(turn);
-            EnsureAdmissionOpenLocked();
+            EnsureAdmissionOpenLocked(turn);
             if (_readLoans == _maxReadLoans)
                 throw new InvalidOperationException("Actor read-loan quota exhausted");
 
@@ -719,7 +825,7 @@ public unsafe sealed class ActorArena : IDisposable
         lock (_gate)
         {
             ValidateTurnLocked(turn);
-            EnsureAdmissionOpenLocked();
+            EnsureAdmissionOpenLocked(turn);
             if (_externalPins == _maxLifetimePins)
                 throw new InvalidOperationException("Actor lifetime-pin quota exhausted");
             var pin = new ActorArenaLifetimePin(this, _authority);
@@ -727,6 +833,47 @@ public unsafe sealed class ActorArena : IDisposable
                 throw new InvalidOperationException("Duplicate lifetime-pin issuance");
             _externalPins++;
             return pin;
+        }
+    }
+
+    /// <summary>
+    /// Trusted host adapter: acquire a lifetime-only pin before starting the
+    /// external operation. The factory runs once outside the arena gate; it
+    /// must not capture a turn or use guest memory from a completion callback.
+    /// A terminal task is a physical completion receipt, not a guest-resume
+    /// authority or permission to free a still-running external operation.
+    /// </summary>
+    public System.Threading.Tasks.Task TrackExternalCompletion(
+        ActorArenaTurn turn, Func<System.Threading.Tasks.Task> start)
+    {
+        ArgumentNullException.ThrowIfNull(start);
+        var pin = AcquireLifetimePin(turn);
+        try
+        {
+            var pending = start() ?? throw new InvalidOperationException("External operation returned no completion task");
+            return ActorArenaExternalCompletion.Await(pending, pin);
+        }
+        catch
+        {
+            pin.Dispose();
+            throw;
+        }
+    }
+
+    public System.Threading.Tasks.Task<T> TrackExternalCompletion<T>(
+        ActorArenaTurn turn, Func<System.Threading.Tasks.Task<T>> start)
+    {
+        ArgumentNullException.ThrowIfNull(start);
+        var pin = AcquireLifetimePin(turn);
+        try
+        {
+            var pending = start() ?? throw new InvalidOperationException("External operation returned no completion task");
+            return ActorArenaExternalCompletion.Await(pending, pin);
+        }
+        catch
+        {
+            pin.Dispose();
+            throw;
         }
     }
 
@@ -740,7 +887,7 @@ public unsafe sealed class ActorArena : IDisposable
         lock (_gate)
         {
             ValidateTurnLocked(turn);
-            EnsureAdmissionOpenLocked();
+            EnsureAdmissionOpenLocked(turn);
             int aligned = AlignUp(_scratchHighWater, alignment);
             if (aligned > _scratchCapacity || bytes > _scratchCapacity - aligned)
                 throw new InvalidOperationException("Actor scratch arena capacity exhausted");
@@ -752,7 +899,7 @@ public unsafe sealed class ActorArena : IDisposable
             // the new high-water mark. A reconstructed matching tuple is not
             // equivalent to this capability.
             var issued = new ActorScratchHandle(_authority, turn.Epoch, aligned, bytes);
-            EnsureBackingLocked(ref _scratch, ref _scratchCommitted,
+            EnsureBackingLocked(ref _scratch, ref _scratchCommitted, ref _scratchReservation,
                 checked(aligned + bytes), _scratchPhysicalBytes, _scratchHighWater);
             Zero(_scratch + aligned, bytes);
             if (!_issuedScratch.Add(issued))
@@ -821,11 +968,33 @@ public unsafe sealed class ActorArena : IDisposable
         Retire();
     }
 
-    internal void ReleaseTurn(ActorArenaTurn turn)
+    // Cancellation races admission under the same arena gate. Unlike memory
+    // operations, this signal is permitted from another trusted host thread.
+    // A stale or foreign exact turn cannot affect its replacement.
+    internal bool RequestTurnCancellation(ActorArenaTurn turn)
     {
         ArgumentNullException.ThrowIfNull(turn);
         lock (_gate)
         {
+            if (_reclaimed || !_turnActive || turn.Released ||
+                !ReferenceEquals(_activeTurn, turn) ||
+                !ReferenceEquals(turn.Arena, this) || turn.Authority != _authority ||
+                turn.ActorId != _actorId || turn.Incarnation != _incarnation ||
+                turn.Epoch != _turnEpoch || !turn.Signal.OwnActive)
+                return false;
+            turn.MarkCancelled();
+            return true;
+        }
+    }
+
+    internal void ReleaseTurn(ActorArenaTurn turn)
+    {
+        ArgumentNullException.ThrowIfNull(turn);
+        ActorArenaTurn? parent = null;
+        try
+        {
+          lock (_gate)
+          {
             // Idempotent after final reclaim only for a token genuinely
             // owned by this arena. A foreign token is never accepted.
             if (!ReferenceEquals(turn.Arena, this))
@@ -839,6 +1008,8 @@ public unsafe sealed class ActorArena : IDisposable
                 turn.ActorId != _actorId || turn.Incarnation != _incarnation ||
                 turn.Epoch != _turnEpoch)
                 throw new InvalidOperationException("Stale, foreign or off-carrier actor turn release");
+            if (turn.LiveChildren != 0)
+                throw new InvalidOperationException("Physical turn still owns lexical children");
 
             if (_scratchHighWater != 0)
                 Zero(_scratch, _scratchHighWater);
@@ -848,7 +1019,16 @@ public unsafe sealed class ActorArena : IDisposable
             _activeTurn = null;
             _activeCarrier = null;
             _turnActive = false;
+            parent = turn.LexicalParent;
+            turn.LexicalParent = null;
             TryReclaimLocked();
+          }
+        }
+        finally
+        {
+            // The child has physically exited. Return the exact reservation
+            // outside its gate, even if the later arena refund throws.
+            if (parent is not null) parent.Arena.ReturnChild(parent);
         }
     }
 
@@ -923,7 +1103,7 @@ public unsafe sealed class ActorArena : IDisposable
         lock (_gate)
         {
             ValidateTurnLocked(turn);
-            EnsureAdmissionOpenLocked();
+            EnsureAdmissionOpenLocked(turn);
         }
     }
 
@@ -949,10 +1129,12 @@ public unsafe sealed class ActorArena : IDisposable
             throw new InvalidOperationException("Stale or foreign actor turn");
     }
 
-    private void EnsureAdmissionOpenLocked()
+    private void EnsureAdmissionOpenLocked(ActorArenaTurn turn)
     {
         if (_retired)
             throw new InvalidOperationException("Actor arena admission is retired");
+        if (turn.IsCancellationRequested)
+            throw new InvalidOperationException("Actor arena turn admission is cancelled");
     }
 
     private void EnsureNotReclaimedLocked()
@@ -982,21 +1164,11 @@ public unsafe sealed class ActorArena : IDisposable
 
         if (!_budgetRefunded)
         {
-            int physicallyReleased = checked(_persistentCommitted + _scratchCommitted);
-            int charged = _demandBacked ? physicallyReleased : _budgetBytes;
-            // Reclaim is a one-shot after the last turn, loan and FFI pin.
-            // The accounting refund happens only after native scrub and free.
-            if (charged != 0)
-            {
-                _budget.Refund(charged);
-                if (_demandBacked && !ReferenceEquals(_budget, ActorArenaBudget.Process))
-                    ActorArenaBudget.Process.Refund(charged);
-                else if (_processBudgetReserved)
-                {
-                    ActorArenaBudget.Process.Refund(charged);
-                    _processBudgetReserved = false;
-                }
-            }
+            // Both native slabs have been freed. Each exact receipt refunds once.
+            _persistentReservation?.AcknowledgeReclaim();
+            _scratchReservation?.AcknowledgeReclaim();
+            _eagerReservation?.AcknowledgeReclaim();
+            _persistentReservation = _scratchReservation = _eagerReservation = null;
             _persistentCommitted = 0;
             _scratchCommitted = 0;
             _budgetRefunded = true;
@@ -1026,6 +1198,7 @@ public unsafe sealed class ActorArena : IDisposable
     // while opaque handles keep the same logical offsets and slot generations.
     // This mode is *not* valid for raw-pointer FFI loans or realtime turns.
     private void EnsureBackingLocked(ref byte* pointer, ref int committed,
+        ref ActorArenaBudget.Reservation? receipt,
         int required, int maximumPhysicalBytes, int liveHighWater)
     {
         if (required <= committed) return;
@@ -1042,29 +1215,19 @@ public unsafe sealed class ActorArena : IDisposable
         while (next < required)
             next = next > maximumPhysicalBytes / 2 ? maximumPhysicalBytes : checked(next * 2);
 
-        int delta = checked(next - committed);
-        _budget.Reserve(delta);
-        bool processReserved = false;
+        // Old and replacement slabs coexist until copy and physical free.
+        // Reserve the entire replacement, not merely the net growth delta.
+        int oldCommitted = committed;
+        var replacementReceipt = _budget.ReservePair(next);
         byte* replacement = null;
         try
         {
-            if (!ReferenceEquals(_budget, ActorArenaBudget.Process))
-            {
-                ActorArenaBudget.Process.Reserve(delta);
-                processReserved = true;
-            }
             replacement = (byte*)NativeMemory.AlignedAlloc((nuint)next, (nuint)SlabAlignment);
             if (replacement == null)
                 throw new OutOfMemoryException("Unable to grow actor-private native backing");
             Zero(replacement, next);
             if (pointer != null)
-            {
                 Buffer.MemoryCopy(pointer, replacement, next, liveHighWater);
-                Zero(pointer, committed);
-                NativeMemory.AlignedFree(pointer);
-            }
-            pointer = replacement;
-            committed = next;
         }
         catch
         {
@@ -1073,11 +1236,22 @@ public unsafe sealed class ActorArena : IDisposable
                 Zero(replacement, next);
                 NativeMemory.AlignedFree(replacement);
             }
-            if (processReserved)
-                ActorArenaBudget.Process.Refund(delta);
-            _budget.Refund(delta);
+            replacementReceipt.AcknowledgeReclaim();
             throw;
         }
+
+        // Preparation succeeded. No replacement rollback after publication.
+        // Scrub and release the old slab before refunding its physical charge.
+        if (pointer != null)
+        {
+            Zero(pointer, oldCommitted);
+            NativeMemory.AlignedFree(pointer);
+        }
+        pointer = replacement;
+        committed = next;
+        var oldReceipt = receipt;
+        receipt = replacementReceipt;
+        oldReceipt?.AcknowledgeReclaim();
     }
 
     private static int RoundUp(int value, int alignment)
@@ -1116,3 +1290,20 @@ public unsafe sealed class ActorArena : IDisposable
     }
 }
 
+// Safe async boundary: no native pointer or turn authority crosses await.
+internal static class ActorArenaExternalCompletion
+{
+    internal static async System.Threading.Tasks.Task Await(
+        System.Threading.Tasks.Task pending, ActorArenaLifetimePin pin)
+    {
+        using (pin)
+            await pending.ConfigureAwait(false);
+    }
+
+    internal static async System.Threading.Tasks.Task<T> Await<T>(
+        System.Threading.Tasks.Task<T> pending, ActorArenaLifetimePin pin)
+    {
+        using (pin)
+            return await pending.ConfigureAwait(false);
+    }
+}

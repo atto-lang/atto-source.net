@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text;
 
 namespace Ores.Net.Runtime;
@@ -22,7 +23,7 @@ public sealed class DurableCommandReceiptV1(long firstVersion, long lastVersion,
 /// </summary>
 public sealed partial class DurableCommandInboxV1 : IDisposable
 {
-    private const int Row = 100, Done = 101, BlobType = 4, NullType = 5;
+    private const int Row = 100, Done = 101, IntegerType = 1, BlobType = 4;
     private const int OpenReadWrite = 0x2, OpenCreate = 0x4, OpenFullMutex = 0x10000;
     private static readonly IntPtr Transient = new(-1);
     private readonly object _gate = new();
@@ -118,10 +119,14 @@ public sealed partial class DurableCommandInboxV1 : IDisposable
             if(rc!=Row && rc!=Done)throw new InvalidOperationException("SQLITE_COMMAND_OUTCOME_UNKNOWN");
             return rc;
         }
-        public long Long(int index) => Native.sqlite3_column_int64(Handle,index);
+        public long Long(int index)
+        {
+            if(Native.sqlite3_column_type(Handle,index)!=IntegerType)throw new InvalidOperationException("CORRUPT_COMMAND_RECORD");
+            return Native.sqlite3_column_int64(Handle,index);
+        }
         public byte[] Bytes(int index,int limit)
         {
-            if(Native.sqlite3_column_type(Handle,index)==NullType)throw new InvalidOperationException("CORRUPT_COMMAND_RECORD");
+            if(Native.sqlite3_column_type(Handle,index)!=BlobType)throw new InvalidOperationException("CORRUPT_COMMAND_RECORD");
             int count=Native.sqlite3_column_bytes(Handle,index);
             if(count<0||count>limit)throw new InvalidOperationException("CORRUPT_COMMAND_RECORD");
             byte[] result=new byte[count];
@@ -201,15 +206,22 @@ public sealed partial class DurableCommandInboxV1 : IDisposable
         try
         {
             Sql("PRAGMA busy_timeout=5000");Sql("PRAGMA journal_mode=WAL");Sql("PRAGMA synchronous=FULL");
-            using(var mode=new Query(this,"PRAGMA journal_mode"))
+            using(var mode=new Query(this,"SELECT CAST(journal_mode AS BLOB) FROM pragma_journal_mode"))
             {
                 if(mode.Step()!=Row || !Encoding.UTF8.GetString(mode.Bytes(0,16)).Equals("wal",StringComparison.OrdinalIgnoreCase))
                     throw new InvalidOperationException("SQLITE_WAL_UNAVAILABLE");
+            }
+            using(var sync=new Query(this,"PRAGMA synchronous"))
+            {
+                if(sync.Step()!=Row||sync.Long(0)!=2)throw new InvalidOperationException("SQLITE_FULL_UNAVAILABLE");
             }
             Sql("CREATE TABLE IF NOT EXISTS durable_fences(tenant TEXT NOT NULL,actor TEXT NOT NULL,epoch INTEGER NOT NULL,PRIMARY KEY(tenant,actor))");
             Sql("CREATE TABLE IF NOT EXISTS durable_head(tenant TEXT NOT NULL,actor TEXT NOT NULL,slot TEXT NOT NULL,version INTEGER NOT NULL,PRIMARY KEY(tenant,actor,slot))");
             Sql("CREATE TABLE IF NOT EXISTS durable_events(tenant TEXT NOT NULL,actor TEXT NOT NULL,slot TEXT NOT NULL,version INTEGER NOT NULL,schema INTEGER NOT NULL,payload BLOB NOT NULL,PRIMARY KEY(tenant,actor,slot,version))");
             Sql("CREATE TABLE IF NOT EXISTS durable_command_inbox(tenant TEXT NOT NULL,actor TEXT NOT NULL,slot TEXT NOT NULL,op TEXT NOT NULL,epoch INTEGER NOT NULL,expected INTEGER NOT NULL,request BLOB NOT NULL,first_version INTEGER NOT NULL,last_version INTEGER NOT NULL,event_batch BLOB NOT NULL,reply BLOB NOT NULL,PRIMARY KEY(tenant,actor,slot,op))");
+            Sql("CREATE TABLE IF NOT EXISTS durable_command_proof_v1(tenant TEXT NOT NULL,actor TEXT NOT NULL,slot TEXT NOT NULL,op TEXT NOT NULL,digest BLOB NOT NULL CHECK(length(digest)=32),PRIMARY KEY(tenant,actor,slot,op))");
+            Sql("CREATE TRIGGER IF NOT EXISTS durable_command_proof_no_delete BEFORE DELETE ON durable_command_proof_v1 BEGIN SELECT RAISE(ABORT,'IMMUTABLE_COMMAND_PROOF'); END");
+            Sql("CREATE TRIGGER IF NOT EXISTS durable_command_proof_no_update BEFORE UPDATE ON durable_command_proof_v1 BEGIN SELECT RAISE(ABORT,'IMMUTABLE_COMMAND_PROOF'); END");
         }
         catch {Dispose();throw;}
     }
@@ -222,7 +234,29 @@ public sealed partial class DurableCommandInboxV1 : IDisposable
         try { return DurableCommandWireV1.DecodeEventBatch(bytes); }
         catch (FormatException) { throw new InvalidOperationException("CORRUPT_COMMAND_BATCH"); }
     }
-    private DurableCommandReceiptV1? Lookup(string tenant,string actor,string slot,long epoch,string op,byte[] request)
+    // Host integrity witness; not a MAC or an independent rollback anchor.
+    private static byte[] Proof(string tenant,string actor,string slot,string op,long epoch,long first,long last,byte[] request,byte[] batch,byte[] reply)
+    {
+        using var hash=IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        void Add(ReadOnlySpan<byte> bytes)
+        {
+            Span<byte> size=stackalloc byte[4];
+            BinaryPrimitives.WriteUInt32BigEndian(size,(uint)bytes.Length);
+            hash.AppendData(size);hash.AppendData(bytes);
+        }
+        void Number(long value)
+        {
+            Span<byte> bytes=stackalloc byte[8];
+            BinaryPrimitives.WriteInt64BigEndian(bytes,value);
+            hash.AppendData(bytes);
+        }
+        Add("atto.net.command.proof.v1"u8);
+        Add(Encoding.UTF8.GetBytes(tenant));Add(Encoding.UTF8.GetBytes(actor));Add(Encoding.UTF8.GetBytes(slot));Add(Encoding.UTF8.GetBytes(op));
+        Number(epoch);Number(first);Number(last);
+        Add(request);Add(batch);Add(reply);
+        return hash.GetHashAndReset();
+    }
+    private DurableCommandReceiptV1? Lookup(string tenant,string actor,string slot,long epoch,string op,byte[] request,byte[]? attemptBatch=null,byte[]? attemptReply=null)
     {
         using var q=Key(new Query(this,"SELECT epoch,expected,request,first_version,last_version,event_batch,reply FROM durable_command_inbox WHERE tenant=? AND actor=? AND slot=? AND op=?"),tenant,actor,slot);
         q.Text(4,op);
@@ -233,8 +267,17 @@ public sealed partial class DurableCommandInboxV1 : IDisposable
             throw new InvalidOperationException("OP_ID_CONFLICT");
         if(!q.Bytes(2,65536).AsSpan().SequenceEqual(request))
             throw new InvalidOperationException("OP_ID_CONFLICT");
-        var events=Decode(q.Bytes(5,1048576));
-        byte[] reply=q.Bytes(6,65536);
+        byte[] batch=q.Bytes(5,1048576),reply=q.Bytes(6,65536);
+        using(var proof=Key(new Query(this,"SELECT digest FROM durable_command_proof_v1 WHERE tenant=? AND actor=? AND slot=? AND op=?"),tenant,actor,slot))
+        {
+            proof.Text(4,op);
+            if(proof.Step()!=Row)throw new InvalidOperationException("UNVERIFIED_COMMAND_RECORD");
+            if(!CryptographicOperations.FixedTimeEquals(proof.Bytes(0,32),Proof(tenant,actor,slot,op,sourceEpoch,first,last,request,batch,reply)))
+                throw new InvalidOperationException("CORRUPT_COMMAND_PROOF");
+        }
+        if(attemptBatch is not null&&(!attemptBatch.AsSpan().SequenceEqual(batch)||attemptReply is null||!attemptReply.AsSpan().SequenceEqual(reply)))
+            throw new InvalidOperationException("OP_ID_CONFLICT");
+        var events=Decode(batch);
         if(events.Count!=last-first+1)throw new InvalidOperationException("CORRUPT_COMMAND_BATCH");
         using var journal=Key(new Query(this,"SELECT version,schema,payload FROM durable_events WHERE tenant=? AND actor=? AND slot=? AND version>=? AND version<=? ORDER BY version ASC"),tenant,actor,slot);
         journal.Integer(4,first).Integer(5,last);
@@ -281,7 +324,7 @@ public sealed partial class DurableCommandInboxV1 : IDisposable
     {
         Verify(tenant,actor,slot,op);
         if(epoch<=0||expected<0||request is null||reply is null||events is null||
-            request.Length>65536||reply.Length>65536||events.Count>long.MaxValue-expected)
+            request.Length>65536||reply.Length>65536||events.Count<1||events.Count>256||events.Count>long.MaxValue-expected)
             throw new ArgumentException("INVALID_COMMAND_BOUNDS");
         byte[] ownedRequest=(byte[])request.Clone(), ownedReply=(byte[])reply.Clone();
         var ownedEvents=events.Select(e=>new DurableCommandEventV1(e.SchemaVersion,e.Payload)).ToArray();
@@ -291,7 +334,7 @@ public sealed partial class DurableCommandInboxV1 : IDisposable
             Sql("BEGIN IMMEDIATE");try
             {
                 if(Epoch(tenant,actor)!=epoch)throw new InvalidOperationException("STALE_EPOCH");
-                var prior=Lookup(tenant,actor,slot,epoch,op,ownedRequest);
+                var prior=Lookup(tenant,actor,slot,epoch,op,ownedRequest,batch,ownedReply);
                 if(prior is not null){Sql("COMMIT");return prior;}
                 long current=Version(tenant,actor,slot);
                 if(current!=expected)throw new InvalidOperationException("VERSION_CONFLICT");
@@ -306,6 +349,8 @@ public sealed partial class DurableCommandInboxV1 : IDisposable
                 using(var q=Key(new Query(this,"INSERT INTO durable_command_inbox VALUES(?,?,?,?,?,?,?,?,?,?,?)"),tenant,actor,slot))
                     q.Text(4,op).Integer(5,epoch).Integer(6,expected).Blob(7,ownedRequest)
                      .Integer(8,first).Integer(9,last).Blob(10,batch).Blob(11,ownedReply).Step();
+                using(var proof=Key(new Query(this,"INSERT INTO durable_command_proof_v1 VALUES(?,?,?,?,?)"),tenant,actor,slot))
+                    proof.Text(4,op).Blob(5,Proof(tenant,actor,slot,op,epoch,first,last,ownedRequest,batch,ownedReply)).Step();
                 Sql("COMMIT");return new DurableCommandReceiptV1(first,last,ownedReply,false);
             }catch{Rollback();throw;}
         }

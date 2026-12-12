@@ -3,6 +3,7 @@ on:
   pull_request:
     paths:
       - 'contracts/clients/scalar-v1/**'
+      - 'compiler/Ores.Net.Compiler.Core/Syntax.cs'
       - 'verification/assert-clients-scalar-linux-native-aot.sh'
       - '.github/workflows/client-scalar-native-aot.yml'
   workflow_dispatch:
