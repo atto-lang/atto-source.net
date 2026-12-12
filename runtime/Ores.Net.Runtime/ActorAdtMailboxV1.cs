@@ -54,6 +54,17 @@ public sealed class ActorAdtMailboxV1 : IDisposable
                 if (frame is not null) CryptographicOperations.ZeroMemory(frame);
         }
     }
+    // Dequeue is not handler completion or durable settlement.
+    public ActorMailbox.PollStatus Poll(ActorRef expected, out ActorAdtDataWireV1.Value? value)
+    {
+        value = null;
+        var status = _mailbox.Poll(expected, out byte[]? frame);
+        if (status != ActorMailbox.PollStatus.Message) return status;
+        if (frame is null) throw new InvalidOperationException("missing admitted DATA");
+        try { value = ActorAdtDataWireV1.Decode(frame); return status; }
+        finally { CryptographicOperations.ZeroMemory(frame); }
+    }
+
     public bool TryReceive(out ActorAdtDataWireV1.Value? value)
     {
         value = null;
