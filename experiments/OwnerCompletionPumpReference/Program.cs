@@ -75,6 +75,8 @@ public sealed class OwnerCompletionPump
         }
     }
     public void Seal() { lock (gate) { sealedPump = true; Monitor.Pulse(gate); } }
+    // Stable logical ledger predicate, not physical I/O retirement.
+    public bool SealedAndDrained() { lock (gate) return sealedPump && live == 0 && !active; }
     // Owner-only advisory query, not an execution lease.
     public bool CanDispatchHere()
     {
@@ -230,9 +232,55 @@ internal static class Program
         pump.Seal();Check(pump.RunOne(0,Unexpected)==OwnerCompletionPump.Outcome.Drained);
         Console.WriteLine($"DOTNET_OWNER_VALUE_TICKET_PASS reservations=131072 completions=65536 cancellations=65536 thread_allocated_bytes={allocated}");
     }
+    private static void SealConservation()
+    {
+        var p=new OwnerCompletionPump(1);
+        Check(!p.SealedAndDrained());
+        var t=Reserve(p);p.Seal();
+        Check(!p.SealedAndDrained() && p.Reserve() is null);
+        Check(p.Complete(t,42) && !p.SealedAndDrained());
+        Check(p.RunOne(0,v=>Check(v==42 && !p.SealedAndDrained()))==OwnerCompletionPump.Outcome.Ran);
+        Check(p.SealedAndDrained() && !p.Cancel(t) && !p.Complete(t,0));
+        for(int round=0;round<128;round++)
+        {
+            var q=new OwnerCompletionPump(8);var anchor=Reserve(q);
+            using var go=new ManualResetEventSlim(false);
+            int accepted=0,cancelled=0,published=0;
+            var expected=new bool[17];var seen=new bool[17];
+            Task Producer(int id)=>Task.Run(()=>{
+                go.Wait();
+                for(int i=0;i<8;i++)
+                {
+                    var token=q.Reserve();if(token is null)continue;
+                    Interlocked.Increment(ref accepted);
+                    if(i%2==0){Check(q.Cancel(token));Interlocked.Increment(ref cancelled);}
+                    else
+                    {
+                        int value=1+id*8+i;
+                        Check(q.Complete(token,(ulong)value));
+                        expected[value]=true;Interlocked.Increment(ref published);
+                    }
+                }
+            });
+            var a=Producer(0);var b=Producer(1);
+            var stopper=Task.Run(()=>{go.Wait();q.Seal();});
+            go.Set();Task.WaitAll(a,b,stopper);
+            Check(!q.SealedAndDrained() && q.Reserve() is null);
+            Check(q.Complete(anchor,0));expected[0]=true;
+            int received=0;
+            while(q.RunOne(0,v=>{
+                Check(v<17 && expected[(int)v] && !seen[(int)v] && !q.SealedAndDrained());
+                seen[(int)v]=true;
+            })==OwnerCompletionPump.Outcome.Ran)received++;
+            Check(seen.SequenceEqual(expected) && received==published+1 && accepted==cancelled+published);
+            Check(q.SealedAndDrained() && q.Reserve() is null && !q.Cancel(anchor));
+            q.Seal();Check(q.SealedAndDrained());
+        }
+        Console.WriteLine("DOTNET_OWNER_SEAL_PASS rounds=128 attempts=2048");
+    }
     private static void Main()
     {
-        Lifecycle(); BoundariesAndChurn(); Concurrent(); OwnerCompletionDifferential.Run(); AllocationProbe();
+        Lifecycle(); BoundariesAndChurn(); Concurrent(); OwnerCompletionDifferential.Run(); AllocationProbe(); SealConservation();
         Console.WriteLine("DOTNET_OWNER_PUMP_PASS completions=20000 races=256 reservations=65536 boundary_cases=3");
     }
 }
