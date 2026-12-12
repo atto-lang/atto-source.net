@@ -37,7 +37,7 @@ public sealed partial class OresVmHost
                 throw new InvalidOperationException("scheduled segment admission denied");
             CheckNewReceiveAdmission(actor);
             CheckOrdinaryDispatchPriority(state, actor);
-            if (!actor.Mailbox.TryReceiveEmptyDispatch())
+            if (!TryTakeOrdinaryDispatch(state, actor))
                 throw new InvalidOperationException("scheduled segment requires FIFO dispatch receipt");
             turn = BeginActorTurn(handle, actor);
             turn.ManagedContinuation = true;
