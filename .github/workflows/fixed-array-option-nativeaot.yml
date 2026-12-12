@@ -205,13 +205,15 @@ jobs:
             'contracts/collections/v1/reject-array-oversize.atto',
             'contracts/collections/v1/reject-array-get-copy-bool-index.atto'
           )) {
-            $denied = 'artifacts/generated/RejectedArray.dll'
+            $negativeDir = Join-Path 'artifacts/fixed-array-negative' ([IO.Path]::GetFileNameWithoutExtension($source))
+            New-Item -ItemType Directory -Path $negativeDir -Force | Out-Null
+            $denied = Join-Path $negativeDir 'OresGenerated.dll'
             Remove-Item -LiteralPath $denied -Force -ErrorAction SilentlyContinue
             # Start-Process captures stderr and the exit code separately:
             # PowerShell error-stream preferences cannot masquerade as an
             # expected compilation denial, and stdout must remain empty.
-            $stderrPath = 'artifacts/generated/RejectedArray.stderr.log'
-            $stdoutPath = 'artifacts/generated/RejectedArray.stdout.log'
+            $stderrPath = Join-Path $negativeDir 'compiler.stderr.log'
+            $stdoutPath = Join-Path $negativeDir 'compiler.stdout.log'
             Remove-Item -LiteralPath $stderrPath, $stdoutPath -Force -ErrorAction SilentlyContinue
             $process = Start-Process -FilePath (Resolve-Path -LiteralPath $compiler).Path `
               -ArgumentList @('compile-structured', $source, '--out', $denied) `
