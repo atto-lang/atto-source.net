@@ -28,6 +28,11 @@ jobs:
           test "$(git hash-object 'runtime/Ores.Net.Runtime/GrowingArrayBackingV1.cs')" = b09dbf2f1dbabc7424fb94edbdc840ae23536ebe
           test "$(git hash-object 'verification/GrowingArrayBacking/Program.cs')" = b540a75aaf6b55911d17f37ffc4d674485d63765
           test "$(git hash-object 'verification/GrowingArrayBacking/GrowingArrayBacking.csproj')" = 96043d1f21d2d1295eb7070679e26900a7854235
+          test "$(git hash-object 'verification/GrowingArrayBacking/GrowingArrayGeometry.smt2')" = 1fed202c4b087f526e566c5550ba7e21692c92f2
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          printf 'unsat\nunsat\nunsat\nsat\nsat\n' > "$RUNNER_TEMP/geometry.expected"
+          z3 -T:60 verification/GrowingArrayBacking/GrowingArrayGeometry.smt2 | diff -u "$RUNNER_TEMP/geometry.expected" -
           d=verification/GrowingArrayBacking
           for mode in Debug Release; do
            dotnet build "$d/GrowingArrayBacking.csproj" -c "$mode" --nologo
