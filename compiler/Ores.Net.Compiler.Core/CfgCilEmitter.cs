@@ -83,7 +83,6 @@ internal static class CfgCilEmitter
             (graph, metadata, bodies, handles, guest) =>
                 WriteMethod(graph, metadata, bodies, handles, guest, ref refinementViolation));
     }
-    }
 
     private static (int BodyOffset, BlobBuilder Code, BlobBuilder? Locals) WriteMethod(
         VerifiedCfgFunction graph, MetadataBuilder metadata,
