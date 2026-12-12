@@ -240,20 +240,42 @@ public static partial class OresStructuredParser
             var ranks = new int[n];
             Array.Fill(edges, -1);
             Array.Fill(ranks, -1);
+            // Nominal type identifiers cannot contain commas. This is the
+            // same exact signature key used to reject duplicate declarations.
+            var signatures = new Dictionary<string, int>(StringComparer.Ordinal);
+            for (int i = 0; i < n; i++)
+                Require(signatures.TryAdd(string.Join(",", owner.Constructors[i].Parameters.Select(p => p.Type)), i),
+                    "E_STRUCT_INIT", "duplicate constructor signature");
             for (int i = 0; i < n; i++)
             {
                 var args = owner.Constructors[i].Delegation;
                 if (args is null) { ranks[i] = 0; continue; }
-                int target = owner.Constructors.FindIndex(c => c.Parameters.Select(p => p.Type)
-                    .SequenceEqual(args.Select(a => a.Type)));
-                Require(target >= 0, "E_STRUCT_INIT", "unresolved exact sibling constructor");
+                Require(signatures.TryGetValue(string.Join(",", args.Select(a => a.Type)), out int target),
+                    "E_STRUCT_INIT", "unresolved exact sibling constructor");
                 edges[i] = target;
             }
-            // Bounded distance-to-terminal, including unused declarations.
-            for (int pass = 0; pass < n; pass++)
-                for (int i = 0; i < n; i++)
-                    if (ranks[i] < 0 && edges[i] >= 0 && ranks[edges[i]] >= 0)
-                        ranks[i] = ranks[edges[i]] + 1;
+            // Each vertex enters the path once. Memoize certified suffixes
+            // and reject cycles, including in unused constructor declarations.
+            var active = new bool[n];
+            var path = new int[n];
+            for (int start = 0; start < n; start++)
+            {
+                int current = start, length = 0;
+                while (ranks[current] < 0)
+                {
+                    Require(!active[current], "E_STRUCT_INIT", "delegation cycle or invalid rank");
+                    active[current] = true;
+                    path[length++] = current;
+                    current = edges[current];
+                }
+                int rank = ranks[current];
+                while (length != 0)
+                {
+                    int vertex = path[--length];
+                    ranks[vertex] = ++rank;
+                    active[vertex] = false;
+                }
+            }
             var plan = new DelegationPlan(edges, ranks);
             ValidatePlan(owner, plan);
             return plan;
