@@ -3,6 +3,13 @@ using Mono.Cecil.Cil;
 using Ores.Net.Compiler;
 using Ores.Net.Runtime;
 
+if (args.Length == 1 && args[0] == "--supervisor-terminal-host-only")
+{
+    VmIsolateHostTests.RunSupervisorTerminalChecks();
+    ActorAwaitSourceTests.Run();
+    return;
+}
+
 if (args is ["--strict-i64"])
 {
     StrictI64ProofTests.Run();
@@ -869,6 +876,7 @@ SuiteLedger.Run("SourceByteBudgetTests.Run", () => SourceByteBudgetTests.Run());
 SuiteLedger.Run("ExecutionGraphV1Tests.Run", () => ExecutionGraphV1Tests.Run());
 SuiteLedger.Run("OwnedF32RegionV1Tests.Run", () => OwnedF32RegionV1Tests.Run());
 SuiteLedger.Run("OwnedF32GraphV1Tests.Run", () => OwnedF32GraphV1Tests.Run());
+SuiteLedger.Run("ActorAwaitSourceTests.Run", () => ActorAwaitSourceTests.Run());
 
 // The scalar bootstrap must reserve each execution-domain/nb form and
 // reject it before emitting a misleading CIL host fallback.
