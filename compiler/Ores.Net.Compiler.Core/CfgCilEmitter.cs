@@ -48,8 +48,9 @@ internal static class CfgCilEmitter
             throw new FormatException("Tagged callable results require module CIL emission");
         if (CfgGuestResultEmitter.Uses(graph))
             throw new FormatException("Guest Result requires module CIL emission");
+        MemberReferenceHandle refinementViolation = default;
         CilEmitter.EmitLibraryCore(outputFile, (metadata, bodies) =>
-            WriteMethod(graph, metadata, bodies, null, null));
+            WriteMethod(graph, metadata, bodies, null, null, ref refinementViolation));
     }
 
     public static void EmitLibrary(VerifiedCfgModule module, string outputFile)
@@ -59,18 +60,37 @@ internal static class CfgCilEmitter
         CilEmitter.PublishLibraryBytes(outputFile,BuildLibrary(module));
     }
 
+    private static MemberReferenceHandle AddRefinementViolationConstructor(MetadataBuilder metadata)
+    {
+        var runtime = metadata.AddAssemblyReference(
+            metadata.GetOrAddString("Ores.Net.Runtime"),
+            new Version(1, 0, 0, 0), default, default, default, default);
+        var type = metadata.AddTypeReference(runtime,
+            metadata.GetOrAddString("Ores.Net.Runtime"),
+            metadata.GetOrAddString("RefinementViolationException"));
+        var signature = new BlobBuilder();
+        new BlobEncoder(signature).MethodSignature(isInstanceMethod: true).Parameters(
+            0, result => result.Void(), _ => { });
+        return metadata.AddMemberReference(type,
+            metadata.GetOrAddString(".ctor"), metadata.GetOrAddBlob(signature));
+    }
+
     internal static byte[] BuildLibrary(VerifiedCfgModule module)
     {
         ArgumentNullException.ThrowIfNull(module);
+        MemberReferenceHandle refinementViolation = default;
         return CilEmitter.BuildLibraryModuleCore(module,
             (graph, metadata, bodies, handles, guest) =>
-                WriteMethod(graph, metadata, bodies, handles, guest));
+                WriteMethod(graph, metadata, bodies, handles, guest, ref refinementViolation));
+    }
     }
 
     private static (int BodyOffset, BlobBuilder Code, BlobBuilder? Locals) WriteMethod(
         VerifiedCfgFunction graph, MetadataBuilder metadata,
         MethodBodyStreamEncoder bodies,
-        IReadOnlyDictionary<string, MethodDefinitionHandle>? handles, CfgGuestResultEmitter? guest)
+        IReadOnlyDictionary<string, MethodDefinitionHandle>? handles,
+        CfgGuestResultEmitter? guest,
+        ref MemberReferenceHandle refinementViolation)
     {
             var blocks = graph.Blocks;
             int valueCount = blocks.Sum(b => b.Parameters.Count + b.Instructions.Count);
@@ -358,6 +378,32 @@ internal static class CfgCilEmitter
                                 _ => ILOpCode.Shr
                             });
                             break;
+                        case CfgOpcode.CheckedI32:
+                            il.LoadLocal(op.Left!.Value);
+                            il.OpCode(ILOpCode.Conv_ovf_i4);
+                            il.OpCode(ILOpCode.Conv_i8);
+                            break;
+                        case CfgOpcode.CheckRefinement:
+                        {
+                            if (refinementViolation.IsNil)
+                                refinementViolation = AddRefinementViolationConstructor(metadata);
+                            var invalid = il.DefineLabel();
+                            var valid = il.DefineLabel();
+                            il.LoadLocal(op.Left!.Value);
+                            il.LoadLocal(op.Arguments![0]);
+                            il.Branch(ILOpCode.Blt, invalid);
+                            il.LoadLocal(op.Left.Value);
+                            il.LoadLocal(op.Arguments[1]);
+                            il.Branch(ILOpCode.Bgt, invalid);
+                            il.Branch(ILOpCode.Br, valid);
+                            il.MarkLabel(invalid);
+                            il.OpCode(ILOpCode.Newobj);
+                            il.Token(refinementViolation);
+                            il.OpCode(ILOpCode.Throw);
+                            il.MarkLabel(valid);
+                            il.LoadLocal(op.Left.Value);
+                            break;
+                        }
                         case CfgOpcode.CheckedAdd:
                         case CfgOpcode.CheckedSubtract:
                         case CfgOpcode.CheckedMultiply:
