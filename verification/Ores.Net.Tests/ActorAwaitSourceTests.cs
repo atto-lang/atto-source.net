@@ -38,6 +38,7 @@ internal static class ActorAwaitSourceTests
         Reject(source + "\nfnc extra(): int { return 0; }\n");
         foreach (bool serial in new[] { false, true }) RunProfile(serial);
         RunExternalTcpCausalFrames();
+        RunQuiescingExternalDebt();
         RunSourceProducer();
         CheckProducerLifecycle();
         RunTwoAwaits(fault: false);
@@ -100,6 +101,7 @@ internal static class ActorAwaitSourceTests
             var pendingB = host.TrackActorExternalCompletion(tenant, actorB,
                 () => ReadSocketByte(socketB, ioDeadline.Token));
             Require(!pendingA.IsCompleted && !pendingB.IsCompleted, "both TCP reads pending");
+            Require(host.Snapshot(tenant).Pins == 2, "both physical TCP pins charged");
             var scheduler = host.CreateTrustedScheduler();
             var frameA = new AwaitActor_AwaitCounter(0, pendingA);
             var frameB = new AwaitActor_AwaitCounter(0, pendingB);
@@ -126,6 +128,7 @@ internal static class ActorAwaitSourceTests
             var resumedCancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var terminal = new TaskCompletionSource<OresVmHost.SupervisorTerminalNotice>(
                 TaskCreationOptions.RunContinuationsAsynchronously);
+            var settlement = new System.Collections.Concurrent.ConcurrentQueue<string>();
             AwaitActor_AwaitCounter? cancelledFrame = null;
             var pumpA = scheduler.RunPumpAsync(tenant, actorA, AwaitActor_AwaitCounter.Layout,
                 (_, _) => throw new Exception("unexpected A DATA"),
@@ -153,9 +156,11 @@ internal static class ActorAwaitSourceTests
                 peerA.GetStream().WriteByte(42);
                 resumedA.Task.WaitAsync(timeout).GetAwaiter().GetResult();
                 Require(frameA.Result == 42, "A resumed from external TCP");
+                Require(host.Snapshot(tenant).Pins == 0, "first two external completions released their pins");
 
                 var late = host.TrackActorExternalCompletion(tenant, actorA, async () => {
                     var value = await ReadSocketByte(socketA, ioDeadline.Token).ConfigureAwait(false);
+                    settlement.Enqueue("owner-held");
                     ownerReady.TrySetResult();
                     await releaseOwner.Task.WaitAsync(ioDeadline.Token).ConfigureAwait(false);
                     return value;
@@ -170,6 +175,8 @@ internal static class ActorAwaitSourceTests
                 catch (OperationCanceledException) { }
                 Require(host.ActorReceiveSnapshot(tenant, actorA).Live == 0,
                     "cancelled logical receive retired");
+                Require(host.Snapshot(tenant).Pins == 1, "logical cancellation preserves outstanding external pin");
+                settlement.Enqueue("logical-retired");
 
                 try {
                     host.RetireActor(tenant, actorA);
@@ -178,8 +185,11 @@ internal static class ActorAwaitSourceTests
                 catch (InvalidOperationException e) when (e.Message == "actor has outstanding resources") { }
                 Require(!terminalReady.IsCompleted && !terminal.Task.IsCompleted,
                     "STOP reported before the external owner retired");
+                settlement.Enqueue("retirement-denied");
                 releaseOwner.TrySetResult();
                 Require(late.WaitAsync(timeout).GetAwaiter().GetResult() == 99, "held TCP completion lost");
+                Require(host.Snapshot(tenant).Pins == 0, "external settlement releases exactly one pin");
+                settlement.Enqueue("owner-settled");
                 host.RetireActor(tenant, actorA);
                 var notice = terminal.Task.WaitAsync(timeout).GetAwaiter().GetResult();
                 Require(notice.ChildId == actorA.Id && notice.ChildEpoch == actorA.Epoch &&
@@ -187,6 +197,7 @@ internal static class ActorAwaitSourceTests
                     "supervisor received STOP for the exact retired child");
                 Require(cancelledFrame.Result is null && !resumedCancelled.Task.IsCompleted,
                     "retired frame resumed from late TCP");
+                settlement.Enqueue("exact-stop-observed");
             }
             finally
             {
@@ -199,12 +210,53 @@ internal static class ActorAwaitSourceTests
             }
             Require(host.ActorReceiveSnapshot(tenant, actorB).Live == 0 &&
                 !host.TryTakeSupervisorTerminal(tenant, actorB, out _), "supervisor receipt retired once");
+            settlement.Enqueue("no-repeat-stop");
+            string[] expected = ["owner-held", "logical-retired", "retirement-denied",
+                "owner-settled", "exact-stop-observed", "no-repeat-stop"];
+            Require(settlement.SequenceEqual(expected), "external settlement observation order");
+            Console.WriteLine("NET_ACTUAL_TCP_SETTLEMENT=" + string.Join(",", settlement));
             host.RetireActor(tenant, actorB);
             host.BeginShutdown(tenant); host.CompleteShutdown(tenant); host.Destroy(tenant);
             Console.WriteLine("NET_EXTERNAL_TCP_CAUSAL_GENERATED_FRAMES_PASS");
             Console.WriteLine("NET_EXTERNAL_TCP_COMPILED_ACTOR_TERMINAL_PASS");
+            Console.WriteLine("NET_COMPILED_TCP_PIN_ACCOUNTING_PASS");
         }
         finally { listener.Stop(); }
+    }
+
+    // Real OresVmHost shutdown gate; the held external Task is a deterministic
+    // trusted-owner surrogate. The preceding TCP fixture checks real transport.
+    private static void RunQuiescingExternalDebt()
+    {
+        var host = new OresVmHost(maxTenants: 1);
+        var tenant = host.CreateIsolate("quiescing-external-debt", maxActors: 1, maxResourcePins: 1);
+        host.Start(tenant);
+        var actor = AwaitActor_AwaitCounter.Create(host, tenant, 1, true);
+        var release = new TaskCompletionSource<long>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var pending = host.TrackActorExternalCompletion(tenant, actor, () => release.Task);
+        Require(host.Snapshot(tenant).Pins == 1 && host.Snapshot(tenant).Actors == 1, "accepted external debt");
+        static void Denied(Action action, string expected)
+        {
+            try { action(); }
+            catch (InvalidOperationException e) when (e.Message == expected) { return; }
+            throw new Exception("missing shutdown denial: " + expected);
+        }
+        host.BeginShutdown(tenant);
+        var before = host.Snapshot(tenant);
+        Denied(() => host.CompleteShutdown(tenant), "actor or resource still active");
+        Denied(() => host.RetireActor(tenant, actor), "actor has outstanding resources");
+        Denied(() => host.PinResource(tenant, actor), "resource admission denied");
+        Denied(() => host.Destroy(tenant), "isolate not stopped");
+        Require(host.Snapshot(tenant) == before && !pending.IsCompleted, "denied operations preserve debt");
+        release.SetResult(42);
+        Require(pending.WaitAsync(TimeSpan.FromSeconds(10)).GetAwaiter().GetResult() == 42, "external owner settled");
+        Require(host.Snapshot(tenant).Pins == 0 && host.Snapshot(tenant).Actors == 1, "only external debt cleared");
+        Denied(() => host.CompleteShutdown(tenant), "actor or resource still active");
+        host.RetireActor(tenant, actor);
+        Require(host.Snapshot(tenant).Actors == 0 && host.Snapshot(tenant).Pins == 0, "logical and external debt cleared");
+        host.CompleteShutdown(tenant);
+        host.Destroy(tenant);
+        Console.WriteLine("NET_VM_QUIESCING_EXTERNAL_DEBT_PASS");
     }
 
     private static void RunSourceProducer()
