@@ -160,7 +160,7 @@ static class Program
                     Check(l.Reply(previous, typeof(Opened)) is null && !l.Cancel(previous));
                     h = Need(l.Reply(p, close ? typeof(Closed) : typeof(Opened))); previous = p;
                 }
-                Check(l.Reply(previous, typeof(Closed)) is null && !l.Cancel(previous));
+                Check(l.Reply(previous, terminal ? typeof(Closed) : typeof(Opened)) is null && !l.Cancel(previous));
                 if (terminal) Check(l.Complete(h) && !l.Complete(h));
                 else Check(l.Prepare(h, "Unknown") is null && l.Prepare(h, "Read") is null && !l.Abort(h) && !l.Complete(h));
                 var fresh = l.Open(); Check((fresh is not null) == (limit > 1));
@@ -204,6 +204,37 @@ static class Program
         Check(other.Reply(p, typeof(Opened)) is null && !other.Cancel(p));
         Check(l.CancelOutcome(p) == L.Cancellation.NotAdmitted && !l.Cancel(p));
     }
+    // Match every scalar identifier and phase across two independent ledgers.
+    // The foreign ticket must still fail before either local ticket is settled.
+    private static void CollidingAuthorities()
+    {
+        int cases = 0;
+        for (long limit = 1; limit <= 4; limit++)
+        for (long generation = 1; generation <= limit; generation++)
+        {
+            var l = Loop(limit, 1); var m = Loop(limit, 1);
+            for (long i = 1; i < generation; i++) Check(l.Restart() && m.Restart());
+            var h = Need(l.Open()); var foreign = Need(m.Open());
+            Check(l.Prepare(foreign, "Read") is null && m.Prepare(h, "Read") is null);
+            for (long ordinal = 1; ordinal <= limit; ordinal++)
+            {
+                var p = Need(l.Prepare(h, "Read")); var q = Need(m.Prepare(foreign, "Read"));
+                Check(!l.Admit(q) && !m.Admit(p));
+                Check(l.Admit(p) && m.Admit(q));
+                Check(!l.Commit(q) && !m.Commit(p));
+                Check(l.Commit(p) && m.Commit(q));
+                Check(l.Reply(q, typeof(Opened)) is null && m.Reply(p, typeof(Opened)) is null);
+                Check(l.CancelOutcome(q) == L.Cancellation.Rejected && m.CancelOutcome(p) == L.Cancellation.Rejected);
+                Check(l.Reply(p, typeof(Closed)) is null && m.Reply(q, typeof(Closed)) is null);
+                h = Need(l.Reply(p, typeof(Opened))); foreign = Need(m.Reply(q, typeof(Opened)));
+                Check(!l.Abort(foreign) && !m.Abort(h));
+                cases++;
+            }
+            Check(l.Abort(h) && m.Abort(foreign));
+        }
+        Check(cases == 30);
+        Console.WriteLine("PASS colliding authority cases=30 HOST_ONLY");
+    }
     private static void Race(Action left, Action right)
     {
         using var gate = new Barrier(2);
@@ -236,7 +267,7 @@ static class Program
     }
     public static void Main()
     {
-        Boundaries(); Differential(); RestartMatrix(); OrdinalMatrix(); Races();
+        Boundaries(); Differential(); RestartMatrix(); OrdinalMatrix(); CollidingAuthorities(); Races();
         Console.WriteLine("ATTO_PROTOCOL_HOST_ONLY_PASS");
         Console.WriteLine("ATTO_PROTOCOL_GUEST_NOT_EXECUTED");
     }
