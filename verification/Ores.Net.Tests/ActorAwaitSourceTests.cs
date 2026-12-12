@@ -663,6 +663,24 @@ internal static class ActorAwaitSourceTests
         catch (InvalidOperationException) { }
     }
 
+    // Observable generated-frame callback boundaries. This is not a full
+    // scheduler history: no assertion about unobserved physical lease events.
+    private static bool FrameTraceValid(string[] trace, bool serial)
+    {
+        if (trace.Length != 8 || trace.Distinct(StringComparer.Ordinal).Count() != 8)
+            return false;
+        int Position(string value) => Array.IndexOf(trace, value);
+        foreach (string id in new[] { "A", "B" }) {
+            int start = Position("start:" + id), suspend = Position("suspend:" + id);
+            int resume = Position("resume:" + id), finish = Position("finish:" + id);
+            if (start < 0 || !(start < suspend && suspend < resume && resume < finish))
+                return false;
+        }
+        if (Position("suspend:A") >= Position("start:B")) return false;
+        return serial ? Position("finish:A") < Position("start:B")
+                      : Position("start:B") < Position("resume:A");
+    }
+
     private static void RunProfile(bool serial)
     {
         var host = new OresVmHost(maxTenants: 1);
@@ -683,24 +701,37 @@ internal static class ActorAwaitSourceTests
         var timeout = TimeSpan.FromSeconds(10);
         using var stop = new CancellationTokenSource();
         int calls = 0;
+        var observed = new System.Collections.Concurrent.ConcurrentQueue<string>();
         var pump = scheduler.RunPumpAsync(tenant, actor, AwaitActor_AwaitCounter.Layout,
             (_, _) => throw new Exception("unexpected DATA in await fixture"),
             scope => {
                 int call = ++calls;
                 if (call == 1) {
+                    observed.Enqueue("start:A");
                     var step = first.Start_add(scope);
+                    Require(!step.Ready.IsCompleted, "first frame must actually suspend");
+                    observed.Enqueue("suspend:A");
                     startedA.TrySetResult();
                     return new OresVmHost.ActorPumpStep(step.Ready, next => {
+                        observed.Enqueue("resume:A");
                         var result = step.Next(next);
+                        Require(result is null && first.Result.HasValue, "first frame completed");
+                        observed.Enqueue("finish:A");
                         resumedA.TrySetResult();
                         return result;
                     });
                 }
                 if (call == 2) {
+                    observed.Enqueue("start:B");
                     var step = second.Start_add(scope);
+                    Require(!step.Ready.IsCompleted, "second frame must actually suspend");
+                    observed.Enqueue("suspend:B");
                     startedB.TrySetResult();
                     return new OresVmHost.ActorPumpStep(step.Ready, next => {
+                        observed.Enqueue("resume:B");
                         var result = step.Next(next);
+                        Require(result is null && second.Result.HasValue, "second frame completed");
+                        observed.Enqueue("finish:B");
                         resumedB.TrySetResult();
                         return result;
                     });
@@ -735,6 +766,17 @@ internal static class ActorAwaitSourceTests
             catch (OperationCanceledException) { }
         }
         Require(host.ActorReceiveSnapshot(tenant, actor).Live == 0, "retired frame quota");
+        var trace = observed.ToArray();
+        Require(FrameTraceValid(trace, serial), "actual frame trace violates logical turn contract");
+        // Negative controls alter the collected event sequence, not the runtime.
+        Require(!FrameTraceValid(trace.Append("resume:A").ToArray(), serial), "duplicate resume accepted");
+        Require(!FrameTraceValid(trace.Where(e => e != "finish:B").ToArray(), serial), "incomplete trace accepted");
+        string[] interleaved = ["start:A", "suspend:A", "start:B", "suspend:B",
+            "resume:A", "finish:A", "resume:B", "finish:B"];
+        Require(FrameTraceValid(interleaved, false) && !FrameTraceValid(interleaved, true),
+            "serial overlap negative control");
+        Console.WriteLine("NET_ACTUAL_FRAME_TRACE_" + (serial ? "SERIAL" : "ORDINARY") +
+            "=" + string.Join(",", trace));
         host.RetireActor(tenant, actor);
         host.BeginShutdown(tenant); host.CompleteShutdown(tenant); host.Destroy(tenant);
     }
