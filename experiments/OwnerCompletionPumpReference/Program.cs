@@ -77,6 +77,17 @@ public sealed class OwnerCompletionPump
     public void Seal() { lock (gate) { sealedPump = true; Monitor.Pulse(gate); } }
     // Stable logical ledger predicate, not physical I/O retirement.
     public bool SealedAndDrained() { lock (gate) return sealedPump && live == 0 && !active; }
+    // Coherent diagnostic snapshot; free credits are not admission authority.
+    public readonly record struct ResourceSnapshot(int Capacity,int Free,int Reserved,int Ready,int Running,int Retired,bool Sealed,bool Drained);
+    public ResourceSnapshot Snapshot()
+    {
+        lock (gate)
+        {
+            int running=active?1:0;
+            return new(phases.Length,freeCount,live-queued-running,queued,running,
+                phases.Length-freeCount-live,sealedPump,sealedPump&&live==0&&!active);
+        }
+    }
     // Owner-only advisory query, not an execution lease.
     public bool CanDispatchHere()
     {
@@ -278,8 +289,51 @@ internal static class Program
         }
         Console.WriteLine("DOTNET_OWNER_SEAL_PASS rounds=128 attempts=2048");
     }
+    private static void SnapshotConservation()
+    {
+        static void Inv(OwnerCompletionPump.ResourceSnapshot s)
+        {
+            Check(s.Free>=0&&s.Reserved>=0&&s.Ready>=0&&s.Running>=0&&s.Running<=1&&s.Retired>=0);
+            Check(s.Capacity==s.Free+s.Reserved+s.Ready+s.Running+s.Retired);
+            Check(s.Drained==(s.Sealed&&s.Reserved+s.Ready+s.Running==0));
+        }
+        static void Expect(OwnerCompletionPump p,int free,int reserved,int ready,int running,int retired,bool sealedPump,bool drained)
+        {
+            var s=p.Snapshot();Inv(s);
+            Check(s==new OwnerCompletionPump.ResourceSnapshot(s.Capacity,free,reserved,ready,running,retired,sealedPump,drained));
+        }
+        var p=new OwnerCompletionPump(2,ulong.MaxValue-1);
+        Expect(p,2,0,0,0,0,false,false);
+        var a=Reserve(p);var b=Reserve(p);
+        Expect(p,0,2,0,0,0,false,false);
+        Check(p.Cancel(a));Expect(p,0,1,0,0,1,false,false);
+        Check(p.Complete(b,7));Expect(p,0,0,1,0,1,false,false);
+        p.Seal();Expect(p,0,0,1,0,1,true,false);
+        Check(p.RunOne(0,v=>{Check(v==7);Expect(p,0,0,0,1,1,true,false);})==OwnerCompletionPump.Outcome.Ran);
+        Expect(p,0,0,0,0,2,true,true);
+        Expect(new OwnerCompletionPump(2,ulong.MaxValue),0,0,0,0,2,false,false);
+        for(int r=0;r<32;r++)
+        {
+            var q=new OwnerCompletionPump(8);var anchor=Reserve(q);
+            using var start=new ManualResetEventSlim(false);
+            Task Producer()=>Task.Run(()=>{
+                start.Wait();
+                for(int i=0;i<1024;i++){
+                    var t=q.Reserve();if(t is not null)Check(q.Cancel(t));Inv(q.Snapshot());
+                }
+            });
+            var x=Producer();var y=Producer();start.Set();
+            for(int i=0;i<1024;i++){if(i==512)q.Seal();var s=q.Snapshot();Inv(s);Check(!s.Drained&&s.Reserved>=1);}
+            Task.WaitAll(x,y);Expect(q,7,1,0,0,0,true,false);
+            Check(q.Complete(anchor,1));
+            Check(q.RunOne(0,v=>Expect(q,7,0,0,1,0,true,false))==OwnerCompletionPump.Outcome.Ran);
+            Expect(q,8,0,0,0,0,true,true);
+        }
+        Console.WriteLine("DOTNET_SNAPSHOT_PASS samples=98304 rounds=32");
+    }
     private static void Main()
     {
+        SnapshotConservation();
         Lifecycle(); BoundariesAndChurn(); Concurrent(); OwnerCompletionDifferential.Run(); AllocationProbe(); SealConservation();
         Console.WriteLine("DOTNET_OWNER_PUMP_PASS completions=20000 races=256 reservations=65536 boundary_cases=3");
     }
