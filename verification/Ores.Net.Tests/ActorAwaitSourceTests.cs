@@ -265,6 +265,54 @@ internal static class ActorAwaitSourceTests
         host.Destroy(tenant);
         Console.WriteLine("NET_VM_QUIESCING_EXTERNAL_DEBT_PASS");
         RunShutdownGuestCallDebt();
+        RunShutdownDurableDebt();
+    }
+
+    private static void RunShutdownDurableDebt()
+    {
+        var host = new OresVmHost(maxTenants: 1);
+        var tenant = host.CreateIsolate("quiescing-durable", maxActors: 2);
+        host.Start(tenant);
+        var a = host.RegisterActor(tenant, 1);
+        var b = host.RegisterActor(tenant, 2);
+        var first = host.EnqueueDurable(tenant, a, 1, 1, 8);
+        var second = host.EnqueueDurable(tenant, b, 1, 2, 16);
+        var third = host.EnqueueDurable(tenant, b, 2, 3, 32);
+        Require(first.Head && !second.Head && third.Head && host.ClaimDurable(tenant, first.Ticket),
+            "FIFO head claimed before shutdown");
+        host.BeginShutdown(tenant);
+        static void Denied(Action action, string message) {
+            try { action(); }
+            catch (InvalidOperationException e) when (e.Message == message) { return; }
+            throw new Exception("missing durable shutdown denial: " + message);
+        }
+        var before = host.SnapshotShutdownDebt(tenant);
+        var durable = host.DurableSnapshot(tenant);
+        Require(!before.DurableDrained && !before.CanComplete && before.Actors == 2 &&
+            durable.Entries == 3 && durable.Bytes == 56 && durable.RunningActors == 1 && !durable.Accepting,
+            "quiescing retains claimed and unclaimed debt");
+        Denied(() => host.ClaimDurable(tenant, third.Ticket), "durable claims closed");
+        Denied(() => host.EnqueueDurable(tenant, a, 3, 4, 1), "durable admission closed");
+        Denied(() => host.CancelDurableHead(tenant, first.Ticket), "cannot cancel a claimed head");
+        Denied(() => host.RetireActor(tenant, a), "actor has outstanding resources");
+        Denied(() => host.CompleteShutdown(tenant), "actor or resource still active");
+        Require(host.SnapshotShutdownDebt(tenant) == before && host.DurableSnapshot(tenant) == durable,
+            "denied operations preserve durable ledger");
+        host.CancelDurableWaiter(tenant, second.Ticket);
+        host.CancelDurableHead(tenant, third.Ticket);
+        var remaining = host.DurableSnapshot(tenant);
+        Require(remaining.Entries == 1 && remaining.Bytes == 8 && remaining.RunningActors == 1,
+            "unclaimed debt settled, active claim retained");
+        host.RetireActor(tenant, b);
+        Require(!host.SnapshotShutdownDebt(tenant).CanComplete, "claimed operation still blocks shutdown");
+        Require(host.FinishDurable(tenant, first.Ticket) is null, "last head finished");
+        Require(host.SnapshotShutdownDebt(tenant).DurableDrained, "durable ledger drained");
+        Denied(() => host.FinishDurable(tenant, first.Ticket), "stale or foreign queue ticket");
+        Require(!host.SnapshotShutdownDebt(tenant).CanComplete, "actor debt remains");
+        host.RetireActor(tenant, a);
+        Require(host.SnapshotShutdownDebt(tenant).CanComplete, "all modeled debt cleared");
+        host.CompleteShutdown(tenant);host.Destroy(tenant);
+        Console.WriteLine("NET_VM_DURABLE_SHUTDOWN_DEBT_PASS");
     }
 
     private static void RunShutdownGuestCallDebt()
