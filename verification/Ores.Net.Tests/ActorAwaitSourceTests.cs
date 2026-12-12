@@ -128,6 +128,7 @@ internal static class ActorAwaitSourceTests
             var resumedCancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var terminal = new TaskCompletionSource<OresVmHost.SupervisorTerminalNotice>(
                 TaskCreationOptions.RunContinuationsAsynchronously);
+            var settlement = new System.Collections.Concurrent.ConcurrentQueue<string>();
             AwaitActor_AwaitCounter? cancelledFrame = null;
             var pumpA = scheduler.RunPumpAsync(tenant, actorA, AwaitActor_AwaitCounter.Layout,
                 (_, _) => throw new Exception("unexpected A DATA"),
@@ -159,6 +160,7 @@ internal static class ActorAwaitSourceTests
 
                 var late = host.TrackActorExternalCompletion(tenant, actorA, async () => {
                     var value = await ReadSocketByte(socketA, ioDeadline.Token).ConfigureAwait(false);
+                    settlement.Enqueue("owner-held");
                     ownerReady.TrySetResult();
                     await releaseOwner.Task.WaitAsync(ioDeadline.Token).ConfigureAwait(false);
                     return value;
@@ -174,6 +176,7 @@ internal static class ActorAwaitSourceTests
                 Require(host.ActorReceiveSnapshot(tenant, actorA).Live == 0,
                     "cancelled logical receive retired");
                 Require(host.Snapshot(tenant).Pins == 1, "logical cancellation preserves outstanding external pin");
+                settlement.Enqueue("logical-retired");
 
                 try {
                     host.RetireActor(tenant, actorA);
@@ -182,9 +185,11 @@ internal static class ActorAwaitSourceTests
                 catch (InvalidOperationException e) when (e.Message == "actor has outstanding resources") { }
                 Require(!terminalReady.IsCompleted && !terminal.Task.IsCompleted,
                     "STOP reported before the external owner retired");
+                settlement.Enqueue("retirement-denied");
                 releaseOwner.TrySetResult();
                 Require(late.WaitAsync(timeout).GetAwaiter().GetResult() == 99, "held TCP completion lost");
                 Require(host.Snapshot(tenant).Pins == 0, "external settlement releases exactly one pin");
+                settlement.Enqueue("owner-settled");
                 host.RetireActor(tenant, actorA);
                 var notice = terminal.Task.WaitAsync(timeout).GetAwaiter().GetResult();
                 Require(notice.ChildId == actorA.Id && notice.ChildEpoch == actorA.Epoch &&
@@ -192,6 +197,7 @@ internal static class ActorAwaitSourceTests
                     "supervisor received STOP for the exact retired child");
                 Require(cancelledFrame.Result is null && !resumedCancelled.Task.IsCompleted,
                     "retired frame resumed from late TCP");
+                settlement.Enqueue("exact-stop-observed");
             }
             finally
             {
@@ -204,6 +210,11 @@ internal static class ActorAwaitSourceTests
             }
             Require(host.ActorReceiveSnapshot(tenant, actorB).Live == 0 &&
                 !host.TryTakeSupervisorTerminal(tenant, actorB, out _), "supervisor receipt retired once");
+            settlement.Enqueue("no-repeat-stop");
+            string[] expected = ["owner-held", "logical-retired", "retirement-denied",
+                "owner-settled", "exact-stop-observed", "no-repeat-stop"];
+            Require(settlement.SequenceEqual(expected), "external settlement observation order");
+            Console.WriteLine("NET_ACTUAL_TCP_SETTLEMENT=" + string.Join(",", settlement));
             host.RetireActor(tenant, actorB);
             host.BeginShutdown(tenant); host.CompleteShutdown(tenant); host.Destroy(tenant);
             Console.WriteLine("NET_EXTERNAL_TCP_CAUSAL_GENERATED_FRAMES_PASS");
@@ -743,6 +754,24 @@ internal static class ActorAwaitSourceTests
         catch (InvalidOperationException) { }
     }
 
+    // Observable generated-frame callback boundaries. This is not a full
+    // scheduler history: no assertion about unobserved physical lease events.
+    private static bool FrameTraceValid(string[] trace, bool serial)
+    {
+        if (trace.Length != 8 || trace.Distinct(StringComparer.Ordinal).Count() != 8)
+            return false;
+        int Position(string value) => Array.IndexOf(trace, value);
+        foreach (string id in new[] { "A", "B" }) {
+            int start = Position("start:" + id), suspend = Position("suspend:" + id);
+            int resume = Position("resume:" + id), finish = Position("finish:" + id);
+            if (start < 0 || !(start < suspend && suspend < resume && resume < finish))
+                return false;
+        }
+        if (Position("suspend:A") >= Position("start:B")) return false;
+        return serial ? Position("finish:A") < Position("start:B")
+                      : Position("start:B") < Position("resume:A");
+    }
+
     private static void RunProfile(bool serial)
     {
         var host = new OresVmHost(maxTenants: 1);
@@ -763,24 +792,37 @@ internal static class ActorAwaitSourceTests
         var timeout = TimeSpan.FromSeconds(10);
         using var stop = new CancellationTokenSource();
         int calls = 0;
+        var observed = new System.Collections.Concurrent.ConcurrentQueue<string>();
         var pump = scheduler.RunPumpAsync(tenant, actor, AwaitActor_AwaitCounter.Layout,
             (_, _) => throw new Exception("unexpected DATA in await fixture"),
             scope => {
                 int call = ++calls;
                 if (call == 1) {
+                    observed.Enqueue("start:A");
                     var step = first.Start_add(scope);
+                    Require(!step.Ready.IsCompleted, "first frame must actually suspend");
+                    observed.Enqueue("suspend:A");
                     startedA.TrySetResult();
                     return new OresVmHost.ActorPumpStep(step.Ready, next => {
+                        observed.Enqueue("resume:A");
                         var result = step.Next(next);
+                        Require(result is null && first.Result.HasValue, "first frame completed");
+                        observed.Enqueue("finish:A");
                         resumedA.TrySetResult();
                         return result;
                     });
                 }
                 if (call == 2) {
+                    observed.Enqueue("start:B");
                     var step = second.Start_add(scope);
+                    Require(!step.Ready.IsCompleted, "second frame must actually suspend");
+                    observed.Enqueue("suspend:B");
                     startedB.TrySetResult();
                     return new OresVmHost.ActorPumpStep(step.Ready, next => {
+                        observed.Enqueue("resume:B");
                         var result = step.Next(next);
+                        Require(result is null && second.Result.HasValue, "second frame completed");
+                        observed.Enqueue("finish:B");
                         resumedB.TrySetResult();
                         return result;
                     });
@@ -815,6 +857,17 @@ internal static class ActorAwaitSourceTests
             catch (OperationCanceledException) { }
         }
         Require(host.ActorReceiveSnapshot(tenant, actor).Live == 0, "retired frame quota");
+        var trace = observed.ToArray();
+        Require(FrameTraceValid(trace, serial), "actual frame trace violates logical turn contract");
+        // Negative controls alter the collected event sequence, not the runtime.
+        Require(!FrameTraceValid(trace.Append("resume:A").ToArray(), serial), "duplicate resume accepted");
+        Require(!FrameTraceValid(trace.Where(e => e != "finish:B").ToArray(), serial), "incomplete trace accepted");
+        string[] interleaved = ["start:A", "suspend:A", "start:B", "suspend:B",
+            "resume:A", "finish:A", "resume:B", "finish:B"];
+        Require(FrameTraceValid(interleaved, false) && !FrameTraceValid(interleaved, true),
+            "serial overlap negative control");
+        Console.WriteLine("NET_ACTUAL_FRAME_TRACE_" + (serial ? "SERIAL" : "ORDINARY") +
+            "=" + string.Join(",", trace));
         host.RetireActor(tenant, actor);
         host.BeginShutdown(tenant); host.CompleteShutdown(tenant); host.Destroy(tenant);
     }
