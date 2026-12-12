@@ -187,6 +187,7 @@ bool validDeclaredReceiveSyntax = args.Length == 2 &&
 // authority; prove deterministic disposal at return, cancellation, restart,
 // FFI pins and hot swap, plus transitive native/PInvoke allocation closure.
 bool validCompile = args.Length == 4 && args[0] == "compile" && args[2] == "--out";
+bool validStrictCompile = args.Length == 4 && args[0] == "compile-strict-i64" && args[2] == "--out";
 bool validScalarClassCompile = args.Length == 4 && args[0] == "compile-class-scalar-v1" && args[2] == "--out";
 bool validUdpCheck = args.Length == 2 && args[0] == "check-udp-task-i64";
 bool validUdpCompile = args.Length == 4 && args[0] == "compile-udp-task-i64" && args[2] == "--out";
@@ -224,7 +225,7 @@ bool moduleCommand = args.Length >= 1 && args[0] is "check-modules" or "compile-
 if ((deferredStdoutGranted && (mathI64Granted || explicitLanguageVersion.HasValue ||
         (!validCheck && !validCompile) || !string.Equals(Path.GetExtension(args[1]), ".atto", StringComparison.OrdinalIgnoreCase))) ||
     (mathI64Granted && !validCheck && !validCompile) ||
-    (!validScalarClassCompile && !validOwnedUnwind && !validCheck && !validAsyncRun && !validEnumCheck && !validEnumCompile && !validDeclaredReceiveSyntax && !validCompile && !validStructuredCheck && !validStructuredCompile &&
+    (!validScalarClassCompile && !validOwnedUnwind && !validCheck && !validAsyncRun && !validEnumCheck && !validEnumCompile && !validDeclaredReceiveSyntax && !validCompile && !validStrictCompile && !validStructuredCheck && !validStructuredCompile &&
      !validStaticFacts && !validTaskCheck && !validTaskCompile && !validChannelTaskCheck && !validChannelTaskCompile &&
      !validCriticalTaskCheck && !validCriticalTaskCompile && !validIteratorCheck && !validIteratorCompile && !validUdpCheck && !validUdpCompile && !validActorPipePlan && !validDurableCounter && !validEmitActorSource && !validEmitHttpActors && !validExternalReceive && !validCounterMain && !validEmitSource && !moduleCommand))
 {
@@ -517,10 +518,40 @@ try
         if (!string.Equals(Path.GetExtension(args[3]), ".cs",
             StringComparison.OrdinalIgnoreCase))
             throw new ArgumentException("Actor C# source output requires a .cs file");
-        var actorMethod = OresParser.InspectSynchronousActorIncrement(source);
-        var generated = ActorIncrementSourceEmitter.EmitCSharp(actorMethod);
+        var protocolActorSource = OresParser.TryEmitVerifiedProtocolActors(source);
+        var generated = protocolActorSource ?? ActorIncrementSourceEmitter.EmitCSharp(
+            OresParser.InspectSynchronousActorIncrement(source));
         WriteAtomicSource(args[3], generated);
-        Console.WriteLine($"Emitted experimental static actor C# from verified increment IR: {Path.GetFullPath(args[3])}");
+        string actorProfile = protocolActorSource is null ? "increment IR" : "protocol bindings";
+        Console.WriteLine($"Emitted experimental static actor C# from verified {actorProfile}: {Path.GetFullPath(args[3])}");
+        return 0;
+    }
+    if ((validEmitSource && args[0] == "emit-csharp") || validCheck || validStructuredCheck)
+    {
+        var guest = OresParser.TryEmitVerifiedProtocolGuest(source);
+        if (guest is not null)
+        {
+            if (validEmitSource)
+            {
+                if (!string.Equals(Path.GetExtension(args[3]), ".cs", StringComparison.OrdinalIgnoreCase))
+                    throw new ArgumentException("Protocol guest source output requires .cs extension");
+                WriteAtomicSource(args[3], guest);
+            }
+            Console.WriteLine("Verified protocol guest: OK");
+            return 0;
+        }
+    }
+    if (validStrictCompile)
+    {
+        if (!string.Equals(Path.GetFileName(args[3]), "OresGenerated.dll", StringComparison.Ordinal))
+            throw new ArgumentException("Generated assembly must be named OresGenerated.dll");
+        // Refuse an existing artifact instead of allowing a failed proof to
+        // leave stale bytes that could be mistaken for this invocation's output.
+        if (File.Exists(args[3]) || Directory.Exists(args[3]))
+            throw new ArgumentException("Strict output path must not exist");
+        var checkedModule = OresParser.LowerVerifiedStrict(source);
+        CilEmitter.EmitLibrary(checkedModule, args[3]);
+        Console.WriteLine("Emitted strict verified signed-i64 CIL");
         return 0;
     }
     if (validScalarClassCompile)
@@ -536,9 +567,15 @@ try
     bool normalStructuredEntry = (validCheck || validCompile) && !mathI64Granted &&
         !explicitLanguageVersion.HasValue &&
         string.Equals(Path.GetExtension(args[1]), ".atto", StringComparison.OrdinalIgnoreCase);
-    var verifiedCfg = validStructuredCheck || validStructuredCompile
-        ? (args[0] == "compile-projected-wrapper-v1" ? OresStructuredCfgLowering.LowerProjectedWrapperModule(source).Module : OresStructuredCfgLowering.LowerModule(source))
-        : normalStructuredEntry ? OresStructuredCfgLowering.TryLowerProductionModule(source, deferredStdoutGranted) : null;
+    // The verified refinement profile is shape-gated and takes precedence
+    // when the source carries its prefix; otherwise fall through to the
+    // structured/projected-wrapper or production-module profiles.
+    var verifiedRefinement = validCheck || validCompile || validStructuredCheck || validStructuredCompile
+        ? OresParser.TryLowerVerifiedRefinementModule(source) : null;
+    var verifiedCfg = verifiedRefinement ??
+        (validStructuredCheck || validStructuredCompile
+            ? (args[0] == "compile-projected-wrapper-v1" ? OresStructuredCfgLowering.LowerProjectedWrapperModule(source).Module : OresStructuredCfgLowering.LowerModule(source))
+            : normalStructuredEntry ? OresStructuredCfgLowering.TryLowerProductionModule(source, deferredStdoutGranted) : null);
     if (verifiedCfg is not null)
     {
         if (validCompile || validStructuredCompile)

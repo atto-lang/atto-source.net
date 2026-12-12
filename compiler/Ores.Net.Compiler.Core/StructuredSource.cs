@@ -34,6 +34,10 @@ public sealed record StructuredRead(int At, string Name, IrValueType ValueType)
     : StructuredExpr(At, ValueType);
 public sealed record StructuredNegate(int At, StructuredExpr Value)
     : StructuredExpr(At, IrValueType.I64);
+internal sealed record StructuredCheckedI32(int At, StructuredExpr Value)
+    : StructuredExpr(At, IrValueType.I64);
+internal sealed record StructuredCheckRefinement(int At, StructuredExpr Value, long Minimum, long Maximum)
+    : StructuredExpr(At, IrValueType.I64);
 public sealed record StructuredConditional(int At, StructuredExpr Test,
     StructuredExpr WhenTrue, StructuredExpr WhenFalse, IrValueType ResultType)
     : StructuredExpr(At, ResultType);
@@ -50,7 +54,7 @@ public enum StructuredOperator { Add, Subtract, Multiply, EqualI64, LessThanI64,
     LessThanOrEqualI64, GreaterThanOrEqualI64,
     EqualBool, NotEqualBool, LogicalAnd, LogicalOr, LogicalXor,
     // atto-spec bitwise-and-stream-operators-v1: <<<, >>> and infix ashr.
-    ShiftLeft, ShiftRightLogical, ShiftRightArithmetic,
+    ShiftLeft, ShiftRightLogical, ShiftRightArithmetic, DivideQuantity,
     Divide, EqualGuestError, NotEqualGuestError, EqualGuestText, NotEqualGuestText, Remainder, Modulo, BitXor, BitAnd, ConcatGuestText }
 public sealed record StructuredBinary(int At, StructuredOperator Operator,
     StructuredExpr Left, StructuredExpr Right, IrValueType ResultType)
@@ -97,7 +101,11 @@ public sealed record StructuredBreak(int At) : StructuredStmt(At);
 public sealed record StructuredContinue(int At) : StructuredStmt(At);
 public sealed record StructuredProgram(string Name, IReadOnlyList<StructuredStmt> Body,
     IReadOnlyDictionary<string, StructuredFunction>? Functions = null,
-    IReadOnlyList<string>? FunctionOrder = null);
+    IReadOnlyList<string>? FunctionOrder = null)
+{
+    internal IReadOnlyList<VerifiedProtocol> Protocols { get; init; } = Array.Empty<VerifiedProtocol>();
+    internal IReadOnlyList<VerifiedProtocolActor> ProtocolActors { get; init; } = Array.Empty<VerifiedProtocolActor>();
+}
 
 /// <summary>
 /// Narrow checked parser for a single int-returning main, initialized locals,
@@ -1236,6 +1244,7 @@ public static partial class OresStructuredParser
                 int nameEnd = index + 1;
                 nameEnd = PortableUnicodeIdentifier.End(source, nameEnd);
                 string name = source[(index + 1)..nameEnd];
+                if (name is "requires" or "ensures") { index++; return new Token("@", offset); }
                 if (name is "Inject" or "StateBacked" or "MutableStateContainer" or "StateContainer")
                     throw new FormatException(
                         $"STATE_INJECTION_UNSUPPORTED: @{name} requires typed container ownership, borrow checks and Native AOT lowering at offset {offset}");
