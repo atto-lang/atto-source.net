@@ -26,7 +26,7 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test "$(git hash-object verification/OwnerCompletionPump/OwnerCompletionPump.cs)" = fbe47ff8c3f4f4c62b645a6a21121569d470dc57
-          test "$(git hash-object verification/OwnerCompletionPump/Program.cs)" = 076bc3aebb163bf273b30ecf1c8deb28cd21aa4c
+          test "$(git hash-object verification/OwnerCompletionPump/Program.cs)" = 2e35a1cde5d5183951aef449ffd1e1d7e2a1e079
           dotnet --version
           timeout 90 dotnet run --project verification/OwnerCompletionPump/OwnerCompletionPump.csproj -c Release
       - name: Publish and execute NativeAOT host regressions
