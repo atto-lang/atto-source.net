@@ -877,11 +877,32 @@ public sealed partial class OresVmHost
         }
     }
 
+    // Coherent observation of the existing shutdown gate, not a retirement
+    // capability. A caller must still invoke CompleteShutdown, which checks
+    // the same predicate under the host gate. Does not count quarantined heap
+    // bytes or prove external-owner settlement beyond the tracked pins.
+    public readonly record struct ShutdownDebt(Phase Phase, ulong Generation,
+        int Actors, int Pins, int GuestCalls, int MailRecords, long MailBytes, bool DurableDrained)
+    {
+        public bool CanComplete => Phase == OresVmHost.Phase.Quiescing &&
+            Actors == 0 && Pins == 0 && GuestCalls == 0 && MailRecords == 0 &&
+            MailBytes == 0 && DurableDrained;
+    }
+
+    private static ShutdownDebt ObserveShutdownDebt(TenantState s) =>
+        new(s.Phase, s.Handle.Generation, s.Actors.Count, s.ActivePins,
+            s.ActiveGuestCalls, s.QueuedMailRecords, s.QueuedMailBytes, s.Durable.Drained);
+
+    public ShutdownDebt SnapshotShutdownDebt(IsolateHandle handle)
+    {
+        lock (_gate) return ObserveShutdownDebt(Check(handle));
+    }
+
     public void CompleteShutdown(IsolateHandle handle)
     {
         lock (_gate) {
             var s = Check(handle);
-            if (s.Phase != Phase.Quiescing || s.Actors.Count != 0 || s.ActivePins != 0 || s.ActiveGuestCalls != 0 || s.QueuedMailRecords != 0 || s.QueuedMailBytes != 0 || !s.Durable.Drained)
+            if (!ObserveShutdownDebt(s).CanComplete)
                 throw new InvalidOperationException("actor or resource still active");
             s.Phase = Phase.Stopped;
         }
