@@ -334,6 +334,7 @@ internal static class Program
     private static void Main()
     {
         SnapshotConservation();
+        OwnerCompletionComposedDrain.Run();
         Lifecycle(); BoundariesAndChurn(); Concurrent(); OwnerCompletionDifferential.Run(); AllocationProbe(); SealConservation();
         Console.WriteLine("DOTNET_OWNER_PUMP_PASS completions=20000 races=256 reservations=65536 boundary_cases=3");
     }
