@@ -486,7 +486,7 @@ try
         await using var scope = new OresTaskScope(maxProducers: 1, maxObservers: 2);
         var producer = scope.Start(_ => ValueTask.FromResult(guest.LiteralValue));
         var future = scope.FromTask(producer);
-        var observed = await future.ObserveAsync();
+        var observed = await future.AwaitAsync();
         var retired = await producer.Retirement;
         if (observed != guest.LiteralValue || retired.ProducerId != producer.ProducerId ||
             retired.TerminalState != "succeeded" || scope.ProducerInvocations != 1 ||
