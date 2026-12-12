@@ -132,6 +132,9 @@ internal static class AsyncIoBoundarySelfTest
             "VerifiedActorMailboxAdmission(", RegexOptions.CultureInvariant);
     }
 
+    internal static string AuditCompletedTaskObservations(string source) =>
+        ReviewedCompletedTaskCode(StripCommentsAndLiterals(source), "GuestAwaitResults.cs");
+
     private static string ReviewedCompletedTaskCode(string code, string fileName)
     {
         if (fileName != "GuestAwaitResults.cs") return code;

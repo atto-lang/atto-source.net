@@ -581,6 +581,30 @@ public sealed partial class OresVmHost
         }
     }
 
+    // Trusted transport bridge. The factory's task must settle only when the
+    // external owner has stopped using the resource. Guest cancellation may
+    // discard the receive, but cannot settle this physical operation for it.
+    internal Task<T> TrackActorExternalCompletion<T>(
+        IsolateHandle handle, ActorTicket actor, Func<Task<T>> start)
+    {
+        ArgumentNullException.ThrowIfNull(start);
+        var pin = PinResource(handle, actor);
+        try {
+            var operation = start() ?? throw new InvalidOperationException("external completion task required");
+            return ReleaseAfterCompletionAsync(operation);
+        }
+        catch {
+            RetireResource(handle, actor, pin);
+            throw;
+        }
+
+        async Task<T> ReleaseAfterCompletionAsync(Task<T> operation)
+        {
+            try { return await operation.ConfigureAwait(false); }
+            finally { RetireResource(handle, actor, pin); }
+        }
+    }
+
     // Only the trusted native owner calls this after physical retirement.
     public void RetireResource(IsolateHandle handle, ActorTicket actor, ResourcePin pin)
     {

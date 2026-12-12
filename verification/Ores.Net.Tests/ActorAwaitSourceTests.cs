@@ -68,7 +68,8 @@ internal static class ActorAwaitSourceTests
     private static void RunExternalTcpCausalFrames()
     {
         var timeout = TimeSpan.FromSeconds(10);
-        using var stop = new CancellationTokenSource();
+        using var stopA = new CancellationTokenSource();
+        using var stopB = new CancellationTokenSource();
         using var ioDeadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         var listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
         listener.Start();
@@ -86,14 +87,19 @@ internal static class ActorAwaitSourceTests
             using var socketB = listener.AcceptTcpClientAsync(ioDeadline.Token)
                 .AsTask().GetAwaiter().GetResult();
 
-            var pendingA = ReadSocketByte(socketA, ioDeadline.Token);
-            var pendingB = ReadSocketByte(socketB, ioDeadline.Token);
-            Require(!pendingA.IsCompleted && !pendingB.IsCompleted, "both TCP reads pending");
             var host = new OresVmHost(maxTenants: 1);
-            var tenant = host.CreateIsolate("tcp-causal", maxActors: 2, maxActorWorkers: 1);
+            var tenant = host.CreateIsolate("tcp-causal", maxActors: 2,
+                maxResourcePins: 2, maxActorWorkers: 1);
             host.Start(tenant);
-            var actorA = AwaitActor_AwaitCounter.Create(host, tenant, 1, true);
             var actorB = AwaitActor_AwaitCounter.Create(host, tenant, 2, true);
+            var actorA = host.RegisterSupervisedActor(tenant, actorB, 1, serial: true);
+            host.ConfigureNamedActorState(tenant, actorA, "AwaitCounter", AwaitActor_AwaitCounter.Layout,
+                new[] { new OresVmHost.ActorStateField(OresVmHost.ActorStateScalarKind.Int64) });
+            var pendingA = host.TrackActorExternalCompletion(tenant, actorA,
+                () => ReadSocketByte(socketA, ioDeadline.Token));
+            var pendingB = host.TrackActorExternalCompletion(tenant, actorB,
+                () => ReadSocketByte(socketB, ioDeadline.Token));
+            Require(!pendingA.IsCompleted && !pendingB.IsCompleted, "both TCP reads pending");
             var scheduler = host.CreateTrustedScheduler();
             var frameA = new AwaitActor_AwaitCounter(0, pendingA);
             var frameB = new AwaitActor_AwaitCounter(0, pendingB);
@@ -114,14 +120,24 @@ internal static class ActorAwaitSourceTests
                     return result;
                 });
             }
+            var ownerReady = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var releaseOwner = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var startedCancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var resumedCancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var terminal = new TaskCompletionSource<OresVmHost.SupervisorTerminalNotice>(
+                TaskCreationOptions.RunContinuationsAsynchronously);
+            AwaitActor_AwaitCounter? cancelledFrame = null;
             var pumpA = scheduler.RunPumpAsync(tenant, actorA, AwaitActor_AwaitCounter.Layout,
                 (_, _) => throw new Exception("unexpected A DATA"),
-                scope => Start(frameA, scope, startedA, resumedA),
-                (_, _) => throw new Exception("unexpected A terminal"), stop.Token);
+                scope => cancelledFrame is { } frame
+                    ? Start(frame, scope, startedCancelled, resumedCancelled)
+                    : Start(frameA, scope, startedA, resumedA),
+                (_, _) => throw new Exception("unexpected A terminal"), stopA.Token);
             var pumpB = scheduler.RunPumpAsync(tenant, actorB, AwaitActor_AwaitCounter.Layout,
                 (_, _) => throw new Exception("unexpected B DATA"),
                 scope => Start(frameB, scope, startedB, resumedB),
-                (_, _) => throw new Exception("unexpected B terminal"), stop.Token);
+                (_, notice) => Require(terminal.TrySetResult(notice), "duplicate supervisor terminal"), stopB.Token);
+            var terminalReady = host.WaitForSupervisorTerminalAsync(tenant, actorB);
             try
             {
                 scheduler.Enqueue(tenant, actorA);
@@ -137,20 +153,56 @@ internal static class ActorAwaitSourceTests
                 peerA.GetStream().WriteByte(42);
                 resumedA.Task.WaitAsync(timeout).GetAwaiter().GetResult();
                 Require(frameA.Result == 42, "A resumed from external TCP");
+
+                var late = host.TrackActorExternalCompletion(tenant, actorA, async () => {
+                    var value = await ReadSocketByte(socketA, ioDeadline.Token).ConfigureAwait(false);
+                    ownerReady.TrySetResult();
+                    await releaseOwner.Task.WaitAsync(ioDeadline.Token).ConfigureAwait(false);
+                    return value;
+                });
+                cancelledFrame = new AwaitActor_AwaitCounter(0, late);
+                scheduler.Enqueue(tenant, actorA);
+                startedCancelled.Task.WaitAsync(timeout).GetAwaiter().GetResult();
+                peerA.GetStream().WriteByte(99);
+                ownerReady.Task.WaitAsync(timeout).GetAwaiter().GetResult();
+                stopA.Cancel();
+                try { pumpA.WaitAsync(timeout).GetAwaiter().GetResult(); }
+                catch (OperationCanceledException) { }
+                Require(host.ActorReceiveSnapshot(tenant, actorA).Live == 0,
+                    "cancelled logical receive retired");
+
+                try {
+                    host.RetireActor(tenant, actorA);
+                    throw new Exception("actor retired while TCP owner held the pin");
+                }
+                catch (InvalidOperationException e) when (e.Message == "actor has outstanding resources") { }
+                Require(!terminalReady.IsCompleted && !terminal.Task.IsCompleted,
+                    "STOP reported before the external owner retired");
+                releaseOwner.TrySetResult();
+                Require(late.WaitAsync(timeout).GetAwaiter().GetResult() == 99, "held TCP completion lost");
+                host.RetireActor(tenant, actorA);
+                var notice = terminal.Task.WaitAsync(timeout).GetAwaiter().GetResult();
+                Require(notice.ChildId == actorA.Id && notice.ChildEpoch == actorA.Epoch &&
+                    notice.Outcome == OresVmHost.SupervisorTerminalKind.Stopped,
+                    "supervisor received STOP for the exact retired child");
+                Require(cancelledFrame.Result is null && !resumedCancelled.Task.IsCompleted,
+                    "retired frame resumed from late TCP");
             }
             finally
             {
-                stop.Cancel();
+                releaseOwner.TrySetResult();
+                stopA.Cancel();
+                stopB.Cancel();
                 ioDeadline.Cancel();
                 try { Task.WhenAll(pumpA, pumpB).WaitAsync(timeout).GetAwaiter().GetResult(); }
                 catch (OperationCanceledException) { }
             }
-            Require(host.ActorReceiveSnapshot(tenant, actorA).Live == 0 &&
-                host.ActorReceiveSnapshot(tenant, actorB).Live == 0, "both frame quotas retired");
-            host.RetireActor(tenant, actorA);
+            Require(host.ActorReceiveSnapshot(tenant, actorB).Live == 0 &&
+                !host.TryTakeSupervisorTerminal(tenant, actorB, out _), "supervisor receipt retired once");
             host.RetireActor(tenant, actorB);
             host.BeginShutdown(tenant); host.CompleteShutdown(tenant); host.Destroy(tenant);
             Console.WriteLine("NET_EXTERNAL_TCP_CAUSAL_GENERATED_FRAMES_PASS");
+            Console.WriteLine("NET_EXTERNAL_TCP_COMPILED_ACTOR_TERMINAL_PASS");
         }
         finally { listener.Stop(); }
     }
