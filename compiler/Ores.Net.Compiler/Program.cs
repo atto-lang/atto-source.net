@@ -3,6 +3,21 @@ using System.Text;
 using System.Globalization;
 using Ores.Net.Runtime;
 
+// Exact default-runtime check transport. This only selects the existing
+// checked compiler lane, never a runtime capability or output mode.
+bool launcherCheck = args.Length > 0 && args[0] == "--permission-check=runtime";
+if (launcherCheck)
+{
+    if (args.Length != 3 || args[1] != "--check" ||
+        args[2].StartsWith("-", StringComparison.Ordinal) ||
+        !string.Equals(Path.GetExtension(args[2]), ".atto", StringComparison.Ordinal))
+    {
+        Console.Error.WriteLine("E_ARGS: check transport requires exactly one .atto input");
+        return 2;
+    }
+    args = new[] { "check", args[2] };
+}
+
 // Explicit bounded Array source emission; no default-mode fallback.
 if (args.Length > 0 && args[0] == "emit-growing-array-host-backed-v1")
 {
@@ -630,7 +645,9 @@ try
 catch (Exception ex) when (ex is FormatException or IOException or UnauthorizedAccessException or ArgumentException)
 {
     Console.Error.WriteLine($"oresnet: {ex.Message}");
-    return 1;
+    // Legacy exceptions conflate unsupported profiles, IO and source errors.
+    // Do not claim a semantic rejection without a typed diagnostic witness.
+    return launcherCheck ? 2 : 1;
 }
 
 

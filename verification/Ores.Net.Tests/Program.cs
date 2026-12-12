@@ -10,6 +10,12 @@ if (args.Length == 1 && args[0] == "--supervisor-terminal-host-only")
     return;
 }
 
+if (args is ["--par-filesession-denial"])
+{
+    ParFileSessionDenialTests.Run();
+    return;
+}
+
 if (args is ["--strict-i64"])
 {
     StrictI64ProofTests.Run();

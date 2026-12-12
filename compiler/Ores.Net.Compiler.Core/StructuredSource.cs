@@ -246,10 +246,19 @@ public static partial class OresStructuredParser
         {
             string previous = "", beforePrevious = "";
             bool inOrdinaryReturn = false;
+            int braceDepth = 0, topLevelFunctions = 0;
             while (lexer.Read() is { Text.Length: > 0 } token)
             {
                 if (token.Text == "guard") return true;
                 if (guardOnly) continue;
+                // A closed multi-function source needs the verified CFG method
+                // table even when its bodies contain only scalar expressions.
+                // The lexer excludes comments and the full parser remains the
+                // admission authority; never route by a substring in a body.
+                if (token.Text == "{") braceDepth++;
+                else if (token.Text == "}") braceDepth--;
+                else if (braceDepth == 0 && token.Text == "fnc" && ++topLevelFunctions == 2)
+                    return true;
                 if (token.Text is "^?" or "return?" or "^?=" or "return?=" or "begin") return true;
                 // An ordinary return with a ternary must also take the checked CFG
                 // route. Do not classify optional type punctuation outside returns.
@@ -379,6 +388,13 @@ public static partial class OresStructuredParser
         while (true)
         {
             var token = lexer.Read();
+            // Protocol declarations are not executable in the shipping NativeAOT scalar profile.
+            // Recognize tokens, never comments or quoted source. Reject before body lowering.
+            if (token.Text == "protocol" && tokens.Count > 0 &&
+                (tokens[^1].Text == "define" ||
+                 (tokens[^1].Text == "pub" && tokens.Count > 1 && tokens[^2].Text == "define")))
+                throw new FormatException(
+                    $"E_PROTOCOL_RUNTIME_UNSUPPORTED: typed protocol authority and correlated reply lowering are not verified in .NET NativeAOT at offset {token.Offset}");
             // Probe only direct top-level nominal struct declaration headers.
             // Expression-level with retains its original lexical gate.
             if (braceDepth == 0 && token.Text == "struct" && tokens.Count >= 3 &&
