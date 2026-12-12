@@ -2,6 +2,8 @@ using System;
 using System.Threading;
 using System.Threading.Tasks;
 using System.IO.Pipes;
+using System.Net;
+using System.Net.Sockets;
 using Ores.Net.Runtime;
 
 // Same exact regression executes in CoreCLR and standalone NativeAOT.
@@ -95,6 +97,7 @@ internal static class ActorArenaExternalCompletionSelfTest
         OverlappingFaultAndCancellation();
         PhysicalPipeCompletionAfterObserverCancellation();
         TwoPhysicalPipeReceiptsWithCancellation();
+        ActorTerminationWaitsForSocketSettlement();
         Console.WriteLine("ATTO_NET_EXTERNAL_COMPLETION_PIN_BEFORE_START_PASS");
     }
 
@@ -513,6 +516,100 @@ internal static class ActorArenaExternalCompletionSelfTest
             Require(arena.Retire() && budget.ReservedBytes == 0, "idempotent retirement");
         }
         Console.WriteLine("ATTO_NET_DUAL_PIPE_PHYSICAL_CANCEL_PASS cycles=32 cancel_first=16 data_first=16");
+    }
+
+    private static void ActorTerminationWaitsForSocketSettlement()
+    {
+        var timeout = TimeSpan.FromSeconds(5);
+        using var listener = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+        listener.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+        listener.Listen(1);
+        using var sending = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+        using var socketTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        sending.ConnectAsync(listener.LocalEndPoint!, socketTimeout.Token).AsTask().GetAwaiter().GetResult();
+        using var receiving = listener.AcceptAsync(socketTimeout.Token).AsTask().GetAwaiter().GetResult();
+
+        foreach (string terminal in new[] { "stop", "drain", "fault" })
+        {
+            using var runtime = new ActorRuntime(new ActorRuntimeOptions
+            {
+                ActorPersistentBytes = 1024,
+                ActorScratchBytes = 256,
+                MaxActors = 2,
+                NativeBudgetBytes = 2560,
+            });
+            var readReady = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var settle = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var started = new TaskCompletionSource<Task>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var reader = runtime.Spawn(ActorKind.Private, (context, _) =>
+            {
+                started.SetResult(context.TrackExternalCompletion(async () =>
+                {
+                    byte[] data = new byte[1];
+                    int read = await receiving.ReceiveAsync(data.AsMemory(), SocketFlags.None, socketTimeout.Token)
+                        .ConfigureAwait(false);
+                    readReady.SetResult(read == 1 ? data[0] : -1);
+                    await settle.Task.ConfigureAwait(false);
+                }));
+                if (terminal == "fault")
+                    throw new ApplicationException("actor fault with pending socket settlement");
+            });
+            Task termination = runtime.ObserveTermination(reader);
+            long readerBytes = runtime.NativeReservedBytes;
+            try
+            {
+                runtime.Send(reader, []);
+                Task physical = started.Task.WaitAsync(timeout).GetAwaiter().GetResult();
+                Require(sending.SendAsync(new byte[] { 42 }.AsMemory(), SocketFlags.None, socketTimeout.Token)
+                    .AsTask().GetAwaiter().GetResult() == 1, "write to the actor's loopback peer");
+                Require(readReady.Task.WaitAsync(timeout).GetAwaiter().GetResult() == 42,
+                    "observe real TCP completion before releasing its ownership");
+
+                if (terminal == "stop")
+                    runtime.Stop(reader);
+                else if (terminal == "drain")
+                    Require(ReferenceEquals(termination, runtime.DrainAndStop(reader)),
+                        "graceful drain uses the same exact terminal receipt");
+                Require(SpinWait.SpinUntil(() => runtime.LiveActors == 0, timeout),
+                    "logical retirement precedes external settlement");
+                Require(!termination.IsCompleted && !physical.IsCompleted &&
+                        runtime.NativeReservedBytes == readerBytes,
+                    "terminal receipt must wait while the old external owner holds its arena");
+                ExpectInvalid(() => runtime.Send(reader, []), "retired reader cannot receive DATA");
+
+                var peerResult = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+                var peer = runtime.Spawn(ActorKind.Shared, (context, _) =>
+                {
+                    var handle = context.AllocatePersistent(8);
+                    context.Write(handle, 0, new byte[] { 43 });
+                    Span<byte> value = stackalloc byte[1];
+                    context.Read(handle, 0, value);
+                    peerResult.SetResult(value[0]);
+                });
+                Task peerTermination = runtime.ObserveTermination(peer);
+                runtime.Send(peer, []);
+                Require(peerResult.Task.WaitAsync(timeout).GetAwaiter().GetResult() == 43,
+                    "peer progresses on its own arena before old retirement");
+                runtime.Stop(peer);
+                peerTermination.WaitAsync(timeout).GetAwaiter().GetResult();
+                Require(!termination.IsCompleted && runtime.NativeReservedBytes == readerBytes,
+                    "peer retirement cannot settle the old actor");
+
+                settle.SetResult();
+                physical.WaitAsync(timeout).GetAwaiter().GetResult();
+                if (terminal == "fault")
+                    ExpectInvalid(() => termination.WaitAsync(timeout).GetAwaiter().GetResult(),
+                        "faulted termination preserves the terminal fault after settlement");
+                else
+                    termination.WaitAsync(timeout).GetAwaiter().GetResult();
+                Require(runtime.NativeReservedBytes == 0, "terminal receipt follows the exact native refund");
+            }
+            finally
+            {
+                settle.TrySetResult();
+            }
+        }
+        Console.WriteLine("ATTO_NET_ACTOR_TCP_TERMINATION_SETTLEMENT_PASS stop=1 drain=1 fault=1");
     }
 
     private static void ExpectInvalid(Action action, string scenario)
