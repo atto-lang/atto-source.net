@@ -3,6 +3,12 @@ using Mono.Cecil.Cil;
 using Ores.Net.Compiler;
 using Ores.Net.Runtime;
 
+if (args is ["--par-filesession-denial"])
+{
+    ParFileSessionDenialTests.Run();
+    return;
+}
+
 if (args is ["--strict-i64"])
 {
     StrictI64ProofTests.Run();
