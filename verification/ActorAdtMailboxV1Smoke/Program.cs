@@ -34,6 +34,24 @@ var fresh = box.Restart();
 Deny<InvalidOperationException>(() => box.Send(r, none));
 box.Send(fresh, new Wire.SomeErr("é"));
 Check(box.TryReceive(out var err) && err == new Wire.SomeErr("é"), "fresh delivery");
+using (var typed = new ActorAdtMailboxV1(7, 2, 30))
+using (var foreign = new ActorAdtMailboxV1(7, 2, 30))
+{
+    var old = typed.CurrentRef;
+    Check(typed.Poll(old, out var item) == ActorMailbox.PollStatus.OpenEmpty && item is null, "open empty");
+    typed.Send(old, none);
+    Check(typed.Poll(foreign.CurrentRef, out item) == ActorMailbox.PollStatus.Stale && item is null, "foreign poll");
+    Check(typed.QueuedMessages == 1, "foreign poll changed queue");
+    Check(typed.Poll(old, out item) == ActorMailbox.PollStatus.Message && item == none, "typed None");
+    typed.Send(old, a);
+    typed.Stop();
+    Check(typed.Poll(old, out item) == ActorMailbox.PollStatus.Closed && item is null, "closed");
+    var next = typed.Restart();
+    typed.Send(next, b);
+    Check(typed.Poll(old, out item) == ActorMailbox.PollStatus.Stale && item is null, "stale poll");
+    Check(typed.Poll(next, out item) == ActorMailbox.PollStatus.Message && item == b, "replacement delivery");
+    Check(typed.Poll(next, out item) == ActorMailbox.PollStatus.OpenEmpty && item is null, "replacement empty");
+}
 using var raced = new ActorAdtMailboxV1(2,128,1920);
 var rr = raced.CurrentRef;
 int admitted = 0;
