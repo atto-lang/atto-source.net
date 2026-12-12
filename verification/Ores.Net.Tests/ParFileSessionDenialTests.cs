@@ -8,12 +8,14 @@ internal static class ParFileSessionDenialTests
         foreach (string name in new[] {
             "file-session-static-valid", "file-session-legacy-equivalent",
             "file-session-header-mismatch", "file-session-terminal-outgoing",
-            "file-session-foreign-target"
+            "file-session-foreign-target", "file-session-consumed-handle",
+            "file-session-read-after-close", "file-session-read-before-open"
         })
         {
             string source = File.ReadAllText(Path.Combine(AppContext.BaseDirectory,
                 "actor-protocol-typestate-v1", name + ".atto"));
             RejectBoth(source, source.IndexOf("protocol", StringComparison.Ordinal));
+            RecoverScalar();
         }
         foreach (string source in new[] {
             "define /* gap */ protocol P as end",
@@ -24,7 +26,14 @@ internal static class ParFileSessionDenialTests
         const string scalar = "fnc main():int{ /* define protocol P as end */ return 42; }";
         _ = OresParser.Parse(scalar);
         _ = OresStructuredParser.Parse(scalar);
-        Console.WriteLine("PAR_FILESESSION_DENIAL_PASS: five shared fixtures, two contextual declarations, two scalar controls; no protocol guest");
+        Console.WriteLine("PAR_FILESESSION_DENIAL_PASS: eight shared fixtures, eight scalar recoveries, two contextual declarations, two comment controls; no protocol guest");
+    }
+
+    private static void RecoverScalar()
+    {
+        const string source = "fnc main():int{return 42;}";
+        _ = OresParser.Parse(source);
+        _ = OresStructuredParser.Parse(source);
     }
 
     private static void RejectBoth(string source, int offset)
