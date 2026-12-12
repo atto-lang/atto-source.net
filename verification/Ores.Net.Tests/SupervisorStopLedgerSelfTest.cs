@@ -117,6 +117,113 @@ internal static class SupervisorStopLedgerSelfTest
         replayNew.AcknowledgeApplied(newTicket);
         Require(replayNew.Snapshot(newChild, actor) == SupervisorStopLedger.Phase.Stopped,
             "valid current STOP receipt cannot commit after rejected replay");
+        ExhaustiveTransitions();
         Console.WriteLine("NET_SUPERVISOR_STOP_LEDGER=PASS cases=4");
+    }
+
+    // Independent abstract state relation: active, finalized, reserved,
+    // invoked, applied, uncertain, stopped. -1 means reject without mutation.
+    private static readonly int[,] Next = {
+        { 1,-1,-1,-1,-1,-1,-1 },
+        {-1, 2,-1,-1,-1,-1,-1 },
+        {-1,-1, 3,-1,-1,-1,-1 },
+        {-1,-1,-1, 4, 5,-1,-1 },
+        {-1,-1,-1,-1,-1, 6, 6 },
+        {-1,-1,-1,-1, 5,-1, 6 },
+        {-1,-1,-1,-1,-1,-1,-1 }
+    };
+    private static readonly int[][] Prefix = {
+        [], [0], [0,1], [0,1,2], [0,1,2,3], [0,1,2,4], [0,1,2,3,5]
+    };
+
+    private static void ExhaustiveTransitions()
+    {
+        int accepted = 0, rejected = 0, identityRejected = 0;
+        for (int state = 0; state < 7; state++)
+        for (int action = 0; action < 7; action++)
+        {
+            var ledger = new SupervisorStopLedger(Guid.NewGuid(), Guid.NewGuid(), 2);
+            var actor = new ActorMailbox(801).CurrentRef;
+            var child = ledger.Register(actor);
+            var peer = new ActorMailbox(802).CurrentRef;
+            var sibling = ledger.Register(peer);
+            SupervisorStopLedger.StopTicket ticket = default;
+
+            void Apply(int operation)
+            {
+                switch (operation)
+                {
+                    case 0: ledger.AssertPhysicallyFinalized(child, actor); break;
+                    case 1: ticket = ledger.ReserveStop(child, actor); break;
+                    case 2: ledger.ClaimHostInvocation(ticket); break;
+                    case 3: ledger.MarkApplied(ticket); break;
+                    case 4: ledger.MarkUncertain(ticket); break;
+                    case 5: ledger.AcknowledgeApplied(ticket); break;
+                    case 6: ledger.ReconcileVerifiedStop(ticket); break;
+                    default: throw new ArgumentOutOfRangeException(nameof(operation));
+                }
+            }
+            void Check(int expected)
+            {
+                var phase = expected switch
+                {
+                    0 => SupervisorStopLedger.Phase.Active,
+                    1 => SupervisorStopLedger.Phase.Finalized,
+                    6 => SupervisorStopLedger.Phase.Stopped,
+                    _ => SupervisorStopLedger.Phase.Stopping
+                };
+                Require(ledger.Snapshot(child, actor) == phase, "abstract phase mismatch");
+                Require(ledger.Snapshot(sibling, peer) == SupervisorStopLedger.Phase.Active,
+                    "transition mutated sibling");
+                if (expected is >= 2 and <= 5)
+                {
+                    var receipt = expected switch
+                    {
+                        4 => SupervisorStopLedger.Receipt.Applied,
+                        5 => SupervisorStopLedger.Receipt.Uncertain,
+                        _ => SupervisorStopLedger.Receipt.Pending
+                    };
+                    Require(ledger.StopReceipt(ticket) == receipt, "abstract receipt mismatch");
+                }
+            }
+
+            foreach (int prior in Prefix[state]) Apply(prior);
+            Check(state);
+            int target = Next[state, action];
+            if (target < 0)
+            {
+                Reject(() => Apply(action), $"state={state} action={action}");
+                rejected++;
+                Check(state);
+            }
+            else
+            {
+                Apply(action);
+                accepted++;
+                Check(target);
+            }
+            int final = target < 0 ? state : target;
+            if (final is >= 2 and <= 5)
+            {
+                // Reuse the genuine ticket but substitute exactly one field.
+                // All attempts must leave the live receipt and sibling intact.
+                foreach (var wrong in new[] {
+                    ticket with { Incarnation = ticket.Incarnation + 1 },
+                    ticket with { Turn = ticket.Turn + 1 },
+                    ticket with { Nonce = Guid.Empty },
+                    ticket with { Actor = peer },
+                    ticket with { Child = sibling }
+                })
+                {
+                    Reject(() => ledger.ClaimHostInvocation(wrong), "wrong ticket claim");
+                    Reject(() => ledger.ReconcileVerifiedStop(wrong), "wrong ticket reconciliation");
+                    identityRejected += 2;
+                    Check(final);
+                }
+            }
+        }
+        Require(accepted == 9 && rejected == 40, "relation coverage");
+        Require(identityRejected == 260, "identity mutation coverage");
+        Console.WriteLine($"NET_STOP_DIFFERENTIAL pairs={accepted + rejected} accepted={accepted} rejected={rejected} identityRejected={identityRejected}");
     }
 }

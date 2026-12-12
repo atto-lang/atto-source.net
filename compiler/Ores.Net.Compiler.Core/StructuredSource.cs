@@ -34,6 +34,10 @@ public sealed record StructuredRead(int At, string Name, IrValueType ValueType)
     : StructuredExpr(At, ValueType);
 public sealed record StructuredNegate(int At, StructuredExpr Value)
     : StructuredExpr(At, IrValueType.I64);
+internal sealed record StructuredCheckedI32(int At, StructuredExpr Value)
+    : StructuredExpr(At, IrValueType.I64);
+internal sealed record StructuredCheckRefinement(int At, StructuredExpr Value, long Minimum, long Maximum)
+    : StructuredExpr(At, IrValueType.I64);
 public sealed record StructuredConditional(int At, StructuredExpr Test,
     StructuredExpr WhenTrue, StructuredExpr WhenFalse, IrValueType ResultType)
     : StructuredExpr(At, ResultType);
@@ -50,8 +54,8 @@ public enum StructuredOperator { Add, Subtract, Multiply, EqualI64, LessThanI64,
     LessThanOrEqualI64, GreaterThanOrEqualI64,
     EqualBool, NotEqualBool, LogicalAnd, LogicalOr, LogicalXor,
     // atto-spec bitwise-and-stream-operators-v1: <<<, >>> and infix ashr.
-    ShiftLeft, ShiftRightLogical, ShiftRightArithmetic,
-    Divide, EqualGuestError, NotEqualGuestError, EqualGuestText, NotEqualGuestText, Remainder, Modulo, BitXor, BitAnd }
+    ShiftLeft, ShiftRightLogical, ShiftRightArithmetic, DivideQuantity,
+    Divide, EqualGuestError, NotEqualGuestError, EqualGuestText, NotEqualGuestText, Remainder, Modulo, BitXor, BitAnd, ConcatGuestText }
 public sealed record StructuredBinary(int At, StructuredOperator Operator,
     StructuredExpr Left, StructuredExpr Right, IrValueType ResultType)
     : StructuredExpr(At, ResultType);
@@ -83,7 +87,7 @@ public sealed record StructuredReturn(int At, StructuredExpr Value) : Structured
 // identity remains an internal CIL implementation detail.
 public sealed record StructuredOverflowCatchReturn(
     int At, StructuredExpr Protected, string? TypeTest,
-    long MatchValue, long FallbackValue) : StructuredStmt(At);
+    long MatchValue, long? FallbackValue) : StructuredStmt(At);
 // Explicit return; and compiler-inserted void fallthrough share a terminator.
 public sealed record StructuredReturnVoid(int At) : StructuredStmt(At);
 public sealed record StructuredIf(int At, StructuredExpr Condition,
@@ -97,7 +101,11 @@ public sealed record StructuredBreak(int At) : StructuredStmt(At);
 public sealed record StructuredContinue(int At) : StructuredStmt(At);
 public sealed record StructuredProgram(string Name, IReadOnlyList<StructuredStmt> Body,
     IReadOnlyDictionary<string, StructuredFunction>? Functions = null,
-    IReadOnlyList<string>? FunctionOrder = null);
+    IReadOnlyList<string>? FunctionOrder = null)
+{
+    internal IReadOnlyList<VerifiedProtocol> Protocols { get; init; } = Array.Empty<VerifiedProtocol>();
+    internal IReadOnlyList<VerifiedProtocolActor> ProtocolActors { get; init; } = Array.Empty<VerifiedProtocolActor>();
+}
 
 /// <summary>
 /// Narrow checked parser for a single int-returning main, initialized locals,
@@ -1236,6 +1244,7 @@ public static partial class OresStructuredParser
                 int nameEnd = index + 1;
                 nameEnd = PortableUnicodeIdentifier.End(source, nameEnd);
                 string name = source[(index + 1)..nameEnd];
+                if (name is "requires" or "ensures") { index++; return new Token("@", offset); }
                 if (name is "Inject" or "StateBacked" or "MutableStateContainer" or "StateContainer")
                     throw new FormatException(
                         $"STATE_INJECTION_UNSUPPORTED: @{name} requires typed container ownership, borrow checks and Native AOT lowering at offset {offset}");
@@ -1535,6 +1544,16 @@ public static partial class OresStructuredParser
             expressionHeights.Add(node, height);
             return node;
         }
+        // Signed terminal handler literals are distinct from arbitrary checked expressions.
+        private long CatchReturnLiteral(StructuredExpr expression, string diagnostic)
+        {
+            if (expression is StructuredInt integer) return integer.Value;
+            if (expression is StructuredNegate negate &&
+                negate.Value is StructuredInt magnitude && magnitude.Value >= 0)
+                return -magnitude.Value;
+            throw Error(diagnostic);
+        }
+
         private StructuredExpr CheckedNegate(int at, StructuredExpr value)
         {
             int height = Height(value) + 1;
@@ -3184,44 +3203,42 @@ public static partial class OresStructuredParser
 
                 string? typeTest = null;
                 long matchValue;
-                long fallbackValue;
+                long? fallbackValue;
                 if (Take("if"))
                 {
                     if (Name() != catchBinding)
                         throw Error("Error type test must use catch catchBinding");
                     Expect("is");
                     Expect("type");
-                    typeTest = Name();
-                    if (typeTest is not ("ArithmeticOverflowError" or "Error"))
-                        throw Error(
-                            "Error catch v1 supports only ArithmeticOverflowError or Error");
+                    // Inspect the nominal type token before declaration-name validation.
+                    // Error is compiler-owned, but here it is a type use, not a declaration.
+                    if (Current.Text != "ArithmeticOverflowError")
+                        throw Error("Error catch v1 supports only ArithmeticOverflowError");
+                    typeTest = Current.Text;
+                    Expect("ArithmeticOverflowError");
                     Expect("{");
                     Expect("return");
                     var matched = Expr(depth + 1);
-                    if (matched is not StructuredInt matchedInt)
-                        throw Error("Error type-match return must be integer literal");
-                    matchValue = matchedInt.Value;
+                    matchValue = CatchReturnLiteral(matched, "Error type-match return must be integer literal");
                     Expect(";");
                     Expect("}");
                     Expect("else");
                     Expect("{");
-                    Expect("return");
-                    var fallback = Expr(depth + 1);
-                    if (fallback is not StructuredInt fallbackInt)
-                        throw Error("Error type-mismatch return must be integer literal");
-                    fallbackValue = fallbackInt.Value;
+                    // A nonmatching error propagates. Never erase an explicit return.
+                    Expect("throw");
+                    if (Name() != catchBinding)
+                        throw Error("Error mismatch must rethrow the caught binding");
+                    fallbackValue = null;
                     Expect(";");
                     Expect("}");
-                    Expect("fi");
+                    Take("fi");
                 }
                 else
                 {
                     Expect("return");
                     var handled = Expr(depth + 1);
-                    if (handled is not StructuredInt handledInt)
-                        throw Error("Error catch v1 handler must be integer literal");
-                    matchValue = handledInt.Value;
-                    fallbackValue = handledInt.Value;
+                    matchValue = CatchReturnLiteral(handled, "Error catch v1 handler must be integer literal");
+                    fallbackValue = matchValue;
                     Expect(";");
                 }
                 Expect("}");
@@ -3648,12 +3665,18 @@ public static partial class OresStructuredParser
         // The compatibility spelling remains a contextual type name. A value
         // named boolean followed by = or : retains its existing interpretation.
         private bool StartsScalarTypeFirst() => Current.Text is "int" or "bool" ||
-            ((Current.Text == "boolean" || scalarDenotations.ContainsKey(Current.Text)) && index + 1 < tokens.Count &&
+            ((Current.Text == "boolean" || scalarDenotations.ContainsKey(Current.Text) ||
+              Current.Text == "String" && linking?.AllowsHostedText == true) && index + 1 < tokens.Count &&
              tokens[index + 1].Text is { Length: > 0 } next &&
              PortableUnicodeIdentifier.StartWidth(next, 0) != 0);
 
         private IrValueType Type()
         {
+            if (linking?.AllowsHostedText == true && Take("String"))
+            {
+                CoreTypeRegistry.RequireProfile("String", CoreTypeRegistry.Profile.Hosted);
+                return IrValueType.GuestText;
+            }
             if (scalarDenotations.TryGetValue(Current.Text, out var denoted))
             {
                 index++;
@@ -4221,7 +4244,8 @@ public static partial class OresStructuredParser
                 int at = Current.Offset;
                 bool notEqual = Current.Text is "!=" or "neq" or "!eq";
                 index++;
-                var right = left.Type == IrValueType.GuestText && IsOrdinaryText(Current.Text)
+                var right = linking?.AllowsHostedText != true &&
+                    left.Type == IrValueType.GuestText && IsOrdinaryText(Current.Text)
                     ? new StructuredGuestText(Current.Offset, ErrorMessage()) : Compare(depth + 1);
                 if (left.Type == IrValueType.OptionI64 ||
                     right.Type == IrValueType.OptionI64)
@@ -4355,6 +4379,12 @@ public static partial class OresStructuredParser
                     (Take("-") ? StructuredOperator.Subtract :
                     throw Error("Invalid additive operator"));
                 var right = Multiply(depth + 1);
+                if (linking?.AllowsHostedText == true && op == StructuredOperator.Add &&
+                    left.Type == IrValueType.GuestText && right.Type == IrValueType.GuestText)
+                {
+                    left = CheckedBinary(at, StructuredOperator.ConcatGuestText, left, right, IrValueType.GuestText);
+                    continue;
+                }
                 Require(left, IrValueType.I64, "Arithmetic requires int operands");
                 Require(right, IrValueType.I64, "Arithmetic requires int operands");
                 left = CheckedBinary(at, op, left, right, IrValueType.I64);
@@ -4382,6 +4412,8 @@ public static partial class OresStructuredParser
         {
             Budget(depth);
             int offset = Current.Offset;
+            if (linking?.AllowsHostedText == true && IsOrdinaryText(Current.Text))
+                return TaggedPostfix(new StructuredGuestText(offset, ReadTextLiteral()), depth);
             if (Current.Text == "spawn")
                 throw new FormatException($"E_SPAWN_OPTIONS_UNSUPPORTED: actor spawn requires typed initialization, resource admission and runtime lowering at offset {offset}");
             if (Take("match")) return ReadMatchValue(offset, depth);

@@ -187,6 +187,43 @@ internal static class SourceModuleLinkingSelfTest
                 Require(CfgCilTestInterpreter.Evaluate(program.Methods.Single(m => m.Name == "Run")) == 42,
                     "canonical .atto imported methods execute as typed CIL");
             }
+            Write("text.atto", """
+                define pub module text as
+                  pub fnc route(String segment, String needle, String replacement): String {
+                    return "/" + segment.replace_literal(needle, replacement);
+                  }
+                end
+                """);
+            Write("text-main.atto", """
+                import module text from "./text.atto";
+                pub fnc main(): int {
+                  return text.route("aa😀", "a", "aa") == "/aaaa😀" ? 42 : 1;
+                }
+                """);
+            SourceModuleCompilation CompileText() => OresSourceModuleCompiler.Compile(
+                Path.Combine(root, "text-main.atto"), new[] { root });
+            var text = CompileText();
+            Require(text.Module.Helpers.Single().ResultType == IrValueType.GuestText,
+                "linked String return retains its ABI");
+            string textAssembly = Path.Combine(root, "TextGenerated.dll");
+            CilEmitter.EmitLibrary(text.Module, textAssembly);
+            using (var image = AssemblyDefinition.ReadAssembly(textAssembly))
+            {
+                var helper = image.MainModule.Types.Single(t => t.Name == "OresProgram")
+                    .Methods.Single(m => m.Name.StartsWith("helper_", StringComparison.Ordinal));
+                Require(helper.Body.MaxStackSize >= 3, "literal replacement requires three CIL stack slots");
+                Require(helper.Body.Instructions.Any(i => i.Operand is MethodReference
+                    { Name: "ReplaceLiteralText", Parameters.Count: 3 }), "literal replacement has a typed call");
+            }
+            Write("text-main.atto", """
+                import module text from "./text.atto";
+                pub fnc main(): int { return text.route("a", 1, "") == "" ? 42 : 1; }
+                """);
+            Reject(CompileText, "linked String arguments are not coerced", "Typed helper argument type mismatch");
+            Write("text-main.atto", """
+                pub fnc main(): int { return "a".replace_literal(1, "") == "" ? 42 : 1; }
+                """);
+            Reject(CompileText, "literal replacement requires a String needle", "needle must be String");
             var attoHash = canonical.GraphSha256;
             Write("base.atto", "pub fnc twice(int n):int{return n * 2;} // atto body mutation");
             var changedAtto = OresSourceModuleCompiler.Compile(Path.Combine(root,"main.atto"),new[]{root});

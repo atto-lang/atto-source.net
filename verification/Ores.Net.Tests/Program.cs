@@ -3,6 +3,12 @@ using Mono.Cecil.Cil;
 using Ores.Net.Compiler;
 using Ores.Net.Runtime;
 
+if (args is ["--strict-i64"])
+{
+    StrictI64ProofTests.Run();
+    return;
+}
+
 if (args.Length == 2 && args[0] == "--incremental-declaration-identity")
 {
     IncrementalDeclarationIdentityTests.Run(args[1]);
@@ -893,6 +899,7 @@ SuiteLedger.Run("AdtGuardParityAdmissionTests.Run", () => AdtGuardParityAdmissio
 SuiteLedger.Run("NumericSeparatorParityTests.Run", () => NumericSeparatorParityTests.Run());
 SuiteLedger.Run("ExplicitExportSyntaxTests.Run", () => ExplicitExportSyntaxTests.Run());
 SuiteLedger.Run("CrossBackendCheckedI64ParityTests.Run", () => CrossBackendCheckedI64ParityTests.Run());
+SuiteLedger.Run("StrictI64ProofTests.Run", () => StrictI64ProofTests.Run());
 SuiteLedger.Run("Signed64CandidateParityTests.Run", () => Signed64CandidateParityTests.Run()); // ten source-identical i64 candidates 40-49: typed IR + emitted CIL, not NativeAOT
 SuiteLedger.Run("StrictSigned64ArithmeticSelfTest.Run", () => StrictSigned64ArithmeticSelfTest.Run()); // host reference semantics vs shared Java contract vectors
 SuiteLedger.Run("StrictSigned64GuestRemTests.Run", () => StrictSigned64GuestRemTests.Run()); // Integer.rem/mod/pow verified IR + runtime MemberRef CIL, not NativeAOT
@@ -1736,6 +1743,7 @@ SuiteLedger.Run("ExplicitReturnFlowTests.Run", () => ExplicitReturnFlowTests.Run
 SuiteLedger.Run("StaticFactsV0Tests.Run", () => StaticFactsV0Tests.Run());
 SuiteLedger.Run("ValueBoundaryTests.Run", () => ValueBoundaryTests.Run());
 SuiteLedger.Run("CpuGpuExecutionGraphTests.Run", () => CpuGpuExecutionGraphTests.Run());
+SuiteLedger.Run("AttoHotDeployContractV1Tests.Run", () => AttoHotDeployContractV1Tests.Run()); // shared contracts/v1/hot-deploy vectors
 SuiteLedger.Finish();
 Console.WriteLine("Oreslang .NET bootstrap, CFG verifier, CIL stress and structured source tests passed");
 
