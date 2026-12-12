@@ -1736,6 +1736,7 @@ SuiteLedger.Run("ExplicitReturnFlowTests.Run", () => ExplicitReturnFlowTests.Run
 SuiteLedger.Run("StaticFactsV0Tests.Run", () => StaticFactsV0Tests.Run());
 SuiteLedger.Run("ValueBoundaryTests.Run", () => ValueBoundaryTests.Run());
 SuiteLedger.Run("CpuGpuExecutionGraphTests.Run", () => CpuGpuExecutionGraphTests.Run());
+SuiteLedger.Run("AttoHotDeployContractV1Tests.Run", () => AttoHotDeployContractV1Tests.Run()); // shared contracts/v1/hot-deploy vectors
 SuiteLedger.Finish();
 Console.WriteLine("Oreslang .NET bootstrap, CFG verifier, CIL stress and structured source tests passed");
 
