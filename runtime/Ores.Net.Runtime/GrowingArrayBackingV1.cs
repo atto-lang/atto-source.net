@@ -15,11 +15,23 @@ public sealed class GrowingArrayBackingV1 : IDisposable {
         this.scope=scope;this.budget=budget;
     }
     public static GrowingArrayBackingV1? TryOpen(MultiPoolReservationLedgerV1 ledger,int budget) {
-        if(budget<8||budget>248)return null;
-        var scope=MultiPoolScopedAllocationV1.TryOpen(ledger,new ulong?[]{248,null});
+        return Open(ledger,budget,0);
+    }
+    // Internal fault points mirror Java's restricted native backing profile.
+    internal static GrowingArrayBackingV1? Open(MultiPoolReservationLedgerV1 ledger,int budget,int fail) {
+        if(budget<8||budget>248||fail<0||fail>2)return null;
+        var scope=MultiPoolScopedAllocationV1.Open(ledger,new ulong?[]{248,null},fail==1?1:0);
         if(scope is null)return null;
-        try{return new GrowingArrayBackingV1(scope,budget);}
-        catch{scope.Dispose();throw;}
+        try {
+            if(fail==2)throw new InvalidOperationException("injected array publication failure");
+            return new GrowingArrayBackingV1(scope,budget);
+        } catch(Exception failure) {
+            try {scope.Dispose();}
+            catch(Exception cleanup) {
+                throw new AggregateException("array construction and cleanup failed",failure,cleanup);
+            }
+            throw;
+        }
     }
     private void Check(){
         if(Thread.CurrentThread!=owner||closed)throw new InvalidOperationException("inactive array backing");
