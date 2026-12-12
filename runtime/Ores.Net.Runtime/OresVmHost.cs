@@ -43,6 +43,7 @@ public sealed partial class OresVmHost
         internal ActorMailbox Mailbox { get; }
         // Bytes queued in this mailbox, charged to the tenant and host quotas.
         internal long QueuedBytes;
+        internal int QueuedRecords;
         // Read-only actor-local observations; never expose the mutable mailbox.
         // The caller must still hold the host-issued ActorTicket/IsolateHandle
         // for SendActor admission; retirement closes this capability.
@@ -111,6 +112,8 @@ public sealed partial class OresVmHost
         internal readonly object GuestTurn = new();
         internal required long MailLimit { get; init; }
         internal long QueuedMailBytes;
+        internal required int MailRecordLimit { get; init; }
+        internal int QueuedMailRecords;
         internal string? EndReason;
     }
 
@@ -120,6 +123,10 @@ public sealed partial class OresVmHost
     private ulong _nextGeneration = 1;
     private readonly long _maxQueuedMailBytes;
     private long _queuedMailBytes;
+    private readonly int _maxQueuedMailRecords;
+    private int _queuedMailRecords;
+    private const int DefaultHostMailRecords = 1_048_576;
+    private const int DefaultTenantMailRecords = 65_536;
     // How often a caller queued behind a running turn rechecks admission.
     private static readonly TimeSpan QueuedTurnRecheck = TimeSpan.FromMilliseconds(5);
     [ThreadStatic] private static bool _inGuestTurn;
@@ -135,7 +142,14 @@ public sealed partial class OresVmHost
 
     public OresVmHost(int maxTenants = 32, long maxQueuedMailBytes = 256L * 1024 * 1024,
         long maxActorHeapBytes = 256L * 1024 * 1024)
+        : this(maxTenants, maxQueuedMailBytes, maxActorHeapBytes, DefaultHostMailRecords) { }
+
+    public OresVmHost(int maxTenants, long maxQueuedMailBytes, long maxActorHeapBytes,
+        int maxQueuedMailRecords)
     {
+        if (maxQueuedMailRecords is < 1 or > DefaultHostMailRecords)
+            throw new ArgumentOutOfRangeException(nameof(maxQueuedMailRecords));
+        _maxQueuedMailRecords = maxQueuedMailRecords;
         if (maxTenants is < 1 or > 1024) throw new ArgumentOutOfRangeException(nameof(maxTenants));
         if (maxQueuedMailBytes is < 1 or > 64L * 1024 * 1024 * 1024)
             throw new ArgumentOutOfRangeException(nameof(maxQueuedMailBytes));
@@ -178,7 +192,13 @@ public sealed partial class OresVmHost
 
     public IsolateHandle CreateIsolate(string tenantId, int maxActors = 64, int maxResourcePins = 1024,
         IsolationMode isolation = IsolationMode.TrustedInProcess, long maxQueuedMailBytes = 16L * 1024 * 1024)
+        => CreateIsolate(tenantId, maxActors, maxResourcePins, isolation, maxQueuedMailBytes, DefaultTenantMailRecords);
+
+    public IsolateHandle CreateIsolate(string tenantId, int maxActors, int maxResourcePins,
+        IsolationMode isolation, long maxQueuedMailBytes, int maxQueuedMailRecords)
     {
+        if (maxQueuedMailRecords is < 1 or > DefaultHostMailRecords)
+            throw new ArgumentOutOfRangeException(nameof(maxQueuedMailRecords));
         if (isolation != IsolationMode.TrustedInProcess)
             throw new InvalidOperationException("native TenantVm isolate not wired into this host yet");
         // Dot-only IDs are future path/namespace control components, not
@@ -198,7 +218,7 @@ public sealed partial class OresVmHost
             var handle = new IsolateHandle(tenantId, _nextGeneration++);
             _tenants.Add(tenantId, new TenantState {
                 Handle = handle, ActorLimit = maxActors, PinLimit = maxResourcePins,
-                MailLimit = maxQueuedMailBytes,
+                MailLimit = maxQueuedMailBytes, MailRecordLimit = maxQueuedMailRecords,
                 Durable = new DurableLockQueues(handle.Generation)
             });
             return handle;
@@ -259,7 +279,9 @@ public sealed partial class OresVmHost
                 throw new InvalidOperationException("tenant mail quota exceeded");
             if (payload.Length > _maxQueuedMailBytes - _queuedMailBytes)
                 throw new InvalidOperationException("host mail quota exceeded");
+            CheckMailRecordAdmission(s);
             actor.Mailbox.Send(destination, payload);
+            ChargeMailRecord(s, actor);
             actor.QueuedBytes += payload.Length;
             s.QueuedMailBytes += payload.Length;
             _queuedMailBytes += payload.Length;
@@ -272,11 +294,34 @@ public sealed partial class OresVmHost
         lock (_gate) {
             var s = Check(handle); CheckActor(s, actor);
             if (!actor.Mailbox.TryReceive(out payload) || payload is null) { payload = null; return false; }
+            ReleaseMailRecord(s, actor);
             actor.QueuedBytes -= payload.Length;
             s.QueuedMailBytes -= payload.Length;
             _queuedMailBytes -= payload.Length;
             return true;
         }
+    }
+
+    // All helpers called under the host gate, after/before the corresponding mailbox operation.
+    private void CheckMailRecordAdmission(TenantState s)
+    {
+        if (s.QueuedMailRecords >= s.MailRecordLimit || _queuedMailRecords >= _maxQueuedMailRecords)
+            throw new InvalidOperationException("mail record quota exceeded");
+    }
+
+    private void ChargeMailRecord(TenantState s, ActorTicket actor)
+    {
+        ++actor.QueuedRecords; ++s.QueuedMailRecords; ++_queuedMailRecords;
+    }
+
+    private void ReleaseMailRecord(TenantState s, ActorTicket actor)
+    {
+        --actor.QueuedRecords; --s.QueuedMailRecords; --_queuedMailRecords;
+    }
+
+    public (int Tenant, int Host) QueuedMailRecords(IsolateHandle handle)
+    {
+        lock (_gate) { var s = Check(handle); return (s.QueuedMailRecords, _queuedMailRecords); }
     }
 
     public (long Tenant, long Host) QueuedMail(IsolateHandle handle)
@@ -495,6 +540,9 @@ public sealed partial class OresVmHost
             if (actor.ActiveTurn is not null)
                 throw new InvalidOperationException("actor has active logical turn");
             actor.Mailbox.Stop(); // Erase pending private queued copies.
+            s.QueuedMailRecords -= actor.QueuedRecords;
+            _queuedMailRecords -= actor.QueuedRecords;
+            actor.QueuedRecords = 0;
             s.QueuedMailBytes -= actor.QueuedBytes;
             _queuedMailBytes -= actor.QueuedBytes;
             actor.QueuedBytes = 0;
@@ -670,7 +718,7 @@ public sealed partial class OresVmHost
     {
         lock (_gate) {
             var s = Check(handle);
-            if (s.Phase != Phase.Quiescing || s.Actors.Count != 0 || s.ActivePins != 0 || s.ActiveGuestCalls != 0 || !s.Durable.Drained)
+            if (s.Phase != Phase.Quiescing || s.Actors.Count != 0 || s.ActivePins != 0 || s.ActiveGuestCalls != 0 || s.QueuedMailRecords != 0 || s.QueuedMailBytes != 0 || !s.Durable.Drained)
                 throw new InvalidOperationException("actor or resource still active");
             s.Phase = Phase.Stopped;
         }
