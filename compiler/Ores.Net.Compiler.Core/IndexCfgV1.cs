@@ -20,11 +20,14 @@ public static class IndexCfgV1
         ArgumentNullException.ThrowIfNull(source);
         ArgumentNullException.ThrowIfNull(unit);
         var utf8 = new UTF8Encoding(false, true);
-        // CFG receipts use the bounded .atto profile, unlike declaration indexes.
-        // Check logical identity first so malformed Unicode is rejected as a format error.
-        if (!IndexDeclarationsV1.Unit(unit) ||
-            !unit.EndsWith(".atto", StringComparison.Ordinal) ||
-            utf8.GetByteCount(unit) > 1_024)
+        // Logical unit identity follows the shared lossless declaration/CFG contract.
+        // It is metadata, not a physical filename. Bound work by the existing receipt
+        // budget: a valid UTF-8 unit larger than the entire receipt cannot fit.
+        // Check length before splitting and validate Unicode before GetByteCount.
+        const int receiptByteLimit = 1_048_576;
+        if (unit.Length > receiptByteLimit ||
+            !IndexDeclarationsV1.Unit(unit) ||
+            utf8.GetByteCount(unit) > receiptByteLimit)
             throw new FormatException("Invalid CFG logical unit");
         if (source.Length > 1_048_576 || source.StartsWith('\uFEFF') || source.Contains('\0'))
             throw new FormatException("Invalid CFG source");
@@ -102,7 +105,7 @@ public static class IndexCfgV1
             j.WriteEndArray(); j.WriteEndObject();
         }
         j.WriteEndArray(); j.WriteEndObject(); j.Flush();
-        if (stream.Length > 1_048_576) throw new FormatException("CFG receipt exceeds byte limit");
+        if (stream.Length > receiptByteLimit) throw new FormatException("CFG receipt exceeds byte limit");
         return utf8.GetString(stream.ToArray());
     }
 }
