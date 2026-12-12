@@ -320,9 +320,37 @@ static class Program
         }
         Console.WriteLine("PASS .NET settlement/commit/restart races=600 HOST_ONLY");
     }
+    private static void CapacityRaces()
+    {
+        for (int n = 0; n < 100; n++)
+        {
+            foreach (bool lastId in new[] { false, true })
+            {
+                var l = Loop(lastId ? 1 : 3, lastId ? 2 : 1);
+                L.Handle? a = null, b = null;
+                Race(() => a = l.Open(), () => b = l.Open());
+                Check((a is not null) != (b is not null));
+                Check(l.Open() is null && l.Abort(Need(a ?? b)));
+                for (int i = 0; i < (lastId ? 0 : 2); i++) Check(l.Abort(Need(l.Open())));
+                Check(l.Open() is null);
+            }
+            foreach (bool full in new[] { false, true })
+            {
+                var l = Loop(3, full ? 1 : 2); var old = Need(l.Open());
+                L.Handle? fresh = null; bool settled = false;
+                Race(() => fresh = l.Open(), () => settled = l.Abort(old));
+                Check(settled && !l.Abort(old));
+                if (!full) Check(fresh is not null);
+                if (fresh is not null) Check(l.Abort(fresh));
+                for (int i = 0; i < (fresh is not null ? 1 : 2); i++) Check(l.Abort(Need(l.Open())));
+                Check(l.Open() is null);
+            }
+        }
+        Console.WriteLine("PASS capacity races=400 HOST_ONLY");
+    }
     public static void Main()
     {
-        Boundaries(); Differential(); RestartMatrix(); OrdinalMatrix(); CollidingAuthorities(); CapacityMatrix(); Races();
+        Boundaries(); Differential(); RestartMatrix(); OrdinalMatrix(); CollidingAuthorities(); CapacityMatrix(); Races(); CapacityRaces();
         Console.WriteLine("ATTO_PROTOCOL_HOST_ONLY_PASS");
         Console.WriteLine("ATTO_PROTOCOL_GUEST_NOT_EXECUTED");
     }
