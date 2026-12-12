@@ -707,6 +707,10 @@ public sealed class ActorRuntime : IDisposable
     }
 
     public void Send(ActorRef destination, ReadOnlySpan<byte> payload)
+        => SendMailboxMessage(destination, payload);
+
+    // Bounded in-process mailbox admission, not transport I/O.
+    internal void SendMailboxMessage(ActorRef destination, ReadOnlySpan<byte> payload)
     {
         ActorCell cell = Lookup(destination);
 
