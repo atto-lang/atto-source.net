@@ -20,6 +20,8 @@ internal static class AsyncSourceSliceTests
 
     internal static async Task Run()
     {
+        await CooperativeDeadlockTests.Run();
+
         // Capacity is bounded by policy, not merely by caller-selected int
         // values; rejecting huge limits prevents accidental unbounded resource
         // commitments in the trusted-host scheduler.

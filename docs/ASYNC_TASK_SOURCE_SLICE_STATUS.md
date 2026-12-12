@@ -15,6 +15,10 @@ Tracking: issue #183 and host foundation PR #186. This change is layered on
   a separate result projection. Cancellation of any observer never touches
   the scope's producer cancellation source. An OCE without scope cancellation
   remains a fault. Observer slot is released before publishing its terminal state.
+* Explicit runtime `AwaitAsync` rejects a pending producer on the awaiter's
+  own serialized scope lane. The typed error identifies both logical
+  producers. A ready result and an observation that does not await still
+  use the normal projection. See the [cooperative deadlock conformance cases](https://github.com/atto-lang/atto-platform-conformance/blob/main/contracts/cooperative-deadlock-v1.json) for the guest evidence required when expanding this slice.
 * The NativeAOT compiler CLI has an intentionally separate interpreter command
   `oresnet run-async input.ores`. It only accepts this exact typed structure
   (with lexical whitespace/comments): 

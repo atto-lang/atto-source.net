@@ -25,7 +25,7 @@ public sealed class OresTaskScope : IAsyncDisposable
     private readonly Task pump;
     private readonly TaskCompletionSource<bool> disposed =
         new(TaskCreationOptions.RunContinuationsAsynchronously);
-    private readonly AsyncLocal<bool> executingOnPump = new();
+    private readonly AsyncLocal<ProducerTurn?> executingProducer = new();
     private readonly int producerLimit;
     private readonly int observerLimit;
     private int activeProducers;
@@ -33,6 +33,15 @@ public sealed class OresTaskScope : IAsyncDisposable
     private int producerInvocations;
     private int closed;
     private long nextId;
+
+    private sealed class ProducerTurn(long id)
+    {
+        public long Id { get; } = id;
+        public volatile bool Active = true;
+    }
+
+    private ProducerTurn? CurrentProducer =>
+        executingProducer.Value is { Active: true } turn ? turn : null;
 
     private static TaskCompletionSource<bool> CompletedSignal()
     {
@@ -128,13 +137,20 @@ public sealed class OresTaskScope : IAsyncDisposable
         }
     }
 
-    internal Task<T> Observe<T>(Task<T> source, CancellationToken cancellation)
+    internal Task<T> Observe<T>(
+        Task<T> source, CancellationToken cancellation, long? awaitedProducerId = null)
     {
         TaskCompletionSource<T> projected;
         lock (admissionGate)
         {
             if (closed != 0)
                 throw new InvalidOperationException("Oreslang Task scope closed");
+            // This pump awaits the entire active producer body before it
+            // dequeues another. A pending same-scope producer is either this
+            // turn or queued behind it, so an explicit await closes a cycle.
+            if (awaitedProducerId is long target && CurrentProducer is { } waiter &&
+                !source.IsCompleted && !cancellation.IsCancellationRequested)
+                return Task.FromException<T>(new OresTaskDeadlockException(waiter.Id, target));
             // ActiveObservers is released before result publication. An old
             // forwarder can still be finishing when a new observer enters.
             // Bound BOTH counters; otherwise arbitrarily many forwarders
@@ -227,6 +243,8 @@ public sealed class OresTaskScope : IAsyncDisposable
         TaskCompletionSource<OresProducerRetirement> retired, long id)
     {
         string terminal = "succeeded";
+        var turn = new ProducerTurn(id);
+        executingProducer.Value = turn;
         try
         {
             producerStop.Token.ThrowIfCancellationRequested();
@@ -251,6 +269,10 @@ public sealed class OresTaskScope : IAsyncDisposable
         }
         finally
         {
+            // A captured host execution context must not impersonate a turn
+            // after the producer exits.
+            turn.Active = false;
+            executingProducer.Value = null;
             // Retirement is a SEPARATE witness issued only after execution exits,
             // distinct from observer detachment and Task result completion.
             Interlocked.Decrement(ref activeProducers);
@@ -261,13 +283,7 @@ public sealed class OresTaskScope : IAsyncDisposable
     private async Task PumpAsync()
     {
         await foreach (var work in queue.Reader.ReadAllAsync().ConfigureAwait(false))
-        {
-            // Disallow self-joining the pump from the currently executing
-            // producer, which otherwise deadlocks physical retirement.
-            executingOnPump.Value = true;
-            try { await work().ConfigureAwait(false); }
-            finally { executingOnPump.Value = false; }
-        }
+            await work().ConfigureAwait(false);
     }
 
     private static void Reserve(ref int counter, int limit, string kind)
@@ -284,7 +300,7 @@ public sealed class OresTaskScope : IAsyncDisposable
 
     public ValueTask DisposeAsync()
     {
-        if (executingOnPump.Value)
+        if (CurrentProducer is not null)
             throw new InvalidOperationException(
                 "Scope producer cannot await its own physical retirement");
         bool shouldStop;
@@ -329,6 +345,13 @@ public sealed class OresTaskScope : IAsyncDisposable
     }
 }
 
+public sealed class OresTaskDeadlockException(long waitingProducerId, long awaitedProducerId)
+    : InvalidOperationException("DeadlockDetectedError: task await requires its occupied scope lane")
+{
+    public long WaitingProducerId { get; } = waitingProducerId;
+    public long AwaitedProducerId { get; } = awaitedProducerId;
+}
+
 /// <summary>Physical exit from the scope scheduler, not observer completion.</summary>
 public sealed record OresProducerRetirement(long ProducerId, string TerminalState);
 
@@ -365,4 +388,8 @@ public sealed class OresFuture<T>
     public long ProducerId { get; }
     public Task<T> ObserveAsync(CancellationToken observerCancellation = default) =>
         scope.Observe(completion, observerCancellation);
+
+    /// <summary>Trusted lowering for an explicit wait in the bounded task slice.</summary>
+    public Task<T> AwaitAsync(CancellationToken observerCancellation = default) =>
+        scope.Observe(completion, observerCancellation, ProducerId);
 }
