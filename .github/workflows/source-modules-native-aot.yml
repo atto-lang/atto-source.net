@@ -10,7 +10,6 @@ on:
       - 'library/atto.core/**'
       - 'library/core/cmp.atto'
       - 'vendor/atto-stdlib/**'
-      - 'tools/shared-stdlib.py'
       - 'tests/atto_libraries/**'
       - '.gitattributes'
       - 'stdlib/math.ores'
@@ -22,6 +21,12 @@ on:
 permissions:
   contents: read
 jobs:
+  shared-source:
+    uses: atto-lang/atto-common-source/.github/workflows/shared-stdlib-admission.yml@8e8b77f53b81b9bf45cd339c8822b196af4a34c1
+    with:
+      tool_revision: '8e8b77f53b81b9bf45cd339c8822b196af4a34c1'
+      upstream_ref: refs/remotes/origin/feat/atto-shared-stdlib-20261210
+      require_lock: true
   native-source-modules:
     timeout-minutes: 90
     strategy:
@@ -43,8 +48,6 @@ jobs:
       - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
         with:
           dotnet-version: '10.0.x'
-      - name: Verify pinned shared library source
-        run: python tools/shared-stdlib.py check
       - name: Install Linux native toolchain
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y clang zlib1g-dev binutils file
