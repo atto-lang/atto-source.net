@@ -264,7 +264,7 @@ public static class OresIrLowering
         var instructions = new List<IrInstruction>();
         pending.Push(new Pending(root, false));
         int visited = 0;
-        var patternValues = new Dictionary<int,Operand>();
+        var patternValues = new Dictionary<int, Operand>();
 
         Operand Constant(long value, QuantityUnit? unit = null)
         {
@@ -339,10 +339,10 @@ public static class OresIrLowering
                             results.Count < pattern.Roots.Count)
                             throw new FormatException("Invalid scalar pattern arity");
                         // Root instructions have already executed in source order.
-                        // Their typed SSA operands, not AST expressions, are bound into the body.
+                        // Bind the lowered operand and its unit without reevaluating the root.
                         for (int i=pattern.Slots.Count-1;i>=0;i--)
                         {
-                            Operand value=results.Pop();
+                            Operand value = results.Pop();
                             int slot=pattern.Slots[i];
                             if (slot < -1 || (slot >= 0 && !patternValues.TryAdd(slot,value)))
                                 throw new FormatException("Invalid or duplicate scalar pattern slot");
@@ -465,7 +465,7 @@ public static class OresIrLowering
                 switch (node)
                 {
                     case ScalarPatternSlot slot:
-                        if (!patternValues.TryGetValue(slot.Id,out Operand value))
+                        if (!patternValues.TryGetValue(slot.Id, out Operand value))
                             throw new FormatException("Unbound scalar pattern slot");
                         results.Push(value);
                         break;
