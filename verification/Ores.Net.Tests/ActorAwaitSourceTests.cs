@@ -232,20 +232,59 @@ internal static class ActorAwaitSourceTests
         }
         host.BeginShutdown(tenant);
         var before = host.Snapshot(tenant);
+        var debt = host.SnapshotShutdownDebt(tenant);
+        Require(debt.Actors == 1 && debt.Pins == 1 && debt.GuestCalls == 0 &&
+            debt.MailRecords == 0 && debt.MailBytes == 0 && debt.DurableDrained &&
+            !debt.CanComplete, "coherent shutdown debt while external owner pending");
         Denied(() => host.CompleteShutdown(tenant), "actor or resource still active");
         Denied(() => host.RetireActor(tenant, actor), "actor has outstanding resources");
         Denied(() => host.PinResource(tenant, actor), "resource admission denied");
         Denied(() => host.Destroy(tenant), "isolate not stopped");
-        Require(host.Snapshot(tenant) == before && !pending.IsCompleted, "denied operations preserve debt");
+        Require(host.Snapshot(tenant) == before && host.SnapshotShutdownDebt(tenant) == debt && !pending.IsCompleted, "denied operations preserve debt");
         release.SetResult(42);
         Require(pending.WaitAsync(TimeSpan.FromSeconds(10)).GetAwaiter().GetResult() == 42, "external owner settled");
         Require(host.Snapshot(tenant).Pins == 0 && host.Snapshot(tenant).Actors == 1, "only external debt cleared");
         Denied(() => host.CompleteShutdown(tenant), "actor or resource still active");
+        Require(!host.SnapshotShutdownDebt(tenant).CanComplete, "actor remains independently charged");
         host.RetireActor(tenant, actor);
         Require(host.Snapshot(tenant).Actors == 0 && host.Snapshot(tenant).Pins == 0, "logical and external debt cleared");
+        Require(host.SnapshotShutdownDebt(tenant).CanComplete, "zero gate debt");
         host.CompleteShutdown(tenant);
+        Require(!host.SnapshotShutdownDebt(tenant).CanComplete, "stopped is not quiescing");
         host.Destroy(tenant);
         Console.WriteLine("NET_VM_QUIESCING_EXTERNAL_DEBT_PASS");
+        RunShutdownGuestCallDebt();
+    }
+
+    private static void RunShutdownGuestCallDebt()
+    {
+        var host = new OresVmHost(maxTenants: 1);
+        var tenant = host.CreateIsolate("quiescing-guest-call", maxActors: 1);
+        host.Start(tenant);
+        using var entered = new System.Threading.ManualResetEventSlim();
+        using var release = new System.Threading.ManualResetEventSlim();
+        var guest = Task.Run(() => host.InvokeGeneratedScalar(tenant, () => {
+            entered.Set();
+            Require(release.Wait(TimeSpan.FromSeconds(10)), "guest release timed out");
+            return 42;
+        }));
+        try {
+            Require(entered.Wait(TimeSpan.FromSeconds(10)), "guest entry timed out");
+            Require(!host.SnapshotShutdownDebt(tenant).CanComplete, "running phase is not shutdown");
+            host.BeginShutdown(tenant);
+            var debt = host.SnapshotShutdownDebt(tenant);
+            Require(debt.Actors == 0 && debt.Pins == 0 && debt.GuestCalls == 1 && !debt.CanComplete,
+                "live generated entry remains independently charged");
+            bool denied = false;
+            try { host.CompleteShutdown(tenant); }
+            catch (InvalidOperationException e) when (e.Message == "actor or resource still active") { denied = true; }
+            Require(denied && host.SnapshotShutdownDebt(tenant) == debt, "shutdown preserves live guest debt");
+        }
+        finally { release.Set(); }
+        Require(guest.WaitAsync(TimeSpan.FromSeconds(10)).GetAwaiter().GetResult() == 42, "guest settled");
+        Require(host.SnapshotShutdownDebt(tenant).CanComplete, "zero guest-call debt");
+        host.CompleteShutdown(tenant);host.Destroy(tenant);
+        Console.WriteLine("NET_VM_SHUTDOWN_DEBT_SNAPSHOT_PASS");
     }
 
     private static void RunSourceProducer()
