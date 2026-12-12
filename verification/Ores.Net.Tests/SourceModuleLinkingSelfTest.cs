@@ -24,7 +24,8 @@ internal static class SourceModuleLinkingSelfTest
             string identity = "@atto.core/" + name + ".atto";
             Require(sic.Sources.Count(unit => unit.Path == identity) == 1,
                 "core slice/iter/cmp module identity is canonical and unique: " + identity);
-            byte[] sourceBytes = File.ReadAllBytes(Path.Combine("core", name + ".atto"));
+            string sourceDirectory = name == "cmp" ? Path.Combine("library", "core") : "core";
+            byte[] sourceBytes = File.ReadAllBytes(Path.Combine(sourceDirectory, name + ".atto"));
             string expectedHash = Convert.ToHexStringLower(
                 System.Security.Cryptography.SHA256.HashData(sourceBytes));
             Require(sic.Sources.Single(unit => unit.Path == identity).Sha256 == expectedHash,

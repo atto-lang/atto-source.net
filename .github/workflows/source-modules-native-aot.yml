@@ -8,8 +8,12 @@ on:
       - 'examples/modules/**'
       - 'contracts/atto-core-v1/**'
       - 'library/atto.core/**'
+      - 'library/core/cmp.atto'
+      - 'vendor/atto-stdlib/**'
+      - 'tests/atto_libraries/**'
       - '.gitattributes'
       - 'stdlib/math.ores'
+      - 'stdlib/std/stream_watermarks.atto'
       - 'verification/Ores.Net.Tests/**'
       - 'verification/assert-linked-relational-native.ps1'
       - 'verification/Ores.Net.ModuleProbe/**'
@@ -18,6 +22,11 @@ on:
 permissions:
   contents: read
 jobs:
+  shared-source:
+    uses: atto-lang/atto-common-source/.github/workflows/shared-stdlib-admission.yml@21e0227d6eba91692dd317fe63d91a277fb691d2
+    with:
+      tool_revision: '21e0227d6eba91692dd317fe63d91a277fb691d2'
+      require_lock: true
   native-source-modules:
     timeout-minutes: 90
     strategy:
