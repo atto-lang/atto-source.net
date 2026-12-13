@@ -64,19 +64,23 @@ jobs:
           bash scripts/publish-linux.sh contracts/option-i64/v1/option-some42.atto artifacts/option-i64-some --structured
           binary=artifacts/option-i64-some/linux-x64/oreslang-app
           bash verification/assert-linux-native-release.sh "$binary"
-          test "$("$binary")" = 42
+          guest_stdout=$("$binary")
+          test "$guest_stdout" = 42
           bash scripts/publish-linux.sh contracts/option-i64/v1/option-none42.atto artifacts/option-i64-none --structured
           binary=artifacts/option-i64-none/linux-x64/oreslang-app
           bash verification/assert-linux-native-release.sh "$binary"
-          test "$("$binary")" = 42
+          guest_stdout=$("$binary")
+          test "$guest_stdout" = 42
           bash scripts/publish-linux.sh contracts/option-i64/v1/option-is-none42.atto artifacts/option-i64-is-none --structured
           binary=artifacts/option-i64-is-none/linux-x64/oreslang-app
           bash verification/assert-linux-native-release.sh "$binary"
-          test "$("$binary")" = 42
+          guest_stdout=$("$binary")
+          test "$guest_stdout" = 42
           bash scripts/publish-linux.sh contracts/option-i64/v1/option-equality42.atto artifacts/option-i64-equality --structured
           binary=artifacts/option-i64-equality/linux-x64/oreslang-app
           bash verification/assert-linux-native-release.sh "$binary"
-          test "$("$binary")" = 42
+          guest_stdout=$("$binary")
+          test "$guest_stdout" = 42
           compiler=artifacts/compiler/linux-x64/oresnet
           for source in contracts/option-i64/v1/reject-{nested-option,unsafe-unwrap}.atto; do
             rejected=artifacts/option-i64-negative/OresGenerated.dll
@@ -152,7 +156,9 @@ jobs:
           $compiler = 'artifacts/compiler/win-x64/oresnet.exe'
           foreach ($negative in @('reject-nested-option','reject-unsafe-unwrap')) {
             $source = "contracts/option-i64/v1/$negative.atto"
-            $denied = 'artifacts/generated/RejectedOption.dll'
+            $negativeDir = Join-Path 'artifacts/option-i64-negative' $negative
+            New-Item -ItemType Directory -Path $negativeDir -Force | Out-Null
+            $denied = Join-Path $negativeDir 'OresGenerated.dll'
             Remove-Item -LiteralPath $denied -Force -ErrorAction SilentlyContinue
             & $compiler compile-structured $source --out $denied
             if ($LASTEXITCODE -eq 0 -or (Test-Path -LiteralPath $denied)) {

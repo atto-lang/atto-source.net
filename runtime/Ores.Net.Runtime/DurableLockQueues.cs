@@ -19,7 +19,10 @@ public sealed class DurableLockQueues
         public ulong Sequence { get; }
     }
     public readonly record struct Admission(Ticket Ticket, bool Head);
-    public readonly record struct Snapshot(int Locks, int Entries, long Bytes, int RunningActors, bool Accepting);
+    public readonly record struct Snapshot(int Locks, int Entries, long Bytes, int RunningActors, bool Accepting)
+    {
+        public bool Drained => !Accepting && Entries == 0 && RunningActors == 0;
+    }
     public sealed record Limits(int MaxLocks = 1024, int MaxEntries = 8192,
         int MaxPerLock = 128, long MaxBytes = 16 * 1024 * 1024);
 
@@ -160,7 +163,7 @@ public sealed class DurableLockQueues
         }
     }
     public void Quiesce() { lock (_gate) _accepting = false; }
-    public bool Drained { get { lock (_gate) return !_accepting && _entries == 0 && _running.Count == 0; } }
+    public bool Drained => GetSnapshot().Drained;
     public Snapshot GetSnapshot()
     {
         lock (_gate) return new Snapshot(_lanes.Count, _entries, _bytes, _running.Count, _accepting);

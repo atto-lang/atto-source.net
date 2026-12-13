@@ -17,6 +17,17 @@ compiler=compiler/Ores.Net.Compiler
 generated="$work/HttpActors.g.cs"
 "$dotnet" run -c Release --project "$compiler" -- emit-http-actors-csharp "$source" --out "$generated"
 
+# The source writes X-Actor-Mode before reading the body and X-Request-Id
+# afterwards. Preserve that order in the code linked into the native guest.
+awk '
+    /"IsolatedEcho" =>/ { echo_handler = 1 }
+    echo_handler && /SetResponseHeader.*"X-Actor-Mode"/ { before = NR }
+    echo_handler && /string body = exchange.ReadBodyText\(actor\);/ { body = NR }
+    echo_handler && /SetResponseHeader.*"X-Request-Id"/ { after = NR }
+    echo_handler && /exchange.Respond.*body\);/ { respond = NR }
+    END { exit !(before && before < body && body < after && after < respond) }
+' "$generated"
+
 # All three suspension spellings lower to the same actor continuation.
 sed 's/susp receive/async receive/; s/suspends receive/susp receive/' "$source" >"$work/aliases.atto"
 "$dotnet" run -c Release --no-build --project "$compiler" -- \
