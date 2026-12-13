@@ -67,4 +67,24 @@ try
     throw new Exception("unbounded Err encoded");
 }
 catch (ArgumentException) { }
+int accepted = 0;
+for (int a=0;a<256;a++) for (int b=0;b<256;b++)
+{
+    byte[] wire=Hex("4154414401010202000000");
+    wire[9]=(byte)a;wire[10]=(byte)b;
+    bool valid=(a<128&&b<128)||(a>=194&&a<=223&&b>=128&&b<=191);
+    if(valid){Check(ActorAdtDataWireV1.Encode(ActorAdtDataWireV1.Decode(wire)).SequenceEqual(wire),"UTF8 reencode");accepted++;}
+    else Deny(wire);
+}
+Check(accepted==18304,"UTF8 domain count");
+for (int n=0;n<65536;n++)
+{
+    byte[] wire=Hex("41544144010102010078");
+    wire[7]=(byte)n;wire[8]=(byte)(n>>8);
+    if(n==1)Check(ActorAdtDataWireV1.Decode(wire)==new ActorAdtDataWireV1.SomeErr("x"),"length 1");
+    else Deny(wire);
+}
+for(int t=3;t<256;t++){byte[] wire=Hex("41544144010100");wire[6]=(byte)t;Deny(wire);}
+Exact(new ActorAdtDataWireV1.SomeErr("\uFEFF"),"415441440101020300efbbbf");
+Console.WriteLine("ADT_DOMAIN_PASS|utf8=65536|accepted=18304|lengths=65536|tags=253");
 Console.WriteLine("NET_ADT_DATA_WIRE_V1_PASS|profiles=6|control_authority=none|guest_execution=no");
