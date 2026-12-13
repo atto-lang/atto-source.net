@@ -392,6 +392,8 @@ internal static class ActorArenaExternalCompletionSelfTest
         Console.WriteLine("ATTO_NET_OVERLAPPING_FAULT_CANCEL_PASS cycles=64");
     }
 
+    // Keep pipe names to the full 32-character GUID: Unix CoreFxPipe_ paths
+    // also include the temporary-directory prefix and have a short socket limit.
     // Actual OS-backed pipe read; cancellation of an observer is not a
     // terminal receipt from the physical operation. No guest pointer crosses await.
     private static void PhysicalPipeCompletionAfterObserverCancellation()

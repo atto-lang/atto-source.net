@@ -38,6 +38,7 @@ internal static class ActorAwaitSourceTests
         Reject(source + "\nfnc extra(): int { return 0; }\n");
         foreach (bool serial in new[] { false, true }) RunProfile(serial);
         RunExternalTcpCausalFrames();
+        RunSameActorTwoTcpDebt();
         RunQuiescingExternalDebt();
         RunSourceProducer();
         CheckProducerLifecycle();
@@ -250,6 +251,106 @@ internal static class ActorAwaitSourceTests
         finally { listener.Stop(); }
     }
 
+    // Two real transport owners for the SAME actor. One completion cannot
+    // authorize its retirement while the other owner remains outstanding.
+    // This tests the actual VM host gate, not source-level socket lowering.
+    private static void RunSameActorTwoTcpDebt()
+    {
+        static void Denied(Action action, string message)
+        {
+            try { action(); }
+            catch (InvalidOperationException e) when (e.Message == message) { return; }
+            throw new Exception("missing two-owner denial: " + message);
+        }
+        var timeout = TimeSpan.FromSeconds(10);
+        int cases = 0;
+        for (int mode = 0; mode < 8; mode++)
+        {
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            var listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+            listener.Start();
+            try
+            {
+                int port = ((System.Net.IPEndPoint)listener.LocalEndpoint).Port;
+                using var peer0 = new System.Net.Sockets.TcpClient();
+                peer0.ConnectAsync(System.Net.IPAddress.Loopback, port, deadline.Token).AsTask().GetAwaiter().GetResult();
+                using var socket0 = listener.AcceptTcpClientAsync(deadline.Token).AsTask().GetAwaiter().GetResult();
+                using var peer1 = new System.Net.Sockets.TcpClient();
+                peer1.ConnectAsync(System.Net.IPAddress.Loopback, port, deadline.Token).AsTask().GetAwaiter().GetResult();
+                using var socket1 = listener.AcceptTcpClientAsync(deadline.Token).AsTask().GetAwaiter().GetResult();
+
+                var host = new OresVmHost(maxTenants: 1);
+                var tenant = host.CreateIsolate("same-actor-two-tcp", maxActors: 2, maxResourcePins: 3);
+                host.Start(tenant);
+                var actor = host.RegisterActor(tenant, 1);
+                var other = host.RegisterActor(tenant, 2);
+                var otherPin = host.PinResource(tenant, other);
+                var sockets = new[] { socket0, socket1 };
+                var peers = new[] { peer0, peer1 };
+                int faults = mode;
+                async Task<long> Read(int index)
+                {
+                    long value = await ReadSocketByte(sockets[index], deadline.Token).ConfigureAwait(false);
+                    Require(value == 41 + index, "exact TCP payload");
+                    if ((faults & (1 << index)) != 0) throw new IOException("injected two-owner failure");
+                    return value;
+                }
+                var pending = new[] {
+                    host.TrackActorExternalCompletion(tenant, actor, () => Read(0)),
+                    host.TrackActorExternalCompletion(tenant, actor, () => Read(1))
+                };
+                Require(!pending[0].IsCompleted && !pending[1].IsCompleted, "both owners pending");
+                var full = host.SnapshotShutdownDebt(tenant);
+                Require(full.Pins == 3 && full.Actors == 2, "all independent pins charged");
+                Denied(() => host.PinResource(tenant, actor), "resource admission denied");
+                Require(host.SnapshotShutdownDebt(tenant) == full, "capacity denial preserves debt");
+                host.BeginShutdown(tenant);
+                var before = host.SnapshotShutdownDebt(tenant);
+                Denied(() => host.PinResource(tenant, actor), "resource admission denied");
+                Denied(() => host.RetireResource(tenant, actor, otherPin), "stale or foreign resource ticket");
+                Denied(() => host.RetireActor(tenant, actor), "actor has outstanding resources");
+                Denied(() => host.CompleteShutdown(tenant), "actor or resource still active");
+                Require(host.SnapshotShutdownDebt(tenant) == before, "closed and foreign denials inert");
+                int first = (mode >> 2) & 1, second = 1 - first;
+                foreach (int index in new[] { first, second })
+                {
+                    peers[index].GetStream().WriteByte((byte)(41 + index));
+                    bool faulted = false;
+                    try
+                    {
+                        Require(pending[index].WaitAsync(timeout).GetAwaiter().GetResult() == 41 + index, "normal completion");
+                    }
+                    catch (IOException e) when (e.Message == "injected two-owner failure") { faulted = true; }
+                    Require(faulted == ((mode & (1 << index)) != 0), "exact fault outcome");
+                    var now = host.SnapshotShutdownDebt(tenant);
+                    bool last = index == second;
+                    Require(now.Pins == (last ? 1 : 2) && now.Actors == 2 && !now.CanComplete, "one exact pin released");
+                    if (!last)
+                    {
+                        Require(!pending[second].IsCompleted, "other TCP owner still pending");
+                        Denied(() => host.RetireActor(tenant, actor), "actor has outstanding resources");
+                    }
+                    Denied(() => host.CompleteShutdown(tenant), "actor or resource still active");
+                    Require(host.SnapshotShutdownDebt(tenant) == now, "retirement denial preserves debt");
+                }
+                host.RetireActor(tenant, actor);
+                Require(host.SnapshotShutdownDebt(tenant).Pins == 1 && host.SnapshotShutdownDebt(tenant).Actors == 1,
+                    "other actor remains charged independently");
+                Denied(() => host.RetireActor(tenant, other), "actor has outstanding resources");
+                host.RetireResource(tenant, other, otherPin);
+                Denied(() => host.RetireResource(tenant, other, otherPin), "stale or foreign resource ticket");
+                host.RetireActor(tenant, other);
+                Require(host.SnapshotShutdownDebt(tenant).CanComplete, "all debt settled");
+                host.CompleteShutdown(tenant);
+                host.Destroy(tenant);
+                cases++;
+            }
+            finally { deadline.Cancel(); listener.Stop(); }
+        }
+        Require(cases == 8, "two-owner coverage");
+        Console.WriteLine("NET_VM_SAME_ACTOR_TWO_TCP_PASS cases=8 reads=16");
+    }
+
     // Real OresVmHost shutdown gate; the held external Task is a deterministic
     // trusted-owner surrogate. The preceding TCP fixture checks real transport.
     private static void RunQuiescingExternalDebt()
@@ -345,6 +446,7 @@ internal static class ActorAwaitSourceTests
         host.CompleteShutdown(tenant);host.Destroy(tenant);
         Console.WriteLine("NET_VM_DURABLE_SHUTDOWN_DEBT_PASS");
         RunConcurrentShutdownAccounting();
+        RunShutdownMailGenerationDebt();
     }
 
     private static void RunConcurrentShutdownAccounting()
@@ -387,6 +489,55 @@ internal static class ActorAwaitSourceTests
         host.CancelDurableHead(peer, peerTicket);host.BeginShutdown(peer);host.RetireActor(peer, other);
         host.CompleteShutdown(peer);host.Destroy(peer);
         Console.WriteLine("NET_VM_COHERENT_DURABLE_ACCOUNTING_PASS samples=4096");
+    }
+
+    private static void RunShutdownMailGenerationDebt()
+    {
+        var host = new OresVmHost(maxTenants: 2);
+        var peer = host.CreateIsolate("mail-peer", maxActors: 1);
+        host.Start(peer);
+        var pa = host.RegisterActor(peer, 1);
+        host.SendActor(peer, pa, pa.CurrentRef, new byte[] { 9 });
+        var peerBefore = host.SnapshotShutdownAccounting(peer);
+        OresVmHost.IsolateHandle? previous = null;
+        for (int i = 0; i < 128; i++) {
+            var tenant = host.CreateIsolate("mail-reuse", maxActors: 1);
+            host.Start(tenant);
+            var actor = host.RegisterActor(tenant, 1);
+            var scheduler = host.CreateTrustedScheduler();
+            host.SendActor(tenant, actor, actor.CurrentRef, Array.Empty<byte>());
+            scheduler.Enqueue(tenant, actor);
+            host.BeginShutdown(tenant);
+            var before = host.SnapshotShutdownAccounting(tenant);
+            Require(before.Gate.MailRecords == 2 && before.Gate.MailBytes == 0 &&
+                before.Gate.Actors == 1 && !before.Gate.CanComplete, "zero-byte record debt");
+            static void Denied(Action action, string expected) {
+                try { action(); }
+                catch (InvalidOperationException e) when (e.Message == expected) { return; }
+                throw new Exception("missing shutdown accounting denial: " + expected);
+            }
+            Denied(() => host.CompleteShutdown(tenant), "actor or resource still active");
+            if (previous is not null) {
+                var stale = previous;
+                Require(before.Gate.Generation > stale.Generation, "generation advanced");
+                Denied(() => host.SnapshotShutdownAccounting(stale), "stale or foreign tenant isolate");
+                Denied(() => host.CompleteShutdown(stale), "stale or foreign tenant isolate");
+                Denied(() => host.Destroy(stale), "stale or foreign tenant isolate");
+            }
+            Require(host.SnapshotShutdownAccounting(tenant) == before, "denial preserves accounting");
+            host.RetireActor(tenant, actor);
+            var zero = host.SnapshotShutdownAccounting(tenant);
+            Require(zero.Gate.MailRecords == 0 && zero.Gate.MailBytes == 0 &&
+                zero.Gate.CanComplete, "both records refunded at retirement");
+            host.CompleteShutdown(tenant);host.Destroy(tenant);
+            Denied(() => host.SnapshotShutdownAccounting(tenant), "stale or foreign tenant isolate");
+            Require(host.SnapshotShutdownAccounting(peer) == peerBefore, "peer debt retained");
+            previous = tenant;
+        }
+        host.BeginShutdown(peer);host.RetireActor(peer, pa);
+        Require(host.SnapshotShutdownAccounting(peer).Gate.CanComplete, "peer drained");
+        host.CompleteShutdown(peer);host.Destroy(peer);
+        Console.WriteLine("NET_VM_MAIL_GENERATION_DEBT_PASS cycles=128");
     }
 
     private static void RunShutdownGuestCallDebt()
