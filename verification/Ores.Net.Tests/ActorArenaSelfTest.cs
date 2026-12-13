@@ -22,6 +22,11 @@ internal static class ActorArenaSelfTest
         PairedReservationReceiptRaces();
         PersistentRootWithTailTempsDoesNotExhaustArena();
         RetirementSealsAdmissionButAllowsTurnCleanup();
+        CancellationSealsTurnAdmissionWithoutRevokingPins();
+        LexicalChildCancellationAndExitDebt();
+        LexicalDepthBoundaryAndPinnedRetirement();
+        LexicalCancellationAdmissionRace();
+        ChildCancellationRacePreservesParentAndSibling();
         AllRetirementGateOrdersPreserveBudget();
         CrossArenaAuthorityAndGenerationFences();
         ForgedMetadataCannotAcquireMemoryAuthority();
@@ -816,6 +821,309 @@ internal static class ActorArenaSelfTest
         Require(arena.IsReclaimed,
             "turn exit after retirement performs quiescent physical reclaim");
         arena.Dispose();
+    }
+
+    private static void CancellationSealsTurnAdmissionWithoutRevokingPins()
+    {
+        for (int round = 0; round < 64; round++)
+        {
+            using var arena = new ActorArena(4101, 1, 1024, 256, 8, 4, 4);
+            using var sibling = new ActorArena(4102, 1, 1024, 256, 8, 4, 4);
+            var turn = arena.EnterTurn(4101, 1);
+            var root = arena.AllocatePersistent(turn, 8);
+            var scratch = arena.AllocateScratch(turn, 8);
+            arena.Write(turn, root, 0, new byte[] { 17 });
+            arena.WriteScratch(turn, scratch, 0, new byte[] { 29 });
+            var loan = arena.BorrowRead(turn, root);
+            var pin = arena.AcquireLifetimePin(turn);
+            var siblingTurn = sibling.EnterTurn(4102, 1);
+            long reserved = arena.ReservedNativeBytes;
+            OnAnotherCarrier(() =>
+            {
+                Require(turn.RequestCancellation(), "first signal commits");
+                Require(!turn.RequestCancellation(), "duplicate signal is inert");
+                ExpectInvalid(() => arena.AllocatePersistent(turn, 8), "signal does not transfer carrier authority");
+            });
+            Require(turn.IsCancellationRequested && !siblingTurn.IsCancellationRequested, "exact turn isolation");
+            ExpectInvalid(() => arena.AllocatePersistent(turn, 8), "cancel persistent admission");
+            ExpectInvalid(() => arena.AllocateScratch(turn, 8), "cancel scratch admission");
+            ExpectInvalid(() => arena.AcquireLifetimePin(turn), "cancel lifetime-pin admission");
+            ExpectInvalid(() => arena.BorrowRead(turn, root), "cancel read-loan admission");
+            Require(arena.ReservedNativeBytes == reserved &&
+                arena.OutstandingReadLoans == 1 && arena.OutstandingLifetimePins == 1,
+                "denial preserves existing pins and backing");
+            var read = new byte[1];
+            arena.Read(turn, root, 0, read);
+            Require(read[0] == 17, "existing persistent bytes survive");
+            arena.ReadScratch(turn, scratch, 0, read);
+            Require(read[0] == 29, "existing scratch bytes survive");
+            turn.Dispose();
+
+            var replacement = arena.EnterTurn(4101, 1);
+            OnAnotherCarrier(() => Require(!turn.RequestCancellation(), "stale signal denied"));
+            Require(!replacement.IsCancellationRequested, "replacement not cancelled");
+            var extra = arena.AllocatePersistent(replacement, 8);
+            arena.ReleasePersistent(replacement, extra);
+            arena.Read(replacement, root, 0, read);
+            Require(read[0] == 17, "replacement reads existing root");
+            Require(!arena.Retire(), "turn and pins block retirement");
+            replacement.Dispose();
+            Require(!arena.IsReclaimed, "pins outlive physical turn");
+            loan.Dispose();
+            Require(!arena.IsReclaimed, "remaining pin blocks reclamation");
+            pin.Dispose();
+            Require(arena.IsReclaimed && arena.ReservedNativeBytes == 0, "quiescence reclaims");
+            var peer = sibling.AllocatePersistent(siblingTurn, 8);
+            sibling.Write(siblingTurn, peer, 0, new byte[] { 43 });
+            sibling.Read(siblingTurn, peer, 0, read);
+            Require(read[0] == 43, "sibling remains writable");
+            siblingTurn.Dispose();
+            Require(sibling.Retire(), "sibling reclaims independently");
+        }
+        Console.WriteLine("ARENA_TURN_CANCELLATION_PASS cycles=64");
+    }
+
+    private static void LexicalChildCancellationAndExitDebt()
+    {
+        for (int round = 0; round < 64; round++)
+        {
+            using var a = new ActorArena(4201, 1, 1024, 256, 8, 4, 4);
+            using var b = new ActorArena(4202, 1, 1024, 256, 8, 4, 4);
+            using var c = new ActorArena(4203, 1, 1024, 256, 8, 4, 4);
+            using var peer = new ActorArena(4204, 1, 1024, 256, 8, 4, 4);
+            var root = a.EnterTurn(4201, 1);
+            ExpectInvalid(() => b.EnterChildTurn(9999, 1, root), "bad child rolls reservation back");
+            Require(root.LiveChildren == 0, "failed child leaked debt");
+            OnAnotherCarrier(() => ExpectInvalid(() => b.EnterChildTurn(4202, 1, root),
+                "foreign carrier cannot enter lexical child"));
+            var child = b.EnterChildTurn(4202, 1, root);
+            var leaf = c.EnterChildTurn(4203, 1, child);
+            var sibling = peer.EnterTurn(4204, 1);
+            var bytes = c.AllocatePersistent(leaf, 8);
+            c.Write(leaf, bytes, 0, new byte[] { 29 });
+            var pin = c.AcquireLifetimePin(leaf);
+            ExpectInvalid(root.Dispose, "parent exit with child denied");
+            ExpectInvalid(child.Dispose, "child exit with grandchild denied");
+            OnAnotherCarrier(() => Require(root.RequestCancellation(), "root signal commits"));
+            Require(child.IsCancellationRequested && leaf.IsCancellationRequested &&
+                !sibling.IsCancellationRequested, "ancestor isolation");
+            ExpectInvalid(() => c.AllocatePersistent(leaf, 8), "cancelled leaf admission denied");
+            ExpectInvalid(() => c.AcquireLifetimePin(leaf), "cancelled leaf pin denied");
+            var read = new byte[1];
+            c.Read(leaf, bytes, 0, read);
+            Require(read[0] == 29, "existing leaf bytes preserved");
+            Require(!c.Retire(), "leaf pin prevents reclaim");
+            leaf.Dispose();
+            leaf.Dispose();
+            Require(child.LiveChildren == 0 && !c.IsReclaimed, "exact return and pin retention");
+            pin.Dispose();
+            Require(c.IsReclaimed, "quiescent leaf reclaim");
+            child.Dispose();
+            Require(root.LiveChildren == 0, "child return");
+            ExpectInvalid(() => b.EnterChildTurn(4202, 1, root), "cancelled root denies late child");
+            root.Dispose();
+            Require(!root.RequestCancellation() && !child.RequestCancellation(), "terminal handles");
+            var fresh = b.EnterTurn(4202, 1);
+            Require(!fresh.IsCancellationRequested, "independent replacement");
+            var h = b.AllocatePersistent(fresh, 8);
+            b.ReleasePersistent(fresh, h);
+            fresh.Dispose();
+            sibling.Dispose();
+            Require(a.Retire() && b.Retire() && peer.Retire(), "all arenas reclaimed");
+        }
+        Console.WriteLine("ARENA_LEXICAL_CHILD_CANCELLATION_PASS cycles=64");
+    }
+
+    private static void LexicalDepthBoundaryAndPinnedRetirement()
+    {
+        const int depth = 64;
+        const int charge = 1280;
+        for (int round = 0; round < 4; round++)
+        {
+            var budget = new ActorArenaBudget((depth + 1L) * charge);
+            long processBefore = ActorArenaBudget.Process.ReservedBytes;
+            var arenas = new ActorArena[depth + 1];
+            var turns = new ActorArenaTurn[depth];
+            for (int i = 0; i <= depth; i++)
+                arenas[i] = new ActorArena((ulong)(4300 + i), 1, 1024, 256, 4, 4, 2, budget);
+
+            turns[0] = arenas[0].EnterTurn(4300, 1);
+            for (int i = 1; i < depth; i++)
+                turns[i] = arenas[i].EnterChildTurn((ulong)(4300 + i), 1, turns[i - 1]);
+            Require(turns[depth - 1].Signal.Depth == depth, "exact lexical depth boundary");
+            ExpectInvalid(() => arenas[depth].EnterChildTurn((ulong)(4300 + depth), 1, turns[depth - 1]),
+                "depth overflow rejected without parent debt");
+            Require(turns[depth - 1].LiveChildren == 0, "depth rejection preserves debt");
+            // A failed nested admission must not consume the independent destination.
+            using (var independent = arenas[depth].EnterTurn((ulong)(4300 + depth), 1))
+                Require(!independent.IsCancellationRequested, "destination remains independent");
+            Require(arenas[depth].Retire(), "unused destination reclaimed");
+
+            var leaf = arenas[depth - 1];
+            var leafTurn = turns[depth - 1];
+            var root = leaf.AllocatePersistent(leafTurn, 8);
+            leaf.Write(leafTurn, root, 0, new byte[] { 91 });
+            var pins = new ActorArenaLifetimePin[4];
+            for (int i = 0; i < pins.Length; i++)
+                pins[i] = leaf.AcquireLifetimePin(leafTurn);
+            ExpectInvalid(() => leaf.AcquireLifetimePin(leafTurn), "pin quota remains bounded");
+
+            OnAnotherCarrier(() => Require(turns[0].RequestCancellation(), "root cancellation commits"));
+            for (int i = 0; i < depth; i++)
+            {
+                int index = i;
+                Require(turns[i].IsCancellationRequested, "ancestor cancellation reaches every lexical depth");
+                ExpectInvalid(() => arenas[index].AcquireLifetimePin(turns[index]), "cancelled descendant pin denied");
+                Require(!arenas[i].Retire(), "active turn prevents physical reclaim");
+                if (i != depth - 1)
+                    ExpectInvalid(turns[i].Dispose, "parent cannot exit before child");
+            }
+            byte[] read = new byte[1];
+            leaf.Read(leafTurn, root, 0, read);
+            Require(read[0] == 91, "existing bytes survive cancellation and logical retirement");
+
+            for (int i = depth - 1; i >= 0; i--)
+            {
+                turns[i].Dispose();
+                turns[i].Dispose();
+                Require(!turns[i].RequestCancellation(), "exited turn cannot signal replacement");
+                if (i > 0)
+                    Require(turns[i - 1].LiveChildren == 0, "child debt returned exactly once");
+                Require(arenas[i].IsReclaimed == (i != depth - 1), "leaf pins alone retain backing");
+                long expected = (i + (i == depth - 1 ? 0 : 1L)) * charge;
+                // The leaf retains one charge until its last pin; all unexited ancestors retain theirs.
+                if (i == depth - 1) expected = depth * (long)charge;
+                Require(budget.ReservedBytes == expected &&
+                    ActorArenaBudget.Process.ReservedBytes == processBefore + expected,
+                    "exact tenant and process charges through reverse exit");
+            }
+            for (int k = 0; k < pins.Length; k++)
+            {
+                int i = (round + k) % pins.Length;
+                OnAnotherCarrier(() => { pins[i].Dispose(); pins[i].Dispose(); });
+                long expected = k == pins.Length - 1 ? 0 : charge;
+                Require(leaf.OutstandingLifetimePins == pins.Length - 1 - k &&
+                    leaf.IsReclaimed == (expected == 0) &&
+                    leaf.ReservedNativeBytes == expected &&
+                    budget.ReservedBytes == expected &&
+                    ActorArenaBudget.Process.ReservedBytes == processBefore + expected,
+                    "last pin alone completes physical reclaim and exact refund");
+            }
+            foreach (var arena in arenas)
+                Require(arena.Retire() && arena.TryReclaim(), "terminal reclaim remains idempotent");
+        }
+        Console.WriteLine("ARENA_LEXICAL_DEPTH_PIN_RETIREMENT_PASS rounds=4 depth=64 pins=4");
+    }
+
+    private static void LexicalCancellationAdmissionRace()
+    {
+        int accepted = 0, denied = 0;
+        for (int round = 0; round < 128; round++)
+        {
+            using var rootArena = new ActorArena(4401, 1, 1024, 256, 4, 2, 2);
+            using var childArena = new ActorArena(4402, 1, 1024, 256, 4, 2, 2);
+            using var leafArena = new ActorArena(4403, 1, 1024, 256, 4, 2, 2);
+            using var root = rootArena.EnterTurn(4401, 1);
+            using var child = childArena.EnterChildTurn(4402, 1, root);
+            using var barrier = new Barrier(2);
+            bool signalled = false;
+            Exception? signalError = null;
+            var worker = new Thread(() =>
+            {
+                try
+                {
+                    if (!barrier.SignalAndWait(TimeSpan.FromSeconds(5)))
+                        throw new TimeoutException("signal barrier");
+                    signalled = root.RequestCancellation();
+                }
+                catch (Exception error) { signalError = error; }
+            }) { IsBackground = true };
+            worker.Start();
+            ActorArenaTurn? leaf = null;
+            try
+            {
+                Require(barrier.SignalAndWait(TimeSpan.FromSeconds(5)), "admission barrier");
+                try { leaf = leafArena.EnterChildTurn(4403, 1, child); }
+                catch (InvalidOperationException) { }
+            }
+            finally
+            {
+                Require(worker.Join(TimeSpan.FromSeconds(10)), "cancellation worker completes");
+            }
+            if (signalError is not null)
+                System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(signalError).Throw();
+            Require(signalled && child.IsCancellationRequested, "ancestor signal visible after join");
+            if (leaf is not null)
+            {
+                accepted++;
+                Require(child.LiveChildren == 1 && leaf.IsCancellationRequested,
+                    "racing accepted child retains debt and inherits cancellation");
+                ExpectInvalid(child.Dispose, "accepted child blocks parent exit");
+                ExpectInvalid(() => leafArena.AcquireLifetimePin(leaf), "cancelled leaf cannot admit pin");
+                leaf.Dispose();
+                leaf.Dispose();
+            }
+            else { denied++; }
+            Require(child.LiveChildren == 0, "no missing or duplicated child debt");
+            ExpectInvalid(() => leafArena.EnterChildTurn(4403, 1, child),
+                "admission after completed cancellation denied");
+            Require(child.LiveChildren == 0, "post-cancellation rejection is neutral");
+            child.Dispose();
+            Require(root.LiveChildren == 0, "root debt returned exactly once");
+            root.Dispose();
+            Require(rootArena.Retire() && childArena.Retire() && leafArena.Retire(),
+                "race leaves no physical retirement obligation");
+        }
+        Require(accepted + denied == 128, "all races accounted");
+        Console.WriteLine($"ARENA_LEXICAL_CANCEL_ADMISSION_RACE_PASS accepted={accepted} denied={denied}");
+    }
+
+    private static void ChildCancellationRacePreservesParentAndSibling()
+    {
+        for (int round = 0; round < 64; round++)
+        {
+            using var a = new ActorArena(4501, 1, 1024, 256, 8, 4, 4);
+            using var b = new ActorArena(4502, 1, 1024, 256, 8, 4, 4);
+            using var c = new ActorArena(4503, 1, 1024, 256, 8, 4, 4);
+            using var root = a.EnterTurn(4501, 1);
+            using var child = b.EnterChildTurn(4502, 1, root);
+            using var leaf = c.EnterChildTurn(4503, 1, child);
+            var payload = c.AllocatePersistent(leaf, 8);
+            c.Write(leaf, payload, 0, new byte[] { 29 });
+            using var pin = c.AcquireLifetimePin(leaf);
+            using var gate = new Barrier(4);
+            var tasks = new Task<bool>[4];
+            for (int i = 0; i < tasks.Length; i++)
+                tasks[i] = Task.Factory.StartNew(() =>
+                {
+                    if (!gate.SignalAndWait(TimeSpan.FromSeconds(5)))
+                        throw new TimeoutException("child cancellation barrier");
+                    return child.RequestCancellation();
+                }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+            Require(Task.WaitAll(tasks, TimeSpan.FromSeconds(10)), "child signal workers finish");
+            Require(tasks.Count(t => t.Result) == 1, "exactly one child cancellation commits");
+            Require(child.IsCancellationRequested && leaf.IsCancellationRequested &&
+                !root.IsCancellationRequested, "child cancellation does not seal parent");
+            ExpectInvalid(() => c.AcquireLifetimePin(leaf), "cancelled leaf cannot admit pin");
+            var read = new byte[1];
+            c.Read(leaf, payload, 0, read);
+            Require(read[0] == 29, "existing pinned payload survives signal");
+            leaf.Dispose();
+            Require(child.LiveChildren == 0, "leaf debt returned");
+            child.Dispose();
+            Require(root.LiveChildren == 0, "child debt returned");
+            using var sibling = b.EnterChildTurn(4502, 1, root);
+            Require(!sibling.IsCancellationRequested && !child.RequestCancellation(),
+                "fresh sibling is isolated from old signal");
+            var fresh = b.AllocatePersistent(sibling, 8);
+            b.ReleasePersistent(sibling, fresh);
+            sibling.Dispose();
+            root.Dispose();
+            Require(!c.Retire(), "outstanding leaf pin retains backing");
+            pin.Dispose();
+            Require(c.IsReclaimed && a.Retire() && b.Retire(), "all arenas reclaim");
+        }
+        Console.WriteLine("ARENA_CHILD_SIGNAL_RACE_PASS cycles=64 competing_signals=256");
     }
 
     private static void CrossArenaAuthorityAndGenerationFences()

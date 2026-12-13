@@ -80,6 +80,9 @@ public static class GuestResults
     public static string UnwrapTextErr(GuestResultI64 value) => value.TextError
         ?? throw new GuestPanicSignal(CreateError("called Result::unwrap_err() on Ok"));
     public static bool TextEquals(string left, string right) => string.Equals(left, right, StringComparison.Ordinal);
+    public static string ConcatText(string left, string right) => string.Concat(left, right);
+    public static string ReplaceLiteralText(string text, string needle, string replacement) =>
+        text.Replace(needle, replacement, StringComparison.Ordinal);
     public static long UnwrapOption(bool present, long value) => present ? value
         : throw new GuestThrowSignal(new GuestError("OptionUnwrapError", "called Option::unwrap() on None"));
     private static GuestThrowSignal ResultUnwrapFailure(GuestResultI64 value) =>

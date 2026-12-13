@@ -93,6 +93,18 @@ internal sealed class OwnerCompletionPump
     {
         lock(_gate){_sealed=true;Monitor.Pulse(_gate);}
     }
+    // Coherent diagnostic observation, not physical retirement or admission authority.
+    internal readonly record struct ResourceSnapshot(int Capacity,int Free,int Reserved,
+        int Ready,int Running,int Retired,bool Sealed,bool Drained);
+    internal ResourceSnapshot Snapshot()
+    {
+        lock(_gate)
+        {
+            int running=_active?1:0;
+            return new(_slots.Length,_freeCount,_live-_queued-running,_queued,running,
+                _slots.Length-_freeCount-_live,_sealed,_sealed&&_live==0&&!_active);
+        }
+    }
     internal bool CanDispatchHere()
     {
         if(!ReferenceEquals(Thread.CurrentThread,_owner))return false;

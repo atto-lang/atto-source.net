@@ -48,8 +48,9 @@ internal static class CfgCilEmitter
             throw new FormatException("Tagged callable results require module CIL emission");
         if (CfgGuestResultEmitter.Uses(graph))
             throw new FormatException("Guest Result requires module CIL emission");
+        MemberReferenceHandle refinementViolation = default;
         CilEmitter.EmitLibraryCore(outputFile, (metadata, bodies) =>
-            WriteMethod(graph, metadata, bodies, null, null));
+            WriteMethod(graph, metadata, bodies, null, null, ref refinementViolation));
     }
 
     public static void EmitLibrary(VerifiedCfgModule module, string outputFile)
@@ -59,18 +60,36 @@ internal static class CfgCilEmitter
         CilEmitter.PublishLibraryBytes(outputFile,BuildLibrary(module));
     }
 
+    private static MemberReferenceHandle AddRefinementViolationConstructor(MetadataBuilder metadata)
+    {
+        var runtime = metadata.AddAssemblyReference(
+            metadata.GetOrAddString("Ores.Net.Runtime"),
+            new Version(1, 0, 0, 0), default, default, default, default);
+        var type = metadata.AddTypeReference(runtime,
+            metadata.GetOrAddString("Ores.Net.Runtime"),
+            metadata.GetOrAddString("RefinementViolationException"));
+        var signature = new BlobBuilder();
+        new BlobEncoder(signature).MethodSignature(isInstanceMethod: true).Parameters(
+            0, result => result.Void(), _ => { });
+        return metadata.AddMemberReference(type,
+            metadata.GetOrAddString(".ctor"), metadata.GetOrAddBlob(signature));
+    }
+
     internal static byte[] BuildLibrary(VerifiedCfgModule module)
     {
         ArgumentNullException.ThrowIfNull(module);
+        MemberReferenceHandle refinementViolation = default;
         return CilEmitter.BuildLibraryModuleCore(module,
             (graph, metadata, bodies, handles, guest) =>
-                WriteMethod(graph, metadata, bodies, handles, guest));
+                WriteMethod(graph, metadata, bodies, handles, guest, ref refinementViolation));
     }
 
     private static (int BodyOffset, BlobBuilder Code, BlobBuilder? Locals) WriteMethod(
         VerifiedCfgFunction graph, MetadataBuilder metadata,
         MethodBodyStreamEncoder bodies,
-        IReadOnlyDictionary<string, MethodDefinitionHandle>? handles, CfgGuestResultEmitter? guest)
+        IReadOnlyDictionary<string, MethodDefinitionHandle>? handles,
+        CfgGuestResultEmitter? guest,
+        ref MemberReferenceHandle refinementViolation)
     {
             var blocks = graph.Blocks;
             int valueCount = blocks.Sum(b => b.Parameters.Count + b.Instructions.Count);
@@ -141,12 +160,15 @@ internal static class CfgCilEmitter
             MemberReferenceHandle deferredStdout = default;
             foreach (var block in blocks)
                 labels.Add(block.Name, il.DefineLabel());
+            var protectedBlock = blocks.SingleOrDefault(b => b.OverflowTarget is not null);
+            var tryStart = protectedBlock is null ? default : il.DefineLabel();
+            var handlerEnd = protectedBlock is null ? default : il.DefineLabel();
 
             // The input list is not required to put its entry block first.
             // A jump to the entry is explicit; there is no implicit fallthrough.
             il.Branch(ILOpCode.Br, labels[graph.Entry]);
 
-            void Transfer(string destination, IReadOnlyList<int> arguments)
+            void Transfer(string destination, IReadOnlyList<int> arguments, bool leave = false)
             {
                 var scratch = targetScratch[destination];
                 var destinationParameters = targetParameters[destination];
@@ -164,12 +186,21 @@ internal static class CfgCilEmitter
                     il.LoadLocal(scratch[i]);
                     il.StoreLocal(destinationParameters[i].Id);
                 }
-                il.Branch(ILOpCode.Br, labels[destination]);
+                il.Branch(leave ? ILOpCode.Leave : ILOpCode.Br, labels[destination]);
             }
 
             foreach (var block in blocks)
             {
                 il.MarkLabel(labels[block.Name]);
+                bool isProtected = block.OverflowTarget is not null;
+                bool isHandler = protectedBlock?.OverflowTarget == block.Name;
+                if (isProtected)
+                {
+                    // Ordinary branches land just outside the protected range.
+                    il.OpCode(ILOpCode.Nop);
+                    il.MarkLabel(tryStart);
+                }
+                if (isHandler) il.OpCode(ILOpCode.Pop);
                 foreach (var op in block.Instructions)
                 {
                     switch (op.Opcode)
@@ -346,6 +377,32 @@ internal static class CfgCilEmitter
                                 _ => ILOpCode.Shr
                             });
                             break;
+                        case CfgOpcode.CheckedI32:
+                            il.LoadLocal(op.Left!.Value);
+                            il.OpCode(ILOpCode.Conv_ovf_i4);
+                            il.OpCode(ILOpCode.Conv_i8);
+                            break;
+                        case CfgOpcode.CheckRefinement:
+                        {
+                            if (refinementViolation.IsNil)
+                                refinementViolation = AddRefinementViolationConstructor(metadata);
+                            var invalid = il.DefineLabel();
+                            var valid = il.DefineLabel();
+                            il.LoadLocal(op.Left!.Value);
+                            il.LoadLocal(op.Arguments![0]);
+                            il.Branch(ILOpCode.Blt, invalid);
+                            il.LoadLocal(op.Left.Value);
+                            il.LoadLocal(op.Arguments[1]);
+                            il.Branch(ILOpCode.Bgt, invalid);
+                            il.Branch(ILOpCode.Br, valid);
+                            il.MarkLabel(invalid);
+                            il.OpCode(ILOpCode.Newobj);
+                            il.Token(refinementViolation);
+                            il.OpCode(ILOpCode.Throw);
+                            il.MarkLabel(valid);
+                            il.LoadLocal(op.Left.Value);
+                            break;
+                        }
                         case CfgOpcode.CheckedAdd:
                         case CfgOpcode.CheckedSubtract:
                         case CfgOpcode.CheckedMultiply:
@@ -414,7 +471,7 @@ internal static class CfgCilEmitter
                         guest.WriteSignal(il, signal);
                         break;
                     case CfgJump jump:
-                        Transfer(jump.Target, jump.Arguments);
+                        Transfer(jump.Target, jump.Arguments, isProtected || isHandler);
                         break;
                     case CfgBranch conditional:
                         // brtrue consumes the condition and leaves an empty
@@ -429,6 +486,14 @@ internal static class CfgCilEmitter
                     default:
                         throw new FormatException("Unverified CFG terminator");
                 }
+                if (isHandler) il.MarkLabel(handlerEnd);
+            }
+            if (protectedBlock is not null)
+            {
+                var overflowType = metadata.AddTypeReference(MetadataTokens.AssemblyReferenceHandle(1),
+                    metadata.GetOrAddString("System"), metadata.GetOrAddString("OverflowException"));
+                var handlerStart = labels[protectedBlock.OverflowTarget!];
+                flow.AddCatchRegion(tryStart, handlerStart, handlerStart, handlerEnd, overflowType);
             }
 
             // An explicit byte budget keeps CIL assembly serialization
@@ -438,10 +503,10 @@ internal static class CfgCilEmitter
                 throw new FormatException("CFG CIL bytecode budget exceeded");
 
             // Every block is entered with an empty stack, each instruction
-            // stores its result immediately, and the maximum temporary depth
-            // is two (binary operation); control-flow edges never merge stacks.
+            // stores its result immediately. Only multi-operand calls exceed
+            // two stack slots; control-flow edges never merge stacks.
             int maxStack = Math.Max(2, blocks.SelectMany(b => b.Instructions)
-                .Where(op => op.Opcode is CfgOpcode.Call or CfgOpcode.TrapCall)
+                .Where(op => op.Opcode is CfgOpcode.Call or CfgOpcode.TrapCall or CfgOpcode.GuestTextReplaceLiteral)
                 .Select(op => op.Arguments!.Count).DefaultIfEmpty(0).Max());
             int offset = bodies.AddMethodBody(il, maxStack: maxStack,
                 localVariablesSignature: signature,
