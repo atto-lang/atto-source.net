@@ -10,6 +10,7 @@ internal static class Program
     static void Finish(R.WorkHandle w){w.Run(b=>b[0]=42);Check(w.Settle((b,e)=>Check(e is null&&b[0]==42)) is null);}
     static void Main(){
         PhysicalTail.Run();
+        ReceiptProduct.Run();
         int cases=0,completions=0,races=0;
         for(int mode=0;mode<16;mode++)for(int repeat=0;repeat<4;repeat++){
             var r=Make();var peer=Make();var p=r.Register(1,8);var q=r.Register(1,8);r.Register(1,8);

@@ -31,9 +31,12 @@ jobs:
             timeout 120 dotnet run --project "$p" -c "$mode" | tee "$RUNNER_TEMP/$mode.log"
             grep -Fx 'NET_PHYSICAL_TAIL_PASS cases=64 reads=128 joins=128 seal_races=128' "$RUNNER_TEMP/$mode.log"
             grep -Fx 'NET_MULTIPOOL_PASS cases=64 completions=128 admission_races=128 abandoned=1 worker_fault=1' "$RUNNER_TEMP/$mode.log"
+            grep -Fx 'NET_RECEIPT_PRODUCT_PASS histories=11520 leases=46080 receipts=23040 quarantine=64' "$RUNNER_TEMP/$mode.log"
           done
           dotnet publish "$p" -c Release -r linux-x64 --self-contained true -p:PublishAot=true -o "$RUNNER_TEMP/native"
           file "$RUNNER_TEMP/native/PoolRetirementRegistryV1Smoke" | grep -F 'ELF 64-bit'
           timeout 120 "$RUNNER_TEMP/native/PoolRetirementRegistryV1Smoke" | tee "$RUNNER_TEMP/aot.log"
           grep -Fx 'NET_PHYSICAL_TAIL_PASS cases=64 reads=128 joins=128 seal_races=128' "$RUNNER_TEMP/aot.log"
           grep -Fx 'NET_MULTIPOOL_PASS cases=64 completions=128 admission_races=128 abandoned=1 worker_fault=1' "$RUNNER_TEMP/aot.log"
+          grep -Fx 'NET_RECEIPT_PRODUCT_PASS histories=11520 leases=46080 receipts=23040 quarantine=64' "$RUNNER_TEMP/aot.log"
+          git diff --exit-code HEAD --
