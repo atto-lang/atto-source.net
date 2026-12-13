@@ -707,6 +707,10 @@ public sealed class ActorRuntime : IDisposable
     }
 
     public void Send(ActorRef destination, ReadOnlySpan<byte> payload)
+        => SendMailboxMessage(destination, payload);
+
+    // Bounded in-process mailbox admission, not transport I/O.
+    internal void SendMailboxMessage(ActorRef destination, ReadOnlySpan<byte> payload)
     {
         ActorCell cell = Lookup(destination);
 
@@ -813,6 +817,28 @@ public sealed class ActorRuntime : IDisposable
         if (actor != cell.Reference)
             throw new InvalidOperationException("Actor reference is stale");
         return cell.Terminated.Task;
+    }
+
+    // The state write and Stop use the same cell gate. Only a physical turn
+    // carrying this cell's exact context may publish a protocol transition.
+    internal bool TryPublishProtocolState(ActorContext context,
+        ref ProtocolPublishedState state, ProtocolPublishedState staged)
+    {
+        ActorCell? cell;
+        lock (_gate)
+        {
+            if (_closed || !_actors.TryGetValue(context.Self.Id, out cell) ||
+                cell.Reference != context.Self)
+                return false;
+        }
+        lock (cell.Gate)
+        {
+            if (cell.Stopping || !cell.Mailbox.Authorizes(context.Self))
+                return false;
+            context.ValidateActiveTurn();
+            state = staged;
+            return true;
+        }
     }
 
     // Statically bound capability-provider dispatch. This is the existing
@@ -1156,8 +1182,7 @@ public sealed class ActorRuntime : IDisposable
         // Only the physical finalizer disposes I/O: in-flight actor turns
         // must finish before their private DATA buffers can be scrubbed.
         cell.Io.Dispose();
-        cell.Arena.Retire();
-        cell.Arena.TryReclaim();
+        bool reclaimed = cell.Arena.Retire();
         _pubSub.RetireActor(cell.Reference);
 
         lock (_gate)
@@ -1166,14 +1191,31 @@ public sealed class ActorRuntime : IDisposable
                 ReferenceEquals(current, cell))
                 _actors.Remove(cell.Reference.Id);
         }
-        // The observer capability is a terminal *outcome*, not just a
-        // physical-retirement notification. Do not retain or expose a
-        // thrown guest exception (which could capture actor-private data).
-        if (cell.Faulted)
-            cell.Terminated.TrySetException(new InvalidOperationException(
+        // Logical retirement frees the registry slot. External owners may
+        // still hold the native arena, so gate the terminal outcome on its
+        // exact reclamation without blocking a carrier.
+        if (reclaimed)
+            PublishTermination(cell.Terminated, cell.Faulted);
+        else
+            _ = PublishAfterReclamationAsync(cell.Arena.WaitForReclamationAsync(),
+                cell.Terminated, cell.Faulted);
+    }
+
+    private static async Task PublishAfterReclamationAsync(Task reclaimed,
+        TaskCompletionSource terminated, bool faulted)
+    {
+        await reclaimed.ConfigureAwait(false);
+        PublishTermination(terminated, faulted);
+    }
+
+    private static void PublishTermination(TaskCompletionSource terminated, bool faulted)
+    {
+        // Keep actor-private data in the actor. Only publish the outcome.
+        if (faulted)
+            terminated.SetException(new InvalidOperationException(
                 "Actor terminated after an unhandled fault"));
         else
-            cell.Terminated.TrySetResult();
+            terminated.SetResult();
     }
 
     private void EnsureOpenLocked()

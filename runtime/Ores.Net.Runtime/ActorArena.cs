@@ -291,6 +291,7 @@ public unsafe sealed class ActorArena : IDisposable
     private Thread? _activeCarrier;
     private bool _retired;
     private bool _reclaimed;
+    private TaskCompletionSource? _reclamation;
     private bool _budgetRefunded;
     private ActorArenaBudget.Reservation? _eagerReservation, _persistentReservation, _scratchReservation;
 
@@ -963,6 +964,16 @@ public unsafe sealed class ActorArena : IDisposable
         }
     }
 
+    internal Task WaitForReclamationAsync()
+    {
+        lock (_gate)
+        {
+            if (_reclaimed)
+                return Task.CompletedTask;
+            return (_reclamation ??= new(TaskCreationOptions.RunContinuationsAsynchronously)).Task;
+        }
+    }
+
     public void Dispose()
     {
         Retire();
@@ -1190,6 +1201,8 @@ public unsafe sealed class ActorArena : IDisposable
         _persistentLiveBytes = 0;
         _scratchHighWater = 0;
         _reclaimed = true;
+        _reclamation?.SetResult();
+        _reclamation = null;
         return true;
     }
 
