@@ -74,6 +74,7 @@ public static class OresSourceModuleCompiler
             ["core/num"] = ("core", "Atto.Lib.Core.Num", "42b0adc66e34c44918538e71b3b6de935ee2c48e0b047ac443191db35614e1e3"),
             ["core/cmp"] = ("core", "Atto.Lib.Core.Cmp", "798cc7fd12f6e679ed4c7bf6876c8685bd8c59f0168c06d8fdb0883a3b05dafe"),
             ["core/mem"] = ("core", "Atto.Lib.Core.Mem", "8450235b9d7194f44910423738dfb395ab15753860e78bb7abee36d51b094fe4"),
+            ["core/byte_budget"] = ("core", "Atto.Lib.Core.ByteBudget", "862f0393fab9df148f376cc84ed27e10cf68082a8899e2ba67e600d561e3b31a"),
             ["alloc/capacity_plan"] = ("alloc", "Atto.Lib.Alloc.CapacityPlan", "1091afb10d0438ff19cbdde38c1a643543f45fe6dec275819063a12f09a2e428"),
             ["std/stream_watermarks"] = ("std", "Atto.Lib.Std.StreamWatermarks", "e68572c4e9af518416894bcdae6cad20bed7f9d464793f84be795e8901f60eae"),
             ["core/utf8_width_v1"] = ("core", "Atto.Lib.Core.Utf8WidthV1", "77e2b3fc4dc2ef41b261d63dddc92a8ebb8c309f8faca691d6dc78e26deabdbd"),

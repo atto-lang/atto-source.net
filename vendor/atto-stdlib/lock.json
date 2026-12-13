@@ -19,6 +19,13 @@
       "source_sha256": "8814fd504c414006570ae06b4059b777c84ef02882f6175978bb472a2bf1e6f6",
       "module_wrap": true,
       "output_sha256": "e68572c4e9af518416894bcdae6cad20bed7f9d464793f84be795e8901f60eae"
+    },
+    {
+      "source": "stdlib/core/byte_budget.atto",
+      "output": "stdlib/core/byte_budget.atto",
+      "source_sha256": "3114bd9b4d15ec8088d1a1b8d4f1411e65e4aa7a4766cf624529c6e3feb58e2e",
+      "module_wrap": true,
+      "output_sha256": "862f0393fab9df148f376cc84ed27e10cf68082a8899e2ba67e600d561e3b31a"
     }
   ]
 }
