@@ -348,9 +348,37 @@ static class Program
         }
         Console.WriteLine("PASS capacity races=400 HOST_ONLY");
     }
+
+    private static void AuthorityRaces()
+    {
+        for (int i = 0; i < 100; i++)
+        {
+            var l = Loop(3, 1); var h = Need(l.Open());
+            L.Pending? a = null, b = null;
+            Race(() => a = l.Prepare(h, "Read"), () => b = l.Prepare(h, "Read"));
+            Check((a is not null) != (b is not null));
+            var p = Need(a ?? b);
+            Check(!l.Abort(h) && l.Open() is null);
+            bool admitted = false; var outcome = L.Cancellation.Rejected;
+            Race(() => admitted = l.Admit(p), () => outcome = l.CancelOutcome(p));
+            Check(outcome == (admitted ? L.Cancellation.OutcomeUnknown : L.Cancellation.NotAdmitted));
+            Check(!l.Admit(p) && !l.Commit(p) && !l.Cancel(p));
+            h = Need(l.Open()); L.Pending? pending = null; bool aborted = false;
+            Race(() => pending = l.Prepare(h, "Read"), () => aborted = l.Abort(h));
+            Check((pending is not null) != aborted);
+            if (pending is not null) Check(l.Cancel(pending));
+            Check(l.Abort(Need(l.Open())) && l.Open() is null);
+            var m = Loop(2, 1); var q = Need(m.Prepare(Need(m.Open()), "Read"));
+            bool r = false, t = false;
+            Race(() => r = m.Restart(), () => t = m.Restart());
+            Check(r != t && m.Open() is null && !m.Restart() && !m.Admit(q) && !m.Cancel(q));
+        }
+        Console.WriteLine("PASS authority races=400 HOST_ONLY");
+    }
+
     public static void Main()
     {
-        Boundaries(); Differential(); RestartMatrix(); OrdinalMatrix(); CollidingAuthorities(); CapacityMatrix(); Races(); CapacityRaces();
+        Boundaries(); Differential(); RestartMatrix(); OrdinalMatrix(); CollidingAuthorities(); CapacityMatrix(); Races(); CapacityRaces(); AuthorityRaces();
         Console.WriteLine("ATTO_PROTOCOL_HOST_ONLY_PASS");
         Console.WriteLine("ATTO_PROTOCOL_GUEST_NOT_EXECUTED");
     }
