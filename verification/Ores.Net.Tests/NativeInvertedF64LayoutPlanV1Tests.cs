@@ -29,8 +29,32 @@ internal static class NativeInvertedF64LayoutPlanV1Tests
         throw new Exception("Invalid physical index admitted: " + reason);
     }
 
+    // A read-only interface can return different data during repeated
+    // enumeration. Validate and publish exactly one privately captured schema.
+    private sealed class ChangingSchema : IReadOnlyList<string>
+    {
+        private int _enumerations;
+        public int Count => 2;
+        public string this[int index] => index switch
+        {
+            0 => "a", 1 => "b", _ => throw new ArgumentOutOfRangeException(nameof(index))
+        };
+        public IEnumerator<string> GetEnumerator()
+        {
+            yield return ++_enumerations == 1 ? "a" : "bad name";
+            yield return "b";
+        }
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
     internal static void Run()
     {
+        var captured = NativeInvertedF64LayoutVerifierV1.Verify(
+            new("Particle", 3, new ChangingSchema(), ActorDataLayout.Soa));
+        Require(captured.Fields == 2 && captured.FieldNames[0] == "a" &&
+            captured.FieldNames[1] == "b" && captured.ByteLength == 48 &&
+            captured.DescriptorIdentity.Contains("a,b", StringComparison.Ordinal),
+            "schema validation, byte sizing and publication use one captured sequence");
         // Metadata-only layout work must NEVER accidentally turn into
         // guest source admission. Both independent native frontends must
         // reject the same declaration with an exact lexical offset.

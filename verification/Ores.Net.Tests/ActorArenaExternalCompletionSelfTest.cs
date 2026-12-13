@@ -1,6 +1,9 @@
 using System;
 using System.Threading;
 using System.Threading.Tasks;
+using System.IO.Pipes;
+using System.Net;
+using System.Net.Sockets;
 using Ores.Net.Runtime;
 
 // Same exact regression executes in CoreCLR and standalone NativeAOT.
@@ -92,6 +95,9 @@ internal static class ActorArenaExternalCompletionSelfTest
         RacePhysicalOwnersAndRetirement();
         OverlappingIncarnationsAndDuplicateRelease();
         OverlappingFaultAndCancellation();
+        PhysicalPipeCompletionAfterObserverCancellation();
+        TwoPhysicalPipeReceiptsWithCancellation();
+        ActorTerminationWaitsForSocketSettlement();
         Console.WriteLine("ATTO_NET_EXTERNAL_COMPLETION_PIN_BEFORE_START_PASS");
     }
 
@@ -386,12 +392,243 @@ internal static class ActorArenaExternalCompletionSelfTest
         Console.WriteLine("ATTO_NET_OVERLAPPING_FAULT_CANCEL_PASS cycles=64");
     }
 
+    // Actual OS-backed pipe read; cancellation of an observer is not a
+    // terminal receipt from the physical operation. No guest pointer crosses await.
+    private static void PhysicalPipeCompletionAfterObserverCancellation()
+    {
+        const int bytes = 1280;
+        var budget = new ActorArenaBudget(bytes);
+        long baseline = ActorArenaBudget.Process.ReservedBytes;
+        for (int cycle = 0; cycle < 32; ++cycle)
+        {
+            ulong epoch = (ulong)cycle + 1;
+            using var arena = new ActorArena(3014, epoch, 1024, 256, 4, 2, 2, budget);
+            string pipeName = NewPhysicalPipeName();
+            using var server = new NamedPipeServerStream(pipeName,
+                PipeDirection.In, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
+            using var client = new NamedPipeClientStream(".", pipeName,
+                PipeDirection.Out, PipeOptions.Asynchronous);
+            var connecting = server.WaitForConnectionAsync();
+            client.ConnectAsync().WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult();
+            connecting.WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult();
+            var data = new byte[1];
+            using var observerCancellation = new CancellationTokenSource();
+            var other = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+            Task<int> physical, peer;
+            using (var turn = arena.EnterTurn(3014, epoch))
+            {
+                physical = arena.TrackExternalCompletion<int>(turn, () =>
+                {
+                    Require(arena.OutstandingLifetimePins == 1, "read must be pinned before start");
+                    return server.ReadAsync(data.AsMemory()).AsTask();
+                });
+                peer = arena.TrackExternalCompletion<int>(turn, () => other.Task);
+                Require(arena.OutstandingLifetimePins == 2 && !physical.IsCompleted, "two live physical receipts");
+            }
+            var observer = physical.WaitAsync(observerCancellation.Token);
+            observerCancellation.Cancel();
+            try { observer.GetAwaiter().GetResult(); throw new Exception("observer unexpectedly succeeded"); }
+            catch (OperationCanceledException e) when (e.CancellationToken == observerCancellation.Token) { }
+            Require(!physical.IsCompleted && arena.OutstandingLifetimePins == 2,
+                "cancelled observer is not terminal I/O");
+            Require(!arena.Retire() && arena.IsRetired && !arena.IsReclaimed, "STOP waits for physical owners");
+            other.SetResult(43);
+            Require(peer.WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult() == 43, "peer result");
+            Require(arena.OutstandingLifetimePins == 1 && budget.ReservedBytes == bytes &&
+                ActorArenaBudget.Process.ReservedBytes == baseline + bytes && !arena.IsReclaimed,
+                "stalled read retains all backing after peer settles");
+            if ((cycle & 1) == 0)
+            {
+                client.WriteAsync(new byte[] { 42 }.AsMemory()).AsTask().WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult();
+                Require(physical.WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult() == 1 && data[0] == 42, "real read value");
+            }
+            else
+            {
+                client.Dispose();
+                Require(physical.WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult() == 0, "real EOF");
+            }
+            Require(arena.IsReclaimed && arena.OutstandingLifetimePins == 0 && budget.ReservedBytes == 0 &&
+                ActorArenaBudget.Process.ReservedBytes == baseline && arena.ReservedNativeBytes == 0,
+                "actual I/O receipt releases final charge before observer");
+            Require(arena.Retire() && budget.ReservedBytes == 0, "retire replay");
+        }
+        Console.WriteLine("ATTO_NET_PIPE_PHYSICAL_COMPLETION_PASS cycles=32 data=16 eof=16");
+    }
+
+    // Unlike observer cancellation, this token belongs to the actual read.
+    // A second independent OS read retains its own credit regardless of order.
+    private static void TwoPhysicalPipeReceiptsWithCancellation()
+    {
+        const int bytes = 1280;
+        var budget = new ActorArenaBudget(bytes);
+        long baseline = ActorArenaBudget.Process.ReservedBytes;
+        for (int cycle = 0; cycle < 32; ++cycle)
+        {
+            ulong epoch = (ulong)cycle + 1;
+            using var arena = new ActorArena(3015, epoch, 1024, 256, 4, 2, 2, budget);
+            string nameA = NewPhysicalPipeName();
+            string nameB = NewPhysicalPipeName();
+            Require(nameA != nameB, "independent physical pipe identities");
+            using var a = new NamedPipeServerStream(nameA, PipeDirection.In, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
+            using var b = new NamedPipeServerStream(nameB, PipeDirection.In, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
+            using var ac = new NamedPipeClientStream(".", nameA, PipeDirection.Out, PipeOptions.Asynchronous);
+            using var bc = new NamedPipeClientStream(".", nameB, PipeDirection.Out, PipeOptions.Asynchronous);
+            Task.WhenAll(a.WaitForConnectionAsync(), b.WaitForConnectionAsync(), ac.ConnectAsync(), bc.ConnectAsync())
+                .WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult();
+            using var ioCancellation = new CancellationTokenSource();
+            var left = new byte[1];
+            var right = new byte[1];
+            Task<int> cancelled, data;
+            using (var turn = arena.EnterTurn(3015, epoch))
+            {
+                cancelled = arena.TrackExternalCompletion<int>(turn, () => a.ReadAsync(left.AsMemory(), ioCancellation.Token).AsTask());
+                data = arena.TrackExternalCompletion<int>(turn, () => b.ReadAsync(right.AsMemory()).AsTask());
+                Require(!cancelled.IsCompleted && !data.IsCompleted && arena.OutstandingLifetimePins == 2, "two OS operations pending");
+            }
+            Require(!arena.Retire() && budget.ReservedBytes == bytes, "STOP retains both actual operations");
+            void SettleCancellation()
+            {
+                ioCancellation.Cancel();
+                try { cancelled.WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult(); }
+                catch (OperationCanceledException e) when (e.CancellationToken == ioCancellation.Token) { return; }
+                throw new Exception("physical cancellation did not preserve token");
+            }
+            void SettleData()
+            {
+                bc.WriteAsync(new byte[] { 42 }.AsMemory()).AsTask().WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult();
+                Require(data.WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult() == 1 && right[0] == 42, "peer OS read result");
+            }
+            if ((cycle & 1) == 0) SettleCancellation(); else SettleData();
+            Require(!arena.IsReclaimed && arena.OutstandingLifetimePins == 1 && budget.ReservedBytes == bytes &&
+                ActorArenaBudget.Process.ReservedBytes == baseline + bytes, "one physical owner still holds backing");
+            if ((cycle & 1) == 0)
+            {
+                Require(!data.IsCompleted, "cancellation must not settle peer pipe");
+                SettleData();
+            }
+            else
+            {
+                Require(!cancelled.IsCompleted, "data must not settle other pipe");
+                SettleCancellation();
+            }
+            Require(arena.IsReclaimed && arena.OutstandingLifetimePins == 0 && arena.ReservedNativeBytes == 0 &&
+                budget.ReservedBytes == 0 && ActorArenaBudget.Process.ReservedBytes == baseline, "two actual terminal receipts refund once");
+            Require(arena.Retire() && budget.ReservedBytes == 0, "idempotent retirement");
+        }
+        Console.WriteLine("ATTO_NET_DUAL_PIPE_PHYSICAL_CANCEL_PASS cycles=32 cancel_first=16 data_first=16");
+    }
+
+    private static void ActorTerminationWaitsForSocketSettlement()
+    {
+        var timeout = TimeSpan.FromSeconds(5);
+        using var listener = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+        listener.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+        listener.Listen(1);
+        using var sending = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+        using var socketTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        sending.ConnectAsync(listener.LocalEndPoint!, socketTimeout.Token).AsTask().GetAwaiter().GetResult();
+        using var receiving = listener.AcceptAsync(socketTimeout.Token).AsTask().GetAwaiter().GetResult();
+
+        foreach (string terminal in new[] { "stop", "drain", "fault" })
+        {
+            using var runtime = new ActorRuntime(new ActorRuntimeOptions
+            {
+                ActorPersistentBytes = 1024,
+                ActorScratchBytes = 256,
+                MaxActors = 2,
+                NativeBudgetBytes = 2560,
+            });
+            var readReady = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var settle = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var started = new TaskCompletionSource<Task>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var reader = runtime.Spawn(ActorKind.Private, (context, _) =>
+            {
+                started.SetResult(context.TrackExternalCompletion(async () =>
+                {
+                    byte[] data = new byte[1];
+                    int read = await receiving.ReceiveAsync(data.AsMemory(), SocketFlags.None, socketTimeout.Token)
+                        .ConfigureAwait(false);
+                    readReady.SetResult(read == 1 ? data[0] : -1);
+                    await settle.Task.ConfigureAwait(false);
+                }));
+                if (terminal == "fault")
+                    throw new ApplicationException("actor fault with pending socket settlement");
+            });
+            Task termination = runtime.ObserveTermination(reader);
+            long readerBytes = runtime.NativeReservedBytes;
+            try
+            {
+                runtime.Send(reader, []);
+                Task physical = started.Task.WaitAsync(timeout).GetAwaiter().GetResult();
+                Require(sending.SendAsync(new byte[] { 42 }.AsMemory(), SocketFlags.None, socketTimeout.Token)
+                    .AsTask().GetAwaiter().GetResult() == 1, "write to the actor's loopback peer");
+                Require(readReady.Task.WaitAsync(timeout).GetAwaiter().GetResult() == 42,
+                    "observe real TCP completion before releasing its ownership");
+
+                if (terminal == "stop")
+                    runtime.Stop(reader);
+                else if (terminal == "drain")
+                    Require(ReferenceEquals(termination, runtime.DrainAndStop(reader)),
+                        "graceful drain uses the same exact terminal receipt");
+                Require(SpinWait.SpinUntil(() => runtime.LiveActors == 0, timeout),
+                    "logical retirement precedes external settlement");
+                Require(!termination.IsCompleted && !physical.IsCompleted &&
+                        runtime.NativeReservedBytes == readerBytes,
+                    "terminal receipt must wait while the old external owner holds its arena");
+                ExpectInvalid(() => runtime.Send(reader, []), "retired reader cannot receive DATA");
+
+                var peerResult = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+                var peer = runtime.Spawn(ActorKind.Shared, (context, _) =>
+                {
+                    var handle = context.AllocatePersistent(8);
+                    context.Write(handle, 0, new byte[] { 43 });
+                    Span<byte> value = stackalloc byte[1];
+                    context.Read(handle, 0, value);
+                    peerResult.SetResult(value[0]);
+                });
+                Task peerTermination = runtime.ObserveTermination(peer);
+                runtime.Send(peer, []);
+                Require(peerResult.Task.WaitAsync(timeout).GetAwaiter().GetResult() == 43,
+                    "peer progresses on its own arena before old retirement");
+                runtime.Stop(peer);
+                peerTermination.WaitAsync(timeout).GetAwaiter().GetResult();
+                Require(!termination.IsCompleted && runtime.NativeReservedBytes == readerBytes,
+                    "peer retirement cannot settle the old actor");
+
+                settle.SetResult();
+                physical.WaitAsync(timeout).GetAwaiter().GetResult();
+                if (terminal == "fault")
+                    ExpectInvalid(() => termination.WaitAsync(timeout).GetAwaiter().GetResult(),
+                        "faulted termination preserves the terminal fault after settlement");
+                else
+                    termination.WaitAsync(timeout).GetAwaiter().GetResult();
+                Require(runtime.NativeReservedBytes == 0, "terminal receipt follows the exact native refund");
+            }
+            finally
+            {
+                settle.TrySetResult();
+            }
+        }
+        Console.WriteLine("ATTO_NET_ACTOR_TCP_TERMINATION_SETTLEMENT_PASS stop=1 drain=1 fault=1");
+    }
+
     private static void ExpectInvalid(Action action, string scenario)
     {
         try { action(); }
         catch (InvalidOperationException) { return; }
         throw new Exception("External completion unexpectedly admitted: " + scenario);
     }
+    // Unix named pipes add CoreFxPipe_ beneath TMPDIR. Keep the full GUID
+    // identity in a path-safe, 22-character base64url encoding, avoiding the
+    // macOS 104-byte socket-path limit on normal hosted runner TMPDIR paths.
+    private static string NewPhysicalPipeName()
+    {
+        string name = Convert.ToBase64String(Guid.NewGuid().ToByteArray())
+            .TrimEnd('=').Replace('+', '-').Replace('/', '_');
+        Require(name.Length == 22, "compact physical pipe identity");
+        return name;
+    }
+
     private static void Require(bool condition, string scenario)
     {
         if (!condition) throw new Exception("External completion regression: " + scenario);

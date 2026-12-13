@@ -91,11 +91,54 @@ internal static class StaticFactsV0Tests
         Require(branchCfg.GetProperty("functions")[0].GetProperty("blocks").EnumerateArray().Any(b => b.GetProperty("term").GetProperty("op").GetString() == "branch"), "actual CFG branch");
         Reject(() => IndexCfgV1.Emit("fnc main():int{return true;}", "bad.atto"), "invalid CFG input");
         Reject(() => IndexCfgV1.Emit(chain, "../bad.atto"), "invalid CFG logical path");
-        foreach (var path in new[]{"main.atto","src/日本😀.atto",new string('x',1019)+".atto",new string('é',509)+"a.atto"})
-            Require(Root(IndexCfgV1.Emit(chain,path)).GetProperty("unit").GetString()==path, "bounded lossless CFG unit identity");
-        foreach (var path in new[]{"main.ores","src/no_suffix","main.ATTO",new string('x',1020)+".atto",
-            new string('é',510)+".atto","src/\uD800.atto","src/\u0085.atto","src//main.atto"})
+        // Logical unit identity is not a physical filename. Match the canonical
+        // declaration facts and semantic oracle, preserving the exact key.
+        // Physical input extension and bounded source bytes are separate gates.
+        var validCfgUnits = new[]{"main.atto","src/日本😀.atto",new string('x',1019)+".atto",
+            new string('é',509)+"a.atto","main.ores","src/no_suffix","main.ATTO",
+            new string('x',1020)+".atto",new string('é',510)+".atto",
+            "logical/日本😀/chain",new string('x',4096),new string('é',600),
+            "src/é","src/e\u0301","src/a\"b","src/a b.atto"};
+        foreach (var path in validCfgUnits)
+        {
+            var projection = IndexCfgV1.Emit(chain,path);
+            var cfgUnit = Root(projection);
+            var factsUnit = Root(IndexDeclarationsV1.Emit(chain,path).Split('\n')[0]);
+            Require(cfgUnit.GetProperty("unit").GetString()==path &&
+                factsUnit.GetProperty("unit").GetString()==path &&
+                cfgUnit.GetProperty("source_sha256").GetString()==factsUnit.GetProperty("source_sha256").GetString(),
+                "lossless shared CFG/facts identity");
+            Require(projection==IndexCfgV1.Emit(chain,path),"deterministic CFG unit receipt");
+        }
+        // Keep all original malformed-key negatives and broaden the rejection
+        // inventory. Both checked APIs must deny them, not normalize them.
+        var invalidCfgUnits = new[]{"src/\uD800.atto","src/\uDC00.atto","src/\u0085.atto",
+            "src//main.atto","../main.atto","/root","a/","a/./b","a:b","a\\b","",
+            "src/\0.atto","src/\u007f.atto","src/.."};
+        foreach (var path in invalidCfgUnits)
+        {
             Reject(()=>IndexCfgV1.Emit(chain,path),"invalid CFG unit profile");
+            Reject(()=>IndexDeclarationsV1.Emit(chain,path),"invalid declaration unit profile");
+        }
+        Require(Root(IndexCfgV1.Emit(chain,"src/é")).GetProperty("unit").GetString() !=
+            Root(IndexCfgV1.Emit(chain,"src/e\u0301")).GetProperty("unit").GetString(),
+            "distinct normalized spellings remain distinct logical units");
+
+        // Receipt bounds are separate from logical identity. Exercise the API
+        // directly: OS command-line length limits must not mask these cases.
+        const int cfgReceiptLimit = 1_048_576;
+        int cfgFixedBytes = Encoding.UTF8.GetByteCount(IndexCfgV1.Emit(chain, "x")) - 1;
+        Require(cfgFixedBytes > 0 && cfgFixedBytes < cfgReceiptLimit, "CFG fixed receipt overhead");
+        string exactCfgKey = new('x', cfgReceiptLimit - cfgFixedBytes);
+        string exactCfgReceipt = IndexCfgV1.Emit(chain, exactCfgKey);
+        Require(Encoding.UTF8.GetByteCount(exactCfgReceipt) == cfgReceiptLimit &&
+            Root(exactCfgReceipt).GetProperty("unit").GetString() == exactCfgKey,
+            "exact CFG receipt budget and lossless identity");
+        Reject(() => IndexCfgV1.Emit(chain, exactCfgKey + "x"), "CFG receipt one byte over budget");
+        Reject(() => IndexCfgV1.Emit(chain, new string('x', cfgReceiptLimit + 1)), "CFG UTF-16 preflight");
+        Reject(() => IndexCfgV1.Emit(chain, new string('é', cfgReceiptLimit / 2 + 1)), "CFG UTF-8 preflight");
+        Reject(() => IndexCfgV1.Emit(chain, new string('"', cfgReceiptLimit / 2)), "CFG JSON escape expansion");
+
 
 
         const string scalar = "fnc main():int{return 2+3*4;}";

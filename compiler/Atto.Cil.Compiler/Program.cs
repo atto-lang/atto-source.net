@@ -8,9 +8,11 @@ using System.Text;
 
 namespace Atto.Cil.Compiler;
 
-internal sealed class CompilerError(string code, string message) : Exception(message)
+internal sealed class CompilerError(string code, string message, string? unresolvedValue = null) : Exception(message)
 {
     internal string Code { get; } = code;
+    // Resolver-owned detail, never reconstructed from legacy error text.
+    internal string? UnresolvedValue { get; } = unresolvedValue;
 }
 internal abstract record Expression;
 internal sealed record Literal(long Number) : Expression;
@@ -215,6 +217,19 @@ internal sealed class Parser
         return name;
     }
     internal IReadOnlyList<string> CountedTokens => _tokens;
+    internal bool OriginalPortableShape(out string subject, out int offset)
+    {
+        subject = ""; offset = 0;
+        if (!_originalTokenStream || _tokens.Count != 13) return false;
+        string[] expected = ["pub", "fnc", "main", "(", ")", ":", "int", "{", "return", "", ";", "}", "<eof>"];
+        for (int i = 0; i < expected.Length; i++)
+            if (i != 9 && _tokens[i] != expected[i]) return false;
+        subject = _tokens[9]; offset = _offsets[9];
+        return (PortableDiagnosticCheck.Identifier(subject) ||
+            (subject.Length > 0 && subject.All(ch => ch is >= '0' and <= '9'))) &&
+            offset >= 0 && offset + subject.Length <= _source.Length &&
+            _source.AsSpan(offset, subject.Length).SequenceEqual(subject.AsSpan());
+    }
     internal Parser(string source, bool countedReady = false, bool typedScalar = false)
     {
         _source = source;
@@ -450,17 +465,18 @@ internal sealed class Parser
         Require(";"); Require("return");
         budget=0;
         int calls=0;
-        Expression Terminal(int min=0, int depth=0)
+        Expression Terminal(int min=0, int depth=0, bool argument=false)
         {
             if (++budget>128 || depth>16) throw Deny("terminal expression budget");
             Expression left;
-            if (Eat("(")) { left=Terminal(0,depth+1); Require(")"); }
+            if (Eat("(")) { left=Terminal(0,depth+1,argument); Require(")"); }
             else if (Peek=="-" && _position+1<_tokens.Count &&
                 _tokens[_position+1]=="9223372036854775808") left=SignedLiteral();
-            else if (Eat("-")) left=new Binary("-",new Literal(0),Terminal(30,depth+1));
+            else if (Eat("-")) left=new Binary("-",new Literal(0),Terminal(30,depth+1,argument));
             else if (Peek.Length>0 && char.IsAsciiDigit(Peek[0])) left=SignedLiteral();
             else
             {
+                if (argument && Peek!=callable) throw Deny("arguments must be closed scalar arithmetic");
                 if (Name()!=callable) throw Deny("terminal direct call required");
                 if (++calls>16) throw Deny("call count limit");
                 Require("(");
@@ -468,8 +484,9 @@ internal sealed class Parser
                 for (int i=0;i<formals.Count;i++)
                 {
                     if (i>0) Require(",");
-                    // No nested callable calls in argument expressions.
-                    args.Add(Scalar(false));
+                    // Nested direct calls use the same checked terminal AST and
+                    // shared depth, expression and call budgets as the caller.
+                    args.Add(Terminal(0,depth+1,true));
                 }
                 Require(")");
                 args.AddRange(captures.Select(n=>(Expression)new Arg(n)));
@@ -481,7 +498,7 @@ internal sealed class Parser
                 if (precedence<min) return left;
                 if (++budget>128) throw Deny("terminal expression budget");
                 string op=Peek; _position++;
-                left=new Binary(op,left,Terminal(precedence+1,depth+1));
+                left=new Binary(op,left,Terminal(precedence+1,depth+1,argument));
             }
         }
         var answer=Terminal();
@@ -501,11 +518,56 @@ internal sealed class Parser
     // invokes the legacy rewrite adapters nor extends their admission.
     internal List<Function> ParseTypedScalar()
     {
+        // Closed file-local aliases are resolved before constructing any
+        // callable signature. The ordinary typed CIL checker still owns all
+        // argument, condition and return checks.
+        Dictionary<string, string> aliases = new(StringComparer.Ordinal);
+        Dictionary<string, CheckedType> resolved = new(StringComparer.Ordinal);
+        bool AliasName(string name) => name.Length is > 0 and <= 64
+            && name[0] is >= 'A' and <= 'Z'
+            && name.All(c => char.IsAsciiLetterOrDigit(c) || c == '_')
+            && name is not ("Int" or "Integer" or "Bool" or "Boolean" or "String" or "Float"
+                or "Double" or "Array" or "Pair" or "Tuple" or "Record" or "Map" or "Option"
+                or "Result" or "Future" or "Task" or "ActorRef" or "RawPointer" or "Storage" or "Mutex");
+        while (Eat("denote"))
+        {
+            Require("type");
+            if (aliases.Count >= 64) throw new CompilerError("E_DENOTE_LIMIT", "64 aliases");
+            string name = Peek;
+            if (!AliasName(name)) throw new CompilerError("E_DENOTE_NAME", "expected scalar alias name");
+            _position++;
+            Require("=");
+            string target = Peek;
+            if (target != "int" && target != "bool" && !AliasName(target))
+                throw new CompilerError("E_DENOTE_UNKNOWN", "expected scalar target");
+            _position++;
+            Require(";");
+            if (!aliases.TryAdd(name, target))
+                throw new CompilerError("E_DENOTE_DUPLICATE", name);
+        }
+        foreach (string root in aliases.Keys)
+        {
+            HashSet<string> seen = new(StringComparer.Ordinal);
+            string cursor = root;
+            while (cursor != "int" && cursor != "bool")
+            {
+                if (!seen.Add(cursor)) throw new CompilerError("E_DENOTE_CYCLE", root);
+                if (!aliases.TryGetValue(cursor, out string? next))
+                    throw new CompilerError("E_DENOTE_UNKNOWN", cursor);
+                cursor = next;
+            }
+            resolved.Add(root, cursor == "int" ? CheckedType.Int : CheckedType.Bool);
+        }
         CheckedType Type()
         {
             if (Eat("int")) return CheckedType.Int;
             if (Eat("bool")) return CheckedType.Bool;
-            throw new CompilerError("E_TYPE", "expected int or bool");
+            if (resolved.TryGetValue(Peek, out CheckedType type))
+            {
+                _position++;
+                return type;
+            }
+            throw new CompilerError("E_TYPE", "expected int, bool or resolved scalar alias");
         }
         string Identifier()
         {
@@ -1970,8 +2032,9 @@ internal sealed class CIL(List<Function> functions, bool allowStdio)
                 throw new CompilerError("E_POINTER_AUTHORITY", "unproven void helper");
             var scope = new HashSet<string>(StringComparer.Ordinal);
             var usedExclusiveSlots = new HashSet<string>(StringComparer.Ordinal);
-            foreach (var statement in _functions[id].Body)
+            for (int statementIndex = 0; statementIndex < function.Body.Count; statementIndex++)
             {
+                var statement = function.Body[statementIndex];
                 switch (statement)
                 {
                     case LocalBinding l:
@@ -2024,8 +2087,10 @@ internal sealed class CIL(List<Function> functions, bool allowStdio)
                         break;
                     case ReturnStmt r:
                     {
-                        CheckedType resultType = WalkExpr(r.Value, _functions[id],
-                            scope, 0);
+                        string? positive = scope.Count == 0
+                            ? PositiveDivisorForReturn(function, statementIndex) : null;
+                        CheckedType resultType = WalkExpr(r.Value, function,
+                            scope, 0, positive);
                         CheckedType declared = _functions[id].ReturnType;
                         if (resultType != declared)
                             throw new CompilerError("E_RETURN_TYPE",
@@ -2080,7 +2145,7 @@ internal sealed class CIL(List<Function> functions, bool allowStdio)
             };
         }
 
-        CheckedType WalkExpr(Expression e, Function owner, HashSet<string> bound, int depth)
+        CheckedType WalkExpr(Expression e, Function owner, HashSet<string> bound, int depth, string? positive = null)
         {
             if (depth > 16) throw new CompilerError("E_LIMIT", "match nesting limit");
             switch (e)
@@ -2094,7 +2159,7 @@ internal sealed class CIL(List<Function> functions, bool allowStdio)
                 case Arg a:
                     int parameterIndex = owner.Args.IndexOf(a.Name);
                     if (bound.Contains(a.Name)) return CheckedType.Int;
-                    if (parameterIndex < 0) throw new CompilerError("E_SYMBOL", a.Name);
+                    if (parameterIndex < 0) throw new CompilerError("E_SYMBOL", a.Name, unresolvedValue: a.Name);
                     return owner.ParameterType(parameterIndex);
                 case Binary b:
                 {
@@ -2116,7 +2181,9 @@ internal sealed class CIL(List<Function> functions, bool allowStdio)
                     if (lhs != CheckedType.Int || rhs != CheckedType.Int)
                         throw new CompilerError("E_TYPE",
                             "integer operator requires two signed int64 operands");
-                    if (b.Op == "/") CheckIntegerDivision(b);
+                    if (b.Op == "/" && !(positive != null && b.Right is Arg divisor &&
+                        divisor.Name == positive && !bound.Contains(divisor.Name)))
+                        CheckIntegerDivision(b);
                     return b.Op is ">" or ">=" or "<" or "<=" or "eq" or "==" or "neq" or "!=" ? CheckedType.Bool : CheckedType.Int;
                 }
                 case Call c:
@@ -2211,6 +2278,24 @@ internal sealed class CIL(List<Function> functions, bool allowStdio)
         }
     }
 
+    // The typed scalar grammar has immutable parameters and no assignment.
+    // Both checker and emitter use this same narrow top-level guard witness.
+    private static string? PositiveDivisorForReturn(Function function, int index)
+    {
+        if (function.ParameterTypes != null && function.ReturnType == CheckedType.Int &&
+            index > 0 && function.Body[index - 1] is TypedIfStmt
+            {
+                Condition: Binary("<=", Arg parameter, Literal { Number: 0 }),
+                No: null
+            } guard && guard.Yes.Count == 1 && guard.Yes[0] is ReturnStmt)
+        {
+            int slot = function.Args.IndexOf(parameter.Name);
+            if (slot >= 0 && function.ParameterType(slot) == CheckedType.Int)
+                return parameter.Name;
+        }
+        return null;
+    }
+
     // The direct CIL profile has no typed guest unwind for hardware division
     // faults. Admit signed div only when neither fault can occur.
     private static void CheckIntegerDivision(Binary expression)
@@ -2239,16 +2324,16 @@ internal sealed class CIL(List<Function> functions, bool allowStdio)
         _ => null
     };
 
-    internal void Emit(string destination, string source)
+    internal void Emit(string destination, string source, string assemblyName = "AttoGuest")
     {
         Check();
         var metadata = new MetadataBuilder();
         var ilStream = new BlobBuilder();
         var bodyStream = new MethodBodyStreamEncoder(ilStream);
         var mvid = new Guid(SHA256.HashData(Encoding.UTF8.GetBytes(source)).AsSpan(0, 16));
-        metadata.AddModule(0, metadata.GetOrAddString("AttoGuest.dll"),
+        metadata.AddModule(0, metadata.GetOrAddString(assemblyName + ".dll"),
             metadata.GetOrAddGuid(mvid), default, default);
-        metadata.AddAssembly(metadata.GetOrAddString("AttoGuest"),
+        metadata.AddAssembly(metadata.GetOrAddString(assemblyName),
             new Version(1, 0, 0, 0), default, default, 0, AssemblyHashAlgorithm.None);
         var runtimeRef = metadata.AddAssemblyReference(
             metadata.GetOrAddString("System.Runtime"), new Version(8, 0, 0, 0), default,
@@ -2454,8 +2539,9 @@ internal sealed class CIL(List<Function> functions, bool allowStdio)
                     }
                 }
             }
-            foreach (var statement in f.Body)
+            for (int statementIndex = 0; statementIndex < f.Body.Count; statementIndex++)
             {
+                var statement = f.Body[statementIndex];
                 switch (statement)
                 {
                     case LocalBinding l:
@@ -2492,7 +2578,8 @@ internal sealed class CIL(List<Function> functions, bool allowStdio)
                         il.MarkLabel(skip);
                         break;
                     case ReturnStmt r:
-                        Generate(r.Value, f, il, bindings, 0);
+                        Generate(r.Value, f, il, bindings, 0, positive: bindings.Count == 0
+                            ? PositiveDivisorForReturn(f, statementIndex) : null);
                         il.OpCode(ILOpCode.Ret);
                         break;
                     default:
@@ -2595,7 +2682,7 @@ internal sealed class CIL(List<Function> functions, bool allowStdio)
     }
 
     private void Generate(Expression e, Function f, InstructionEncoder il,
-        Dictionary<string, int> bindings, int matchDepth, int callDepth = 0)
+        Dictionary<string, int> bindings, int matchDepth, int callDepth = 0, string? positive = null)
     {
         switch (e)
         {
@@ -2622,7 +2709,9 @@ internal sealed class CIL(List<Function> functions, bool allowStdio)
                     il.MarkLabel(logicalJoin);
                     return;
                 }
-                if (b.Op == "/") CheckIntegerDivision(b);
+                if (b.Op == "/" && !(positive != null && b.Right is Arg divisor &&
+                    divisor.Name == positive && !bindings.ContainsKey(divisor.Name)))
+                    CheckIntegerDivision(b);
                 Generate(b.Left, f, il, bindings, matchDepth, callDepth);
                 Generate(b.Right, f, il, bindings, matchDepth, callDepth);
                 if (b.Op is ">=" or "<=" or "neq" or "!=")
@@ -2765,6 +2854,8 @@ internal static class Program
 {
     private static int Main(string[] args)
     {
+        if (args.Length > 0 && args[0] == "--diagnostic-format=jsonl")
+            return PortableDiagnosticCheck.Run(args);
         if (args.Contains("--venv-compiler-facts-v1", StringComparer.Ordinal))
         {
             if (args.Length != 1) { Console.Error.WriteLine("--venv-compiler-facts-v1 must be used alone"); return 64; }
@@ -2781,10 +2872,22 @@ internal static class Program
             Console.Write($"atto-compiler-facts-v1\nbackend=net\nversion={version}\ncompiler_host_arch={arch}\ncompiler_host_os={os}\noutput_family=cil-subset\nsource_commit=unverified\nartifact_sha256=unverified\nruntime_abi=unverified\nmemory_abi=unverified\nmemory_enforcement=unverified\nguest_aot=unverified\nguest_zero_gc=unverified\ncompiler_execution=not-authorized\n");
             return 0;
         }
+        if (args.Length > 0 && args[0] is "--checked-i32-cil-v1" or "--static-checked-i32-cil-v1")
+            return CheckedI32Compiler.Run(args);
         if (args.Length > 0 && (args[0] == "--sequence-cil-v1" || args[0] == "--sequence-heap32-cil-v1")) return SequenceCompiler.Run(args);
         if (args.Length > 0 && args[0] == "--index-facts-v1")
             return IndexDeclarationsV1.Run(args);
         if (args.Length == 3 && args[0] == "--counted-ready-v1") return CountedReadyCompiler.Run(args[1], args[2]);
+        string assemblyName = "AttoGuest";
+        if (args.Length == 3 && args[0].StartsWith("--assembly-name=", StringComparison.Ordinal))
+        {
+            assemblyName = args[0]["--assembly-name=".Length..];
+            if (assemblyName.Length < 1 || assemblyName.Length > 64 ||
+                !(assemblyName[0] is >= 'A' and <= 'Z' or >= 'a' and <= 'z') ||
+                assemblyName.Any(c => !(c is >= 'A' and <= 'Z' or >= 'a' and <= 'z' or >= '0' and <= '9' or '_')))
+            { Console.Error.WriteLine("E_ASSEMBLY_NAME: invalid simple guest name"); return 64; }
+            args = args[1..];
+        }
         bool typedScalar = args.Length == 3 && args[0] == "--typed-scalar-v1";
         if (typedScalar) args = args[1..];
         if ((args.Length != 2 && args.Length != 3) ||
@@ -2808,7 +2911,7 @@ internal static class Program
                     "attached actor state parsed, but guarded CIL lowering and actor lifecycle are unavailable");
             var parser = new Parser(source, typedScalar: typedScalar);
             var fns = typedScalar ? parser.ParseTypedScalar() : parser.Parse();
-            new CIL(fns, allowStdio: args.Length == 3).Emit(args[1], source);
+            new CIL(fns, allowStdio: args.Length == 3).Emit(args[1], source, assemblyName);
             foreach (int offset in parser.RedundantReturnOffsets)
                 Console.Error.WriteLine($"W_REDUNDANT_RETURN: redundant caret after return at source offset {offset}");
             Console.WriteLine($"ATTO_DIRECT_CIL_PASS functions={fns.Count}");

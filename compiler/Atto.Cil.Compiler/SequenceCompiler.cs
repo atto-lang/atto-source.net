@@ -19,6 +19,8 @@ internal sealed class SequenceCompiler
     private readonly List<Operation> ops=[];
     private int pos;
     private long selected;
+    private bool booleanCells;
+    private long Cell(){if(!booleanCells)return Num();if(Eat("false"))return 0;if(Eat("true"))return 1;throw Bad();}
     private string Peek => tokens[pos];
     private static CompilerError Bad()=>new("E_SEQUENCE_PROFILE","unsupported bounded scalar sequence source");
     private SequenceCompiler(string source){tokens=new Parser(source,countedReady:true).CountedTokens;Parse();}
@@ -35,23 +37,23 @@ internal sealed class SequenceCompiler
     private void Parse(){
         Need("fnc");var selector=Name();Need("(");Need(")");Need(":");Need("int");Need("{");Need("return");selected=Num();Need(";");Need("}");
         Need("pub");Need("fnc");Need("main");Need("(");Need(")");Need(":");Need("void");Need("{");
-        bool array=Eat("val");if(array){Need("Array");Need("<");Need("int");Need(">");}else Need("const");
+        bool array=Eat("val");if(array){Need("Array");Need("<");booleanCells=Eat("bool");if(!booleanCells)Need("int");Need(">");}else Need("const");
         var root=Name();if(root==selector)throw Bad();Need("=");
         if(array)Need("[");else{Need("tuple");Need("(");}
-        do{if(cells.Count==16)throw Bad();cells.Add(Num());}while(!Eat(array?"]":")")&&Eat(","));
+        do{if(cells.Count==16)throw Bad();cells.Add(Cell());}while(!Eat(array?"]":")")&&Eat(","));
         if(tokens[pos-1]!=(array?"]":")"))throw Bad();
         Need(";");Need("val");Need("int");var binding=Name();if(binding==root||binding==selector)throw Bad();
         Need("=");Need(selector);Need("(");Need(")");Need(";");
         while(!Eat("return")){
             if(ops.Count==32)throw Bad();
             if(Eat("stdio")){Need(".");Need("println");Need("(");Need(root);var i=ReadIndex(binding);Need(")");Need(";");ops.Add(new(i,false,0));}
-            else if(array&&Eat("Integer")){Need(".");Need("sort");Need("(");Need(root);Need(")");Need(";");ops.Add(new(new(false,0),false,0,Sort.Asc));}
+            else if(array&&Eat(booleanCells?"Boolean":"Integer")){Need(".");Need("sort");Need("(");Need(root);Need(")");Need(";");ops.Add(new(new(false,0),false,0,Sort.Asc));}
             else if(array&&Eat(root)){
                 if(Eat(".")){
                     var ordering=Eat("sort")?Sort.Asc:Eat("sort_desc")?Sort.Desc:Sort.None;
                     if(ordering==Sort.None)throw Bad();
                     Need("(");Need(")");Need(";");ops.Add(new(new(false,0),false,0,ordering));
-                }else{var i=ReadIndex(binding);Need("=");var v=Num();Need(";");ops.Add(new(i,true,v));}
+                }else{var i=ReadIndex(binding);Need("=");var v=Cell();Need(";");ops.Add(new(i,true,v));}
             }
             else throw Bad();
         }
@@ -59,7 +61,7 @@ internal sealed class SequenceCompiler
     }
     private void Emit(string source,string destination,bool heap32){
         // Separate storage profile remains unsupported until its own qualification.
-        if(heap32&&ops.Any(op=>op.Ordering!=Sort.None))throw Bad();
+        if(heap32&&(booleanCells||ops.Any(op=>op.Ordering!=Sort.None)))throw Bad();
         var md=new MetadataBuilder();var stream=new BlobBuilder();var bodies=new MethodBodyStreamEncoder(stream);
         md.AddModule(0,md.GetOrAddString("AttoGuest.dll"),md.GetOrAddGuid(new Guid(SHA256.HashData(Encoding.UTF8.GetBytes(source)).AsSpan(0,16))),default,default);
         md.AddAssembly(md.GetOrAddString("AttoGuest"),new Version(1,0,0,0),default,default,0,AssemblyHashAlgorithm.None);
@@ -67,7 +69,7 @@ internal sealed class SequenceCompiler
             md.GetOrAddBlob(new byte[]{0xb0,0x3f,0x5f,0x7f,0x11,0xd5,0x0a,0x3a}),default,default);
         var obj=md.AddTypeReference(Ref("System.Runtime"),md.GetOrAddString("System"),md.GetOrAddString("Object"));
         var console=md.AddTypeReference(Ref("System.Console"),md.GetOrAddString("System"),md.GetOrAddString("Console"));
-        var printSig=new BlobBuilder();new BlobEncoder(printSig).MethodSignature().Parameters(1,r=>r.Void(),p=>p.AddParameter().Type().Int64());
+        var printSig=new BlobBuilder();new BlobEncoder(printSig).MethodSignature().Parameters(1,r=>r.Void(),p=>{var t=p.AddParameter().Type();if(booleanCells)t.String();else t.Int64();});
         var print=md.AddMemberReference(console,md.GetOrAddString("WriteLine"),md.GetOrAddBlob(printSig));
         MemberReferenceHandle acquire=default,release=default,read=default,write=default;
         if(heap32){
@@ -82,11 +84,14 @@ internal sealed class SequenceCompiler
             var wr=new BlobBuilder();new BlobEncoder(wr).MethodSignature().Parameters(2,r=>r.Void(),p=>{p.AddParameter().Type().Int32();p.AddParameter().Type().Int64();});
             write=md.AddMemberReference(storage,md.GetOrAddString("Write"),md.GetOrAddBlob(wr));
         }
-        var ls=new BlobBuilder();var locals=new BlobEncoder(ls).LocalVariableSignature(heap32?1:cells.Count+1);
-        for(int i=0;i<(heap32?1:cells.Count+1);i++)locals.AddVariable().Type().Int64();
+        var ls=new BlobBuilder();int localCount=heap32?1:cells.Count+(booleanCells?2:1);
+        var locals=new BlobEncoder(ls).LocalVariableSignature(localCount);
+        for(int i=0;i<localCount;i++){var t=locals.AddVariable().Type();if(booleanCells&&i<cells.Count+1)t.Boolean();else t.Int64();}
         var localSig=md.AddStandaloneSignature(md.GetOrAddBlob(ls));
         var code=new BlobBuilder();var il=new InstructionEncoder(code,new ControlFlowBuilder());
-        var denied=il.DefineLabel();int scratch=heap32?0:cells.Count;
+        var denied=il.DefineLabel();int scratch=heap32?0:cells.Count+(booleanCells?1:0);
+        int swapScratch=booleanCells?cells.Count:scratch;
+        void LoadCell(long v){if(booleanCells)il.LoadConstantI4((int)v);else il.LoadConstantI8(v);}
         if(heap32){
             var admitted=il.DefineLabel();
             il.LoadConstantI4(cells.Count*8);il.Call(acquire);il.Branch(ILOpCode.Brtrue,admitted);
@@ -94,7 +99,7 @@ internal sealed class SequenceCompiler
         }
         for(int i=0;i<cells.Count;i++){
             if(heap32)il.LoadConstantI4(i);
-            il.LoadConstantI8(cells[i]);
+            LoadCell(cells[i]);
             if(heap32)il.Call(write);else il.StoreLocal(i);
         }
         foreach(var op in ops){
@@ -106,9 +111,9 @@ internal sealed class SequenceCompiler
                         var keep=il.DefineLabel();
                         il.LoadLocal(j);il.LoadLocal(j+1);
                         il.Branch(op.Ordering==Sort.Asc?ILOpCode.Ble:ILOpCode.Bge,keep);
-                        il.LoadLocal(j);il.StoreLocal(scratch);
+                        il.LoadLocal(j);il.StoreLocal(swapScratch);
                         il.LoadLocal(j+1);il.StoreLocal(j);
-                        il.LoadLocal(scratch);il.StoreLocal(j+1);
+                        il.LoadLocal(swapScratch);il.StoreLocal(j+1);
                         il.MarkLabel(keep);
                     }
                 }
@@ -124,10 +129,16 @@ internal sealed class SequenceCompiler
                 il.LoadLocal(scratch);il.LoadConstantI8(i);il.Branch(ILOpCode.Bne_un,next);
                 if(op.Write){
                     if(heap32)il.LoadConstantI4(i);
-                    il.LoadConstantI8(op.Value);
+                    LoadCell(op.Value);
                     if(heap32)il.Call(write);else il.StoreLocal(i);
                 }else{
                     if(heap32){il.LoadConstantI4(i);il.Call(read);}else il.LoadLocal(i);
+                    if(booleanCells){
+                        var falseLabel=il.DefineLabel();var textReady=il.DefineLabel();
+                        il.Branch(ILOpCode.Brfalse,falseLabel);
+                        il.LoadString(md.GetOrAddUserString("true"));il.Branch(ILOpCode.Br,textReady);
+                        il.MarkLabel(falseLabel);il.LoadString(md.GetOrAddUserString("false"));il.MarkLabel(textReady);
+                    }
                     il.Call(print);
                 }
                 il.Branch(ILOpCode.Br,done);il.MarkLabel(next);

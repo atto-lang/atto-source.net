@@ -92,3 +92,5 @@ for(int trace=0;trace<10000;trace++){
 }
 Check(pairHistories==10000&&pairComparisons==40000&&pairDenied>0&&pairDuplicate>0);
 Console.WriteLine($"NET_PAIRED_BUDGET_ORACLE_PASS histories={pairHistories} comparisons={pairComparisons} denied={pairDenied} duplicate={pairDuplicate}");
+
+ReservationHistory.Run();
