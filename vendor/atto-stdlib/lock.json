@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "upstream": {
+    "commit": "6bd78d9ab567bd61b516776dfc4e9803a073d731",
+    "tree": "0b5c0d124e90ec9d5c7be8113227d6546eb1e5dd"
+  },
+  "units": [
+    {
+      "source": "stdlib/core/cmp.atto",
+      "output": "library/core/cmp.atto",
+      "source_sha256": "b77cdfd25db31dd697a3961093c9767b8c64645b7089b1f2c99e63669970d379",
+      "extension": "vendor/atto-stdlib/extensions/core/cmp.atto.inc",
+      "extension_sha256": "54e6e74dfc01b263245afaa9cb8795bf68a0f66a4d4df9801da40447e86ad1cb",
+      "output_sha256": "798cc7fd12f6e679ed4c7bf6876c8685bd8c59f0168c06d8fdb0883a3b05dafe"
+    },
+    {
+      "source": "stdlib/std/stream_watermarks.atto",
+      "output": "stdlib/std/stream_watermarks.atto",
+      "source_sha256": "8814fd504c414006570ae06b4059b777c84ef02882f6175978bb472a2bf1e6f6",
+      "module_wrap": true,
+      "output_sha256": "e68572c4e9af518416894bcdae6cad20bed7f9d464793f84be795e8901f60eae"
+    }
+  ]
+}
