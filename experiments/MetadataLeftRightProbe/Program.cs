@@ -47,8 +47,10 @@ internal static class Program
             ref long slot=ref tickets[id]; ulong t=Load(ref slot);
             if((t&1)!=0 || t>=ulong.MaxValue-1 ||
                unchecked((ulong)Interlocked.CompareExchange(ref slot,unchecked((long)(t+1)),unchecked((long)t)))!=t)return null;
-            ulong r;var table=new Entry[4];
+            ulong r; Entry[] table;
             try{
+                // Ensure even a failed snapshot allocation retires the reader ticket.
+                table=new Entry[4];
                 int a=Interlocked.CompareExchange(ref active,0,0)*9;
                 r=Load(ref cells[a]);for(int i=0;i<4;i++)table[i]=new Entry(Load(ref cells[a+1+2*i]),Load(ref cells[a+2+2*i]));
             }finally{Put(ref slot,t+2);}
@@ -96,6 +98,12 @@ internal static class Program
         foreach(var bad in new Entry[][]{new Entry[]{new(1,1),new(1,2),default,default},new Entry[]{new(2,1),new(1,1),default,default},new Entry[]{new(0,1),default,default,default},new Entry[]{default,new(1,1),default,default},new Entry[5]}){
             Check(a.TryPublish(t,bad)==Publish.Invalid&&a.Read(0)!.CopyTable().SequenceEqual(empty));
         }
+        var high=new Entry[]{new(1,0),new(1UL<<63,7),new(ulong.MaxValue,9),default};
+        var highKeys=new Store();
+        Check(highKeys.TryPublish(highKeys.Read(0),high)==Publish.Published);
+        Check(highKeys.Read(0)!.CopyTable().SequenceEqual(high));
+        Check(highKeys.TryStep()==Step.Repaired);
+        Check(highKeys.TryPublish(highKeys.Read(0),new Entry[]{new(ulong.MaxValue,9),new(1UL<<63,7),default,default})==Publish.Invalid);
         var copy=(Entry[])initial.Clone();Check(a.TryPublish(t,copy)==Publish.Published);Array.Clear(copy);
         var fresh=a.Read(0)!;var detached=fresh.CopyTable();Array.Clear(detached);Check(fresh.CopyTable().SequenceEqual(initial));
         Check(a.TryPublish(fresh,empty)==Publish.RepairPending);
