@@ -122,7 +122,10 @@ internal static class ActorAwaitSourceTests
                     return result;
                 });
             }
-            var ownerReady = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var carrierHeld = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var releaseCarrier = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var peerProgress = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var guestReady = new TaskCompletionSource<long>(TaskCreationOptions.RunContinuationsAsynchronously);
             var releaseOwner = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var startedCancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var resumedCancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -138,7 +141,20 @@ internal static class ActorAwaitSourceTests
                 (_, _) => throw new Exception("unexpected A terminal"), stopA.Token);
             var pumpB = scheduler.RunPumpAsync(tenant, actorB, AwaitActor_AwaitCounter.Layout,
                 (_, _) => throw new Exception("unexpected B DATA"),
-                scope => Start(frameB, scope, startedB, resumedB),
+                scope => {
+                    if (!startedB.Task.IsCompleted) return Start(frameB, scope, startedB, resumedB);
+                    // Test seam: hold the only physical carrier before A can claim READY.
+                    carrierHeld.TrySetResult();
+                    releaseCarrier.Task.WaitAsync(timeout).GetAwaiter().GetResult();
+                    var peerFrame = new AwaitActor_AwaitCounter(0, Task.FromResult(1L));
+                    var step = peerFrame.Start_add(scope);
+                    return new OresVmHost.ActorPumpStep(step.Ready, next => {
+                        var result = step.Next(next);
+                        Require(peerFrame.Result == 8, "peer guest result while old TCP pin is charged");
+                        peerProgress.TrySetResult();
+                        return result;
+                    });
+                },
                 (_, notice) => Require(terminal.TrySetResult(notice), "duplicate supervisor terminal"), stopB.Token);
             var terminalReady = host.WaitForSupervisorTerminalAsync(tenant, actorB);
             try
@@ -161,20 +177,28 @@ internal static class ActorAwaitSourceTests
                 var late = host.TrackActorExternalCompletion(tenant, actorA, async () => {
                     var value = await ReadSocketByte(socketA, ioDeadline.Token).ConfigureAwait(false);
                     settlement.Enqueue("owner-held");
-                    ownerReady.TrySetResult();
+                    guestReady.TrySetResult(value);
                     await releaseOwner.Task.WaitAsync(ioDeadline.Token).ConfigureAwait(false);
                     return value;
                 });
-                cancelledFrame = new AwaitActor_AwaitCounter(0, late);
+                cancelledFrame = new AwaitActor_AwaitCounter(0, guestReady.Task);
                 scheduler.Enqueue(tenant, actorA);
                 startedCancelled.Task.WaitAsync(timeout).GetAwaiter().GetResult();
+                scheduler.Enqueue(tenant, actorB);
+                carrierHeld.Task.WaitAsync(timeout).GetAwaiter().GetResult();
+                Require(host.ActorReceiveSnapshot(tenant, actorA).Suspended == 1,
+                    "A physically suspended before socket READY");
                 peerA.GetStream().WriteByte(99);
-                ownerReady.Task.WaitAsync(timeout).GetAwaiter().GetResult();
+                Require(guestReady.Task.WaitAsync(timeout).GetAwaiter().GetResult() == 99 &&
+                    !resumedCancelled.Task.IsCompleted && !late.IsCompleted,
+                    "real TCP READY published while carrier claim and old owner are held");
                 stopA.Cancel();
+                releaseCarrier.TrySetResult();
                 try { pumpA.WaitAsync(timeout).GetAwaiter().GetResult(); }
                 catch (OperationCanceledException) { }
-                Require(host.ActorReceiveSnapshot(tenant, actorA).Live == 0,
-                    "cancelled logical receive retired");
+                peerProgress.Task.WaitAsync(timeout).GetAwaiter().GetResult();
+                Require(host.ActorReceiveSnapshot(tenant, actorA).Live == 0 && !late.IsCompleted,
+                    "cancelled logical receive retired and independent peer advanced before the old owner");
                 Require(host.Snapshot(tenant).Pins == 1, "logical cancellation preserves outstanding external pin");
                 settlement.Enqueue("logical-retired");
 
@@ -201,6 +225,7 @@ internal static class ActorAwaitSourceTests
             }
             finally
             {
+                releaseCarrier.TrySetResult();
                 releaseOwner.TrySetResult();
                 stopA.Cancel();
                 stopB.Cancel();
@@ -219,6 +244,7 @@ internal static class ActorAwaitSourceTests
             host.BeginShutdown(tenant); host.CompleteShutdown(tenant); host.Destroy(tenant);
             Console.WriteLine("NET_EXTERNAL_TCP_CAUSAL_GENERATED_FRAMES_PASS");
             Console.WriteLine("NET_EXTERNAL_TCP_COMPILED_ACTOR_TERMINAL_PASS");
+            Console.WriteLine("NET_COMPILED_TCP_HELD_READY_STOP_PASS");
             Console.WriteLine("NET_COMPILED_TCP_PIN_ACCOUNTING_PASS");
         }
         finally { listener.Stop(); }
