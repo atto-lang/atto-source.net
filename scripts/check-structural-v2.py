@@ -46,9 +46,9 @@ def unique_pairs(pairs):
 def decode(raw):
     try:
         document = json.loads(raw, object_pairs_hook=unique_pairs,
-                          parse_constant=lambda v: (_ for _ in ()).throw(
-                              Failure("nonfinite JSON: " + v)))
-        require(type(document) is dict, "manifest JSON must be an object")
+                              parse_constant=lambda v: (_ for _ in ()).throw(
+                                  Failure("nonfinite JSON: " + v)))
+        require(type(document) is dict, "v2 manifest must be a JSON object")
         return document
     except (ValueError, TypeError) as ex:
         raise Failure("malformed JSON: " + str(ex)) from ex
@@ -115,7 +115,9 @@ def self_test(root):
             continue
         raise Failure("tampering escaped v2 gate: " + str(index))
     malformed = ('{"id":"x","id":"x"}', 'NaN', '[]', '{"x":Infinity}',
-                 'null', 'true', 'false', '0', '1.5', '"manifest"', '[{}]')
+                 'null', 'true', '42', '"object"', '"manifest"', '[{}]',
+                 '{"a":{"x":1,"x":2}}', '{"x":-Infinity}', '{',
+                 '{"a":1,}', 'false', '0', '1.5', '""', '[1,2]', '{"x":[NaN]}')
     require(decode(manifest.decode("utf-8")) == data, "valid manifest round-trip failed")
     for raw in malformed:
         try:

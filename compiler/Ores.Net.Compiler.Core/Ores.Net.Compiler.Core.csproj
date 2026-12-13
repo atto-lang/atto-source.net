@@ -21,6 +21,9 @@
     <EmbeddedResource Include="../../library/core/mem.atto" LogicalName="Atto.Lib.Core.Mem" />
     <EmbeddedResource Include="../../stdlib/alloc/capacity_plan.atto" LogicalName="Atto.Lib.Alloc.CapacityPlan" />
     <EmbeddedResource Include="../../stdlib/std/stream_watermarks.atto" LogicalName="Atto.Lib.Std.StreamWatermarks" />
+    <EmbeddedResource Include="../../stdlib/core/utf8_width_v1.atto" LogicalName="Atto.Lib.Core.Utf8WidthV1" />
+    <EmbeddedResource Include="../../stdlib/alloc/budget_growth_v2.atto" LogicalName="Atto.Lib.Alloc.BudgetGrowthV2" />
+    <EmbeddedResource Include="../../stdlib/std/html_text_width_v1.atto" LogicalName="Atto.Lib.Std.HtmlTextWidthV1" />
   </ItemGroup>
   <!-- The production Native AOT compiler uses System.Reflection.Metadata only.
        Mono.Cecil remains a verification-only dependency, not a published runtime. -->

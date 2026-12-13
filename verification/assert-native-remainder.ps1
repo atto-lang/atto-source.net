@@ -80,19 +80,19 @@ foreach ($mode in @('compile', 'emit-csharp', 'emit-fsharp')) {
         '7%-(1+1)', '7%-9223372036854775809', '7%%2', '7%2%0',
         '7^3', '-7^3', '7^(-3)', '(7^3)', '7^3^1', '7^ ^3'
     )) {
-        # Keep the canonical assembly basename while isolating each negative
-        # in a fresh directory. An invalid output name can mask a source error.
-        $negativeDir = Join-Path $rejectDir ("case-" + $negativeIndex)
-        New-Item -ItemType Directory -Path $negativeDir | Out-Null
-        $inputFile = Join-Path $negativeDir 'input.ores'
+        $inputFile = Join-Path $rejectDir "input-$negativeIndex.ores"
         [IO.File]::WriteAllText($inputFile, "fnc main():int{return $expression;}", [Text.UTF8Encoding]::new($false))
-        $outputName = switch ($mode) { 'compile' { 'OresGenerated.dll' } 'emit-csharp' { 'OresProgram.cs' } 'emit-fsharp' { 'OresProgram.fs' } }
-        $outputFile = Join-Path $negativeDir $outputName
-        $errorFile = Join-Path $negativeDir 'rejection.stderr'
-        if (Test-Path -LiteralPath $outputFile) { throw 'Negative output must not exist before invocation' }
+        $extension = switch ($mode) { 'compile' { 'dll' } 'emit-csharp' { 'cs' } 'emit-fsharp' { 'fs' } }
+        $caseOutputDir = Join-Path $rejectDir "case-$negativeIndex"
+        New-Item -ItemType Directory -Path $caseOutputDir | Out-Null
+        # The compiler requires the canonical DLL basename. Isolate each
+        # negative by directory, not by changing the assembly identity.
+        $outputFile = Join-Path $caseOutputDir "OresGenerated.$extension"
+        if (Test-Path $outputFile) { throw 'Negative output path unexpectedly exists' }
+        $errorFile = Join-Path $rejectDir "rejection-$negativeIndex.stderr"
         & $compiler $mode $inputFile --out $outputFile 2> $errorFile
         $code = $LASTEXITCODE
-        if ($code -ne 1 -or (Test-Path -LiteralPath $outputFile)) {
+        if ($code -ne 1 -or (Test-Path $outputFile)) {
             throw "$mode incorrectly admitted $expression or left an emitted artifact (exit=$code)"
         }
         $diagnostic = [IO.File]::ReadAllText($errorFile)
