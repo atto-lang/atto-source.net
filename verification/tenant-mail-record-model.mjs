@@ -2,12 +2,12 @@ import assert from 'node:assert/strict';
 // Bounded serialized model of trusted host mailbox accounting, not C# execution.
 const owner=[0,0,1];
 const initial=()=>({open:[true,true],queues:[[],[],[]],alive:[true,true,true],records:[0,0,0],bytes:[0,0,0],tenantRecords:[0,0],tenantBytes:[0,0],hostRecords:0,hostBytes:0});
-const actions=[...owner.flatMap((_,a)=>['empty','data','dispatch','receive','tick','retire'].map(op=>({a,op}))),...([0,1].map(t=>({t,op:'close'})))];
+const actions=[...owner.flatMap((_,a)=>['empty','data','dispatch','receive','tick','continuation','pump','retire'].map(op=>({a,op}))),...([0,1].map(t=>({t,op:'close'})))];
 function step(s,action){const n=structuredClone(s);const {a,op}=action;if(op==='close'){if(!n.open[action.t])return null;n.open[action.t]=false;return n;}
  const t=owner[a], q=n.queues[a];if(!n.alive[a])return null;
  const charge=(r,b)=>{n.records[a]+=r;n.bytes[a]+=b;n.tenantRecords[t]+=r;n.tenantBytes[t]+=b;n.hostRecords+=r;n.hostBytes+=b;};
  if(['empty','data','dispatch'].includes(op)){const b=Number(op==='data');if(!n.open[t]||q.length>=2||n.tenantRecords[t]>=2||n.hostRecords>=3||n.tenantBytes[t]+b>1||n.hostBytes+b>2)return null;q.push(op);charge(1,b);}
- else if(op==='receive'||op==='tick'){if(!q.length||(q[0]==='dispatch')!==(op==='tick')||(op==='tick'&&!n.open[t]))return null;charge(-1,-Number(q.shift()==='data'));}
+ else if(['receive','tick','continuation','pump'].includes(op)){const dispatch=op!=='receive';if(!q.length||(q[0]==='dispatch')!==dispatch||(dispatch&&!n.open[t]))return null;charge(-1,-Number(q.shift()==='data'));}
  else if(op==='retire'){charge(-q.length,-q.filter(v=>v==='data').length);q.length=0;n.alive[a]=false;}
  return n;
 }
