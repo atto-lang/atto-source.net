@@ -30,7 +30,7 @@ internal sealed class OwnerCompletionPump
     private readonly Slot[] _slots;
     private readonly int[] _free, _ready;
     private readonly ulong _generationLimit;
-    private int _freeCount, _head, _tail, _queued, _live;
+    private int _freeCount, _freeHead, _freeTail, _head, _tail, _queued, _live;
     private bool _sealed, _active;
 
     internal OwnerCompletionPump(int capacity,ulong generationLimit=ulong.MaxValue)
@@ -40,7 +40,7 @@ internal sealed class OwnerCompletionPump
         _generationLimit=generationLimit;
         _slots=new Slot[capacity]; _free=new int[capacity]; _ready=new int[capacity];
         _freeCount=capacity;
-        for(int i=0;i<capacity;i++) _free[i]=capacity-1-i;
+        for(int i=0;i<capacity;i++) _free[i]=i;
     }
     private int Advance(int i) => i+1==_slots.Length ? 0 : i+1;
     private bool Valid(Ticket t) => ReferenceEquals(t.Identity,_identity)
@@ -50,7 +50,10 @@ internal sealed class OwnerCompletionPump
     {
         ref Slot s=ref _slots[i];
         s.Phase=Phase.Free; s.Value=0; --_live;
-        if(s.Generation<_generationLimit) _free[_freeCount++]=i;
+        if(s.Generation<_generationLimit)
+        {
+            _free[_freeTail]=i;_freeTail=Advance(_freeTail);++_freeCount;
+        }
     }
     // The value-type ticket does not allocate a per-reservation object.
     // Trusted host metadata, not a cryptographic capability.
@@ -60,7 +63,7 @@ internal sealed class OwnerCompletionPump
         {
             ticket=default;
             if(_sealed||_freeCount==0) return false;
-            int i=_free[--_freeCount];
+            int i=_free[_freeHead];_freeHead=Advance(_freeHead);--_freeCount;
             ref Slot s=ref _slots[i];
             ++s.Generation; s.Phase=Phase.Reserved; ++_live;
             ticket=new Ticket(_identity,i,s.Generation);
@@ -89,6 +92,18 @@ internal sealed class OwnerCompletionPump
     internal void Seal()
     {
         lock(_gate){_sealed=true;Monitor.Pulse(_gate);}
+    }
+    // Coherent diagnostic observation, not physical retirement or admission authority.
+    internal readonly record struct ResourceSnapshot(int Capacity,int Free,int Reserved,
+        int Ready,int Running,int Retired,bool Sealed,bool Drained);
+    internal ResourceSnapshot Snapshot()
+    {
+        lock(_gate)
+        {
+            int running=_active?1:0;
+            return new(_slots.Length,_freeCount,_live-_queued-running,_queued,running,
+                _slots.Length-_freeCount-_live,_sealed,_sealed&&_live==0&&!_active);
+        }
     }
     internal bool CanDispatchHere()
     {

@@ -75,6 +75,19 @@ public sealed class OwnerCompletionPump
         }
     }
     public void Seal() { lock (gate) { sealedPump = true; Monitor.Pulse(gate); } }
+    // Stable logical ledger predicate, not physical I/O retirement.
+    public bool SealedAndDrained() { lock (gate) return sealedPump && live == 0 && !active; }
+    // Coherent diagnostic snapshot; free credits are not admission authority.
+    public readonly record struct ResourceSnapshot(int Capacity,int Free,int Reserved,int Ready,int Running,int Retired,bool Sealed,bool Drained);
+    public ResourceSnapshot Snapshot()
+    {
+        lock (gate)
+        {
+            int running=active?1:0;
+            return new(phases.Length,freeCount,live-queued-running,queued,running,
+                phases.Length-freeCount-live,sealedPump,sealedPump&&live==0&&!active);
+        }
+    }
     // Owner-only advisory query, not an execution lease.
     public bool CanDispatchHere()
     {
@@ -230,9 +243,156 @@ internal static class Program
         pump.Seal();Check(pump.RunOne(0,Unexpected)==OwnerCompletionPump.Outcome.Drained);
         Console.WriteLine($"DOTNET_OWNER_VALUE_TICKET_PASS reservations=131072 completions=65536 cancellations=65536 thread_allocated_bytes={allocated}");
     }
+    private static void SealConservation()
+    {
+        var p=new OwnerCompletionPump(1);
+        Check(!p.SealedAndDrained());
+        var t=Reserve(p);p.Seal();
+        Check(!p.SealedAndDrained() && p.Reserve() is null);
+        Check(p.Complete(t,42) && !p.SealedAndDrained());
+        Check(p.RunOne(0,v=>Check(v==42 && !p.SealedAndDrained()))==OwnerCompletionPump.Outcome.Ran);
+        Check(p.SealedAndDrained() && !p.Cancel(t) && !p.Complete(t,0));
+        for(int round=0;round<128;round++)
+        {
+            var q=new OwnerCompletionPump(8);var anchor=Reserve(q);
+            using var go=new ManualResetEventSlim(false);
+            int accepted=0,cancelled=0,published=0;
+            var expected=new bool[17];var seen=new bool[17];
+            Task Producer(int id)=>Task.Run(()=>{
+                go.Wait();
+                for(int i=0;i<8;i++)
+                {
+                    var token=q.Reserve();if(token is null)continue;
+                    Interlocked.Increment(ref accepted);
+                    if(i%2==0){Check(q.Cancel(token));Interlocked.Increment(ref cancelled);}
+                    else
+                    {
+                        int value=1+id*8+i;
+                        Check(q.Complete(token,(ulong)value));
+                        expected[value]=true;Interlocked.Increment(ref published);
+                    }
+                }
+            });
+            var a=Producer(0);var b=Producer(1);
+            var stopper=Task.Run(()=>{go.Wait();q.Seal();});
+            go.Set();Task.WaitAll(a,b,stopper);
+            Check(!q.SealedAndDrained() && q.Reserve() is null);
+            Check(q.Complete(anchor,0));expected[0]=true;
+            int received=0;
+            while(q.RunOne(0,v=>{
+                Check(v<17 && expected[(int)v] && !seen[(int)v] && !q.SealedAndDrained());
+                seen[(int)v]=true;
+            })==OwnerCompletionPump.Outcome.Ran)received++;
+            Check(seen.SequenceEqual(expected) && received==published+1 && accepted==cancelled+published);
+            Check(q.SealedAndDrained() && q.Reserve() is null && !q.Cancel(anchor));
+            q.Seal();Check(q.SealedAndDrained());
+        }
+        Console.WriteLine("DOTNET_OWNER_SEAL_PASS rounds=128 attempts=2048");
+    }
+    private static void SnapshotConservation()
+    {
+        static void Inv(OwnerCompletionPump.ResourceSnapshot s)
+        {
+            Check(s.Free>=0&&s.Reserved>=0&&s.Ready>=0&&s.Running>=0&&s.Running<=1&&s.Retired>=0);
+            Check(s.Capacity==s.Free+s.Reserved+s.Ready+s.Running+s.Retired);
+            Check(s.Drained==(s.Sealed&&s.Reserved+s.Ready+s.Running==0));
+        }
+        static void Expect(OwnerCompletionPump p,int free,int reserved,int ready,int running,int retired,bool sealedPump,bool drained)
+        {
+            var s=p.Snapshot();Inv(s);
+            Check(s==new OwnerCompletionPump.ResourceSnapshot(s.Capacity,free,reserved,ready,running,retired,sealedPump,drained));
+        }
+        var p=new OwnerCompletionPump(2,ulong.MaxValue-1);
+        Expect(p,2,0,0,0,0,false,false);
+        var a=Reserve(p);var b=Reserve(p);
+        Expect(p,0,2,0,0,0,false,false);
+        Check(p.Cancel(a));Expect(p,0,1,0,0,1,false,false);
+        Check(p.Complete(b,7));Expect(p,0,0,1,0,1,false,false);
+        p.Seal();Expect(p,0,0,1,0,1,true,false);
+        Check(p.RunOne(0,v=>{Check(v==7);Expect(p,0,0,0,1,1,true,false);})==OwnerCompletionPump.Outcome.Ran);
+        Expect(p,0,0,0,0,2,true,true);
+        Expect(new OwnerCompletionPump(2,ulong.MaxValue),0,0,0,0,2,false,false);
+        for(int r=0;r<32;r++)
+        {
+            var q=new OwnerCompletionPump(8);var anchor=Reserve(q);
+            using var start=new ManualResetEventSlim(false);
+            Task Producer()=>Task.Run(()=>{
+                start.Wait();
+                for(int i=0;i<1024;i++){
+                    var t=q.Reserve();if(t is not null)Check(q.Cancel(t));Inv(q.Snapshot());
+                }
+            });
+            var x=Producer();var y=Producer();start.Set();
+            for(int i=0;i<1024;i++){if(i==512)q.Seal();var s=q.Snapshot();Inv(s);Check(!s.Drained&&s.Reserved>=1);}
+            Task.WaitAll(x,y);Expect(q,7,1,0,0,0,true,false);
+            Check(q.Complete(anchor,1));
+            Check(q.RunOne(0,v=>Expect(q,7,0,0,1,0,true,false))==OwnerCompletionPump.Outcome.Ran);
+            Expect(q,8,0,0,0,0,true,true);
+        }
+        Console.WriteLine("DOTNET_SNAPSHOT_PASS samples=98304 rounds=32");
+    }
+    private sealed class CallbackFault : Exception { }
+    private static void ActiveSnapshotOverlap()
+    {
+        static void Expect(OwnerCompletionPump p,int f,int r,int q,int a,int x,bool sealedPump)
+        {
+            var s=p.Snapshot();
+            Check(s==new OwnerCompletionPump.ResourceSnapshot(f+r+q+a+x,f,r,q,a,x,sealedPump,sealedPump&&r+q+a==0));
+        }
+        int cases=0;
+        foreach(int n in new[]{1,2,4})foreach(bool last in new[]{false,true})
+        foreach(bool fault in new[]{false,true})foreach(bool seal in new[]{false,true})
+        for(int round=0;round<64;round++)
+        {
+            var p=new OwnerCompletionPump(n,last?ulong.MaxValue-1:0);
+            var first=Reserve(p);Check(p.Complete(first,7));
+            using var entry=new ManualResetEventSlim(false);
+            using var done=new ManualResetEventSlim(false);
+            var producer=Task.Run(()=>{
+                try
+                {
+                    Check(entry.Wait(TimeSpan.FromSeconds(5)));
+                    Expect(p,n-1,0,0,1,0,false);
+                    Check(p.RunOne(0,Unexpected)==OwnerCompletionPump.Outcome.Foreign);
+                    var others=new List<OwnerCompletionPump.Ticket>();
+                    for(int i=1;i<n;i++)others.Add(Reserve(p));
+                    Expect(p,0,n-1,0,1,0,false);
+                    Check(p.Reserve() is null&&!p.Cancel(first)&&!p.Complete(first,99));
+                    if(seal)p.Seal();
+                    for(int i=0;i<others.Count;i++)Check(p.Complete(others[i],(ulong)(8+i)));
+                    Expect(p,0,0,n-1,1,0,seal);
+                }
+                finally {done.Set();}
+            });
+            try
+            {
+                var result=p.RunOne(0,v=>{
+                    Check(v==7);entry.Set();Check(done.Wait(TimeSpan.FromSeconds(5)));
+                    Expect(p,0,0,n-1,1,0,seal);
+                    Check(p.Reserve() is null);
+                    Check(p.RunOne(0,Unexpected)==OwnerCompletionPump.Outcome.Busy);
+                    if(fault)throw new CallbackFault();
+                });
+                Check(!fault&&result==OwnerCompletionPump.Outcome.Ran);
+            }
+            catch(CallbackFault){Check(fault);}
+            finally {entry.Set();}
+            Check(producer.Wait(TimeSpan.FromSeconds(5)));
+            Expect(p,last?0:1,0,n-1,0,last?1:0,seal);
+            Check(!p.Complete(first,99)&&!p.Cancel(first));
+            for(int i=1;i<n;i++){ulong expected=(ulong)(7+i);Check(p.RunOne(0,v=>Check(v==expected))==OwnerCompletionPump.Outcome.Ran);}
+            p.Seal();Expect(p,last?0:n,0,0,0,last?n:0,true);
+            cases++;
+        }
+        Check(cases==1536);
+        Console.WriteLine($"DOTNET_ACTIVE_SNAPSHOT_OVERLAP_PASS cases={cases}");
+    }
     private static void Main()
     {
-        Lifecycle(); BoundariesAndChurn(); Concurrent(); OwnerCompletionDifferential.Run(); AllocationProbe();
+        SnapshotConservation();
+        ActiveSnapshotOverlap();
+        OwnerCompletionComposedDrain.Run();
+        Lifecycle(); BoundariesAndChurn(); Concurrent(); OwnerCompletionDifferential.Run(); AllocationProbe(); SealConservation();
         Console.WriteLine("DOTNET_OWNER_PUMP_PASS completions=20000 races=256 reservations=65536 boundary_cases=3");
     }
 }
