@@ -3,6 +3,19 @@ using Mono.Cecil.Cil;
 using Ores.Net.Compiler;
 using Ores.Net.Runtime;
 
+if (args.Length == 1 && args[0] == "--supervisor-terminal-host-only")
+{
+    VmIsolateHostTests.RunSupervisorTerminalChecks();
+    ActorAwaitSourceTests.Run();
+    return;
+}
+
+if (args is ["--par-filesession-denial"])
+{
+    ParFileSessionDenialTests.Run();
+    return;
+}
+
 if (args is ["--strict-i64"])
 {
     StrictI64ProofTests.Run();
@@ -861,6 +874,7 @@ SuiteLedger.Run("ActorStateSchemaAdmissionTests.Run", () => ActorStateSchemaAdmi
 SuiteLedger.Run("ActorStateLayoutIntegrationTests.Run", () => ActorStateLayoutIntegrationTests.Run());
 SuiteLedger.Run("ActorGeneratedCounterTests.Run", () => ActorGeneratedCounterTests.Run());
 SuiteLedger.Run("VmActorStateCellsTests.Run", () => VmActorStateCellsTests.Run()); // compiled but never executed before 2026-11-20
+SuiteLedger.Run("VmMailRecordBudgetTests.Run", () => VmMailRecordBudgetTests.Run());
 SuiteLedger.Run("VmActorHeapModelTests.Run", () => VmActorHeapModelTests.Run()); // atto-spec ch. 27 actor heap model for OresVmHost actors
 SuiteLedger.Run("ShiftOperatorTests.Run", () => ShiftOperatorTests.Run()); // atto-spec bitwise-and-stream-operators-v1 shifts on the real CLR
 SuiteLedger.Run("DeclaredActorCounterV2Tests.Run", () => DeclaredActorCounterV2Tests.Run());
@@ -869,6 +883,7 @@ SuiteLedger.Run("SourceByteBudgetTests.Run", () => SourceByteBudgetTests.Run());
 SuiteLedger.Run("ExecutionGraphV1Tests.Run", () => ExecutionGraphV1Tests.Run());
 SuiteLedger.Run("OwnedF32RegionV1Tests.Run", () => OwnedF32RegionV1Tests.Run());
 SuiteLedger.Run("OwnedF32GraphV1Tests.Run", () => OwnedF32GraphV1Tests.Run());
+SuiteLedger.Run("ActorAwaitSourceTests.Run", () => ActorAwaitSourceTests.Run());
 
 // The scalar bootstrap must reserve each execution-domain/nb form and
 // reject it before emitting a misleading CIL host fallback.
