@@ -36,5 +36,9 @@ jobs:
           "$RUNNER_TEMP/compiler/oresnet" compile-modules tests/atto_libraries/net_shared_byte_budget.atto --root tests/atto_libraries --out "$RUNNER_TEMP/generated/OresGenerated.dll"
           dotnet publish host/Ores.Net.NativeHost -c Release -r linux-x64 -p:PublishAot=true -p:GeneratedAssembly="$RUNNER_TEMP/generated/OresGenerated.dll" -o "$RUNNER_TEMP/app" -warnaserror
           bash verification/assert-linux-native-release.sh "$RUNNER_TEMP/app/oreslang-app"
-          test "$("$RUNNER_TEMP/app/oreslang-app")" = 42
+          result="$("$RUNNER_TEMP/app/oreslang-app" 2>"$RUNNER_TEMP/guest.stderr")"
+          test "$result" = 42
+          test ! -s "$RUNNER_TEMP/guest.stderr"
+          git diff --exit-code HEAD --
+          git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'
           echo SHARED_BYTE_BUDGET_NATIVE_PASS
