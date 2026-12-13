@@ -14,6 +14,17 @@ public sealed class PoolRetirementRegistryV1
         internal readonly int Index;
         internal PoolToken(object identity,int index){Identity=identity;Index=index;}
     }
+    // Trusted host observer confirms physical exit before settlement.
+    public sealed class PhysicalTicket
+    {
+        internal readonly object Identity;
+        internal readonly int Index;
+        internal readonly ulong Generation;
+        internal PhysicalTicket(object identity,int index,ulong generation)
+        {Identity=identity;Index=index;Generation=generation;}
+    }
+    private enum PhysicalPhase { Free,Live,Cancelled,Quarantine }
+    private struct PhysicalSlot { internal ulong Generation; internal PhysicalPhase Phase; }
     public sealed class Handler
     {
         internal Handler(){}
@@ -21,7 +32,13 @@ public sealed class PoolRetirementRegistryV1
     public delegate void Operation(Span<byte> buffer);
     public delegate void Callback(Span<byte> buffer,Exception? error);
     public readonly record struct PoolSnapshot(int Capacity,int Available,int Leased,int Quarantined,long StorageBytes);
-    public sealed record Snapshot(bool Closed,bool Retired,long ReservedBytes,PoolSnapshot[] Pools,int Handlers,int Work,long IoBytes);
+    public sealed record Snapshot(bool Closed,bool Retired,long ReservedBytes,PoolSnapshot[] Pools,int Handlers,int Work,long IoBytes)
+    {
+        public int PhysicalLive {get;init;}
+        public int PhysicalCancelled {get;init;}
+        public int PhysicalQuarantine {get;init;}
+        public bool PhysicalFailed {get;init;}
+    }
     private sealed class Pool
     {
         internal readonly int Capacity,Extent;
@@ -41,9 +58,14 @@ public sealed class PoolRetirementRegistryV1
     private readonly HashSet<Handler> handlers;
     private long reserved,ioBytes;
     private int work;
-    private bool closed,retired;
+    private bool closed,retired,physicalFailed;
+    private readonly PhysicalSlot[] physical;
     public PoolRetirementRegistryV1(int maxPools,long maxStorage,int obligations,long ioLimit)
+        :this(maxPools,maxStorage,obligations,ioLimit,0){}
+    public PoolRetirementRegistryV1(int maxPools,long maxStorage,int obligations,long ioLimit,int physicalCapacity)
     {
+        if(physicalCapacity<0||physicalCapacity>4096)throw new ArgumentOutOfRangeException(nameof(physicalCapacity));
+        physical=new PhysicalSlot[physicalCapacity];
         if(maxPools<1||maxPools>4096||maxStorage<1||obligations<1||obligations>4096||ioLimit<0)
             throw new ArgumentOutOfRangeException(nameof(maxPools),"registry bounds");
         this.maxPools=maxPools;this.maxStorage=maxStorage;this.obligations=obligations;this.ioLimit=ioLimit;
@@ -80,6 +102,48 @@ public sealed class PoolRetirementRegistryV1
             p.Free.Pop();p.Leased++;work++;ioBytes+=p.Extent;return result;
         }
     }
+    public PhysicalTicket? EnrollPhysical()
+    {
+        lock(gate){
+            if(closed||physicalFailed)return null;
+            for(int i=0;i<physical.Length;i++){
+                ref var slot=ref physical[i];
+                if(slot.Phase!=PhysicalPhase.Free||slot.Generation==ulong.MaxValue)continue;
+                // Allocate identity before committing charge, even on OOM.
+                var ticket=new PhysicalTicket(identity,i,slot.Generation+1);
+                slot.Generation=ticket.Generation;slot.Phase=PhysicalPhase.Live;
+                return ticket;
+            }
+            return null;
+        }
+    }
+    private bool Exact(PhysicalTicket ticket)=>ReferenceEquals(ticket.Identity,identity)
+        &&ticket.Index>=0&&ticket.Index<physical.Length&&physical[ticket.Index].Generation==ticket.Generation;
+    private static bool Pending(PhysicalPhase phase)=>phase is PhysicalPhase.Live or PhysicalPhase.Cancelled;
+    public bool CancelPhysical(PhysicalTicket ticket)
+    {
+        ArgumentNullException.ThrowIfNull(ticket);
+        lock(gate){
+            if(physicalFailed||!Exact(ticket)||physical[ticket.Index].Phase!=PhysicalPhase.Live)return false;
+            physical[ticket.Index].Phase=PhysicalPhase.Cancelled;return true;
+        }
+    }
+    public bool SettlePhysical(PhysicalTicket ticket)
+    {
+        ArgumentNullException.ThrowIfNull(ticket);
+        lock(gate){
+            if(physicalFailed||!Exact(ticket)||!Pending(physical[ticket.Index].Phase))return false;
+            physical[ticket.Index].Phase=PhysicalPhase.Free;return true;
+        }
+    }
+    public bool QuarantinePhysical(PhysicalTicket ticket)
+    {
+        ArgumentNullException.ThrowIfNull(ticket);
+        lock(gate){
+            if(!Exact(ticket)||!Pending(physical[ticket.Index].Phase))return false;
+            physical[ticket.Index].Phase=PhysicalPhase.Quarantine;physicalFailed=true;return true;
+        }
+    }
     public bool Close(){lock(gate){if(closed)return false;closed=true;return true;}}
     public bool TryRetire()
     {
@@ -87,7 +151,8 @@ public sealed class PoolRetirementRegistryV1
             if(!closed)return false;if(retired)return true;
             bool clean=true;
             foreach(var p in pools){if(p.Leased==0&&p.Quarantined==0){p.Free.Clear();p.Released=true;}else clean=false;}
-            if(!clean||work!=0||ioBytes!=0||handlers.Count!=0)return false;
+            if(!clean||work!=0||ioBytes!=0||handlers.Count!=0||physicalFailed)return false;
+            foreach(var slot in physical)if(slot.Phase!=PhysicalPhase.Free)return false;
             retired=true;return true;
         }
     }
@@ -98,7 +163,14 @@ public sealed class PoolRetirementRegistryV1
             for(int i=0;i<pools.Count;i++){
                 var p=pools[i];result[i]=new(p.Capacity,p.Released?p.Capacity:p.Free.Count,p.Leased,p.Quarantined,p.Released?0:(long)(p.Capacity-p.Quarantined)*p.Extent);
             }
-            return new(closed,retired,reserved,result,handlers.Count,work,ioBytes);
+            int live=0,cancelled=0,quarantine=0;
+            foreach(var slot in physical)switch(slot.Phase){
+                case PhysicalPhase.Live:live++;break;
+                case PhysicalPhase.Cancelled:cancelled++;break;
+                case PhysicalPhase.Quarantine:quarantine++;break;
+            }
+            return new(closed,retired,reserved,result,handlers.Count,work,ioBytes){
+                PhysicalLive=live,PhysicalCancelled=cancelled,PhysicalQuarantine=quarantine,PhysicalFailed=physicalFailed};
         }
     }
     private void Settle(int index,byte[] buffer)
