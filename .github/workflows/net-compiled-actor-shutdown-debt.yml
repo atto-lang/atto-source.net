@@ -24,8 +24,11 @@ jobs:
       - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
         with:
           dotnet-version: '10.0.x'
-      - run: |
+      - env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
           set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           git rev-parse HEAD HEAD^{tree}
           project=verification/Ores.Net.ActorAwaitProbe/Ores.Net.ActorAwaitProbe.csproj
           dotnet publish "$project" -c Release -r linux-x64 --self-contained true -p:PublishAot=true -o "$RUNNER_TEMP/native"
@@ -35,4 +38,5 @@ jobs:
             grep -Fx "$marker" "$RUNNER_TEMP/result"
           done
           grep -Fx "NET_VM_COHERENT_DURABLE_ACCOUNTING_PASS samples=4096" "$RUNNER_TEMP/result"
+          grep -Fx 'NET_VM_SAME_ACTOR_TWO_TCP_PASS cases=8 reads=16' "$RUNNER_TEMP/result"
           git diff --exit-code HEAD --
