@@ -26,7 +26,7 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
-          test "$(git hash-object tests/host/ScalarInterfaceCodecV1/Program.cs)" = 27db9bc87981ef4af2f512107b603ab99be04fd2
+          test "$(git hash-object tests/host/ScalarInterfaceCodecV1/Program.cs)" = 25bb723797735ef7f3e01cea0832fe556913957b
           project=tests/host/ScalarInterfaceCodecV1/ScalarInterfaceCodecV1.csproj
           dotnet --version
           for config in Debug Release; do

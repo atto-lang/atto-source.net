@@ -52,8 +52,56 @@ internal static class Program
         h.AppendData(Domain);h.AppendData(bytes);return h.GetHashAndReset();
     }
     private static string Hex(byte[] b)=>Convert.ToHexString(b).ToLowerInvariant();
+    private static void FrameBoundaries()
+    {
+        int roundtrips=0, prefixes=0, suffixes=0, headers=0;
+        for(int n=1;n<=64;n++)
+        {
+            byte[] name=Enumerable.Repeat((byte)120,n).ToArray();
+            for(byte a=0;a<=3;a++) for(byte c=0;c<=3;c++)
+            {
+                if(a==0 && c!=0) continue;
+                byte[] p=a==0?Array.Empty<byte>():c==0?new byte[]{a}:new byte[]{a,c};
+                for(byte r=0;r<=3;r++)
+                {
+                    byte[] b=Encode(new Signature(name,p,r));
+                    Check(b.Length==13+n+p.Length && Accepted(b));roundtrips++;
+                    for(int len=0;len<b.Length;len++){Check(!Accepted(b.AsSpan(0,len)));prefixes++;}
+                    byte[] extended=new byte[b.Length+1];b.CopyTo(extended,0);
+                    Check(!Accepted(extended));suffixes++;
+                }
+            }
+            for(int k=0;k<=2;k++)
+            {
+                byte[] b=Encode(new Signature(name,Enumerable.Repeat((byte)1,k).ToArray(),2));
+                foreach(int offset in new[]{10,11+n}) for(int v=0;v<256;v++)
+                {
+                    if(v==b[offset])continue;
+                    byte[] changed=(byte[])b.Clone();changed[offset]=(byte)v;
+                    Check(!Accepted(changed));headers++;
+                }
+            }
+        }
+        Check((roundtrips,prefixes,suffixes,headers)==(3328,156800,3328,97920));
+        Console.WriteLine($"SCALAR_FRAME_BOUNDARIES_PASS roundtrips={roundtrips} prefixes={prefixes} suffixes={suffixes} headers={headers}");
+        byte[] record=Encode(new Signature(Enumerable.Repeat((byte)120,64).ToArray(),new byte[]{1,2},3));
+        int cases=0,valid=0;
+        for(int i=0;i<64;i++) for(int v=0;v<256;v++)
+        {
+            byte[] changed=(byte[])record.Clone();changed[11+i]=(byte)v;
+            bool expected="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_".IndexOf((char)v)>=0 ||
+                (i>0 && "0123456789".IndexOf((char)v)>=0);
+            Signature? decoded=Decode(changed);
+            Check((decoded is not null)==expected);
+            if(decoded is not null){Check(decoded.Name[i]==v && changed.SequenceEqual(Encode(decoded)));valid++;}
+            cases++;
+        }
+        Check((cases,valid)==(16384,4022));
+        Console.WriteLine($"SCALAR_NAME_ALPHABET_PASS cases={cases} accepted={valid} rejected={cases-valid}");
+    }
     private static void Main()
     {
+        FrameBoundaries();
         var golden=Encode(new Signature(new byte[]{102},new byte[]{1,2},3));
         Check(Hex(golden)=="4154544f414249310101016602010203");
         Check(Hex(Fingerprint(golden))=="577a7c9f5756166a5093d149875506485450d80e14fa539e8d386fd370343cb5");
