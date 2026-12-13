@@ -80,7 +80,12 @@ foreach ($mode in @('compile', 'emit-csharp', 'emit-fsharp')) {
         $inputFile = Join-Path $rejectDir "input-$negativeIndex.ores"
         [IO.File]::WriteAllText($inputFile, "fnc main():int{return $expression;}", [Text.UTF8Encoding]::new($false))
         $extension = switch ($mode) { 'compile' { 'dll' } 'emit-csharp' { 'cs' } 'emit-fsharp' { 'fs' } }
-        $outputFile = Join-Path $rejectDir "OresGenerated-$negativeIndex.$extension"
+        $caseOutputDir = Join-Path $rejectDir "case-$negativeIndex"
+        New-Item -ItemType Directory -Path $caseOutputDir | Out-Null
+        # The compiler requires the canonical DLL basename. Isolate each
+        # negative by directory, not by changing the assembly identity.
+        $outputFile = Join-Path $caseOutputDir "OresGenerated.$extension"
+        if (Test-Path $outputFile) { throw 'Negative output path unexpectedly exists' }
         $errorFile = Join-Path $rejectDir "rejection-$negativeIndex.stderr"
         & $compiler $mode $inputFile --out $outputFile 2> $errorFile
         $code = $LASTEXITCODE

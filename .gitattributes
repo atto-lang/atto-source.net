@@ -5,3 +5,6 @@ contracts/** text eol=lf
 *.ores text eol=lf
 *.atto text eol=lf
 *.json text eol=lf
+
+# Reviewed actor emitter golden is canonical LF on every host.
+verification/Ores.Net.Tests/GeneratedMessageCounterActor.g.cs text eol=lf
