@@ -1182,8 +1182,7 @@ public sealed class ActorRuntime : IDisposable
         // Only the physical finalizer disposes I/O: in-flight actor turns
         // must finish before their private DATA buffers can be scrubbed.
         cell.Io.Dispose();
-        cell.Arena.Retire();
-        cell.Arena.TryReclaim();
+        bool reclaimed = cell.Arena.Retire();
         _pubSub.RetireActor(cell.Reference);
 
         lock (_gate)
@@ -1192,14 +1191,31 @@ public sealed class ActorRuntime : IDisposable
                 ReferenceEquals(current, cell))
                 _actors.Remove(cell.Reference.Id);
         }
-        // The observer capability is a terminal *outcome*, not just a
-        // physical-retirement notification. Do not retain or expose a
-        // thrown guest exception (which could capture actor-private data).
-        if (cell.Faulted)
-            cell.Terminated.TrySetException(new InvalidOperationException(
+        // Logical retirement frees the registry slot. External owners may
+        // still hold the native arena, so gate the terminal outcome on its
+        // exact reclamation without blocking a carrier.
+        if (reclaimed)
+            PublishTermination(cell.Terminated, cell.Faulted);
+        else
+            _ = PublishAfterReclamationAsync(cell.Arena.WaitForReclamationAsync(),
+                cell.Terminated, cell.Faulted);
+    }
+
+    private static async Task PublishAfterReclamationAsync(Task reclaimed,
+        TaskCompletionSource terminated, bool faulted)
+    {
+        await reclaimed.ConfigureAwait(false);
+        PublishTermination(terminated, faulted);
+    }
+
+    private static void PublishTermination(TaskCompletionSource terminated, bool faulted)
+    {
+        // Keep actor-private data in the actor. Only publish the outcome.
+        if (faulted)
+            terminated.SetException(new InvalidOperationException(
                 "Actor terminated after an unhandled fault"));
         else
-            cell.Terminated.TrySetResult();
+            terminated.SetResult();
     }
 
     private void EnsureOpenLocked()

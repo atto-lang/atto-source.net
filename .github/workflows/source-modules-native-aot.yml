@@ -79,6 +79,21 @@ jobs:
           if (-not $denied) {
             throw 'Linked relational source-run admission did not fail closed for wrong job identity'
           }
+          $repositoryId = $env:GITHUB_REPOSITORY_ID
+          $deniedRepository = $false
+          try {
+            $env:GITHUB_REPOSITORY_ID = '0'
+            try {
+              & $scriptPath -Compiler './nonexistent-compiler' -Rid '${{ matrix.rid }}' -ExpectedHead '${{ github.event.pull_request.head.sha || github.sha }}'
+            } catch {
+              $deniedRepository = $_.Exception.Message -match 'source-owned module workflow'
+            }
+          } finally {
+            $env:GITHUB_REPOSITORY_ID = $repositoryId
+          }
+          if (-not $deniedRepository) {
+            throw 'Linked relational source-run admission accepted the wrong repository ID'
+          }
           # Nonpositive run attempts must not produce a receipt.
           $savedAttempt = $env:GITHUB_RUN_ATTEMPT
           $deniedAttempt = $false

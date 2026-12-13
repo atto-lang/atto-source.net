@@ -343,8 +343,8 @@ public static class OresIrLowering
                         for (int i=pattern.Slots.Count-1;i>=0;i--)
                         {
                             Operand value = results.Pop();
-                            int slot=pattern.Slots[i];
-                            if (slot < -1 || (slot >= 0 && !patternValues.TryAdd(slot,value)))
+                            int slot = pattern.Slots[i];
+                            if (slot < -1 || (slot >= 0 && !patternValues.TryAdd(slot, value)))
                                 throw new FormatException("Invalid or duplicate scalar pattern slot");
                         }
                         pending.Push(new Pending(pattern, false, Cleanup: true));
