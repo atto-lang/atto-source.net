@@ -29,7 +29,8 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           test "$(git hash-object tests/atto_libraries/net_shared_byte_budget.atto)" = a57a95919fcaf5114d1032d46de3d358d1fd112b
-          cmp stdlib/core/byte_budget.atto vendor/atto-stdlib/upstream/stdlib/core/byte_budget.atto
+          { printf 'define module byte_budget as\n'; cat vendor/atto-stdlib/upstream/stdlib/core/byte_budget.atto; printf 'end\n'; } | cmp - stdlib/core/byte_budget.atto
+          printf '%s\n' '3114bd9b4d15ec8088d1a1b8d4f1411e65e4aa7a4766cf624529c6e3feb58e2e  vendor/atto-stdlib/upstream/stdlib/core/byte_budget.atto' '862f0393fab9df148f376cc84ed27e10cf68082a8899e2ba67e600d561e3b31a  stdlib/core/byte_budget.atto' | sha256sum -c -
           dotnet publish compiler/Ores.Net.Compiler -c Release -r linux-x64 -p:PublishAot=true -o "$RUNNER_TEMP/compiler" -warnaserror
           bash verification/assert-linux-native-release.sh "$RUNNER_TEMP/compiler/oresnet"
           "$RUNNER_TEMP/compiler/oresnet" compile-modules tests/atto_libraries/net_shared_byte_budget.atto --root tests/atto_libraries --out "$RUNNER_TEMP/generated/OresGenerated.dll"
