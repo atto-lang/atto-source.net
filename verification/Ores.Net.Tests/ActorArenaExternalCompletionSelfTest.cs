@@ -392,13 +392,8 @@ internal static class ActorArenaExternalCompletionSelfTest
         Console.WriteLine("ATTO_NET_OVERLAPPING_FAULT_CANCEL_PASS cycles=64");
     }
 
-    // Keep the entire 128-bit GUID representation in a 22-character
-    // filesystem-safe name. Unix .NET adds a temporary-directory prefix;
-    // the longer descriptive name exceeds macOS sockaddr_un capacity.
-    private static string PhysicalPipeName() =>
-        Convert.ToBase64String(Guid.NewGuid().ToByteArray())
-            .TrimEnd('=').Replace('+', '-').Replace('/', '_');
-
+    // Keep pipe names to the full 32-character GUID: Unix CoreFxPipe_ paths
+    // also include the temporary-directory prefix and have a short socket limit.
     // Actual OS-backed pipe read; cancellation of an observer is not a
     // terminal receipt from the physical operation. No guest pointer crosses await.
     private static void PhysicalPipeCompletionAfterObserverCancellation()
