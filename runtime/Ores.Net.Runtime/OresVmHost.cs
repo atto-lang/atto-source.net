@@ -889,9 +889,24 @@ public sealed partial class OresVmHost
             MailBytes == 0 && DurableDrained;
     }
 
-    private static ShutdownDebt ObserveShutdownDebt(TenantState s) =>
-        new(s.Phase, s.Handle.Generation, s.Actors.Count, s.ActivePins,
-            s.ActiveGuestCalls, s.QueuedMailRecords, s.QueuedMailBytes, s.Durable.Drained);
+    // Both views are captured under the same host gate and use one durable
+    // ledger observation. This is a diagnostic, not permission to retire.
+    public readonly record struct ShutdownAccounting(ShutdownDebt Gate, DurableLockQueues.Snapshot Durable);
+
+    private static ShutdownAccounting ObserveShutdownAccounting(TenantState s)
+    {
+        var durable = s.Durable.GetSnapshot();
+        var gate = new ShutdownDebt(s.Phase, s.Handle.Generation, s.Actors.Count, s.ActivePins,
+            s.ActiveGuestCalls, s.QueuedMailRecords, s.QueuedMailBytes, durable.Drained);
+        return new ShutdownAccounting(gate, durable);
+    }
+
+    private static ShutdownDebt ObserveShutdownDebt(TenantState s) => ObserveShutdownAccounting(s).Gate;
+
+    public ShutdownAccounting SnapshotShutdownAccounting(IsolateHandle handle)
+    {
+        lock (_gate) return ObserveShutdownAccounting(Check(handle));
+    }
 
     public ShutdownDebt SnapshotShutdownDebt(IsolateHandle handle)
     {
