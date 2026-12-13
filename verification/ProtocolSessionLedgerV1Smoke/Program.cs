@@ -376,9 +376,156 @@ static class Program
         Console.WriteLine("PASS authority races=400 HOST_ONLY");
     }
 
+
+    private enum LifeOp { Admit, Commit, Reply, Wrong, Cancel, Complete, Restart }
+    private enum LifeOut { No, Yes, End, InvalidReply, NotAdmitted, Unknown, Committed, Rejected }
+    private readonly record struct LifeEvent(LifeOp Op, int Site, int Start, int Finish, LifeOut Out);
+    private static (int A, int B, LifeOut Out) LifeStep(int a, int b, LifeEvent e)
+    {
+        if (e.Op == LifeOp.Restart) return (5, 5, LifeOut.Yes);
+        int old = e.Site == 0 ? a : b, next = old;
+        LifeOut result = LifeOut.No;
+        switch (e.Op)
+        {
+            case LifeOp.Admit when old == 1: next = 2; result = LifeOut.Yes; break;
+            case LifeOp.Commit when old == 2: next = 3; result = LifeOut.Yes; break;
+            case LifeOp.Reply when old == 3: next = 4; result = LifeOut.End; break;
+            case LifeOp.Cancel:
+                result = old switch
+                {
+                    1 => LifeOut.NotAdmitted, 2 => LifeOut.Unknown, 3 => LifeOut.Committed,
+                    _ => LifeOut.Rejected
+                };
+                if (result != LifeOut.Rejected) next = 5;
+                break;
+            case LifeOp.Complete when old == 4: next = 5; result = LifeOut.Yes; break;
+        }
+        return e.Site == 0 ? (next, b, result) : (a, next, result);
+    }
+    private static bool LifeAccepts(IReadOnlyList<LifeEvent> h, int a, int b)
+    {
+        Check(h.Count <= 20);
+        bool Search(int x, int y, int used)
+        {
+            if (used == (1 << h.Count) - 1) return true;
+            for (int i = 0; i < h.Count; i++)
+            {
+                int bit = 1 << i;
+                if ((used & bit) != 0) continue;
+                bool ready = true;
+                for (int j = 0; j < h.Count; j++)
+                    if ((used & (1 << j)) == 0 && h[j].Finish < h[i].Start) ready = false;
+                if (!ready) continue;
+                var next = LifeStep(x, y, h[i]);
+                if (next.Out == h[i].Out && Search(next.A, next.B, used | bit)) return true;
+            }
+            return false;
+        }
+        return Search(a, b, 0);
+    }
+    private static void LifeControls()
+    {
+        Check(!LifeAccepts([new(LifeOp.Commit,0,0,1,LifeOut.Yes)],1,1));
+        Check(!LifeAccepts([new(LifeOp.Reply,0,0,1,LifeOut.End),new(LifeOp.Reply,0,2,3,LifeOut.End)],3,3));
+        Check(!LifeAccepts([new(LifeOp.Cancel,0,0,1,LifeOut.NotAdmitted)],3,3));
+        Check(!LifeAccepts([new(LifeOp.Wrong,0,0,1,LifeOut.End)],3,3));
+        Check(!LifeAccepts([new(LifeOp.Cancel,0,0,1,LifeOut.Committed),new(LifeOp.Commit,1,2,3,LifeOut.No)],3,2));
+        Check(!LifeAccepts([new(LifeOp.Restart,0,0,1,LifeOut.Yes),new(LifeOp.Reply,1,2,3,LifeOut.End)],3,3));
+        Check(LifeAccepts([new(LifeOp.Commit,0,0,3,LifeOut.Yes),new(LifeOp.Cancel,0,1,2,LifeOut.Committed)],2,1));
+        Check(LifeAccepts([new(LifeOp.Commit,0,0,3,LifeOut.No),new(LifeOp.Cancel,0,1,2,LifeOut.Unknown)],2,1));
+    }
+    private static void LifeSample(int a, int b, int x, int y, int z)
+    {
+        var l = new L("Start","End",2,8,new L.Rule("Start","go","End",typeof(Closed)));
+        L.Pending[] p = [Need(l.Prepare(Need(l.Open()),"go")),Need(l.Prepare(Need(l.Open()),"go"))];
+        for (int i = 0; i < 2; i++)
+        {
+            int phase = i == 0 ? a : b;
+            if (phase >= 2) Check(l.Admit(p[i]));
+            if (phase >= 3) Check(l.Commit(p[i]));
+        }
+        int clock = 0;
+        LifeOut Yes(bool ok) => ok ? LifeOut.Yes : LifeOut.No;
+        (LifeEvent Event, L.Handle? Returned) Call(LifeOp op, int site, L.Handle? terminal)
+        {
+            int start = Interlocked.Increment(ref clock);
+            L.Handle? returned = null;
+            LifeOut result;
+            switch (op)
+            {
+                case LifeOp.Admit: result = Yes(l.Admit(p[site])); break;
+                case LifeOp.Commit: result = Yes(l.Commit(p[site])); break;
+                case LifeOp.Reply: case LifeOp.Wrong:
+                    returned = l.Reply(p[site],op == LifeOp.Reply ? typeof(Closed) : typeof(Opened));
+                    result = returned is null ? LifeOut.No : returned.State == "End" ? LifeOut.End : LifeOut.InvalidReply;
+                    break;
+                case LifeOp.Cancel:
+                    result = l.CancelOutcome(p[site]) switch
+                    {
+                        L.Cancellation.Rejected => LifeOut.Rejected,
+                        L.Cancellation.NotAdmitted => LifeOut.NotAdmitted,
+                        L.Cancellation.OutcomeUnknown => LifeOut.Unknown,
+                        L.Cancellation.Committed => LifeOut.Committed,
+                        _ => throw new InvalidOperationException("unknown cancellation")
+                    }; break;
+                case LifeOp.Complete: result = Yes(l.Complete(terminal)); break;
+                case LifeOp.Restart: result = Yes(l.Restart()); break;
+                default: throw new InvalidOperationException("unknown operation");
+            }
+            return (new(op,site,start,Interlocked.Increment(ref clock),result),returned);
+        }
+        // Fixed pending authority in each worker; returned handles become visible only after join.
+        using var gate = new Barrier(3);
+        int[] choices = [x,y,z];
+        var observations = new (LifeEvent Event,L.Handle? Returned)[3];
+        var errors = new Exception?[3];
+        void Worker(int i)
+        {
+            try
+            {
+                gate.SignalAndWait();
+                int c = choices[i];
+                observations[i] = c == 10 ? Call(LifeOp.Restart,0,null) : Call((LifeOp)(c % 5),c / 5,null);
+            }
+            catch (Exception ex) { errors[i] = ex; }
+        }
+        var threads = new[] {new Thread(() => Worker(0)),new Thread(() => Worker(1)),new Thread(() => Worker(2))};
+        foreach (var t in threads) t.Start();
+        foreach (var t in threads) t.Join();
+        foreach (var error in errors) if (error is not null) throw new InvalidOperationException("worker failed",error);
+        var h = new List<LifeEvent>();
+        var terminal = new L.Handle?[2];
+        void Record((LifeEvent Event,L.Handle? Returned) item)
+        {
+            h.Add(item.Event);
+            if (item.Returned is not null)
+            {
+                Check(terminal[item.Event.Site] is null);
+                terminal[item.Event.Site] = item.Returned;
+            }
+        }
+        foreach (var item in observations) Record(item);
+        LifeOp[] residual = [LifeOp.Admit,LifeOp.Commit,LifeOp.Wrong,LifeOp.Reply,LifeOp.Cancel,LifeOp.Complete,LifeOp.Complete];
+        for (int i = 0; i < 2; i++)
+            foreach (var op in residual) Record(Call(op,i,terminal[i]));
+        if (!LifeAccepts(h,a,b)) throw new InvalidOperationException("no legal lifecycle serialization: " + string.Join(";",h));
+        var first = Need(l.Open()); var second = Need(l.Open());
+        Check(l.Open() is null && l.Abort(first) && l.Abort(second));
+    }
+    private static void TwoSessionLifecycleHistories()
+    {
+        LifeControls();
+        int cases = 0;
+        for (int a = 1; a <= 3; a++) for (int b = 1; b <= 3; b++)
+            for (int x = 0; x < 11; x++) for (int y = 0; y < 11; y++) for (int z = 0; z < 11; z++)
+            { LifeSample(a,b,x,y,z); cases++; }
+        Check(cases == 11979);
+        Console.WriteLine("PASS two-session histories=11979 negative=6 positive=2 HOST_ONLY");
+    }
+
     public static void Main()
     {
-        Boundaries(); Differential(); RestartMatrix(); OrdinalMatrix(); CollidingAuthorities(); CapacityMatrix(); Races(); CapacityRaces(); AuthorityRaces();
+        Boundaries(); Differential(); RestartMatrix(); OrdinalMatrix(); CollidingAuthorities(); CapacityMatrix(); Races(); CapacityRaces(); AuthorityRaces(); TwoSessionLifecycleHistories();
         Console.WriteLine("ATTO_PROTOCOL_HOST_ONLY_PASS");
         Console.WriteLine("ATTO_PROTOCOL_GUEST_NOT_EXECUTED");
     }
