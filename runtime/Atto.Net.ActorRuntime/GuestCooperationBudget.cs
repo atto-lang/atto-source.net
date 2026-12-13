@@ -6,6 +6,8 @@ namespace Atto.Net.ActorRuntime;
 /// </summary>
 public readonly record struct GuestChargeResult(bool PollDue, bool DispatchFairnessExhausted);
 
+public enum GuestAdmission { Continue, Poll, DispatchFull }
+
 public readonly record struct GuestMeterSnapshot(
     ulong RemainingFuel, uint PollPhase, ulong BackedgesThisDispatch);
 
@@ -20,6 +22,7 @@ internal sealed class GuestCooperationBudget
     private ulong _fuel;
     private uint _phase;
     private ulong _backedgesThisDispatch;
+    private ulong _workThisDispatch;
 
     internal GuestCooperationBudget(ulong fuel)
     {
@@ -29,7 +32,12 @@ internal sealed class GuestCooperationBudget
     }
 
     // Preserve both phase and hard fuel across all physical turns.
-    internal void BeginDispatch() => _backedgesThisDispatch = 0;
+    internal void BeginDispatch() { _backedgesThisDispatch = 0; _workThisDispatch = 0; }
+
+    // Includes legacy observational charges, not merely loop backedges.
+    internal bool FitsDispatch(ulong weight) =>
+        _workThisDispatch < DispatchFairnessBackedges &&
+        weight <= DispatchFairnessBackedges - _workThisDispatch;
 
     internal GuestMeterSnapshot Snapshot() =>
         new(_fuel, _phase, _backedgesThisDispatch);
@@ -43,6 +51,7 @@ internal sealed class GuestCooperationBudget
             throw new ActorResourceExhaustedException("Actor logical fuel exhausted");
 
         _fuel -= weight;
+        _workThisDispatch += weight; // bounded by non-refillable lifetime fuel
         ulong total = (ulong)_phase + weight; // bounded by 255
         _phase = (uint)(total % PollInterval);
         if (backedge) _backedgesThisDispatch++;

@@ -26,4 +26,11 @@ internal sealed class IndexLoanLayoutV1
         if(!Valid(lo,hi)||!Valid(l,h))return null;
         return hi<=l||h<=lo;
     }
+    // Same proven allocation, origin, stride, nominal layout and lifetime only.
+    internal bool? FieldRangesDisjoint(ulong lo,ulong hi,ulong otherOffset,ulong otherWidth,ulong l,ulong h)
+    {
+        if(!Valid(lo,hi)||!Valid(l,h)||otherWidth==0||otherOffset>s||otherWidth>s-otherOffset)
+            return null;
+        return hi<=l||h<=lo||o+w<=otherOffset||otherOffset+otherWidth<=o;
+    }
 }

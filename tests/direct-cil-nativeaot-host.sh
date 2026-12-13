@@ -2,6 +2,8 @@
 # Static NativeAOT qualification adapter for actual compiler-generated CIL.
 set -euo pipefail
 guest="$(realpath "$1")"
+mode="${2:-value}"
+[[ "$mode" == value || "$mode" == overflow ]] || exit 2
 dir="$(mktemp -d)"
 trap 'rm -rf -- "$dir"' EXIT
 # NativeAOT resolves assemblies by simple identity, not the fixture's filename.
@@ -21,9 +23,22 @@ cat > "$dir/Host.csproj" <<'PROJECT'
   </ItemGroup>
 </Project>
 PROJECT
+if [[ "$mode" == overflow ]]; then
+cat > "$dir/Program.cs" <<'CS'
+try
+{
+    System.Console.WriteLine(AttoGenerated.Functions.main().ToString(System.Globalization.CultureInfo.InvariantCulture));
+}
+catch (System.OverflowException)
+{
+    System.Console.WriteLine("E_OVERFLOW");
+}
+CS
+else
 cat > "$dir/Program.cs" <<'CS'
 System.Console.WriteLine(AttoGenerated.Functions.main().ToString(System.Globalization.CultureInfo.InvariantCulture));
 CS
+fi
 dotnet publish "$dir/Host.csproj" -c Release -r linux-x64 -o "$dir/out" >&2
 test -x "$dir/out/Host"
 readelf -h "$dir/out/Host" > "$dir/elf"
