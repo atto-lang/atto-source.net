@@ -414,6 +414,38 @@ public sealed class ActorMailbox : IDisposable
         }
     }
 
+    public enum PollStatus { Message, OpenEmpty, Closed, Stale, ControlPending }
+
+    // Host-only generation-pinned DATA dequeue. The check and consumption
+    // share the same lock as Stop, Restart and publication.
+    internal PollStatus Poll(ActorRef expected, out byte[]? payload)
+    {
+        lock (_gate)
+        {
+            payload = null;
+            if (expected.Id != _id || expected.Generation != _generation ||
+                expected.Nonce != _nonce)
+                return PollStatus.Stale;
+            if (_closed) return PollStatus.Closed;
+            if (_messages.Count == 0) return PollStatus.OpenEmpty;
+            if (_messages.Peek().IsControl) return PollStatus.ControlPending;
+            // Monitor locks are reentrant. Preserve the existing native lease
+            // and owned-copy dequeue path without exposing a pooled pointer.
+            if (!TryReceive(out payload))
+                throw new InvalidOperationException("DATA poll invariant");
+            return PollStatus.Message;
+        }
+    }
+
+    // Trusted scheduler inspection only. Never consume or expose a receipt.
+    // An unconfigured generated dispatch cannot block independent CONTROL.
+    internal bool HasRunnableOrdinaryHead(bool canDispatchReceipt)
+    {
+        lock (_gate)
+            return !_closed && _messages.Count != 0 &&
+                (!_messages.Peek().IsControl || canDispatchReceipt);
+    }
+
     public bool TryReceive(out byte[]? payload)
     {
         lock (_gate)

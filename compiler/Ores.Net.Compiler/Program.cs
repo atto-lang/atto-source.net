@@ -3,6 +3,21 @@ using System.Text;
 using System.Globalization;
 using Ores.Net.Runtime;
 
+// Exact default-runtime check transport. This only selects the existing
+// checked compiler lane, never a runtime capability or output mode.
+bool launcherCheck = args.Length > 0 && args[0] == "--permission-check=runtime";
+if (launcherCheck)
+{
+    if (args.Length != 3 || args[1] != "--check" ||
+        args[2].StartsWith("-", StringComparison.Ordinal) ||
+        !string.Equals(Path.GetExtension(args[2]), ".atto", StringComparison.Ordinal))
+    {
+        Console.Error.WriteLine("E_ARGS: check transport requires exactly one .atto input");
+        return 2;
+    }
+    args = new[] { "check", args[2] };
+}
+
 // Explicit bounded Array source emission; no default-mode fallback.
 if (args.Length > 0 && args[0] == "emit-growing-array-host-backed-v1")
 {
@@ -209,6 +224,7 @@ bool validStructuredCompile = args.Length == 4 &&
     (args[0] == "compile-structured" || args[0] == "compile-projected-wrapper-v1") && args[2] == "--out";
 bool scalarCodec = args.Length == 4 && args[0] == "emit-durable-scalar-codec-v1" && args[2] == "--out";
 bool validDurableCounter = scalarCodec || (args.Length == 4 && args[0] == "emit-durable-counter-v1" && args[2] == "--out");
+bool validEmitActorAwait = args.Length == 4 && args[0] == "emit-actor-await-csharp" && args[2] == "--out";
 bool validEmitActorSource = args.Length == 4 && args[0] == "emit-actor-csharp" && args[2] == "--out";
 bool validEmitHttpActors = args.Length == 4 && args[0] == "emit-http-actors-csharp" && args[2] == "--out";
 // This separate mode only binds the verified external receive slice of the
@@ -227,10 +243,11 @@ if ((deferredStdoutGranted && (mathI64Granted || explicitLanguageVersion.HasValu
     (mathI64Granted && !validCheck && !validCompile) ||
     (!validScalarClassCompile && !validOwnedUnwind && !validCheck && !validAsyncRun && !validEnumCheck && !validEnumCompile && !validDeclaredReceiveSyntax && !validCompile && !validStrictCompile && !validStructuredCheck && !validStructuredCompile &&
      !validStaticFacts && !validTaskCheck && !validTaskCompile && !validChannelTaskCheck && !validChannelTaskCompile &&
-     !validCriticalTaskCheck && !validCriticalTaskCompile && !validIteratorCheck && !validIteratorCompile && !validUdpCheck && !validUdpCompile && !validActorPipePlan && !validDurableCounter && !validEmitActorSource && !validEmitHttpActors && !validExternalReceive && !validCounterMain && !validEmitSource && !moduleCommand))
+     !validCriticalTaskCheck && !validCriticalTaskCompile && !validIteratorCheck && !validIteratorCompile && !validUdpCheck && !validUdpCompile && !validActorPipePlan && !validDurableCounter && !validEmitActorAwait && !validEmitActorSource && !validEmitHttpActors && !validExternalReceive && !validCounterMain && !validEmitSource && !moduleCommand))
 {
     Console.Error.WriteLine("       oresnet compile-class-scalar-v1 input.atto --out path/OresGenerated.dll");
     Console.Error.WriteLine("       oresnet emit-http-actors-csharp input.atto --out path/HttpActors.g.cs");
+    Console.Error.WriteLine("       oresnet emit-actor-await-csharp AwaitCounter.atto --out path/AwaitActor_Counter.g.cs");
     Console.Error.WriteLine("       oresnet check-udp-task-i64 input.atto | oresnet compile-udp-task-i64 input.atto --out path/OresGenerated.dll");
     Console.Error.WriteLine("       oresnet check-async-iterator-i64 input.atto | oresnet compile-async-iterator-i64 input.atto --out path/OresGenerated.dll");
     Console.Error.WriteLine("       oresnet check-critical-task-i64 input.atto | oresnet compile-critical-task-i64 input.atto --out path/OresGenerated.dll");
@@ -486,7 +503,7 @@ try
         await using var scope = new OresTaskScope(maxProducers: 1, maxObservers: 2);
         var producer = scope.Start(_ => ValueTask.FromResult(guest.LiteralValue));
         var future = scope.FromTask(producer);
-        var observed = await future.ObserveAsync();
+        var observed = await future.AwaitAsync();
         var retired = await producer.Retirement;
         if (observed != guest.LiteralValue || retired.ProducerId != producer.ProducerId ||
             retired.TerminalState != "succeeded" || scope.ProducerInvocations != 1 ||
@@ -511,6 +528,15 @@ try
                 Path.GetFullPath(args[3]));
         }
         else Console.WriteLine("Verified nominal enum v1 source and CFG: OK");
+        return 0;
+    }
+    if (validEmitActorAwait)
+    {
+        if (!string.Equals(Path.GetExtension(args[3]), ".cs", StringComparison.OrdinalIgnoreCase))
+            throw new ArgumentException("Actor await output requires a .cs file");
+        var plan = OresParser.InspectActorAwait(source);
+        WriteAtomicSource(args[3], ActorAwaitSourceEmitter.EmitCSharp(plan));
+        Console.WriteLine("Emitted experimental verified one-await actor C#");
         return 0;
     }
     if (validEmitActorSource)
@@ -619,7 +645,9 @@ try
 catch (Exception ex) when (ex is FormatException or IOException or UnauthorizedAccessException or ArgumentException)
 {
     Console.Error.WriteLine($"oresnet: {ex.Message}");
-    return 1;
+    // Legacy exceptions conflate unsupported profiles, IO and source errors.
+    // Do not claim a semantic rejection without a typed diagnostic witness.
+    return launcherCheck ? 2 : 1;
 }
 
 
