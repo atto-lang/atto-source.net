@@ -21,7 +21,7 @@ internal static class VmActorStateCellsTests
         var tenantB = host.CreateIsolate("b", maxActors: 1);
         host.Start(tenantA);
         host.Start(tenantB);
-        var a1 = host.RegisterActor(tenantA, 11);
+        var a1 = host.RegisterActor(tenantA, 11, serial: true);
         var a2 = host.RegisterActor(tenantA, 12);
         var b1 = host.RegisterActor(tenantB, 11);
 
@@ -143,14 +143,16 @@ internal static class VmActorStateCellsTests
         host.CancelActorTurn(tenantB, b1, turnB);
         Deny(() => host.CompleteActorTurn(tenantB, b1, turnB),
             "cancelled turn cannot later complete successfully");
-        Deny(() => host.CancelActorTurn(tenantB, b1, turnB),
-            "duplicate cancellation");
+        host.CancelActorTurn(tenantB, b1, turnB); // Repeated request while live.
         Deny(() => host.ResumeActorTurn(tenantB, b1, turnB),
             "cancelled turn cannot resume");
+        Deny(() => host.AcknowledgeActorTurnCancellation(tenantB, b1, turnB),
+            "cancel requires physical cleanup of outstanding state loans");
+        host.EndActorStateLoan(tenantB, b1, turnB, cancelledChild);
+        host.EndActorStateLoan(tenantB, b1, turnB, bloan);
+        host.AcknowledgeActorTurnCancellation(tenantB, b1, turnB);
         Deny(() => host.EndActorStateLoan(tenantB, b1, turnB, cancelledChild),
-            "cancelled child cannot release authority twice");
-        Deny(() => host.EndActorStateLoan(tenantB, b1, turnB, bloan),
-            "cancelled parent cannot release authority twice");
+            "retired child cannot release authority twice");
         Deny(() => host.WriteActorStateInt64(tenantB, b1, turnB, bloan, 0, 8),
             "cancelled turn write must be denied");
         var bnext = host.BeginActorTurn(tenantB, b1);
