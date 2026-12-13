@@ -312,8 +312,10 @@ internal static class ActorAwaitSourceTests
             catch (InvalidOperationException e) when (e.Message == message) { return; }
             throw new Exception("missing durable shutdown denial: " + message);
         }
-        var before = host.SnapshotShutdownDebt(tenant);
-        var durable = host.DurableSnapshot(tenant);
+        var accounting = host.SnapshotShutdownAccounting(tenant);
+        var before = accounting.Gate;
+        var durable = accounting.Durable;
+        Require(before == host.SnapshotShutdownDebt(tenant) && durable == host.DurableSnapshot(tenant), "coherent accounting views");
         Require(!before.DurableDrained && !before.CanComplete && before.Actors == 2 &&
             durable.Entries == 3 && durable.Bytes == 56 && durable.RunningActors == 1 && !durable.Accepting,
             "quiescing retains claimed and unclaimed debt");
@@ -322,23 +324,69 @@ internal static class ActorAwaitSourceTests
         Denied(() => host.CancelDurableHead(tenant, first.Ticket), "cannot cancel a claimed head");
         Denied(() => host.RetireActor(tenant, a), "actor has outstanding resources");
         Denied(() => host.CompleteShutdown(tenant), "actor or resource still active");
-        Require(host.SnapshotShutdownDebt(tenant) == before && host.DurableSnapshot(tenant) == durable,
+        Require(host.SnapshotShutdownAccounting(tenant) == accounting,
             "denied operations preserve durable ledger");
         host.CancelDurableWaiter(tenant, second.Ticket);
         host.CancelDurableHead(tenant, third.Ticket);
-        var remaining = host.DurableSnapshot(tenant);
+        var remainingAccounting = host.SnapshotShutdownAccounting(tenant);
+        Require(!remainingAccounting.Gate.DurableDrained && !remainingAccounting.Durable.Drained, "claimed debt remains visible in both views");
+        var remaining = remainingAccounting.Durable;
         Require(remaining.Entries == 1 && remaining.Bytes == 8 && remaining.RunningActors == 1,
             "unclaimed debt settled, active claim retained");
         host.RetireActor(tenant, b);
         Require(!host.SnapshotShutdownDebt(tenant).CanComplete, "claimed operation still blocks shutdown");
         Require(host.FinishDurable(tenant, first.Ticket) is null, "last head finished");
-        Require(host.SnapshotShutdownDebt(tenant).DurableDrained, "durable ledger drained");
+        var zero = host.SnapshotShutdownAccounting(tenant);
+        Require(zero.Gate.DurableDrained && zero.Durable.Drained && zero.Durable.Entries == 0 && zero.Durable.Bytes == 0 && zero.Durable.Locks == 0 && zero.Durable.RunningActors == 0, "durable ledger drained");
         Denied(() => host.FinishDurable(tenant, first.Ticket), "stale or foreign queue ticket");
         Require(!host.SnapshotShutdownDebt(tenant).CanComplete, "actor debt remains");
         host.RetireActor(tenant, a);
         Require(host.SnapshotShutdownDebt(tenant).CanComplete, "all modeled debt cleared");
         host.CompleteShutdown(tenant);host.Destroy(tenant);
         Console.WriteLine("NET_VM_DURABLE_SHUTDOWN_DEBT_PASS");
+        RunConcurrentShutdownAccounting();
+    }
+
+    private static void RunConcurrentShutdownAccounting()
+    {
+        // A real host gate and durable queue, not a storage engine.
+        const int count = 128;
+        var host = new OresVmHost(maxTenants: 2);
+        var tenant = host.CreateIsolate("accounting", maxActors: 1);
+        var peer = host.CreateIsolate("peer-accounting", maxActors: 1);
+        host.Start(tenant);host.Start(peer);
+        var actor = host.RegisterActor(tenant, 1);
+        var other = host.RegisterActor(peer, 1);
+        var tickets = new DurableLockQueues.Ticket[count];
+        for (int i = 0; i < count; i++) tickets[i] = host.EnqueueDurable(tenant, actor, (ulong)(i+1), (ulong)(i+1), 8).Ticket;
+        var peerTicket = host.EnqueueDurable(peer, other, 1, 1, 17).Ticket;
+        var peerBefore = host.SnapshotShutdownAccounting(peer);
+        host.BeginShutdown(tenant);
+        using var start = new System.Threading.Barrier(2);
+        var worker = Task.Run(() => {
+            if (!start.SignalAndWait(TimeSpan.FromSeconds(5))) throw new Exception("accounting barrier");
+            foreach (var ticket in tickets) host.CancelDurableHead(tenant, ticket);
+        });
+        Require(start.SignalAndWait(TimeSpan.FromSeconds(5)), "accounting barrier");
+        int previous = count;
+        for (int i = 0; i < 4096; i++) {
+            var s = host.SnapshotShutdownAccounting(tenant);
+            Require(s.Durable.Entries >= 0 && s.Durable.Entries <= previous &&
+                s.Durable.Bytes == 8L*s.Durable.Entries && s.Durable.Locks == s.Durable.Entries &&
+                s.Durable.RunningActors == 0 && !s.Durable.Accepting &&
+                s.Gate.DurableDrained == (s.Durable.Entries == 0) && !s.Gate.CanComplete,
+                "coherent concurrent durable accounting");
+            previous = s.Durable.Entries;
+        }
+        worker.WaitAsync(TimeSpan.FromSeconds(10)).GetAwaiter().GetResult();
+        Require(host.SnapshotShutdownAccounting(peer) == peerBefore, "peer unaffected");
+        host.RetireActor(tenant, actor);
+        Require(host.SnapshotShutdownAccounting(tenant).Gate.CanComplete, "tenant drained");
+        host.CompleteShutdown(tenant);host.Destroy(tenant);
+        Require(host.SnapshotShutdownAccounting(peer) == peerBefore, "peer survives destruction");
+        host.CancelDurableHead(peer, peerTicket);host.BeginShutdown(peer);host.RetireActor(peer, other);
+        host.CompleteShutdown(peer);host.Destroy(peer);
+        Console.WriteLine("NET_VM_COHERENT_DURABLE_ACCOUNTING_PASS samples=4096");
     }
 
     private static void RunShutdownGuestCallDebt()
