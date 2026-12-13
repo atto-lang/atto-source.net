@@ -35,4 +35,5 @@ jobs:
             grep -Fx "$marker" "$RUNNER_TEMP/result"
           done
           grep -Fx "NET_VM_COHERENT_DURABLE_ACCOUNTING_PASS samples=4096" "$RUNNER_TEMP/result"
+          grep -Fx "NET_VM_MAIL_GENERATION_DEBT_PASS cycles=128" "$RUNNER_TEMP/result"
           git diff --exit-code HEAD --
