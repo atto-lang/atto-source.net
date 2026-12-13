@@ -9,7 +9,8 @@ $PSNativeCommandUseErrorActionPreference = $false
 
 # Fail closed: manual runs and missing GitHub run/job identities may produce
 # local diagnostic output but MUST NOT create a release evidence receipt.
-if ($env:GITHUB_REPOSITORY -cne 'ores-truffle-oreslang/oreslang-source.net' -or
+if ($env:GITHUB_REPOSITORY -cne 'atto-lang/atto-source.net' -or
+    $env:GITHUB_REPOSITORY_ID -cne '1448702222' -or
     $env:GITHUB_JOB -cne 'native-source-modules') {
     throw 'Relational release evidence requires the source-owned module workflow'
 }

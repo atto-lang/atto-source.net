@@ -309,7 +309,7 @@ internal static class StructuredStaticAbiTests
         var ctor = typeof(VerifiedCfgModule).GetConstructors(
             System.Reflection.BindingFlags.Instance |
             System.Reflection.BindingFlags.NonPublic).Single();
-        return (VerifiedCfgModule)ctor.Invoke(new object[] { main, helpers });
+        return (VerifiedCfgModule)ctor.Invoke(new object?[] { main, helpers, null, null });
     }
 
     private static void RejectForgedModule(VerifiedCfgModule module, string label)
