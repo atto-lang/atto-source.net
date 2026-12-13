@@ -446,6 +446,7 @@ internal static class ActorAwaitSourceTests
         host.CompleteShutdown(tenant);host.Destroy(tenant);
         Console.WriteLine("NET_VM_DURABLE_SHUTDOWN_DEBT_PASS");
         RunConcurrentShutdownAccounting();
+        RunShutdownMailGenerationDebt();
     }
 
     private static void RunConcurrentShutdownAccounting()
@@ -488,6 +489,55 @@ internal static class ActorAwaitSourceTests
         host.CancelDurableHead(peer, peerTicket);host.BeginShutdown(peer);host.RetireActor(peer, other);
         host.CompleteShutdown(peer);host.Destroy(peer);
         Console.WriteLine("NET_VM_COHERENT_DURABLE_ACCOUNTING_PASS samples=4096");
+    }
+
+    private static void RunShutdownMailGenerationDebt()
+    {
+        var host = new OresVmHost(maxTenants: 2);
+        var peer = host.CreateIsolate("mail-peer", maxActors: 1);
+        host.Start(peer);
+        var pa = host.RegisterActor(peer, 1);
+        host.SendActor(peer, pa, pa.CurrentRef, new byte[] { 9 });
+        var peerBefore = host.SnapshotShutdownAccounting(peer);
+        OresVmHost.IsolateHandle? previous = null;
+        for (int i = 0; i < 128; i++) {
+            var tenant = host.CreateIsolate("mail-reuse", maxActors: 1);
+            host.Start(tenant);
+            var actor = host.RegisterActor(tenant, 1);
+            var scheduler = host.CreateTrustedScheduler();
+            host.SendActor(tenant, actor, actor.CurrentRef, Array.Empty<byte>());
+            scheduler.Enqueue(tenant, actor);
+            host.BeginShutdown(tenant);
+            var before = host.SnapshotShutdownAccounting(tenant);
+            Require(before.Gate.MailRecords == 2 && before.Gate.MailBytes == 0 &&
+                before.Gate.Actors == 1 && !before.Gate.CanComplete, "zero-byte record debt");
+            static void Denied(Action action, string expected) {
+                try { action(); }
+                catch (InvalidOperationException e) when (e.Message == expected) { return; }
+                throw new Exception("missing shutdown accounting denial: " + expected);
+            }
+            Denied(() => host.CompleteShutdown(tenant), "actor or resource still active");
+            if (previous is not null) {
+                var stale = previous;
+                Require(before.Gate.Generation > stale.Generation, "generation advanced");
+                Denied(() => host.SnapshotShutdownAccounting(stale), "stale or foreign tenant isolate");
+                Denied(() => host.CompleteShutdown(stale), "stale or foreign tenant isolate");
+                Denied(() => host.Destroy(stale), "stale or foreign tenant isolate");
+            }
+            Require(host.SnapshotShutdownAccounting(tenant) == before, "denial preserves accounting");
+            host.RetireActor(tenant, actor);
+            var zero = host.SnapshotShutdownAccounting(tenant);
+            Require(zero.Gate.MailRecords == 0 && zero.Gate.MailBytes == 0 &&
+                zero.Gate.CanComplete, "both records refunded at retirement");
+            host.CompleteShutdown(tenant);host.Destroy(tenant);
+            Denied(() => host.SnapshotShutdownAccounting(tenant), "stale or foreign tenant isolate");
+            Require(host.SnapshotShutdownAccounting(peer) == peerBefore, "peer debt retained");
+            previous = tenant;
+        }
+        host.BeginShutdown(peer);host.RetireActor(peer, pa);
+        Require(host.SnapshotShutdownAccounting(peer).Gate.CanComplete, "peer drained");
+        host.CompleteShutdown(peer);host.Destroy(peer);
+        Console.WriteLine("NET_VM_MAIL_GENERATION_DEBT_PASS cycles=128");
     }
 
     private static void RunShutdownGuestCallDebt()

@@ -39,4 +39,5 @@ jobs:
           done
           grep -Fx "NET_VM_COHERENT_DURABLE_ACCOUNTING_PASS samples=4096" "$RUNNER_TEMP/result"
           grep -Fx 'NET_VM_SAME_ACTOR_TWO_TCP_PASS cases=8 reads=16' "$RUNNER_TEMP/result"
+          grep -Fx "NET_VM_MAIL_GENERATION_DEBT_PASS cycles=128" "$RUNNER_TEMP/result"
           git diff --exit-code HEAD --
