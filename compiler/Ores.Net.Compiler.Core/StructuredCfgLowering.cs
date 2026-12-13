@@ -23,6 +23,10 @@ public static partial class OresStructuredCfgLowering
     public static VerifiedCfgModule LowerModule(string source)
         => LowerModule(OresStructuredParser.Parse(source));
 
+    // Separate opt-in profile: no default lowering or cache change.
+    public static (VerifiedCfgModule Module, int Count) LowerProjectedWrapperModule(string source)
+        => ScalarProjectedWrapperElision.Rewrite(LowerModule(source));
+
     public static VerifiedCfgModule? TryLowerGuardedModule(string source)
         => OresStructuredParser.HasGuardToken(source)
             ? LowerModule(OresStructuredParser.ParseProduction(source))
@@ -83,7 +87,7 @@ public static partial class OresStructuredCfgLowering
             AddHelper(helper);
         }
         var main = new Builder(emitCalls: true, OutlineTrap).Lower(program, helperSignatures);
-        return new VerifiedCfgModule(main, methods.AsReadOnly());
+        return new VerifiedCfgModule(main, methods.AsReadOnly(), program.Protocols, program.ProtocolActors);
     }
 
     // A closed Option<int> is represented by two separately verified SSA IDs.
@@ -401,6 +405,14 @@ public static partial class OresStructuredCfgLowering
                     return Emit(block, CfgOpcode.GuestErrorLiteral, error.Type, text: error.Message);
                 case StructuredGuestText literal:
                     return Emit(block, CfgOpcode.GuestTextLiteral, literal.Type, text: literal.Text);
+                case StructuredTextReplaceLiteral replace:
+                {
+                    int text = Expression(replace.Text, ref block, variables);
+                    int needle = Expression(replace.Needle, ref block, variables);
+                    int replacement = Expression(replace.Replacement, ref block, variables);
+                    return Emit(block, CfgOpcode.GuestTextReplaceLiteral, replace.Type,
+                        arguments: new[] { text, needle, replacement });
+                }
                 case StructuredResultWiden widen:
                 {
                     int operand = Expression(widen.Operand, ref block, variables);
@@ -500,6 +512,19 @@ public static partial class OresStructuredCfgLowering
                             target: call.Name, arguments: slots);
                     return Expression(InlineReturn(function), ref block, parameters);
                 }
+                case StructuredCheckedI32 check:
+                {
+                    int operand = Expression(check.Value, ref block, variables);
+                    return Emit(block, CfgOpcode.CheckedI32, IrValueType.I64, left: operand);
+                }
+                case StructuredCheckRefinement cast:
+                {
+                    int operand = Expression(cast.Value, ref block, variables);
+                    int minimum = Emit(block, CfgOpcode.ConstantI64, IrValueType.I64, value: cast.Minimum);
+                    int maximum = Emit(block, CfgOpcode.ConstantI64, IrValueType.I64, value: cast.Maximum);
+                    return Emit(block, CfgOpcode.CheckRefinement, IrValueType.I64, left: operand,
+                        arguments: [minimum, maximum]);
+                }
                 case StructuredNegate negate:
                 {
                     int zero = Emit(block, CfgOpcode.ConstantI64, IrValueType.I64, value: 0);
@@ -580,12 +605,14 @@ public static partial class OresStructuredCfgLowering
                         StructuredOperator.Subtract => CfgOpcode.CheckedSubtract,
                         StructuredOperator.Multiply => CfgOpcode.CheckedMultiply,
                         StructuredOperator.Divide => CfgOpcode.CheckedDivide,
+                        StructuredOperator.DivideQuantity => CfgOpcode.CheckedDivide,
                         StructuredOperator.Remainder => CfgOpcode.CheckedRemainder,
                         StructuredOperator.Modulo => CfgOpcode.CheckedModulo,
                         StructuredOperator.EqualGuestError => CfgOpcode.GuestErrorEqual,
                         StructuredOperator.NotEqualGuestError => CfgOpcode.GuestErrorNotEqual,
                         StructuredOperator.EqualGuestText => CfgOpcode.GuestTextEqual,
                         StructuredOperator.NotEqualGuestText => CfgOpcode.GuestTextNotEqual,
+                        StructuredOperator.ConcatGuestText => CfgOpcode.GuestTextConcat,
                         StructuredOperator.BitXor => CfgOpcode.BitXorI64,
                         StructuredOperator.BitAnd => CfgOpcode.BitAndI64,
                         StructuredOperator.ShiftLeft => CfgOpcode.ShiftLeftI64,
@@ -853,16 +880,13 @@ public static partial class OresStructuredCfgLowering
         private Block? OverflowCatch(StructuredOverflowCatchReturn statement,
             Block origin, Dictionary<string, Binding> variables)
         {
-            if (statement.TypeTest is not null &&
-                statement.TypeTest is not ("ArithmeticOverflowError" or "Error"))
+            if (statement.TypeTest is not null && statement.TypeTest != "ArithmeticOverflowError")
                 throw new FormatException("Unsupported structured guest Error type");
+            if (statement.TypeTest is not null && statement.FallbackValue is not null)
+                throw new FormatException("Typed overflow mismatch requires explicit rethrow");
 
-            // V1 is intentionally terminal and result-only. The CLR
-            // OverflowException is an internal transport detail: only
-            // checked arithmetic overflow may enter this handler, therefore
-            // both ArithmeticOverflowError and its Error root select the
-            // source match arm. The source mismatch literal is retained in
-            // the AST for future multi-error regions but is unreachable here.
+            // V1 is terminal and overflow-only; other CLR errors propagate.
+            // General Error-root matching requires multi-error lowering.
             var protectedBlock = NewBlock();
             var handlerBlock = NewBlock();
             var joinBlock = NewBlock();
