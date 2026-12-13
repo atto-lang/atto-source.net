@@ -3,4 +3,8 @@
     <IsAotCompatible>true</IsAotCompatible>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
+  <!-- Grant the standalone AOT probe access only in its own verification build. -->
+  <ItemGroup Condition="'$(VerifyMailRecordBudget)' == 'true'">
+    <InternalsVisibleTo Include="NativeMailRecordBudget" />
+  </ItemGroup>
 </Project>
