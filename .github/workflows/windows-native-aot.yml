@@ -77,9 +77,21 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Actor Counter NativeAOT publish failed' }
           $binary = Join-Path $publishOut 'Ores.Net.ActorCounterProbe.exe'
           ./verification/assert-native-release.ps1 -Binary $binary -Rid win-x64
-          $output = & $binary
-          if ($LASTEXITCODE -ne 0 -or ($output | Out-String).Trim() -cne 'PASS actor-counter-native-aot: A=1,2,3 B=1,2 independent state, no reentrancy, cancellation and restart') {
-            throw "Unexpected NativeAOT Counter result: $output"
+          $output = @(& $binary)
+          $exit = $LASTEXITCODE
+          $expectedLines = @(
+            'NATIVE_COUNTER_DYNAMIC_CODE_DISABLED'
+            'DECLARED_EXTERNAL_RECEIVE_NATIVE_PASS source_handler=true two_actor_isolation=true self_end=true stale_send_denied=true malformed_mail_fault=true'
+            'ACTOR_GENERATED_PRODUCTION_RUNTIME_PASS source_mailbox=true native_state=true execution_stack=true overflow_peer_survival=true retired_native_bytes=0 scalar_i64_mail=true mailbox_counter_1_3_6_10=true'
+            'PASS actor-counter-native-aot: A=1,2,3 B=1,2 independent state, no reentrancy, cancellation and restart'
+          )
+          if ($exit -ne 0 -or $output.Count -ne $expectedLines.Count) {
+            throw "Unexpected NativeAOT Counter result: exit=$exit lines=$($output.Count)"
+          }
+          for ($i = 0; $i -lt $expectedLines.Count; $i++) {
+            if ($output[$i] -cne $expectedLines[$i]) {
+              throw "Unexpected NativeAOT Counter line $($i + 1): $($output[$i])"
+            }
           }
           Write-Output 'WINDOWS_NET_ACTOR_COUNTER_NATIVE_AOT_GUEST_EXECUTED'
 

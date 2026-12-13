@@ -1,7 +1,10 @@
 name: Multi-pool arbitrary-set conservation
 on:
   pull_request:
-    paths: ['formal/MultiPoolArbitrarySet.smt2', '.github/workflows/multi-pool-arbitrary-set.yml']
+    paths:
+      - 'formal/MultiPoolArbitrarySet.smt2'
+      - 'formal/verify_multi_pool_arbitrary_set.py'
+      - '.github/workflows/multi-pool-arbitrary-set.yml'
   workflow_dispatch:
 permissions:
   contents: read
@@ -30,7 +33,8 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          test "$(git hash-object formal/MultiPoolArbitrarySet.smt2)" = 178966131e4897fafbf4c248cae7f9723b428abc
+          test "$(git hash-object formal/MultiPoolArbitrarySet.smt2)" = ba3f00b6da2c32a07af89ec0ffe446e5dd4afd78
+          test "$(git hash-object formal/verify_multi_pool_arbitrary_set.py)" = a434ab347f6a83fc20747ff7d121f07b941c5dc9
           test -z "$(git status --porcelain --untracked-files=all)"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           z3 --version | grep -Fx 'Z3 version 4.13.3 - 64 bit'
@@ -67,4 +71,12 @@ jobs:
                   raise SystemExit(repr((name,original,mutant)))
               print('ARBITRARY_SET_MUTANT_DETECTED '+name)
           PY
+          # Replay the shared harness against the same hash-pinned wheel as the CLI.
+          mkdir -p "$RUNNER_TEMP/z3-pinned-lib"
+          pinned_lib="$("$RUNNER_TEMP/z3-env/bin/python" -c 'import pathlib,z3; print(pathlib.Path(z3.__file__).parent / "lib" / "libz3.so")')"
+          test -f "$pinned_lib"
+          ln -s "$pinned_lib" "$RUNNER_TEMP/z3-pinned-lib/libz3.so.4"
+          LD_LIBRARY_PATH="$RUNNER_TEMP/z3-pinned-lib" timeout 120s "$RUNNER_TEMP/z3-env/bin/python" formal/verify_multi_pool_arbitrary_set.py | tee "$RUNNER_TEMP/shared-harness.out"
+          grep -Fx 'ARBITRARY_SET_SOLVER_VERSION 4.13.3.0' "$RUNNER_TEMP/shared-harness.out"
+          grep -Fx 'ARBITRARY_SET_VERIFICATION_PASS queries=15 mutants=5' "$RUNNER_TEMP/shared-harness.out"
           test -z "$(git status --porcelain --untracked-files=all)"

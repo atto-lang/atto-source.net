@@ -41,6 +41,34 @@ internal static class LedgerValueReceipts {
             Require(a.Result!=b.Result);
             Require(l.SnapshotInto(snapshot)&&snapshot[0]==0&&snapshot[1]==0);
         }
-        Console.WriteLine($"NET_VALUE_RECEIPTS_PASS rounds=100000 allocated={delta} races=64");
+        // Race a copied stale value against a successor in the only slot.
+        var single=new L(new ulong[]{3,5},1);
+        ulong?[] first={1,2}, next={3,5};
+        for(int i=0;i<128;i++){
+            Require(single.TryReserveValue(first,out var stale));
+            Require(single.AcknowledgeReclaimValue(stale));
+            using var start=new Barrier(2);
+            using var active=new Barrier(2);
+            using var checkedCharge=new Barrier(2);
+            var successor=Task.Factory.StartNew(()=>{
+                Require(start.SignalAndWait(TimeSpan.FromSeconds(10)));
+                Require(single.TryReserveValue(next,out var current));
+                Require(active.SignalAndWait(TimeSpan.FromSeconds(10)));
+                Require(checkedCharge.SignalAndWait(TimeSpan.FromSeconds(10)));
+                ulong[] observed=new ulong[2];
+                Require(single.SnapshotInto(observed)&&observed[0]==3&&observed[1]==5);
+                Require(single.AcknowledgeReclaimValue(current));
+            },CancellationToken.None,TaskCreationOptions.LongRunning,TaskScheduler.Default);
+            Require(start.SignalAndWait(TimeSpan.FromSeconds(10)));
+            Require(!single.AcknowledgeReclaimValue(stale));
+            Require(active.SignalAndWait(TimeSpan.FromSeconds(10)));
+            Require(!single.AcknowledgeReclaimValue(stale));
+            Require(single.SnapshotInto(snapshot)&&snapshot[0]==3&&snapshot[1]==5);
+            Require(checkedCharge.SignalAndWait(TimeSpan.FromSeconds(10)));
+            Require(successor.Wait(TimeSpan.FromSeconds(10)));
+            Require(!single.AcknowledgeReclaimValue(stale));
+            Require(single.SnapshotInto(snapshot)&&snapshot[0]==0&&snapshot[1]==0);
+        }
+        Console.WriteLine($"NET_VALUE_RECEIPTS_PASS rounds=100000 allocated={delta} races=64 stale_reuse=128");
     }
 }

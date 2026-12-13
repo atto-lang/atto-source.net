@@ -3,6 +3,25 @@ using Mono.Cecil.Cil;
 using Ores.Net.Compiler;
 using Ores.Net.Runtime;
 
+if (args.Length == 1 && args[0] == "--supervisor-terminal-host-only")
+{
+    VmIsolateHostTests.RunSupervisorTerminalChecks();
+    ActorAwaitSourceTests.Run();
+    return;
+}
+
+if (args is ["--par-filesession-denial"])
+{
+    ParFileSessionDenialTests.Run();
+    return;
+}
+
+if (args is ["--strict-i64"])
+{
+    StrictI64ProofTests.Run();
+    return;
+}
+
 if (args.Length == 2 && args[0] == "--incremental-declaration-identity")
 {
     IncrementalDeclarationIdentityTests.Run(args[1]);
@@ -13,6 +32,18 @@ if (args.Length == 2 && args[0] == "--frozen-cil-cache-guests")
 {
     FrozenDependencyGraphSelfTest.EmitCilCacheGuests(args[1]);
     Console.WriteLine("NET_FROZEN_CIL_CACHE_EQUIVALENCE_PASS");
+    return;
+}
+
+if (args.Length == 1 && args[0] == "--actor-owned-pair")
+{
+    ActorOwnedPairV1SelfTest.Run();
+    return;
+}
+
+if (args.Length == 1 && args[0] == "--inverted-f64-layout")
+{
+    NativeInvertedF64LayoutPlanV1Tests.Run();
     return;
 }
 
@@ -843,6 +874,7 @@ SuiteLedger.Run("ActorStateSchemaAdmissionTests.Run", () => ActorStateSchemaAdmi
 SuiteLedger.Run("ActorStateLayoutIntegrationTests.Run", () => ActorStateLayoutIntegrationTests.Run());
 SuiteLedger.Run("ActorGeneratedCounterTests.Run", () => ActorGeneratedCounterTests.Run());
 SuiteLedger.Run("VmActorStateCellsTests.Run", () => VmActorStateCellsTests.Run()); // compiled but never executed before 2026-11-20
+SuiteLedger.Run("VmMailRecordBudgetTests.Run", () => VmMailRecordBudgetTests.Run());
 SuiteLedger.Run("VmActorHeapModelTests.Run", () => VmActorHeapModelTests.Run()); // atto-spec ch. 27 actor heap model for OresVmHost actors
 SuiteLedger.Run("ShiftOperatorTests.Run", () => ShiftOperatorTests.Run()); // atto-spec bitwise-and-stream-operators-v1 shifts on the real CLR
 SuiteLedger.Run("DeclaredActorCounterV2Tests.Run", () => DeclaredActorCounterV2Tests.Run());
@@ -851,6 +883,7 @@ SuiteLedger.Run("SourceByteBudgetTests.Run", () => SourceByteBudgetTests.Run());
 SuiteLedger.Run("ExecutionGraphV1Tests.Run", () => ExecutionGraphV1Tests.Run());
 SuiteLedger.Run("OwnedF32RegionV1Tests.Run", () => OwnedF32RegionV1Tests.Run());
 SuiteLedger.Run("OwnedF32GraphV1Tests.Run", () => OwnedF32GraphV1Tests.Run());
+SuiteLedger.Run("ActorAwaitSourceTests.Run", () => ActorAwaitSourceTests.Run());
 
 // The scalar bootstrap must reserve each execution-domain/nb form and
 // reject it before emitting a misleading CIL host fallback.
@@ -881,6 +914,7 @@ SuiteLedger.Run("AdtGuardParityAdmissionTests.Run", () => AdtGuardParityAdmissio
 SuiteLedger.Run("NumericSeparatorParityTests.Run", () => NumericSeparatorParityTests.Run());
 SuiteLedger.Run("ExplicitExportSyntaxTests.Run", () => ExplicitExportSyntaxTests.Run());
 SuiteLedger.Run("CrossBackendCheckedI64ParityTests.Run", () => CrossBackendCheckedI64ParityTests.Run());
+SuiteLedger.Run("StrictI64ProofTests.Run", () => StrictI64ProofTests.Run());
 SuiteLedger.Run("Signed64CandidateParityTests.Run", () => Signed64CandidateParityTests.Run()); // ten source-identical i64 candidates 40-49: typed IR + emitted CIL, not NativeAOT
 SuiteLedger.Run("StrictSigned64ArithmeticSelfTest.Run", () => StrictSigned64ArithmeticSelfTest.Run()); // host reference semantics vs shared Java contract vectors
 SuiteLedger.Run("StrictSigned64GuestRemTests.Run", () => StrictSigned64GuestRemTests.Run()); // Integer.rem/mod/pow verified IR + runtime MemberRef CIL, not NativeAOT
@@ -1723,6 +1757,8 @@ SuiteLedger.Run("NominalEnumFunctionV2GuestTests.Run", () => NominalEnumFunction
 SuiteLedger.Run("ExplicitReturnFlowTests.Run", () => ExplicitReturnFlowTests.Run()); // nonvoid explicit + void fallthrough CIL proof
 SuiteLedger.Run("StaticFactsV0Tests.Run", () => StaticFactsV0Tests.Run());
 SuiteLedger.Run("ValueBoundaryTests.Run", () => ValueBoundaryTests.Run());
+SuiteLedger.Run("CpuGpuExecutionGraphTests.Run", () => CpuGpuExecutionGraphTests.Run());
+SuiteLedger.Run("AttoHotDeployContractV1Tests.Run", () => AttoHotDeployContractV1Tests.Run()); // shared contracts/v1/hot-deploy vectors
 SuiteLedger.Finish();
 Console.WriteLine("Oreslang .NET bootstrap, CFG verifier, CIL stress and structured source tests passed");
 
