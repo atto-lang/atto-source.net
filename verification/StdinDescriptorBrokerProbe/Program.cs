@@ -285,3 +285,48 @@ static void HeldStreamSelection()
     Console.WriteLine("PASS held stream selection: staged record and terminal outcomes remain unconsumed until commit");
 }
 HeldStreamSelection();
+
+static void HeldSelectTwoDescriptorLoserRetirement()
+{
+    for(int outcome=0;outcome<4;outcome++)foreach(bool retireFirst in new[]{false,true}){
+        var winner=new StdinStreamContinuation(8,16);var loser=new StdinStreamContinuation(8,16);
+        var wl=winner.Open();var ll=loser.Open();
+        var w=winner.ReserveNext(wl.Token);var old=loser.ReserveNext(ll.Token);
+        Check(w.Result.Status==S.Pending&&old.Result.Status==S.Pending);
+        var wp=winner.Drive();var lp=loser.Drive();
+        Check(wp.Action==A.ReadChunk&&lp.Action==A.ReadChunk);
+        Check(loser.CompleteChunk(wp.Ticket,null)==C.Stale);
+        Check(winner.Dispatch(old.Token).Status==S.StaleLease);
+        Check(winner.Retire(w.Token));
+        Check(winner.CompleteChunk(wp.Ticket,new byte[]{87,10})==C.Accepted&&winner.Drive().Action==A.Published);
+        Check(winner.Dispatch(w.Token).Record=="W");
+        Check(loser.Abandon(old.Token)&&loser.Dispatch(old.Token).Status==S.StaleLease);
+        Check(loser.ReserveNext(ll.Token).Result.Status==S.ReadBusy);
+        byte[]? bytes=outcome==0?new byte[]{88,10}:outcome==3?new byte[]{255,10}:null;
+        if(retireFirst)Check(loser.Retire(old.Token));
+        else{Check(loser.CompleteChunk(lp.Ticket,bytes,outcome==2)==C.Accepted);Check(loser.Drive().Action==A.Idle);
+            Check(loser.ReserveNext(ll.Token).Result.Status==S.ReadBusy&&loser.Retire(old.Token));}
+        var next=loser.ReserveNext(ll.Token);Check(next.Result.Status==S.Pending&&next.Token!=old.Token);
+        if(retireFirst){Check(loser.Drive().Action==A.Idle);Check(loser.CompleteChunk(lp.Ticket,bytes,outcome==2)==C.Accepted);}
+        Check(loser.WakeToken is null&&loser.Dispatch(next.Token).Status==S.Pending);
+        Check(!loser.Retire(old.Token)&&!loser.Abandon(old.Token));
+        if(outcome!=2)Check(loser.Drive().Action==A.Published);
+        Check(loser.Retire(next.Token)&&loser.WakeToken==next.Token);
+        var result=loser.Dispatch(next.Token);
+        Check(result.Status==(outcome==0?S.Record:outcome==1?S.Eof:outcome==2?S.SourceFailure:S.InvalidRecord));
+        if(outcome==0)Check(result.Record=="X");
+        Check(loser.Dispatch(next.Token).Status==S.StaleLease&&loser.CompleteChunk(lp.Ticket,null)==C.Stale);
+        winner.Revoke();loser.Revoke();Check(winner.Quiescent&&loser.Quiescent);
+    }
+    foreach(bool carrierFirst in new[]{false,true}){
+        var g=new StdinStreamContinuation(8,8);var l=g.Open();var op=g.ReserveNext(l.Token);var p=g.Drive();
+        Check(op.Result.Status==S.Pending&&p.Action==A.ReadChunk);
+        g.Revoke();Check(g.Dispatch(op.Token).Status==S.StaleLease&&!g.Quiescent);
+        if(carrierFirst){Check(g.Retire(op.Token));Check(!g.Quiescent);}
+        Check(g.CompleteChunk(p.Ticket,new byte[]{88,10})==C.Accepted);
+        if(!carrierFirst){Check(!g.Quiescent);Check(g.Retire(op.Token));}
+        Check(g.Quiescent&&g.Open().Status==S.Revoked);
+    }
+    Console.WriteLine("PASS held select: eight loser outcome/order cases and two revoke retirement orders");
+}
+HeldSelectTwoDescriptorLoserRetirement();
