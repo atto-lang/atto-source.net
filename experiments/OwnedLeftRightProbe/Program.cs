@@ -8,6 +8,7 @@ internal static class Program
 {
     private enum Publish { Published, Foreign, Stale, Exhausted, RepairPending, Busy }
     private enum Step { Idle, Waiting, Repaired, Busy }
+    private enum BudgetStep { Idle, Waiting, Pending, Repaired, Busy }
     private sealed class Store
     {
         public sealed class Snapshot
@@ -58,19 +59,32 @@ internal static class Program
                 return Publish.Published;
             }finally{Leave();}
         }
-        public Step TryStep()
+        public Step TryStep() => TryStepBudgeted(tickets.Length) switch
         {
-            if(!Enter())return Step.Busy;
+            BudgetStep.Idle => Step.Idle,
+            BudgetStep.Waiting => Step.Waiting,
+            BudgetStep.Repaired => Step.Repaired,
+            BudgetStep.Busy => Step.Busy,
+            _ => throw new InvalidOperationException("full scan")
+        };
+        public BudgetStep TryStepBudgeted(int maxSlots)
+        {
+            if(maxSlots<0)throw new ArgumentOutOfRangeException(nameof(maxSlots));
+            if(!Enter())return BudgetStep.Busy;
             try{
-                if(!pending)return Step.Idle;
-                while(cursor<tickets.Length){
+                if(!pending)return BudgetStep.Idle;
+                if(maxSlots==0)return BudgetStep.Pending;
+                int scanned=0;
+                while(cursor<tickets.Length && scanned<maxSlots){
+                    scanned++;
                     if(!watching){observed=Load(ref tickets[cursor]);watching=true;}
-                    if((observed&1)!=0 && Load(ref tickets[cursor])==observed)return Step.Waiting;
+                    if((observed&1)!=0 && Load(ref tickets[cursor])==observed)return BudgetStep.Waiting;
                     cursor++;watching=false;
                 }
+                if(cursor<tickets.Length)return BudgetStep.Pending;
                 Put(ref cells[2*old],Load(ref cells[2*(1-old)]));
                 Put(ref cells[2*old+1],Load(ref cells[2*(1-old)+1]));
-                pending=false;return Step.Repaired;
+                pending=false;return BudgetStep.Repaired;
             }finally{Leave();}
         }
         // Test fixture only: invoked with no concurrent user of this slot.
@@ -93,6 +107,20 @@ internal static class Program
         Check(h.TryPublish(h.Read(1),2)==Publish.RepairPending);
         h.SeedTicket(0,2);Check(h.TryStep()==Step.Repaired);
         h.SeedTicket(0,ulong.MaxValue-3);Check(h.Read(0)!=null && h.Read(0)==null && h.Read(2)==null);
+        var bounded=new Store();var initial=bounded.Read(1)!;
+        bounded.SeedTicket(0,1);
+        Check(bounded.TryPublish(initial,42)==Publish.Published);
+        Check(bounded.TryStepBudgeted(0)==BudgetStep.Pending);
+        Check(bounded.TryStepBudgeted(1)==BudgetStep.Waiting);
+        bounded.SeedTicket(0,2);bounded.SeedTicket(0,3);
+        Check(bounded.TryStepBudgeted(1)==BudgetStep.Pending);
+        Check(bounded.TryPublish(bounded.Read(1),43)==Publish.RepairPending);
+        Check(bounded.TryStepBudgeted(1)==BudgetStep.Repaired);
+        bounded.SeedTicket(0,4);
+        Check(bounded.Read(0)!.Value==42 && bounded.TryStepBudgeted(0)==BudgetStep.Idle);
+        bool negative=false;
+        try{bounded.TryStepBudgeted(-1);}catch(ArgumentOutOfRangeException){negative=true;}
+        Check(negative);
         var counter=new Store();
         void Work(int slot){
             for(int i=0;i<10000;i++){
@@ -100,14 +128,14 @@ internal static class Program
                     var v=counter.Read(slot)!;Check(v!=null && v.Revision==v.Value);
                     var p=counter.TryPublish(v,v!.Value+1);if(p==Publish.Published)break;
                     Check(p==Publish.Stale||p==Publish.RepairPending||p==Publish.Busy);
-                    counter.TryStep();Thread.Yield();
-                }counter.TryStep();
+                    counter.TryStepBudgeted(1);Thread.Yield();
+                }counter.TryStepBudgeted(1);
             }
         }
         var tasks=new[]{Task.Run(()=>Work(0)),Task.Run(()=>Work(1))};
         Check(Task.WaitAll(tasks,TimeSpan.FromSeconds(30)));
         counter.TryStep();var end=counter.Read(0)!;
         Check(end.Revision==20000 && end.Value==20000);
-        Console.WriteLine("PASS: .NET owned snapshot, delayed reader, exhaustion and 20000 increments");
+        Console.WriteLine("NET_BUDGET_REPAIR_PASS publications=20000");
     }
 }
