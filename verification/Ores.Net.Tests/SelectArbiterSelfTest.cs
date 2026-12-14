@@ -300,6 +300,7 @@ internal static class SelectArbiterSelfTest
                 Require(select.Winner == (terminal >= 0 ? (int?)terminal : null), "oracle winner");
                 Require(select.IsCancelled == (terminal == -2), "oracle cancellation");
                 Require(commits == expectedCommits, "oracle commit callback count");
+                Require(select.RetainedRevokerCount == (terminal == -1 ? armed.Count(a => a) : 0), "oracle retained revoker ownership");
                 for (int i = 0; i < 2; i++)
                 {
                     Require(regs[i].IsWinner == (terminal == i), "oracle identity");
@@ -367,6 +368,7 @@ internal static class SelectArbiterSelfTest
                 Require(select.Winner == (terminal >= 0 ? (int?)terminal : null), "oracle winner");
                 Require(select.IsCancelled == (terminal == -2), "oracle cancellation");
                 Require(commits == expectedCommits, "oracle commit callback count");
+                Require(select.RetainedRevokerCount == (terminal == -1 ? armed.Count(a => a) : 0), "oracle retained revoker ownership");
                 for (int i = 0; i < 3; i++)
                 {
                     Require(regs[i].IsWinner == (terminal == i), "oracle identity");
@@ -450,6 +452,25 @@ internal static class SelectArbiterSelfTest
         Console.WriteLine("NET_SELECT_COMMIT_CANCEL_RACE_PASS rounds=256");
     }
 
+    private static void WinnerRevokerReleasedOnlyOnCommit()
+    {
+        using var select = new SelectArbiter(2);
+        var winner = select.RegisterCase(0);
+        var loser = select.RegisterCase(1);
+        int winnerCalls = 0, loserCalls = 0;
+        winner.Arm(() => winnerCalls++); loser.Arm(() => loserCalls++);
+        Require(select.RetainedRevokerCount == 2, "pending revokers retained");
+        Require(!winner.TryWin(() => false) && select.RetainedRevokerCount == 2, "failed commit retains authority");
+        try { winner.TryWin(() => throw new InvalidOperationException("failed")); }
+        catch (InvalidOperationException e) when (e.Message == "failed") { }
+        Require(select.RetainedRevokerCount == 2, "throw retains authority");
+        Require(winner.TryWin() && select.RetainedRevokerCount == 0, "winner drops capture");
+        Require(winnerCalls == 0 && loserCalls == 1, "only loser revoked");
+        winner.Arm(() => winnerCalls++);
+        Require(select.RetainedRevokerCount == 0 && !select.Cancel() && winnerCalls == 0, "late winner never retained");
+        Console.WriteLine("NET_WINNER_REVOKER_RELEASE_PASS");
+    }
+
     public static void Run()
     {
         FirstWinnerRevokesLosersExactlyOnce();
@@ -465,5 +486,6 @@ internal static class SelectArbiterSelfTest
         ExhaustiveLateArmTrace();
         ExhaustiveThreeCaseTrace();
         ConcurrentCommitCancelAndLateArm();
+        WinnerRevokerReleasedOnlyOnCommit();
     }
 }
