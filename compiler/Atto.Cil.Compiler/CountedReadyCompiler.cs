@@ -206,7 +206,10 @@ internal sealed class CountedReadyCompiler
         else code = Check(Expr(),type);
         Need(";"); string slot = "v" + slots.Count; slots.Add(n,new Slot(type,slot){ Mutable=mutable });
         if (type == "futureArray") outstanding = slot;
-        return "var " + slot + "=" + code + ";";
+        // A legal unused scalar lexical binding must not become CS0219 in
+        // strict NativeAOT emission. Read the already-evaluated scalar once;
+        // do not add a use to affine Future or channel capabilities.
+        return "var " + slot + "=" + code + ";" + (type == "int" ? "_ = " + slot + ";" : "");
     }
     private string Parse()
     {
