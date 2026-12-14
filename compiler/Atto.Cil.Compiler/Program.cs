@@ -365,7 +365,7 @@ internal sealed class Parser
             else if (c is >= 'a' and <= 'z' or >= 'A' and <= 'Z' or '_')
                 while (i < source.Length && (source[i] is >= 'a' and <= 'z' or >= 'A' and <= 'Z' or >= '0' and <= '9' or '_')) i++;
             else if (c is >= '0' and <= '9')
-                while (i < source.Length && source[i] is >= '0' and <= '9') i++;
+                while (i < source.Length && (source[i] is >= '0' and <= '9' || (countedReady && source[i] == '_'))) i++;
             else if (c == '-' && i < source.Length && source[i] == '>') i++;
             else if (c is '=' or '>' && i < source.Length && source[i] == '=') i++;
             else if (!typedScalar && !countedReady && _tokens.Count >= 2 && _tokens[0] == "const" && _tokens[1] == "Pattern" &&
@@ -386,7 +386,17 @@ internal sealed class Parser
                 && i < source.Length && source[i] == '!'
                 && (i + 1 == source.Length || source[i + 1] != '='))
                 i++;
-            _tokens.Add(source[start..i]);
+            string rawToken = source[start..i];
+            if (countedReady && char.IsAsciiDigit(c))
+            {
+                if (rawToken.Length > 64) throw new CompilerError("E_COUNTED_READY_PROFILE", "integer literal limit");
+                for (int j = 0; j < rawToken.Length; j++)
+                    if (rawToken[j] == '_' && (j == 0 || j + 1 == rawToken.Length ||
+                        !char.IsAsciiDigit(rawToken[j-1]) || !char.IsAsciiDigit(rawToken[j+1])))
+                        throw new CompilerError("E_COUNTED_READY_PROFILE", "invalid integer literal separator");
+                rawToken = rawToken.Replace("_", "", StringComparison.Ordinal);
+            }
+            _tokens.Add(rawToken);
             _offsets.Add(start);
             if (_tokens.Count > 8192) throw new CompilerError("E_LIMIT", "8192 token limit");
         }
