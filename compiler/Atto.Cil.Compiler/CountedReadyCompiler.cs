@@ -177,7 +177,7 @@ internal sealed class CountedReadyCompiler
         if (!literal || constant != 0) foreach (var f in futures) f.Moved = true;
         string plan = literal && constant == 0 ? "static () => ([], [])" :
             "() => ([" + string.Join(",",sources) + "], [" + string.Join(",",projections) + "])";
-        string start = "Start(" + count + "," + plan + "," + (fair ? "true" : "false") + ",owned,fence)";
+        string start = "Start(CountValue(() => " + count + ")," + plan + "," + (fair ? "true" : "false") + ",owned,fence)";
         return direct ? new("array","Finish(" + start + ",owned)") : new("futureArray",start);
     }
     private Value SelectResult(bool direct)
@@ -259,6 +259,9 @@ internal sealed class CountedReadyCompiler
     private static long Mul(long a,long b)=>checked(a*b);
     private static long Neg(long a)=>checked(-a);
     private sealed record Pending(CountedSelectI64Batch Batch,int Count,int Arms,SelectContinuationFence.Execution Lease);
+    private static long CountValue(Func<long> evaluate) {
+      try { return evaluate(); } catch (OverflowException e) { throw new ArgumentOutOfRangeException("count", "SelectCountInvalid: " + e.Message); }
+    }
     private static Pending Start(long count,Func<(object[],Func<long,long>[])> plan,bool fair,HashSet<Pending> owned,SelectContinuationFence fence) {
       if(count<0||count>16)throw new ArgumentOutOfRangeException(nameof(count),"SelectCountInvalid");
       var (s,p)=count==0?(Array.Empty<object>(),Array.Empty<Func<long,long>>()):plan();
