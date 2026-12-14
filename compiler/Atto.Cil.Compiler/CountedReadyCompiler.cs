@@ -98,10 +98,16 @@ internal sealed class CountedReadyCompiler
                 pos++;
                 if (magnitude == (1UL << 63)) return new("int", "long.MinValue", long.MinValue);
                 long v = -(long)magnitude;
-                return new("int", v.ToString(CultureInfo.InvariantCulture) + "L", v);
+                return new("int", v.ToString(CultureInfo.InvariantCulture) + "L", v, Nodes: 2);
             }
             var operand = Expr(7,binding);
-            return new("int","Neg(" + Check(operand,"int") + ")", Nodes: operand.Nodes + 1);
+            var result = new Value("int","Neg(" + Check(operand,"int") + ")", Nodes: operand.Nodes + 1);
+            if (binding == "@count" && (operand.Literal.HasValue || operand.InvalidConstant))
+            {
+                bool invalid = operand.InvalidConstant || result.Nodes > 64 || operand.Literal == long.MinValue;
+                result = result with { InvalidConstant = invalid, Literal = invalid ? null : -operand.Literal.GetValueOrDefault() };
+            }
+            return result;
         }
         if (Peek.Length > 0 && char.IsAsciiDigit(Peek[0]))
         {
