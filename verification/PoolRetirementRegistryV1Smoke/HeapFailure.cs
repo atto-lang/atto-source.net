@@ -1,11 +1,15 @@
 using R=Ores.Net.Runtime.PoolRetirementRegistryV1;
 
-// Run only in a dedicated process with DOTNET_GCHeapHardLimit=0x4000000.
+// Dedicated process. Explicitly refresh the heap limit for both CLR and NativeAOT.
 internal static class HeapFailure
 {
     static void Check(bool ok){if(!ok)throw new Exception("heap failure invariant");}
     internal static void Run()
     {
+        AppContext.SetData("GCHeapHardLimit", (ulong)64*1024*1024);
+        GC.RefreshMemoryLimit();
+        Console.WriteLine($"HEAP_LIMIT observed={GC.GetGCMemoryInfo().TotalAvailableMemoryBytes}");
+        Check(GC.GetGCMemoryInfo().TotalAvailableMemoryBytes<=64L*1024*1024);
         const int extent=16*1024*1024;
         var r=new R(2,8L*extent+8,5,8L*extent+8,1);
         var peer=r.Register(1,8);var h=r.BeginHandler();var ticket=r.EnrollPhysical()!;
@@ -13,7 +17,7 @@ internal static class HeapFailure
         using var active=r.Launch(peer,h);active.Run(b=>b[0]=73);
         var before=r.Observe();bool oom=false;
         try{r.Register(8,extent);}catch(OutOfMemoryException){oom=true;}
-        Check(oom);
+        if(!oom)throw new Exception("bounded heap unexpectedly admitted 128 MiB");
         var after=r.Observe();
         Check(before.Pools.SequenceEqual(after.Pools));
         Check((before with {Pools=after.Pools})==after);
