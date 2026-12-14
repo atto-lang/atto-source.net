@@ -250,3 +250,40 @@ foreach(bool abort in new[]{false,true})
     Check(blocked.Drained && blocked.AcceptedBytes==0 && blocked.PendingBytes==0);
 }
 Console.WriteLine("NET_STDMETA_THREE_LANE_PASS cases=6");
+
+foreach(bool dedicated in new[]{false,true})
+{
+    var router=new BufferedStdioOutputs(dedicated,1,4,2,8);
+    var output=router.Queue(BufferedStdioOutputs.Endpoint.Out);
+    var error=router.Queue(BufferedStdioOutputs.Endpoint.Err);
+    var metadata=router.Queue(BufferedStdioOutputs.Endpoint.Meta);
+    Check(ReferenceEquals(error,metadata)==!dedicated);
+    Check(metadata.TryAdmitImmediate(a,"😀")==Result.Accepted);
+    Check(metadata.TakeSink(out var active,out _));
+    Check(output.TryAdmitImmediate(a,"out")==Result.Accepted);
+    Check(error.Admit(b,"é",out var waiting)==(dedicated?Result.Accepted:Result.Pending));
+    if(!dedicated)
+    {
+        Check(metadata.TryAdmitImmediate(a,"x")==Result.Pending);
+        Check(error.AcceptedBytes==4 && error.PendingBytes==2);
+        Check(output.TakeReady(b,waiting)==Result.Stale && !output.Cancel(b,waiting));
+        Check(metadata.FinishSink(active,true)==Result.Accepted);
+        Check(error.TakeReady(b,waiting)==Result.Accepted);
+    }
+    else
+    {
+        metadata.Abort();Check(metadata.AcceptedBytes==4 && !metadata.Drained);
+        Check(error.FinishSink(active,true)==Result.Stale);
+        Check(metadata.FinishSink(active,true)==Result.Failed);
+    }
+    Check(error.TakeSink(out var item,out var bytes) && Encoding.UTF8.GetString(bytes!)=="é");
+    Check(error.FinishSink(item,true)==Result.Accepted);
+    Check(output.TakeSink(out var ordinary,out var plain) && Encoding.UTF8.GetString(plain!)=="out");
+    Check(output.FinishSink(ordinary,true)==Result.Accepted);
+    int physical=0;router.EachPhysical(_=>physical++);Check(physical==(dedicated?3:2));
+    router.Seal();
+    Check(output.ShutdownDrainStatus==Result.Accepted && error.ShutdownDrainStatus==Result.Accepted);
+    Check(metadata.ShutdownDrainStatus==(dedicated?Result.Failed:Result.Accepted));
+    Check(metadata.TryAdmitImmediate(a,"late")== (dedicated?Result.Failed:Result.Closed));
+}
+Console.WriteLine("NET_STDMETA_ROUTER_PASS cases=2");
