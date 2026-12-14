@@ -32,19 +32,21 @@ public sealed class PhysicalReservationLedgerV1 {
  // Test-only seeding before publication. Not compiled into production.
  internal void SeedFinalGenerationForTest(){
   lock(gate){
-   if(used!=0||receipts.Any(r=>r is not null))throw new InvalidOperationException("nonempty test ledger");
+   if(used!=0||physicalUsed!=0||receipts.Any(r=>r is not null))throw new InvalidOperationException("nonempty test ledger");
    Array.Fill(generations,ulong.MaxValue-1);
   }
  }
 #endif
  public ulong Used {get {lock(gate)return used;}}
- public readonly record struct Usage(ulong Charged,ulong Reserved);
- public Usage CurrentUsage {get {lock(gate)return new Usage(used,physicalUsed);}}
+ public (ulong Charged,ulong Reserved) Usage(){lock(gate)return (used,physicalUsed);}
+ private bool Fits(ulong bytes,ulong reserved){
+  if(bytes==0||reserved<bytes)throw new ArgumentOutOfRangeException(nameof(bytes),"invalid charge/reservation");
+  return bytes<=cap-used&&reserved<=physicalCap-physicalUsed;
+ }
  public Receipt? Reserve(ulong bytes)=>Reserve(bytes,bytes);
  public Receipt? Reserve(ulong bytes,ulong reserved){
-  if(bytes==0||reserved<bytes)throw new ArgumentOutOfRangeException(nameof(bytes));
   lock(gate){
-   if(bytes>cap-used||reserved>physicalCap-physicalUsed)return null;
+   if(!Fits(bytes,reserved))return null;
    for(int i=0;i<receipts.Length;i++)if(receipts[i] is null&&tickets[i]==0&&generations[i]!=ulong.MaxValue){
     var r=new Receipt();receipts[i]=r;charges[i]=bytes;reservations[i]=reserved;used+=bytes;physicalUsed+=reserved;return r;
    }
@@ -54,9 +56,8 @@ public sealed class PhysicalReservationLedgerV1 {
  // Allocation-free primitive receipt path. Zero means denied or exhausted.
  public ulong ReserveToken(ulong bytes)=>ReserveToken(bytes,bytes);
  public ulong ReserveToken(ulong bytes,ulong reserved){
-  if(bytes==0||reserved<bytes)throw new ArgumentOutOfRangeException(nameof(bytes));
   lock(gate){
-   if(nextTicketSequence==0||nextTicketSequence>=TicketSequenceLimit||bytes>cap-used||reserved>physicalCap-physicalUsed)return 0;
+   if(!Fits(bytes,reserved)||nextTicketSequence==0||nextTicketSequence>=TicketSequenceLimit)return 0;
    for(int i=0;i<receipts.Length;i++)if(receipts[i] is null&&tickets[i]==0&&generations[i]!=ulong.MaxValue){
     ulong ticket=ticketPrefix|nextTicketSequence++;
     charges[i]=bytes;reservations[i]=reserved;tickets[i]=ticket;used+=bytes;physicalUsed+=reserved;

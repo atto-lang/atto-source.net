@@ -22,10 +22,17 @@ jobs:
       - run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha || github.sha }}"
-          test "$(git hash-object runtime/Ores.Net.Runtime/PhysicalReservationLedgerV1.cs)" = 59526355827e3f2bd77925fadebf5e59cd6eaa1d
+          test "$(git hash-object runtime/Ores.Net.Runtime/PhysicalReservationLedgerV1.cs)" = 28005368e057b013fa9228e5c70a0604b5597c9a
           dotnet run --project verification/PhysicalLedgerDualU64V1/PhysicalLedgerDualU64V1.csproj -c Release | tee "$RUNNER_TEMP/dual.log"
           grep -Fx 'DUAL_U64_PASS cases=10368 admits=5442 denies=15294 physical_only=6910 charge_only=2710' "$RUNNER_TEMP/dual.log"
           grep -Fx 'BACKING_CONTENTION_PASS rounds=64' "$RUNNER_TEMP/dual.log"
           dotnet run --project verification/PhysicalLedgerU64BoundariesV1/PhysicalLedgerU64BoundariesV1.csproj -c Release | tee "$RUNNER_TEMP/legacy.log"
           grep -Fx 'LEDGER_FINAL_GENERATION_PASS sibling_rounds=128 duplicate_rounds=128' "$RUNNER_TEMP/legacy.log"
+          project=verification/PhysicalLedgerDualU64V1/PhysicalLedgerDualU64V1.csproj
+          dotnet publish "$project" -c Release -r linux-x64 -p:PublishAot=true -o "$RUNNER_TEMP/native"
+          mkdir "$RUNNER_TEMP/isolated"
+          cp "$RUNNER_TEMP/native/PhysicalLedgerDualU64V1" "$RUNNER_TEMP/isolated/"
+          env -i PATH=/usr/bin:/bin "$RUNNER_TEMP/isolated/PhysicalLedgerDualU64V1" | tee "$RUNNER_TEMP/native.log"
+          grep -Fx 'DUAL_U64_PASS cases=10368 admits=5442 denies=15294 physical_only=6910 charge_only=2710' "$RUNNER_TEMP/native.log"
+          grep -Fx 'BACKING_CONTENTION_PASS rounds=64' "$RUNNER_TEMP/native.log"
           git diff --exit-code HEAD --

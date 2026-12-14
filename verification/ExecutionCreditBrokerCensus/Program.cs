@@ -69,3 +69,50 @@ for(int cap=1;cap<=4;cap++)for(int round=0;round<32;round++)
     Need(b.Snapshot()!.Value.Used==0);
 }
 Console.WriteLine("NET_CREDIT_PASS cases=376 retirement_races=128 admission_races=128");
+
+static void MixedLaneTraces()
+{
+  int traces=0, transitions=0;
+  L[] ls=[L.Shared,L.Control];
+  var foreign=new B(1,2).TryAcquire(L.Shared).Lease!;
+  for(int cap=1;cap<=2;cap++)for(int code=0;code<59049;code++){
+    var b=new B(cap,2);
+    int[] phase=new int[2], epochs=new int[2];
+    B.Lease?[] receipts=new B.Lease?[2];
+    B.Lease? stale=null;
+    bool pending=false;int digits=code;
+    for(int step=0;step<5;step++){
+      int op=digits%9;digits/=9;
+      int used=(phase[0]!=0?1:0)+(phase[1]!=0?1:0);
+      void Check(bool ok){if(!ok)throw new Exception($"cap={cap} trace={code} step={step} op={op}");}
+      if(op<2){
+        bool allowed=phase[op]==0&&epochs[op]<2&&used<cap&&!(op==0&&pending&&used+1==cap);
+        var got=b.TryAcquire(ls[op]);
+        Check(got.Status==(allowed?S.Ok:S.Denied)&&(got.Lease is not null)==allowed);
+        if(allowed){epochs[op]++;Check(got.Lease!.Epoch==(ulong)epochs[op]);Check(got.Lease.Lane==ls[op]);receipts[op]=got.Lease;phase[op]=1;}
+      }else if(op==2){
+        bool allowed=phase[0]==1;
+        Check(b.Cancel(receipts[0])==(allowed?S.Ok:S.Denied));
+        if(allowed)phase[0]=2;
+      }else if(op==3){
+        Check(b.Retire(receipts[0],false)==S.Denied);
+      }else if(op==4||op==5){
+        int i=op-4;bool allowed=phase[i]!=0;
+        Check(b.Retire(receipts[i],true)==(allowed?S.Ok:S.Denied));
+        if(allowed){stale??=receipts[i];phase[i]=0;}
+      }else if(op==6||op==7){
+        pending=op==6;Check(b.SetControlPending(pending)==S.Ok);
+      }else{
+        var r=stale??foreign;
+        Check(b.Cancel(r)==S.Denied);Check(b.Retire(r,true)==S.Denied);
+      }
+      var s=b.Snapshot();
+      Check(s.HasValue&&s.Value.Used==(phase[0]!=0?1:0)+(phase[1]!=0?1:0)&&s.Value.Capacity==cap&&s.Value.ControlPending==pending);
+      transitions++;
+    }
+    traces++;
+  }
+  Need(traces==118098&&transitions==590490);
+  Console.WriteLine($"MIXED_CREDIT_PASS traces={traces} transitions={transitions}");
+}
+MixedLaneTraces();

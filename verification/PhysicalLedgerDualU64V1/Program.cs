@@ -16,18 +16,18 @@ foreach(ulong cap in v)foreach(ulong backing in v)foreach(var a in pairs)foreach
   bool ok=scalar?tickets[i]!=0:objects[i]!=null;Check(ok==(c&&r));
   if(ok){if(scalar)Check(!peer.AcknowledgeReclaimToken(tickets[i]));else Check(!peer.AcknowledgeReclaim(objects[i]));u+=x;p+=y;admits++;}
   else{denies++;if(c&&!r)physical++;if(!c&&r)charged++;}
-  Check(l.CurrentUsage==new PhysicalReservationLedgerV1.Usage((ulong)u,(ulong)p));
-  Check(peer.CurrentUsage==new PhysicalReservationLedgerV1.Usage(0,0));
+  Check(l.Usage()==((ulong)u,(ulong)p));
+  Check(peer.Usage()==(0UL,0UL));
   Invalid(()=>l.Reserve(0,1));Invalid(()=>l.ReserveToken(2,1));
-  Check(l.CurrentUsage==new PhysicalReservationLedgerV1.Usage((ulong)u,(ulong)p));
+  Check(l.Usage()==((ulong)u,(ulong)p));
  }
  foreach(int i in new[]{order,1-order}){
   if(tickets[i]!=0){Check(l.AcknowledgeReclaimToken(tickets[i]));Check(!l.AcknowledgeReclaimToken(tickets[i]));}
   else if(objects[i]!=null){Check(l.AcknowledgeReclaim(objects[i]));Check(!l.AcknowledgeReclaim(objects[i]));}
   else continue;
-  u-=sizes[i].Item1;p-=sizes[i].Item2;Check(l.CurrentUsage==new PhysicalReservationLedgerV1.Usage((ulong)u,(ulong)p));
+  u-=sizes[i].Item1;p-=sizes[i].Item2;Check(l.Usage()==((ulong)u,(ulong)p));
  }
- Check(l.CurrentUsage==new PhysicalReservationLedgerV1.Usage(0,0));cases++;
+ Check(l.Usage()==(0UL,0UL));cases++;
 }
 Check((cases,admits,denies,physical,charged)==(10368,5442,15294,6910,2710));
 Console.WriteLine("DUAL_U64_PASS cases=10368 admits=5442 denies=15294 physical_only=6910 charge_only=2710");
@@ -35,6 +35,6 @@ for(int round=0;round<64;round++){
  var l=new PhysicalReservationLedgerV1(10,7,2);
  using var gate=new Barrier(3);using var hold=new Barrier(3);
  bool Worker(){gate.SignalAndWait();var t=l.ReserveToken(1,4);hold.SignalAndWait();if(t==0)return false;Check(l.AcknowledgeReclaimToken(t));return true;}
- var a=Task.Run(Worker);var b=Task.Run(Worker);gate.SignalAndWait();hold.SignalAndWait();Check(Task.WaitAll(new Task[]{a,b},TimeSpan.FromSeconds(10)));Check(a.Result^b.Result);Check(l.CurrentUsage==new PhysicalReservationLedgerV1.Usage(0,0));
+ var a=Task.Run(Worker);var b=Task.Run(Worker);gate.SignalAndWait();hold.SignalAndWait();Check(Task.WaitAll(new Task[]{a,b},TimeSpan.FromSeconds(10)));Check(a.Result^b.Result);Check(l.Usage()==(0UL,0UL));
 }
 Console.WriteLine("BACKING_CONTENTION_PASS rounds=64");
