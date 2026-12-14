@@ -27,6 +27,7 @@ public sealed class StdinDescriptorBroker
     }
     public StdinLeaseHost.Claim Acquire(StdinLeaseHost.Kind kind) => host.Acquire(kind);
     public StdinLeaseHost.ReadResult Request(StdinLeaseHost.Lease? token) => host.Request(token);
+    public StdinLeaseHost.ReadResult Reserve(StdinLeaseHost.Lease? token)=>host.Reserve(token);
     public StdinLeaseHost.ReadResult Poll(StdinLeaseHost.Lease? token) => host.Poll(token);
     public bool Cancel(StdinLeaseHost.Lease? token) => host.Cancel(token);
     public bool CancelPending(StdinLeaseHost.Lease? token)=>host.CancelPending(token);
@@ -164,12 +165,14 @@ public sealed class StdinStreamContinuation
         if(c.Status==StdinLeaseHost.Status.Ok)stream=c.Token;
         return c;
     }
-    public NextResult Next(StdinLeaseHost.Lease? lease)
+    public NextResult Next(StdinLeaseHost.Lease? lease)=>Admit(lease,false);
+    public NextResult ReserveNext(StdinLeaseHost.Lease? lease)=>Admit(lease,true);
+    private NextResult Admit(StdinLeaseHost.Lease? lease,bool held)
     {
         if(stream is null||!ReferenceEquals(stream,lease))return new(new(StdinLeaseHost.Status.StaleLease));
         if(wait is not null)return new(new(StdinLeaseHost.Status.ReadBusy));
         var op=new Op();
-        var result=broker.Request(lease);
+        var result=held?broker.Reserve(lease):broker.Request(lease);
         if(result.Status==StdinLeaseHost.Status.Pending){wait=op;return new(result,op);}
         if(result.Status!=StdinLeaseHost.Status.Record)stream=null;
         return new(result);

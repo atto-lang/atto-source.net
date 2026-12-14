@@ -43,12 +43,18 @@ public sealed class StdinLeaseHost
         pending = false;
         if (terminal || kind == Kind.Read) lease = null;
     }
-    public ReadResult Request(Lease? token)
+    // Non-consuming admission, including already staged outcomes.
+    public ReadResult Reserve(Lease? token)
     {
         if (!Owns(token)) return new(Status.StaleLease);
         if (pending) return new(Status.ReadBusy);
         pending = true;
-        return Poll(token);
+        return new(Status.Pending);
+    }
+    public ReadResult Request(Lease? token)
+    {
+        var r=Reserve(token);
+        return r.Status==Status.Pending?Poll(token):r;
     }
     public ReadResult Poll(Lease? token)
     {
