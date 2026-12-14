@@ -125,3 +125,25 @@ static void ContinuationGate()
     Console.WriteLine("PASS continuation gate: both orders, cross/stale token, abandonment, EOF, transport failure, revoke");
 }
 ContinuationGate();
+
+static void LevelWake()
+{
+    foreach(bool first in new[]{false,true})foreach(int outcome in new[]{0,1,2,3})
+    {
+        var g=new StdinReadContinuation(8,8);var a=g.Begin();var p=g.Drive();Check(g.WakeToken is null);
+        if(first)Check(g.Retire(a.Token)&&g.WakeToken is null);
+        byte[]? data=outcome==0?new byte[]{88,10}:outcome==3?new byte[]{255,10}:null;
+        Check(g.CompleteChunk(p.Ticket,data,outcome==2)==C.Accepted);
+        if(outcome!=2)Check(g.WakeToken is null&&g.Drive().Action==A.Published);
+        if(!first)Check(g.WakeToken is null&&g.Retire(a.Token));
+        Check(g.WakeToken==a.Token&&g.WakeToken==a.Token);
+        Check(g.CompleteChunk(p.Ticket,null)==C.Stale&&g.WakeToken==a.Token);
+        Check(g.Dispatch(a.Token).Status==(outcome==0?S.Record:outcome==1?S.Eof:outcome==2?S.SourceFailure:S.InvalidRecord));
+        Check(g.WakeToken is null&&g.Dispatch(a.Token).Status==S.StaleLease);
+    }
+    var gate=new StdinReadContinuation(8,8);var old=gate.Begin();var ticket=gate.Drive();Check(gate.Retire(old.Token));
+    Check(gate.CompleteChunk(ticket.Ticket,new byte[]{88,10})==C.Accepted&&gate.Drive().Action==A.Published&&gate.WakeToken==old.Token);
+    Check(gate.Abandon(old.Token)&&gate.WakeToken is null);var next=gate.Begin();Check(next.Result.Status==S.Record&&next.Result.Record=="X");
+    Console.WriteLine("PASS level wake token: terminal callbacks, repeated observation, abandonment");
+}
+LevelWake();
