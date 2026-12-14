@@ -143,7 +143,8 @@ internal sealed record ValueMatch(Expression Subject, List<ValueArm> Arms) : Exp
 internal abstract record Statement;
 internal sealed record LocalBinding(string Name, Expression Initializer) : Statement;
 internal sealed record PrintLine(Expression Value) : Statement;
-internal sealed record PrintRecord(string Text) : Statement;
+internal enum StdioTarget { Stdout, Stderr, Metadata }
+internal sealed record PrintRecord(string Text, StdioTarget Target = StdioTarget.Stdout) : Statement;
 internal sealed record PrintTemplateRecord(List<string> Segments, List<Expression> Holes, bool Newline) : Statement;
 internal sealed record MutablePointerCall(string Helper, string Storage, Expression? Scalar = null) : Statement;
 internal sealed record ReturnStmt(Expression Value) : Statement;
@@ -964,10 +965,49 @@ internal sealed class Parser
                     statements.Add(new LocalBinding(localName, initializer));
                     continue;
                 }
-                if (Eat("stdio"))
+                if (Peek is "stdio" or "process")
                 {
                     outputStarted = true;
+                    string root = Peek;
+                    _position++;
                     Require(".");
+                    // Closed literal endpoint profile. Keep metadata as a
+                    // distinct checked logical target even when the trusted
+                    // hosted CIL profile physically falls back to stderr.
+                    StdioTarget? endpoint = (root, Peek) switch
+                    {
+                        ("stdio", "out") or ("process", "stdout") => StdioTarget.Stdout,
+                        ("stdio", "err") or ("process", "stderr") => StdioTarget.Stderr,
+                        ("stdio", "meta") or ("process", "stdmeta") => StdioTarget.Metadata,
+                        _ => null
+                    };
+                    if (endpoint is StdioTarget target)
+                    {
+                        _position++;
+                        Require(".");
+                        string op = Peek;
+                        if (op is not ("write" or "write_line"))
+                            throw new CompilerError("E_STDIO", "unsupported direct output endpoint member");
+                        _position++;
+                        Require("(");
+                        if (!Peek.StartsWith('"'))
+                            throw new CompilerError("E_STDIO_LITERAL", "one static string literal required");
+                        string value;
+                        try
+                        {
+                            value = System.Text.Json.JsonSerializer.Deserialize<string>(Peek)
+                                ?? throw new CompilerError("E_STDIO_LITERAL", "invalid string");
+                        }
+                        catch (System.Text.Json.JsonException)
+                        { throw new CompilerError("E_STDIO_LITERAL", "invalid string escape"); }
+                        _position++;
+                        Require(")");
+                        Require(";");
+                        statements.Add(new PrintRecord(value + (op == "write_line" ? "\n" : ""), target));
+                        continue;
+                    }
+                    if (root != "stdio")
+                        throw new CompilerError("E_STDIO", "unsupported direct process endpoint");
                     string mode = Peek;
                     if (mode is not ("print" or "println" or "log"))
                         throw new CompilerError("E_STDIO", "unsupported direct stdio member");
@@ -2512,6 +2552,7 @@ internal sealed class CIL(List<Function> functions, bool allowStdio)
         // process-global System.Console. This grant is not a TenantVM
         // capability proof; untrusted tenants must use host-owned channels.
         MemberReferenceHandle consoleWriteLine = default, consoleWriteRecord = default;
+        MemberReferenceHandle consoleGetError = default, writerWriteRecord = default;
         MemberReferenceHandle invariantCulture = default, convertInt = default, concatString = default;
         if (_functions.Any(f => f.Body.Any(stmt => stmt is PrintLine or PrintRecord or PrintTemplateRecord)))
         {
@@ -2537,6 +2578,24 @@ internal sealed class CIL(List<Function> functions, bool allowStdio)
                     ret => ret.Void(), pars => pars.AddParameter().Type().String());
                 consoleWriteRecord = metadata.AddMemberReference(consoleType,
                     metadata.GetOrAddString("Write"), metadata.GetOrAddBlob(recordSignature));
+            }
+            if (_functions.Any(f => f.Body.Any(stmt => stmt is PrintRecord { Target: not StdioTarget.Stdout })))
+            {
+                // In this restricted process-global profile both logical error
+                // and metadata targets share the same Console.Error writer.
+                // Never probe fd3 or silently discover an unrelated descriptor.
+                var writerType = metadata.AddTypeReference(runtimeRef,
+                    metadata.GetOrAddString("System.IO"), metadata.GetOrAddString("TextWriter"));
+                var getterSig = new BlobBuilder();
+                new BlobEncoder(getterSig).MethodSignature().Parameters(0,
+                    ret => ret.Type().Type(writerType, false), _ => {});
+                consoleGetError = metadata.AddMemberReference(consoleType,
+                    metadata.GetOrAddString("get_Error"), metadata.GetOrAddBlob(getterSig));
+                var writerSig = new BlobBuilder();
+                new BlobEncoder(writerSig).MethodSignature(isInstanceMethod:true).Parameters(1,
+                    ret => ret.Void(), pars => pars.AddParameter().Type().String());
+                writerWriteRecord = metadata.AddMemberReference(writerType,
+                    metadata.GetOrAddString("Write"), metadata.GetOrAddBlob(writerSig));
             }
             if (_functions.Any(f => f.Body.Any(stmt => stmt is PrintTemplateRecord)))
             {
@@ -2736,8 +2795,18 @@ internal sealed class CIL(List<Function> functions, bool allowStdio)
                     case PrintRecord record:
                         if (record.Text.Length != 0)
                         {
-                            il.LoadString(metadata.GetOrAddUserString(record.Text));
-                            il.Call(consoleWriteRecord);
+                            if (record.Target == StdioTarget.Stdout)
+                            {
+                                il.LoadString(metadata.GetOrAddUserString(record.Text));
+                                il.Call(consoleWriteRecord);
+                            }
+                            else
+                            {
+                                il.Call(consoleGetError);
+                                il.LoadString(metadata.GetOrAddUserString(record.Text));
+                                il.OpCode(ILOpCode.Callvirt);
+                                il.Token(writerWriteRecord);
+                            }
                         }
                         break;
                     case PrintTemplateRecord template:

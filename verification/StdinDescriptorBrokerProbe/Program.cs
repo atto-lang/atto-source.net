@@ -147,3 +147,25 @@ static void LevelWake()
     Console.WriteLine("PASS level wake token: terminal callbacks, repeated observation, abandonment");
 }
 LevelWake();
+
+static void QueuedWakeAuthority()
+{
+    foreach(int outcome in new[]{0,1,2})
+    {
+        var g=new StdinReadContinuation(8,8);var a=g.Begin();var p=g.Drive();Check(g.Retire(a.Token));
+        Check(g.CompleteChunk(p.Ticket,outcome==0?new byte[]{88,10}:null,outcome==2)==C.Accepted);
+        if(outcome!=2)Check(g.Drive().Action==A.Published);
+        Check(g.WakeToken==a.Token);
+        g.Revoke();Check(g.WakeToken is null&&g.Quiescent);
+        Check(g.Dispatch(a.Token).Status==S.StaleLease&&!g.Retire(a.Token));
+        Check(g.Begin().Result.Status==S.Revoked);
+    }
+    var gate=new StdinReadContinuation(8,8);var old=gate.Begin();var ticket=gate.Drive();Check(gate.Retire(old.Token));
+    Check(gate.CompleteChunk(ticket.Ticket,new byte[]{65,10,66,10})==C.Accepted&&gate.Drive().Action==A.Published);
+    Check(gate.WakeToken==old.Token&&gate.Dispatch(old.Token).Record=="A");
+    var next=gate.Begin();Check(next.Result.Status==S.Pending&&gate.Drive().Action==A.Published&&gate.Retire(next.Token));
+    Check(gate.Dispatch(old.Token).Status==S.StaleLease&&!gate.Retire(old.Token)&&gate.WakeToken==next.Token);
+    Check(gate.Dispatch(next.Token).Record=="B");gate.Revoke();Check(gate.Quiescent);
+    Console.WriteLine("PASS queued wake revocation and successor authority");
+}
+QueuedWakeAuthority();
