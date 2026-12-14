@@ -7,6 +7,30 @@ using S = Ores.Net.Runtime.StdinLeaseHost.Status;
 using K = Ores.Net.Runtime.StdinLeaseHost.Kind;
 
 static void Check(bool ok) { if (!ok) throw new Exception("broker invariant"); }
+static void ActualPipe()
+{
+    using var pipe=Console.OpenStandardInput();
+    var broker=new StdinDescriptorBroker(8,2);var old=broker.Acquire(K.Read).Token;
+    Check(broker.Request(old).Status==S.Pending);var first=broker.Drive();Check(first.Action==A.ReadChunk);
+    Check(broker.Cancel(old));var active=broker.Acquire(K.Stream).Token;
+    Check(broker.Request(active).Status==S.Pending&&broker.Drive().Action==A.Idle);
+    byte[] buf=new byte[2];int count=pipe.Read(buf);Check(count>0);
+    Check(broker.CompleteChunk(first.Ticket,buf[..count])==C.Accepted);
+    string[] expected={"😀","","x\r"};int seen=0;
+    for(int i=0;i<32;i++)
+    {
+        var d=broker.Drive();
+        if(d.Action==A.ReadChunk)
+        {
+            count=pipe.Read(buf);Check(broker.CompleteChunk(d.Ticket,count==0?null:buf[..count])==C.Accepted);continue;
+        }
+        Check(d.Action==A.Published);var r=broker.Poll(active);
+        if(r.Status==S.Eof){Check(seen==3);broker.Revoke();Check(broker.Quiescent);Console.WriteLine("PASS actual broker OS pipe with cancelled first read");return;}
+        Check(r.Status==S.Record&&seen<3&&r.Record==expected[seen++]);Check(broker.Request(active).Status==S.Pending);
+    }
+    throw new Exception("pipe did not finish");
+}
+if(args.Length>0){ActualPipe();return;}
 byte[] input = Encoding.UTF8.GetBytes("😀\r\n\nlast");
 for (int cut = 1; cut < 6; cut++)
 {
@@ -38,11 +62,12 @@ Check(y.CompleteChunk(q.Ticket,input) == C.Accepted && y.Poll(ly).Status == S.So
 y.Revoke(); Check(y.Quiescent);
 var z = new StdinDescriptorBroker(8,8); var l = z.Acquire(K.Read).Token; z.Request(l); var c = z.Drive();
 Check(z.CompleteChunk(c.Ticket,new byte[]{65}) == C.Accepted); z.Revoke(); Check(z.Quiescent && z.RetainedBytes == 0);
-foreach (var (bytes,error) in new (byte[],S)[]{(new byte[]{255,10},S.InvalidRecord),(Array.Empty<byte>(),S.SourceFailure),(new byte[9],S.SourceFailure)})
+foreach (var (bytes,error) in new (byte[],S)[]{(new byte[]{255,10,115,101,99,114,101,116},S.InvalidRecord),(Array.Empty<byte>(),S.SourceFailure),(new byte[9],S.SourceFailure)})
 {
     var bad = new StdinDescriptorBroker(8,8); var k = bad.Acquire(K.Read).Token; bad.Request(k); var w = bad.Drive();
     Check(bad.CompleteChunk(w.Ticket,bytes) == C.Accepted);
     if (error == S.InvalidRecord) Check(bad.Drive().Action == A.Published);
+    Check(bad.RetainedBytes==0);
     Check(bad.Poll(k).Status == error && bad.Request(bad.Acquire(K.Read).Token).Status == error);
     bad.Revoke(); Check(bad.Quiescent);
 }
