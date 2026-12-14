@@ -11,5 +11,6 @@
   <ItemGroup>
     <Compile Include="../../runtime/Ores.Net.Runtime/ReadyPolicyStateV1.cs" Link="ReadyPolicyStateV1.cs" />
     <Compile Include="../../runtime/Ores.Net.Runtime/SelectableI64Channel.cs" Link="SelectableI64Channel.cs" />
+    <Compile Include="../../runtime/Ores.Net.Runtime/SelectContinuationFence.cs" Link="SelectContinuationFence.cs" />
   </ItemGroup>
 </Project>
