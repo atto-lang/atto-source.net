@@ -154,9 +154,9 @@ public sealed class StdinStreamContinuation
     private readonly StdinDescriptorBroker broker;
     private StdinLeaseHost.Lease? stream;
     private Op? wait;
-    private bool retired,abandoned;
+    private bool retired,abandoned,held;
     public StdinStreamContinuation(int recordLimit,int chunkLimit){broker=new(recordLimit,chunkLimit);}
-    private void Clear(){wait=null;retired=abandoned=false;}
+    private void Clear(){wait=null;retired=abandoned=held=false;}
     private bool Owns(Op? op)=>wait is not null&&ReferenceEquals(wait,op);
     public StdinLeaseHost.Claim Open()
     {
@@ -173,9 +173,20 @@ public sealed class StdinStreamContinuation
         if(wait is not null)return new(new(StdinLeaseHost.Status.ReadBusy));
         var op=new Op();
         var result=held?broker.Reserve(lease):broker.Request(lease);
-        if(result.Status==StdinLeaseHost.Status.Pending){wait=op;return new(result,op);}
+        if(result.Status==StdinLeaseHost.Status.Pending){wait=op;this.held=held;return new(result,op);}
         if(result.Status!=StdinLeaseHost.Status.Record)stream=null;
         return new(result);
+    }
+    // Trusted serialized owner lane; no external callbacks during commit.
+    public static StdinLeaseHost.ReadResult CommitPair(StdinStreamContinuation? winner,Op? w,
+                                                         StdinStreamContinuation? loser,Op? l)
+    {
+        if(winner is null||loser is null||ReferenceEquals(winner,loser)||!winner.Owns(w)||!winner.held||winner.abandoned||
+           !loser.Owns(l)||!loser.held||loser.abandoned)return new(StdinLeaseHost.Status.StaleLease);
+        if(winner.WakeToken!=w)return new(StdinLeaseHost.Status.Pending);
+        var result=winner.Dispatch(w);
+        if(!loser.Abandon(l))throw new InvalidOperationException("serialized selection invariant");
+        return result;
     }
     public bool Retire(Op? op)
     {

@@ -330,3 +330,41 @@ static void HeldSelectTwoDescriptorLoserRetirement()
     Console.WriteLine("PASS held select: eight loser outcome/order cases and two revoke retirement orders");
 }
 HeldSelectTwoDescriptorLoserRetirement();
+
+static void PairSelectionCommit()
+{
+    foreach(bool reverse in new[]{false,true})foreach(bool loserRetired in new[]{false,true})for(int outcome=0;outcome<4;outcome++){
+        var a=new StdinStreamContinuation(8,16);var b=new StdinStreamContinuation(8,16);
+        var al=a.Open();var bl=b.Open();var ao=a.ReserveNext(al.Token);var bo=b.ReserveNext(bl.Token);
+        var w=reverse?b:a;var l=reverse?a:b;var wt=reverse?bo.Token:ao.Token;var lt=reverse?ao.Token:bo.Token;
+        var ll=reverse?al.Token:bl.Token;var wp=w.Drive();var lp=l.Drive();
+        Check(StdinStreamContinuation.CommitPair(w,wt,l,lt).Status==S.Pending);
+        Check(w.CompleteChunk(wp.Ticket,new byte[]{88,10})==C.Accepted&&w.Drive().Action==A.Published);
+        byte[]? bytes=outcome==0?new byte[]{89,10}:outcome==3?new byte[]{255,10}:null;
+        Check(l.CompleteChunk(lp.Ticket,bytes,outcome==2)==C.Accepted);
+        if(outcome!=2)Check(l.Drive().Action==A.Published);
+        Check(StdinStreamContinuation.CommitPair(w,wt,l,lt).Status==S.Pending);
+        Check(w.Retire(wt));if(loserRetired)Check(l.Retire(lt));
+        Check(StdinStreamContinuation.CommitPair(w,wt,w,wt).Status==S.StaleLease);
+        Check(StdinStreamContinuation.CommitPair(w,wt,l,wt).Status==S.StaleLease&&w.WakeToken==wt);
+        Check(StdinStreamContinuation.CommitPair(w,wt,l,lt).Record=="X");
+        Check(StdinStreamContinuation.CommitPair(w,wt,l,lt).Status==S.StaleLease);
+        Check(l.Dispatch(lt).Status==S.StaleLease);
+        if(!loserRetired)Check(l.ReserveNext(ll).Result.Status==S.ReadBusy&&l.Retire(lt));
+        var n=l.ReserveNext(ll);Check(n.Result.Status==S.Pending&&n.Token!=lt&&l.Retire(n.Token));
+        Check(l.WakeToken==n.Token);var r=l.Dispatch(n.Token);
+        Check(r.Status==(outcome==0?S.Record:outcome==1?S.Eof:outcome==2?S.SourceFailure:S.InvalidRecord));
+        if(outcome==0)Check(r.Record=="Y");
+        w.Revoke();l.Revoke();Check(w.Quiescent&&l.Quiescent);
+    }
+    var x=new StdinStreamContinuation(8,8);var y=new StdinStreamContinuation(8,8);
+    var xl=x.Open();var yl=y.Open();var xo=x.ReserveNext(xl.Token);var yo=y.Next(yl.Token);
+    var p=x.Drive();Check(x.CompleteChunk(p.Ticket,new byte[]{88,10})==C.Accepted&&x.Drive().Action==A.Published&&x.Retire(xo.Token));
+    Check(StdinStreamContinuation.CommitPair(x,xo.Token,y,yo.Token).Status==S.StaleLease&&x.WakeToken==xo.Token);
+    Check(y.Abandon(yo.Token)&&y.Retire(yo.Token));var fresh=y.ReserveNext(yl.Token);
+    Check(StdinStreamContinuation.CommitPair(x,xo.Token,y,yo.Token).Status==S.StaleLease);
+    Check(StdinStreamContinuation.CommitPair(x,xo.Token,y,fresh.Token).Record=="X");
+    Check(y.Retire(fresh.Token));x.Revoke();y.Revoke();Check(x.Quiescent&&y.Quiescent);
+    Console.WriteLine("PASS pair selection commit: 16 histories, exact held tokens, retirement and loser replay");
+}
+PairSelectionCommit();
