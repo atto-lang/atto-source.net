@@ -136,8 +136,20 @@ internal static class StructuredSourceTests
         RejectFeature("fnc main():int{return false ? 7 : {};}", "E_VALUE_ARM");
     }
 
+    public static void RunTemporalRankMut()
+    {
+        var parsed = OresStructuredParser.Parse("fnc main():int{let mut int i=0; while i<3 do set i <- i+1; done return i;}");
+        Require(parsed.Body.Count == 3 && parsed.Body[0] is StructuredLet { Kind: StructuredBindingKind.Let },
+            "explicit mut scalar loop binding keeps checked mutable local identity");
+        _ = OresStructuredParser.Parse("fnc main():int{let mut bool b=false; set b <- true; if b then return 42; fi return 7;}");
+        RejectFeature("fnc main():int{let mut Array<int> x=[1];return 0;}", "E_MUT_LOCAL_SCALAR_ONLY");
+        RejectFeature("fnc main():int{let mut int i=0;set i <- false;return i;}", "Assignment has wrong type");
+        RejectFeature("fnc main():int{const int i=0;set i <- 1;return i;}", "E_IMMUTABLE_REBIND");
+    }
+
     public static void Run()
     {
+        RunTemporalRankMut();
         // These are admission gates, not guest parity. The compiler must
         // reject until registration, unwind and lifetime lowering are real.
         foreach (string registration in new[] {
