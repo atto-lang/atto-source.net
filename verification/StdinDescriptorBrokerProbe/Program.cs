@@ -169,3 +169,46 @@ static void QueuedWakeAuthority()
     Console.WriteLine("PASS queued wake revocation and successor authority");
 }
 QueuedWakeAuthority();
+
+static void PersistentStreamGate()
+{
+    var g=new StdinStreamContinuation(8,16);var other=new StdinStreamContinuation(8,16);
+    var s=g.Open();Check(s.Status==S.Ok);var a=g.Next(s.Token);Check(a.Result.Status==S.Pending);
+    var fo=other.Next(other.Open().Token);Check(!g.Retire(fo.Token)&&g.Dispatch(fo.Token).Status==S.StaleLease);
+    var p=g.Drive();Check(p.Action==A.ReadChunk&&g.Next(s.Token).Result.Status==S.ReadBusy);
+    Check(g.CompleteChunk(p.Ticket,new byte[]{65,10,66,10,67,10})==C.Accepted&&g.Drive().Action==A.Published);
+    Check(g.WakeToken is null&&g.Retire(a.Token)&&g.WakeToken==a.Token);
+    Check(g.Dispatch(a.Token).Record=="A");
+    var b=g.Next(s.Token);Check(b.Result.Status==S.Pending&&b.Token!=a.Token);
+    Check(!g.Retire(a.Token)&&g.Dispatch(a.Token).Status==S.StaleLease);
+    Check(g.Retire(b.Token)&&g.Drive().Action==A.Published&&g.WakeToken==b.Token);
+    Check(g.Dispatch(a.Token).Status==S.StaleLease&&g.Dispatch(b.Token).Record=="B");
+    var c=g.Next(s.Token);Check(c.Result.Status==S.Pending&&g.Drive().Action==A.Published);
+    Check(g.Close(s.Token)&&g.Open().Status==S.ReadBusy&&g.Dispatch(c.Token).Status==S.StaleLease);
+    Check(g.Retire(c.Token));var next=g.Open();Check(next.Status==S.Ok);
+    Check(!g.Close(s.Token)&&g.Next(s.Token).Result.Status==S.StaleLease);
+    Check(g.Next(next.Token).Result.Record=="C");
+    var e=g.Next(next.Token);Check(e.Result.Status==S.Pending&&g.Retire(e.Token));var q=g.Drive();
+    Check(g.CompleteChunk(q.Ticket,null)==C.Accepted&&g.Drive().Action==A.Published);
+    Check(g.Dispatch(e.Token).Status==S.Eof&&g.Next(next.Token).Result.Status==S.StaleLease);
+    Check(g.Next(g.Open().Token).Result.Status==S.Eof);g.Revoke();Check(g.Quiescent);
+    other.Revoke();Check(other.Retire(fo.Token)&&other.Quiescent);
+    foreach(bool first in new[]{false,true}){
+        var x=new StdinStreamContinuation(8,8);var l=x.Open();var op=x.Next(l.Token);var t=x.Drive();
+        x.Revoke();Check(!x.Quiescent&&x.Dispatch(op.Token).Status==S.StaleLease);
+        if(first)Check(x.Retire(op.Token)&&!x.Quiescent);
+        Check(x.CompleteChunk(t.Ticket,new byte[]{88,10})==C.Accepted);
+        if(!first)Check(!x.Quiescent&&x.Retire(op.Token));
+        Check(x.Quiescent&&x.Open().Status==S.Revoked);
+    }
+    foreach(bool first in new[]{false,true}){
+        var x=new StdinStreamContinuation(8,8);var l=x.Open();var op=x.Next(l.Token);var t=x.Drive();
+        if(first)Check(x.Retire(op.Token));
+        Check(x.CompleteChunk(t.Ticket,null,true)==C.Accepted);
+        if(!first)Check(x.Retire(op.Token));
+        Check(x.WakeToken==op.Token&&x.Dispatch(op.Token).Status==S.SourceFailure);
+        Check(x.Next(l.Token).Result.Status==S.StaleLease);x.Revoke();Check(x.Quiescent);
+    }
+    Console.WriteLine("PASS persistent stream gate: FIFO, exact demand identity, terminal and dual retirement");
+}
+PersistentStreamGate();
