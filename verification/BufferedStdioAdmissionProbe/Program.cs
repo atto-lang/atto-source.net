@@ -147,7 +147,7 @@ foreach (var v3 in vectors)
 }
 Check(fastHistories==8232 && fastProbes==24696);
 Console.WriteLine($"NET_STDIO_IMMEDIATE_PASS histories={fastHistories} probes={fastProbes}");
-foreach(string blockedPayload in new[]{"","é","😀"})
+foreach(string blockedPayload in new[]{"","é","😀","full"})
 {
     var stdoutQueue=new BufferedStdioAdmission(1,8,2,8);
     var stderrQueue=new BufferedStdioAdmission(1,8,2,8);
@@ -162,6 +162,7 @@ foreach(string blockedPayload in new[]{"","é","😀"})
     Check(diag!.AsSpan().SequenceEqual(Encoding.UTF8.GetBytes("diag\n")));
     Check(stderrQueue.FinishSink(blocked,true)==Result.Stale);
     Check(stderrQueue.FinishSink(diagnostic,true)==Result.Accepted);
+    Check(stderrQueue.Drained && !stdoutQueue.Drained && stdoutQueue.TakeReady(b,waitTicket)==Result.Pending);
     stdoutQueue.Abort();
     Check(stdoutQueue.TakeReady(b,waitTicket)==Result.Failed);
     Check(stdoutQueue.AcceptedBytes==Encoding.UTF8.GetByteCount(blockedPayload) && stdoutQueue.AcceptedRecords==1);
@@ -170,8 +171,9 @@ foreach(string blockedPayload in new[]{"","é","😀"})
     Check(stderrQueue.TakeSink(out var after,out _) && stderrQueue.FinishSink(after,true)==Result.Accepted);
     Check(stderrQueue.ShutdownDrainStatus==Result.Accepted);
     Check(stdoutQueue.FinishSink(blocked,true)==Result.Failed && stdoutQueue.Drained);
+    Check(stdoutQueue.AcceptedBytes==0);
     Check(stdoutQueue.ShutdownDrainStatus==Result.Failed);
     Check(stdoutQueue.TryAdmitImmediate(a,"late")==Result.Failed);
     Check(stderrQueue.TryAdmitImmediate(a,"late")==Result.Closed);
 }
-Console.WriteLine("NET_STDIO_INDEPENDENT_DESCRIPTOR_PASS cases=3");
+Console.WriteLine("NET_STDIO_INDEPENDENT_DESCRIPTOR_PASS cases=4");
