@@ -177,3 +177,32 @@ foreach(string blockedPayload in new[]{"","é","😀","full"})
     Check(stderrQueue.TryAdmitImmediate(a,"late")==Result.Closed);
 }
 Console.WriteLine("NET_STDIO_INDEPENDENT_DESCRIPTOR_PASS cases=4");
+
+// Pressure must not consume IDs or bypass a larger FIFO head even when the
+// tail itself would fit. Cancellation promotes the existing tail only.
+foreach(string heldText in new[]{"abc","éa"})
+{
+    var fifo=new BufferedStdioAdmission(4,4,2,8);
+    Check(fifo.TryAdmitImmediate(a,heldText)==Result.Accepted);
+    Check(fifo.TakeSink(out var heldId,out _));
+    Check(fifo.Admit(a,"XX",out var headId)==Result.Pending);
+    for(int attempt=0;attempt<128;attempt++)
+        Check(fifo.TryAdmitImmediate(b,"Y")==Result.Pending);
+    Check(fifo.PendingRecords==1 && fifo.PendingBytes==2 && fifo.AcceptedBytes==3);
+    Check(fifo.Admit(b,"Y",out var tailId)==Result.Pending);
+    Check(headId.Id==heldId.Id+1 && tailId.Id==headId.Id+1);
+    Check(fifo.TakeReady(b,tailId)==Result.Pending);
+    Check(!fifo.Cancel(b,headId) && fifo.Cancel(a,headId));
+    Check(fifo.TakeReady(b,tailId)==Result.Accepted && fifo.TakeReady(b,tailId)==Result.Stale);
+    Check(fifo.AcceptedBytes==4 && fifo.PendingRecords==0);
+    Check(fifo.FinishSink(heldId,true)==Result.Accepted);
+    Check(fifo.TakeSink(out var tailSink,out var tailData));
+    Check(tailSink.Id==tailId.Id && Encoding.UTF8.GetString(tailData!)=="Y");
+    Check(fifo.FinishSink(tailSink,true)==Result.Accepted);
+    Check(fifo.TryAdmitImmediate(b,"")==Result.Accepted);
+    fifo.Seal();
+    Check(fifo.TakeSink(out var emptyId,out var emptyData));
+    Check(emptyId.Id==tailId.Id+1 && emptyData!.Length==0);
+    Check(fifo.FinishSink(emptyId,true)==Result.Accepted && fifo.ShutdownDrainStatus==Result.Accepted);
+}
+Console.WriteLine("NET_STDIO_PRESSURE_FIFO_IDENTITY_PASS cases=2 probes=256");
