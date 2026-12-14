@@ -32,6 +32,7 @@ jobs:
             grep -Fx 'NET_PHYSICAL_TAIL_PASS cases=64 reads=128 joins=128 seal_races=128' "$RUNNER_TEMP/$mode.log"
             grep -Fx 'NET_MULTIPOOL_PASS cases=64 completions=128 admission_races=128 abandoned=1 worker_fault=1' "$RUNNER_TEMP/$mode.log"
             grep -Fx 'NET_RECEIPT_PRODUCT_PASS histories=11520 leases=46080 receipts=23040 quarantine=64' "$RUNNER_TEMP/$mode.log"
+            timeout 120 env DOTNET_GCHeapHardLimit=0x4000000 dotnet "verification/PoolRetirementRegistryV1Smoke/bin/$mode/net10.0/PoolRetirementRegistryV1Smoke.dll" --heap-failure | grep -Fx 'NET_POOL_HEAP_FAILURE_PASS actual_oom=1 retry=1 physical_fence=1'
           done
           dotnet publish "$p" -c Release -r linux-x64 --self-contained true -p:PublishAot=true -o "$RUNNER_TEMP/native"
           file "$RUNNER_TEMP/native/PoolRetirementRegistryV1Smoke" | grep -F 'ELF 64-bit'
@@ -39,4 +40,5 @@ jobs:
           grep -Fx 'NET_PHYSICAL_TAIL_PASS cases=64 reads=128 joins=128 seal_races=128' "$RUNNER_TEMP/aot.log"
           grep -Fx 'NET_MULTIPOOL_PASS cases=64 completions=128 admission_races=128 abandoned=1 worker_fault=1' "$RUNNER_TEMP/aot.log"
           grep -Fx 'NET_RECEIPT_PRODUCT_PASS histories=11520 leases=46080 receipts=23040 quarantine=64' "$RUNNER_TEMP/aot.log"
+          timeout 120 env DOTNET_GCHeapHardLimit=0x4000000 "$RUNNER_TEMP/native/PoolRetirementRegistryV1Smoke" --heap-failure | grep -Fx 'NET_POOL_HEAP_FAILURE_PASS actual_oom=1 retry=1 physical_fence=1'
           git diff --exit-code HEAD --

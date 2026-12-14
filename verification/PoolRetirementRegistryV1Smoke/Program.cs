@@ -8,7 +8,9 @@ internal static class Program
     static void Check(bool ok){if(!ok)throw new Exception("registry invariant");}
     static void Deny(Action action){try{action();}catch(InvalidOperationException){return;}throw new Exception("expected denial");}
     static void Finish(R.WorkHandle w){w.Run(b=>b[0]=42);Check(w.Settle((b,e)=>Check(e is null&&b[0]==42)) is null);}
-    static void Main(){
+    static void Main(string[] args){
+        if(args.Length==1&&args[0]=="--heap-failure"){HeapFailure.Run();return;}
+        if(args.Length!=0)throw new ArgumentException("unknown test argument");
         PhysicalTail.Run();
         ReceiptProduct.Run();
         int cases=0,completions=0,races=0;
