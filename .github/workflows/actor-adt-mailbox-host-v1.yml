@@ -3,6 +3,7 @@ on:
   pull_request:
     paths:
       - 'runtime/Ores.Net.Runtime/ActorAdtMailboxV1.cs'
+      - 'runtime/Ores.Net.Runtime/ActorAdtScopedReplayMailboxV1.cs'
       - 'runtime/Ores.Net.Runtime/ActorMailbox.cs'
       - 'runtime/Ores.Net.Runtime/ActorAdtDataWireV1.cs'
       - 'verification/ActorAdtMailboxV1Smoke/**'
