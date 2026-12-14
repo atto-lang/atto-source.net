@@ -3,6 +3,12 @@ using Mono.Cecil.Cil;
 using Ores.Net.Compiler;
 using Ores.Net.Runtime;
 
+if (args.Length == 2 && args[0] == "--electrical-dimensions-cil")
+{
+    ElectricalDimensionsCilTests.Run(args[1]);
+    return;
+}
+
 if (args.Length == 1 && args[0] == "--supervisor-terminal-host-only")
 {
     VmIsolateHostTests.RunSupervisorTerminalChecks();

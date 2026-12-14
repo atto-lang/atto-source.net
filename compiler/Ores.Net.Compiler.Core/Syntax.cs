@@ -932,6 +932,7 @@ public static partial class OresParser
         private readonly Dictionary<string, QuantityUnit> _dimensions = new(StringComparer.Ordinal);
         private readonly Dictionary<string, QuantityUnit> _units = new(StringComparer.Ordinal);
         private readonly HashSet<string> _canonicalUnitDimensions = new(StringComparer.Ordinal);
+        private int _baseDimensionCount;
         private int _index;
         private int _macroExpansions;
         private Dictionary<string,int>? _patternScope;
@@ -1240,6 +1241,14 @@ public static partial class OresParser
             return factor;
         }
 
+        private QuantityUnit ReadDeclaredDimension()
+        {
+            string name = ReadQuantityName();
+            if (!_dimensions.TryGetValue(name, out var dimension))
+                throw new FormatException($"E_UNIT_NAME: unknown or forward dimension '{name}'");
+            return dimension;
+        }
+
         private void ParseQuantityDeclarations()
         {
             while (Current.Text == "define" && tokens[_index + 1].Text is ("dimension" or "unit"))
@@ -1254,8 +1263,32 @@ public static partial class OresParser
                     throw new FormatException($"E_UNIT_DUPLICATE: quantity name '{name}' is already declared");
                 if (dimension)
                 {
+                    QuantityUnit vector;
+                    if (Take("="))
+                    {
+                        if (StrictI64)
+                            throw new FormatException("E_VERIFY_UNSUPPORTED: compound dimension pilot is not strict-profile admitted");
+                        vector = ReadDeclaredDimension();
+                        int factors = 1;
+                        while (Current.Text is "*" or "/")
+                        {
+                            bool divide = Take("/");
+                            if (!divide) Expect("*");
+                            if (++factors > 128)
+                                throw new FormatException("E_UNIT_LIMIT: compound dimension factor budget exceeded");
+                            vector = vector.Combine(ReadDeclaredDimension(), divide);
+                        }
+                        if (vector.IsScalar || _dimensions.Values.Any(v => v.HasDimension(vector)))
+                            throw new FormatException("E_UNIT_DIMENSION: named dimensionless or equal-vector kinds require explicit kind admission");
+                    }
+                    else
+                    {
+                        if (++_baseDimensionCount > 32)
+                            throw new FormatException("E_UNIT_LIMIT: more than 32 base dimensions");
+                        vector = QuantityUnit.Base(name);
+                    }
                     Expect(";");
-                    _dimensions.Add(name, QuantityUnit.Base(name));
+                    _dimensions.Add(name, vector);
                     continue;
                 }
 
