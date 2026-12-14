@@ -1,7 +1,7 @@
 name: Physical reservation ledger parity
 on:
   pull_request:
-    paths: ['runtime/Ores.Net.Runtime/PhysicalReservationLedgerV1.cs','verification/PhysicalReservationLedger/**','.github/workflows/physical-reservation-ledger-v1.yml']
+    paths: ['runtime/Ores.Net.Runtime/PhysicalReservationLedgerV1.cs','verification/PhysicalReservationLedger/**','verification/PhysicalLedgerIssuedHistory/**','.github/workflows/physical-reservation-ledger-v1.yml']
 permissions:
   contents: read
 jobs:
@@ -17,3 +17,4 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha }}"
           dotnet run --project verification/PhysicalReservationLedger/PhysicalReservationLedger.csproj -c Release
+          dotnet run --project verification/PhysicalLedgerIssuedHistory/PhysicalLedgerIssuedHistory.csproj -c Release
