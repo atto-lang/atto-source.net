@@ -92,3 +92,50 @@ public sealed class StdinDescriptorBroker
         if (physical is not null && chunk is null) FinishRecord(null, true);
     }
 }
+
+// Trusted serialized one-shot read gate. Scheduler authenticates retirement.
+// Dispatch after retirement, accepted transport completion (including failure),
+// or Published drive. This is not a guest ABI or a cross-thread scheduler.
+public sealed class StdinReadContinuation
+{
+    public readonly record struct BeginResult(StdinLeaseHost.ReadResult Result, StdinLeaseHost.Lease? Token = null);
+    private readonly StdinDescriptorBroker broker;
+    private StdinLeaseHost.Lease? wait;
+    private bool retired, abandoned;
+    public StdinReadContinuation(int recordLimit,int chunkLimit)
+    {
+        broker=new StdinDescriptorBroker(recordLimit,chunkLimit);
+    }
+    private void Clear(){wait=null;retired=abandoned=false;}
+    private bool Owns(StdinLeaseHost.Lease? token)=>wait is not null&&ReferenceEquals(wait,token);
+    public BeginResult Begin()
+    {
+        if(wait is not null)return new(new(StdinLeaseHost.Status.ReadBusy));
+        var claim=broker.Acquire(StdinLeaseHost.Kind.Read);
+        if(claim.Status!=StdinLeaseHost.Status.Ok)return new(new(claim.Status));
+        var result=broker.Request(claim.Token);
+        if(result.Status==StdinLeaseHost.Status.Pending){wait=claim.Token;return new(result,wait);}
+        return new(result);
+    }
+    public bool Retire(StdinLeaseHost.Lease? token)
+    {
+        if(!Owns(token)||retired)return false;
+        retired=true;if(abandoned)Clear();return true;
+    }
+    public bool Abandon(StdinLeaseHost.Lease? token)
+    {
+        if(!Owns(token)||abandoned||!broker.Cancel(token))return false;
+        abandoned=true;if(retired)Clear();return true;
+    }
+    public StdinLeaseHost.ReadResult Dispatch(StdinLeaseHost.Lease? token)
+    {
+        if(!Owns(token)||abandoned)return new(StdinLeaseHost.Status.StaleLease);
+        if(!retired)return new(StdinLeaseHost.Status.Pending);
+        var result=broker.Poll(token);if(result.Status!=StdinLeaseHost.Status.Pending)Clear();return result;
+    }
+    public StdinDescriptorBroker.DriveResult Drive()=>broker.Drive();
+    public StdinDescriptorBroker.Completion CompleteChunk(StdinDescriptorBroker.Chunk? ticket,byte[]? bytes,bool failed=false)
+        =>broker.CompleteChunk(ticket,bytes,failed);
+    public void Revoke(){broker.Revoke();if(wait is not null){abandoned=true;if(retired)Clear();}}
+    public bool Quiescent=>wait is null&&broker.Quiescent;
+}
