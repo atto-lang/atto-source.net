@@ -13,6 +13,7 @@ internal sealed class CountedReadyCompiler
     private readonly IReadOnlyList<string> tokens;
     private readonly Dictionary<string, Slot> slots = new(StringComparer.Ordinal);
     private int pos, budget = 4096, depth, countSites;
+    private int depthLimit = 64;
     private string? outstanding;
     private bool pureCondition;
     private static readonly HashSet<string> Reserved = new("pub suspends fnc main int bool val let const Channel Future Array new writech readch select nb await when fair first random default over end return if then fi true false".Split(' '), StringComparer.Ordinal);
@@ -52,7 +53,7 @@ internal sealed class CountedReadyCompiler
     private static int Prec(string token) => token switch { "||" => 1, "&&" => 2, "==" or "!=" => 3, "<" or ">" or "<=" or ">=" => 4, "+" or "-" => 5, "*" => 6, _ => -1 };
     private Value Expr(int min = 0, string? binding = null)
     {
-        if (--budget < 0 || ++depth > 64) throw Bad("expression budget");
+        if (--budget < 0 || ++depth > depthLimit) throw Bad("expression budget");
         try
         {
             Value left = Primary(binding);
@@ -152,10 +153,18 @@ internal sealed class CountedReadyCompiler
         }
         throw Bad("capability cannot escape scalar expression");
     }
+    // Scalar grammar cannot recurse into select: one bounded inner scope.
+    private Value CountedScalar(string binding)
+    {
+        int previous = depthLimit;
+        depthLimit = Math.Min(128,depth + 64);
+        try { return Expr(0,binding); }
+        finally { depthLimit = previous; }
+    }
     private Value Counted(bool direct)
     {
         if (outstanding is not null) throw Bad("await outstanding counted batch first");
-        Need("("); var countValue = Expr(0,"@count"); string count = Check(countValue,"int"); Need(")");
+        Need("("); var countValue = CountedScalar("@count"); string count = Check(countValue,"int"); Need(")");
         bool literal = countValue.Literal.HasValue;
         long constant = countValue.Literal ?? -1;
         if (countValue.Nodes > 64 || countValue.InvalidConstant || (literal && (constant < 0 || constant > 16))) throw Bad("SelectCountInvalid: constant count expression");
@@ -168,7 +177,7 @@ internal sealed class CountedReadyCompiler
             string kind = Eat("readch") ? "channel" : Eat("await") ? "future" : throw Bad("read/Future arm required");
             var s = Get(Name(),kind); if (kind == "future") futures.Add(s);
             Need(":"); Need("int"); string binder = Name(); Need("->"); Need("{"); Need("return");
-            var projection = Expr(0,binder);
+            var projection = CountedScalar(binder);
             if (projection.Nodes > 64) throw Bad("counted projection budget");
             projections.Add("static x => " + Check(projection,"int")); Need(";"); Need("}"); sources.Add(s.Code);
         }
