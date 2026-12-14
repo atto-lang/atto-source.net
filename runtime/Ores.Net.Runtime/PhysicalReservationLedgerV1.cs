@@ -4,9 +4,9 @@ namespace Ores.Net.Runtime;
 public sealed class PhysicalReservationLedgerV1 {
  public sealed class Receipt { internal Receipt() {} }
  private readonly object gate=new();
- private readonly ulong cap;
+ private readonly ulong cap,physicalCap;
  private readonly Receipt?[] receipts;
- private readonly ulong[] charges,generations,tickets;
+ private readonly ulong[] charges,reservations,generations,tickets;
  // Process-wide namespace + per-ledger sequence makes scalar tokens foreign-safe.
  private const int MaxLedgerNamespace=0x00ff_ffff;
  private const ulong TicketSequenceLimit=(1UL<<40)-1UL;
@@ -20,10 +20,11 @@ public sealed class PhysicalReservationLedgerV1 {
    if(Interlocked.CompareExchange(ref nextLedgerNamespace,current+1,current)==current)return current;
   }
  }
- private ulong used;
- public PhysicalReservationLedgerV1(ulong cap,int capacity){
+ private ulong used,physicalUsed;
+ public PhysicalReservationLedgerV1(ulong cap,int capacity):this(cap,cap,capacity){}
+ public PhysicalReservationLedgerV1(ulong cap,ulong physicalCap,int capacity){
   if(capacity<1||capacity>65536)throw new ArgumentOutOfRangeException(nameof(capacity));
-  this.cap=cap;receipts=new Receipt?[capacity];charges=new ulong[capacity];generations=new ulong[capacity];tickets=new ulong[capacity];
+  this.cap=cap;this.physicalCap=physicalCap;receipts=new Receipt?[capacity];charges=new ulong[capacity];reservations=new ulong[capacity];generations=new ulong[capacity];tickets=new ulong[capacity];
   ticketPrefix=((ulong)MintLedgerNamespace())<<40;
   Array.Fill(generations,1UL);
  }
@@ -37,24 +38,28 @@ public sealed class PhysicalReservationLedgerV1 {
  }
 #endif
  public ulong Used {get {lock(gate)return used;}}
- public Receipt? Reserve(ulong bytes){
-  if(bytes==0)throw new ArgumentOutOfRangeException(nameof(bytes));
+ public readonly record struct Usage(ulong Charged,ulong Reserved);
+ public Usage CurrentUsage {get {lock(gate)return new Usage(used,physicalUsed);}}
+ public Receipt? Reserve(ulong bytes)=>Reserve(bytes,bytes);
+ public Receipt? Reserve(ulong bytes,ulong reserved){
+  if(bytes==0||reserved<bytes)throw new ArgumentOutOfRangeException(nameof(bytes));
   lock(gate){
-   if(bytes>cap-used)return null;
+   if(bytes>cap-used||reserved>physicalCap-physicalUsed)return null;
    for(int i=0;i<receipts.Length;i++)if(receipts[i] is null&&tickets[i]==0&&generations[i]!=ulong.MaxValue){
-    var r=new Receipt();receipts[i]=r;charges[i]=bytes;used+=bytes;return r;
+    var r=new Receipt();receipts[i]=r;charges[i]=bytes;reservations[i]=reserved;used+=bytes;physicalUsed+=reserved;return r;
    }
    return null;
   }
  }
  // Allocation-free primitive receipt path. Zero means denied or exhausted.
- public ulong ReserveToken(ulong bytes){
-  if(bytes==0)throw new ArgumentOutOfRangeException(nameof(bytes));
+ public ulong ReserveToken(ulong bytes)=>ReserveToken(bytes,bytes);
+ public ulong ReserveToken(ulong bytes,ulong reserved){
+  if(bytes==0||reserved<bytes)throw new ArgumentOutOfRangeException(nameof(bytes));
   lock(gate){
-   if(nextTicketSequence==0||nextTicketSequence>=TicketSequenceLimit||bytes>cap-used)return 0;
+   if(nextTicketSequence==0||nextTicketSequence>=TicketSequenceLimit||bytes>cap-used||reserved>physicalCap-physicalUsed)return 0;
    for(int i=0;i<receipts.Length;i++)if(receipts[i] is null&&tickets[i]==0&&generations[i]!=ulong.MaxValue){
     ulong ticket=ticketPrefix|nextTicketSequence++;
-    charges[i]=bytes;tickets[i]=ticket;used+=bytes;
+    charges[i]=bytes;reservations[i]=reserved;tickets[i]=ticket;used+=bytes;physicalUsed+=reserved;
     return ticket;
    }
    return 0;
@@ -65,7 +70,7 @@ public sealed class PhysicalReservationLedgerV1 {
   if(ticket==0||ticket==ulong.MaxValue)return false;
   lock(gate){
    for(int i=0;i<tickets.Length;i++)if(tickets[i]==ticket){
-    used-=charges[i];charges[i]=0;tickets[i]=0;generations[i]++;
+    used-=charges[i];physicalUsed-=reservations[i];charges[i]=0;reservations[i]=0;tickets[i]=0;generations[i]++;
     return true;
    }
    return false;
@@ -75,7 +80,7 @@ public sealed class PhysicalReservationLedgerV1 {
   if(receipt is null)return false;
   lock(gate){
    for(int i=0;i<receipts.Length;i++)if(ReferenceEquals(receipts[i],receipt)){
-    used-=charges[i];charges[i]=0;receipts[i]=null;generations[i]++;return true;
+    used-=charges[i];physicalUsed-=reservations[i];charges[i]=0;reservations[i]=0;receipts[i]=null;generations[i]++;return true;
    }
    return false;
   }
