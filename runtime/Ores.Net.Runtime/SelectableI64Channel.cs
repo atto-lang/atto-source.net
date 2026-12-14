@@ -323,7 +323,7 @@ public sealed class SelectableI64Channel
     // No retained waiters, suspension, cross-owner cancellation or guest ABI.
     public sealed class PolicyCombinationProbe
     {
-        public enum Kind { Value, Miss, Exhausted }
+        public enum Kind { Value, Miss, Exhausted, Cancelled }
         public readonly record struct Item(int Index, long Value);
         public readonly record struct Outcome(Kind Status, IReadOnlyList<Item> Values, long NextTick);
         private readonly int _owner = Environment.CurrentManagedThreadId;
@@ -354,7 +354,13 @@ public sealed class SelectableI64Channel
             _policy = new ReadyPolicyStateV1(config, historyCapacity);
         }
 
-        public Outcome TryRead(long now)
+        public Outcome TryRead(long now) => TryReadCore(now, null, null);
+
+        internal Outcome TryReadClaimed(long now, SelectContinuationFence fence,
+            SelectContinuationFence.Execution lease) => TryReadCore(now, fence, lease);
+
+        private Outcome TryReadCore(long now, SelectContinuationFence? fence,
+            SelectContinuationFence.Execution? lease)
         {
             if (Environment.CurrentManagedThreadId != _owner || _busy)
                 throw new InvalidOperationException("combination requires serialized owner");
@@ -373,7 +379,8 @@ public sealed class SelectableI64Channel
                     case ReadyPolicyStateV1.DeadlineKind.Exhausted:
                         return new(Kind.Exhausted, Array.Empty<Item>(), -1);
                     case ReadyPolicyStateV1.DeadlineKind.Future:
-                        return new(Kind.Miss, Array.Empty<Item>(), deadline.Tick);
+                        if (fence is null) return new(Kind.Miss, Array.Empty<Item>(), deadline.Tick);
+                        break;
                 }
                 var held = new bool[_order.Length];
                 var items = new Item[_quorum];
@@ -391,8 +398,12 @@ public sealed class SelectableI64Channel
                         if (c._count != 0 && count < _quorum)
                             items[count++] = new Item(i, c._values[c._head]);
                     }
+                    if (possible < _quorum)
+                        return new(Kind.Exhausted, Array.Empty<Item>(), -1);
+                    if (deadline.Kind == ReadyPolicyStateV1.DeadlineKind.Future)
+                        return new(Kind.Miss, Array.Empty<Item>(), deadline.Tick);
                     if (count != _quorum)
-                        return new(possible < _quorum ? Kind.Exhausted : Kind.Miss, Array.Empty<Item>(), -1);
+                        return new(Kind.Miss, Array.Empty<Item>(), -1);
                     // All allocations and snapshots precede all mutation.
                     for (int k = 0; k < count; k++)
                     {
@@ -407,14 +418,20 @@ public sealed class SelectableI64Channel
                     // Private policy, exact clock, no external callbacks.
                     // Charge first while all locks are held; subsequent ring
                     // mutations are bounded, nonallocating and nonthrowing.
-                    if (!_policy.TryCommit(now, true))
-                        throw new InvalidOperationException("combination policy invariant");
-                    foreach (var item in items)
+                    void Commit()
                     {
-                        var c = _channels[item.Index];
-                        c._head = (c._head + 1) % c._values.Length;
-                        c._count--;
+                        if (!_policy.TryCommit(now, true))
+                            throw new InvalidOperationException("combination policy invariant");
+                        foreach (var item in items)
+                        {
+                            var c = _channels[item.Index];
+                            c._head = (c._head + 1) % c._values.Length;
+                            c._count--;
+                        }
                     }
+                    if (fence is null) Commit();
+                    else if (!fence.TryCommitClaimed(lease!, Commit))
+                        return new(Kind.Cancelled, Array.Empty<Item>(), -1);
                 }
                 finally
                 {
