@@ -95,6 +95,7 @@ public sealed class StdinLeaseHost
         else staged = copy;
         return Status.Ok;
     }
+    public bool Ready(Lease? token)=>Owns(token)&&pending&&(staged is not null||eof||failure.HasValue);
     public bool Cancel(Lease? token)
     {
         if (!Owns(token)) return false;

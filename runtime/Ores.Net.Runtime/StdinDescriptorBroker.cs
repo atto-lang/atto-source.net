@@ -29,6 +29,7 @@ public sealed class StdinDescriptorBroker
     public StdinLeaseHost.ReadResult Request(StdinLeaseHost.Lease? token) => host.Request(token);
     public StdinLeaseHost.ReadResult Poll(StdinLeaseHost.Lease? token) => host.Poll(token);
     public bool Cancel(StdinLeaseHost.Lease? token) => host.Cancel(token);
+    public bool Ready(StdinLeaseHost.Lease? token)=>host.Ready(token);
     public int RetainedBytes => end - pos;
     public bool Quiescent => host.Quiescent && chunk is null;
     private void ClearTail() { Array.Clear(tail, 0, end); pos = end = 0; }
@@ -127,6 +128,8 @@ public sealed class StdinReadContinuation
         if(!Owns(token)||abandoned||!broker.Cancel(token))return false;
         abandoned=true;if(retired)Clear();return true;
     }
+    // Non-consuming level-triggered token, including terminal outcomes.
+    public StdinLeaseHost.Lease? WakeToken=>wait is not null&&retired&&!abandoned&&broker.Ready(wait)?wait:null;
     public StdinLeaseHost.ReadResult Dispatch(StdinLeaseHost.Lease? token)
     {
         if(!Owns(token)||abandoned)return new(StdinLeaseHost.Status.StaleLease);
