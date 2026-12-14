@@ -72,3 +72,56 @@ foreach (var (bytes,error) in new (byte[],S)[]{(new byte[]{255,10,115,101,99,114
     bad.Revoke(); Check(bad.Quiescent);
 }
 Console.WriteLine("PASS 5 split/cancel histories, defensive copies, cross/stale tickets, EOF, revoke, quota, sticky UTF-8");
+
+static void ContinuationGate()
+{
+    foreach(bool retiredFirst in new[]{false,true})
+    {
+        var g=new StdinReadContinuation(8,8);var foreign=new StdinReadContinuation(8,8);
+        var a=g.Begin();var l=a.Token;var p=g.Drive();
+        Check(a.Result.Status==S.Pending&&p.Action==A.ReadChunk);
+        var other=foreign.Begin().Token;Check(!g.Retire(other)&&g.Dispatch(other).Status==S.StaleLease);
+        Check(g.Begin().Result.Status==S.ReadBusy);
+        if(retiredFirst)Check(g.Retire(l)&&g.Dispatch(l).Status==S.Pending);
+        Check(g.CompleteChunk(p.Ticket,new byte[]{65,10,66,10})==C.Accepted&&g.Drive().Action==A.Published);
+        if(!retiredFirst)Check(g.Dispatch(l).Status==S.Pending&&g.Retire(l));
+        var r=g.Dispatch(l);Check(r.Status==S.Record&&r.Record=="A");
+        Check(g.Dispatch(l).Status==S.StaleLease&&!g.Retire(l));
+        var b=g.Begin();Check(b.Result.Status==S.Pending&&g.Drive().Action==A.Published&&g.Retire(b.Token));
+        r=g.Dispatch(b.Token);Check(r.Status==S.Record&&r.Record=="B");
+        var e=g.Begin();var q=g.Drive();Check(q.Action==A.ReadChunk&&g.Retire(e.Token));
+        Check(g.CompleteChunk(q.Ticket,null)==C.Accepted&&g.Drive().Action==A.Published);
+        Check(g.Dispatch(e.Token).Status==S.Eof&&g.Begin().Result.Status==S.Eof);
+    }
+    foreach(bool published in new[]{false,true})
+    {
+        var g=new StdinReadContinuation(8,8);var a=g.Begin();var p=g.Drive();
+        if(published)Check(g.CompleteChunk(p.Ticket,new byte[]{88,10})==C.Accepted&&g.Drive().Action==A.Published);
+        Check(g.Abandon(a.Token)&&g.Dispatch(a.Token).Status==S.StaleLease);
+        Check(g.Begin().Result.Status==S.ReadBusy&&g.Retire(a.Token));
+        var b=g.Begin();
+        if(published)Check(b.Result.Status==S.Record&&b.Result.Record=="X");
+        else{
+            Check(b.Result.Status==S.Pending&&g.Drive().Action==A.Idle);
+            Check(g.CompleteChunk(p.Ticket,new byte[]{88,10})==C.Accepted&&g.Drive().Action==A.Published);
+            Check(g.Retire(b.Token));var r=g.Dispatch(b.Token);Check(r.Status==S.Record&&r.Record=="X");
+        }
+    }
+    foreach(bool carrierFirst in new[]{false,true})
+    {
+        var g=new StdinReadContinuation(8,8);var a=g.Begin();var p=g.Drive();g.Revoke();
+        Check(!g.Quiescent&&g.Dispatch(a.Token).Status==S.StaleLease);
+        if(carrierFirst)Check(g.Retire(a.Token)&&!g.Quiescent);
+        Check(g.CompleteChunk(p.Ticket,new byte[]{65})==C.Accepted);
+        if(!carrierFirst)Check(!g.Quiescent&&g.Retire(a.Token));
+        Check(g.Quiescent&&g.Begin().Result.Status==S.Revoked);
+    }
+    {
+        var g=new StdinReadContinuation(8,8);var a=g.Begin();var p=g.Drive();
+        Check(g.Retire(a.Token)&&g.CompleteChunk(p.Ticket,null,true)==C.Accepted);
+        Check(g.Dispatch(a.Token).Status==S.SourceFailure&&g.Dispatch(a.Token).Status==S.StaleLease);
+        Check(g.Begin().Result.Status==S.SourceFailure);
+    }
+    Console.WriteLine("PASS continuation gate: both orders, cross/stale token, abandonment, EOF, transport failure, revoke");
+}
+ContinuationGate();
