@@ -417,6 +417,39 @@ internal static class SelectArbiterSelfTest
         Require(edges == 500000, "oracle transition coverage");
     }
 
+    private static void ConcurrentCommitCancelAndLateArm()
+    {
+        for (int round = 0; round < 256; round++)
+        {
+            using var select = new SelectArbiter(3);
+            var regs = new[] { select.RegisterCase(0), select.RegisterCase(1), select.RegisterCase(2) };
+            var revoked = new int[3];
+            int calls = 0, wins = 0, cancels = 0;
+            using var start = new ManualResetEventSlim(false);
+            regs[0].Arm(() => Interlocked.Increment(ref revoked[0]));
+            var first = Task.Run(() => { start.Wait();
+                if (regs[0].TryWin(() => { Interlocked.Increment(ref calls); return true; }))
+                    Interlocked.Increment(ref wins); });
+            var second = Task.Run(() => { start.Wait();
+                regs[1].Arm(() => Interlocked.Increment(ref revoked[1]));
+                if (regs[1].TryWin(() => { Interlocked.Increment(ref calls); return true; }))
+                    Interlocked.Increment(ref wins); });
+            var cancel = Task.Run(() => { start.Wait();
+                if (select.Cancel()) Interlocked.Increment(ref cancels); });
+            start.Set();
+            Require(Task.WaitAll(new[] { first, second, cancel }, TimeSpan.FromSeconds(10)),
+                "commit/cancel workers did not finish");
+            regs[2].Arm(() => Interlocked.Increment(ref revoked[2]));
+            Require(wins + cancels == 1 && calls == wins, "one terminal operation and callback");
+            Require(select.Winner.HasValue == (wins == 1), "winner publication");
+            Require(select.IsCancelled == (cancels == 1), "cancellation publication");
+            Require(!select.Cancel() && !regs[2].TryWin(), "terminal stability");
+            for (int i = 0; i < 3; i++)
+                Require(revoked[i] == (select.Winner == i ? 0 : 1), "late/armed loser retirement");
+        }
+        Console.WriteLine("NET_SELECT_COMMIT_CANCEL_RACE_PASS rounds=256");
+    }
+
     public static void Run()
     {
         FirstWinnerRevokesLosersExactlyOnce();
@@ -431,5 +464,6 @@ internal static class SelectArbiterSelfTest
         ValidationFailsClosed();
         ExhaustiveLateArmTrace();
         ExhaustiveThreeCaseTrace();
+        ConcurrentCommitCancelAndLateArm();
     }
 }
