@@ -114,3 +114,23 @@ foreach (bool abort in new[]{false,true})
 var emptyDrain = new BufferedStdioAdmission(1,4,1,4);
 emptyDrain.Seal(); Check(emptyDrain.ShutdownDrainStatus==Result.Accepted);
 Console.WriteLine("NET_STDIO_SHUTDOWN_OBSERVATION_PASS");
+
+var blockedOut = new BufferedStdioAdmission(1,8,2,8);
+var independentErr = new BufferedStdioAdmission(1,8,2,8);
+Check(blockedOut.Admit(a,"full",out _)==Result.Accepted);
+Check(blockedOut.TakeSink(out var blockedTicket,out var blockedBytes) && Encoding.UTF8.GetString(blockedBytes!)=="full");
+Check(blockedOut.Admit(b,"tail",out var keep)==Result.Pending);
+Check(independentErr.Admit(a,"diag\n",out _)==Result.Accepted);
+Check(independentErr.TakeSink(out var diagTicket,out var diagBytes) && Encoding.UTF8.GetString(diagBytes!)=="diag\n");
+Check(independentErr.FinishSink(blockedTicket,true)==Result.Stale);
+Check(independentErr.FinishSink(diagTicket,true)==Result.Accepted);
+Check(independentErr.Drained && !blockedOut.Drained && blockedOut.TakeReady(b,keep)==Result.Pending);
+blockedOut.Abort();
+Check(blockedOut.TakeReady(b,keep)==Result.Failed && blockedOut.AcceptedBytes==4 && !blockedOut.Drained);
+Check(independentErr.Admit(a,"after\n",out _)==Result.Accepted);
+independentErr.Seal();
+Check(independentErr.TakeSink(out var afterTicket,out var afterBytes) && Encoding.UTF8.GetString(afterBytes!)=="after\n");
+Check(independentErr.FinishSink(afterTicket,true)==Result.Accepted && independentErr.ShutdownDrainStatus==Result.Accepted);
+Check(blockedOut.FinishSink(blockedTicket,true)==Result.Failed);
+Check(blockedOut.Drained && blockedOut.AcceptedBytes==0 && blockedOut.ShutdownDrainStatus==Result.Failed);
+Console.WriteLine("NET_STDIO_INDEPENDENT_DESCRIPTOR_PASS");
