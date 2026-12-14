@@ -8,7 +8,7 @@ namespace Atto.Cil.Compiler;
 // compiled C# against the existing NativeAOT runtime. No guest eval/reflection.
 internal sealed class CountedReadyCompiler
 {
-    private sealed record Value(string Type, string Code, long? Literal = null);
+    private sealed record Value(string Type, string Code, long? Literal = null, bool InvalidConstant = false, int Nodes = 1);
     private sealed record Slot(string Type, string Code) { internal bool Moved; internal bool Mutable; }
     private readonly IReadOnlyList<string> tokens;
     private readonly Dictionary<string, Slot> slots = new(StringComparer.Ordinal);
@@ -60,7 +60,25 @@ internal sealed class CountedReadyCompiler
             {
                 string op = Peek; pos++;
                 var right = Expr(Prec(op) + 1, binding);
-                if (op is "+" or "-" or "*") left = new("int", (op == "+" ? "Add" : op == "-" ? "Sub" : "Mul") + "(" + Check(left,"int") + "," + Check(right,"int") + ")");
+                if (op is "+" or "-" or "*")
+                {
+                    var result = new Value("int", (op == "+" ? "Add" : op == "-" ? "Sub" : "Mul") + "(" + Check(left,"int") + "," + Check(right,"int") + ")");
+                    if (binding == "@count" && (left.Literal.HasValue || left.InvalidConstant) && (right.Literal.HasValue || right.InvalidConstant))
+                    {
+                        int nodes = left.Nodes + right.Nodes + 1;
+                        result = result with { Nodes = nodes, InvalidConstant = left.InvalidConstant || right.InvalidConstant || nodes > 64 };
+                        if (!result.InvalidConstant)
+                        {
+                            try
+                            {
+                                long a = left.Literal.GetValueOrDefault(), b = right.Literal.GetValueOrDefault();
+                                result = result with { Literal = op == "+" ? checked(a+b) : op == "-" ? checked(a-b) : checked(a*b) };
+                            }
+                            catch (OverflowException) { result = result with { InvalidConstant = true }; }
+                        }
+                    }
+                    left = result;
+                }
                 else if (op is "&&" or "||") left = new("bool", "((" + Check(left,"bool") + ")" + op + "(" + Check(right,"bool") + "))");
                 else left = new("bool", "((" + Check(left,"int") + ")" + op + "(" + Check(right,"int") + "))");
             }
@@ -133,7 +151,7 @@ internal sealed class CountedReadyCompiler
         Need("("); var countValue = Expr(0,"@count"); string count = Check(countValue,"int"); Need(")");
         bool literal = countValue.Literal.HasValue;
         long constant = countValue.Literal ?? -1;
-        if (literal && (constant < 0 || constant > 16)) throw Bad("SelectCountInvalid");
+        if (countValue.InvalidConstant || (literal && (constant < 0 || constant > 16))) throw Bad("SelectCountInvalid: constant count expression");
         bool fair = Eat("fair"); if (!fair) Eat("first");
         bool over = Eat("over"); if (!over) Need("{");
         List<string> sources = [], projections = []; HashSet<Slot> futures = [];
