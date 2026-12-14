@@ -125,5 +125,20 @@ public sealed class ActorSlabTemporalHeap : IDisposable
         if(!_open && _slab.Stats.LiveObjects==0)_slab.Dispose();
     }
     public void Dispose(){lock(_gate){if(!_open)return;_open=false;foreach(var s in _slots)if(s is not null){s.Draining=true;Settle(s);}if(_slab.Stats.LiveObjects==0)_slab.Dispose();}}
+    // Logical payload accounting, not RSS or backing allocator capacity.
+    public readonly record struct PayloadUsage(bool Open, nuint LivePayloadBytes,
+        nuint RetiringPayloadBytes, nuint ChargedPayloadBytes, int ActiveLoans);
+    public PayloadUsage GetMemoryUsage()
+    {
+        lock (_gate) {
+            nuint live = 0, retiring = 0;
+            foreach (var slot in _slots) {
+                if (slot is null) continue;
+                if (slot.Draining) retiring = checked(retiring + (nuint)slot.Extent);
+                else live = checked(live + (nuint)slot.Extent);
+            }
+            return new PayloadUsage(_open, live, retiring, checked(live + retiring), _loans);
+        }
+    }
     public (nuint Live,int Loans) Counts(){lock(_gate)return (_slab.Stats.LiveObjects,_loans);}
 }
