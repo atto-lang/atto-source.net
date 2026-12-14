@@ -387,8 +387,10 @@ internal static class Program
         Check(cases==1536);
         Console.WriteLine($"DOTNET_ACTIVE_SNAPSHOT_OVERLAP_PASS cases={cases}");
     }
-    private static void Main()
+    private static void Main(string[] args)
     {
+        if(args.Length==1&&args[0]=="--benchmark"){OwnerCompletionBenchmark.Run();return;}
+        if(args.Length==1&&args[0]=="--contended"){OwnerCompletionContended.Run();return;}
         SnapshotConservation();
         ActiveSnapshotOverlap();
         OwnerCompletionComposedDrain.Run();
