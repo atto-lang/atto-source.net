@@ -212,3 +212,46 @@ static void PersistentStreamGate()
     Console.WriteLine("PASS persistent stream gate: FIFO, exact demand identity, terminal and dual retirement");
 }
 PersistentStreamGate();
+
+static void StreamDemandCancellation()
+{
+    for(int order=0;order<3;order++)for(int outcome=0;outcome<4;outcome++){
+        var g=new StdinStreamContinuation(8,16);var other=new StdinStreamContinuation(8,8);
+        var l=g.Open();var op=g.Next(l.Token);var p=g.Drive();var foreign=other.Next(other.Open().Token);
+        Check(!g.Abandon(foreign.Token)&&!g.Abandon(null));
+        byte[]? bytes=outcome==0?new byte[]{88,10,89,10}:outcome==3?new byte[]{255,10}:null;
+        if(order!=0){Check(g.CompleteChunk(p.Ticket,bytes,outcome==2)==C.Accepted);
+            if(outcome!=2)Check(g.Drive().Action==A.Published);}
+        if(order==2)Check(g.Retire(op.Token)&&g.WakeToken==op.Token);
+        Check(g.Abandon(op.Token)&&!g.Abandon(op.Token)&&g.WakeToken is null);
+        Check(g.Dispatch(op.Token).Status==S.StaleLease);
+        if(order!=2)Check(g.Next(l.Token).Result.Status==S.ReadBusy&&g.Retire(op.Token));
+        Check(g.Open().Status==S.ConsumerBusy);
+        if(order==0)Check(g.Drive().Action==A.Idle&&g.CompleteChunk(p.Ticket,bytes,outcome==2)==C.Accepted);
+        var next=g.Next(l.Token);var result=next.Result;
+        if(result.Status==S.Pending){
+            Check(next.Token!=op.Token&&g.Retire(next.Token)&&g.Drive().Action==A.Published);
+            Check(g.WakeToken==next.Token&&!g.Abandon(op.Token));
+            result=g.Dispatch(next.Token);Check(!g.Abandon(next.Token));
+        }
+        Check(result.Status==(outcome==0?S.Record:outcome==1?S.Eof:outcome==2?S.SourceFailure:S.InvalidRecord));
+        if(outcome==0){
+            Check(result.Record=="X");var tail=g.Next(l.Token);
+            Check(tail.Result.Status==S.Pending&&g.Retire(tail.Token)&&g.Drive().Action==A.Published);
+            Check(g.Dispatch(tail.Token).Record=="Y"&&g.Close(l.Token));
+        }else Check(g.Next(l.Token).Result.Status==S.StaleLease);
+        Check(g.CompleteChunk(p.Ticket,null)==C.Stale);g.Revoke();Check(g.Quiescent);
+        other.Revoke();Check(other.Retire(foreign.Token)&&other.Quiescent);
+    }
+    foreach(bool revoke in new[]{false,true}){
+        var g=new StdinStreamContinuation(8,8);var l=g.Open();var op=g.Next(l.Token);var p=g.Drive();Check(g.Abandon(op.Token));
+        if(revoke)g.Revoke();else Check(g.Close(l.Token));
+        Check(!g.Quiescent&&g.Open().Status==S.ReadBusy&&g.Retire(op.Token));
+        Check(g.CompleteChunk(p.Ticket,new byte[]{88,10})==C.Accepted);
+        if(!revoke){var n=g.Next(g.Open().Token);Check(n.Result.Status==S.Pending&&g.Retire(n.Token));
+            Check(g.Drive().Action==A.Published&&g.Dispatch(n.Token).Record=="X");g.Revoke();}
+        Check(g.Quiescent);
+    }
+    Console.WriteLine("PASS per-demand stream cancellation: 12 outcome/order cases and close/revoke fences");
+}
+StreamDemandCancellation();

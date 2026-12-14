@@ -29,6 +29,7 @@ public sealed class StdinDescriptorBroker
     public StdinLeaseHost.ReadResult Request(StdinLeaseHost.Lease? token) => host.Request(token);
     public StdinLeaseHost.ReadResult Poll(StdinLeaseHost.Lease? token) => host.Poll(token);
     public bool Cancel(StdinLeaseHost.Lease? token) => host.Cancel(token);
+    public bool CancelPending(StdinLeaseHost.Lease? token)=>host.CancelPending(token);
     public bool Ready(StdinLeaseHost.Lease? token)=>host.Ready(token);
     public int RetainedBytes => end - pos;
     public bool Quiescent => host.Quiescent && chunk is null;
@@ -186,6 +187,11 @@ public sealed class StdinStreamContinuation
         var r=broker.Poll(stream);
         if(r.Status!=StdinLeaseHost.Status.Pending){if(r.Status!=StdinLeaseHost.Status.Record)stream=null;Clear();}
         return r;
+    }
+    public bool Abandon(Op? op)
+    {
+        if(!Owns(op)||abandoned||!broker.CancelPending(stream))return false;
+        abandoned=true;if(retired)Clear();return true;
     }
     public bool Close(StdinLeaseHost.Lease? lease)
     {
