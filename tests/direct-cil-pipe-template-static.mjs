@@ -14,16 +14,20 @@ const run=(cmd,args,timeout=300000)=>{
 const ok=(cmd,args)=>{const r=run(cmd,args);assert.equal(r.status,0,r.stdout.toString()+r.stderr.toString());return r;};
 const source=body=>'pub fnc main(): int {\n'+body+'\nreturn 42;\n}\n';
 const records=[["@|hello|","hello"],["@@EOF|α😀 | caféEOF|","α😀 | café"],["@@EOF|A EOF\\| BEOF|","A EOF| B"],["@|\\${not_code}|","${not_code}"],["@||",""],["@@Q|A\r\nB Q|","A\r\nB "],["@@${|${\\|${|","${|"],["@@{|\\${|","$"],["@@333|quotes \" and // not comment333|","quotes \" and // not comment"]];
-const expected=Buffer.from(records.map(([,v])=>v+'\n').join(''),'utf8');
+const expected=Buffer.from(records.map(([,v])=>v+'\n').join('')+'local=40, again=40\nparam=-9223372036854775808\nmax=9223372036854775807\n','utf8');
 try{
   ok('dotnet',['build',compiler,'-c','Release']);
   const compile=(...args)=>run('dotnet',['run','--project',compiler,'-c','Release','--no-build','--',...args]);
-  fs.writeFileSync(src,source(records.map(([lit])=>'stdio.println('+lit+');').join('\n')));
+  fs.writeFileSync(src,'pub fnc render(int x):int { stdio.println(@@Q|param=${x}Q|); return 42; }\n'+
+    'pub fnc main():int { int local = 40; int max = 9223372036854775807;\n'+
+    records.map(([lit])=>'stdio.println('+lit+');').join('\n')+
+    '\nstdio.println(@@Q|local=${local}, again=${ local }Q|); return second(render(-9223372036854775808),max); }\n'+
+    'pub fnc second(int ignored,int x):int { stdio.print(@|max=${x}|); stdio.println(@||); return 42; }');
   const compiled=compile(src,dll,'--allow-stdio');assert.equal(compiled.status,0,compiled.stderr.toString());
   const work=path.join(dir,'host');fs.mkdirSync(work);fs.copyFileSync(dll,path.join(work,'AttoGuest.dll'));
   const project=path.join(work,'Host.csproj');
   fs.writeFileSync(project,'<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net10.0</TargetFramework><InvariantGlobalization>true</InvariantGlobalization></PropertyGroup><ItemGroup><Reference Include="AttoGuest"><HintPath>AttoGuest.dll</HintPath><Private>true</Private></Reference></ItemGroup></Project>');
-  fs.writeFileSync(path.join(work,'Program.cs'),'System.Console.OutputEncoding = new System.Text.UTF8Encoding(false, true); return checked((int)AttoGenerated.Functions.main());');
+  fs.writeFileSync(path.join(work,'Program.cs'),'System.Console.OutputEncoding = new System.Text.UTF8Encoding(false, true); var c=(System.Globalization.CultureInfo)System.Globalization.CultureInfo.InvariantCulture.Clone(); c.NumberFormat.NegativeSign="~"; System.Globalization.CultureInfo.CurrentCulture=c; return checked((int)AttoGenerated.Functions.main());');
   const check=r=>{assert.equal(r.status,42);assert.deepEqual(r.stdout,expected);assert.equal(r.stderr.length,0);};
   const jit=path.join(dir,'jit'),aot=path.join(dir,'aot');
   ok('dotnet',['build',project,'-c','Release','-o',jit]);check(run('dotnet',[path.join(jit,'Host.dll')]));
@@ -35,7 +39,11 @@ try{
     fs.writeFileSync(src,badSource);fs.rmSync(dll,{force:true});
     const r=compile(src,dll,'--allow-stdio');assert.equal(r.status,2,r.stderr.toString());assert.ok(r.stderr.toString().includes(diagnostic),r.stderr.toString());assert.ok(!fs.existsSync(dll));assert.ok(!fs.existsSync(dll+'.tmp'));
   }
-  fs.writeFileSync(src,source('stdio.print(@|hello|);'));
+  for(const body of ['stdio.print(@|${unknown}|);','stdio.print(@|${x+1}|);','stdio.print(@|${x}|, "other");','stdio.print(@|'+ 'a'.repeat(237)+'${x}|);','stdio.print(@|'+ '${x}'.repeat(9)+'|);']){
+    fs.writeFileSync(src,source('int x=1; '+body));fs.rmSync(dll,{force:true});
+    const r=compile(src,dll,'--allow-stdio');assert.equal(r.status,2,r.stderr.toString());assert.ok(!fs.existsSync(dll));assert.ok(!fs.existsSync(dll+'.tmp'));
+  }
+  fs.writeFileSync(src,source('int x=1; stdio.print(@|${x}|);'));
   const denied=compile(src,dll);assert.equal(denied.status,2);assert.ok(denied.stderr.toString().includes('E_PERMISSION'));assert.ok(!fs.existsSync(dll));
-  console.log('NET_PIPE_TEMPLATE_STATIC_PASS records=9 coreclr=1 nativeaot=1 negative=7 permission_denials=1');
+  console.log('NET_PIPE_TEMPLATE_STATIC_PASS records=9 dynamic_records=3 coreclr=1 nativeaot=1 negative=12 permission_denials=1');
 }finally{fs.rmSync(dir,{recursive:true,force:true});}
