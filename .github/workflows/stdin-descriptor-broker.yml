@@ -15,4 +15,7 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '10.0.x'
-      - run: dotnet run --project verification/StdinDescriptorBrokerProbe/StdinDescriptorBrokerProbe.csproj -c Release
+      - run: |
+          set -euo pipefail
+          dotnet run --project verification/StdinDescriptorBrokerProbe/StdinDescriptorBrokerProbe.csproj -c Release
+          printf '\360\237\230\200\r\n\nx\r' | dotnet run --project verification/StdinDescriptorBrokerProbe/StdinDescriptorBrokerProbe.csproj -c Release --no-build -- --pipe

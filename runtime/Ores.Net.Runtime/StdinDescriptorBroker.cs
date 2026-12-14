@@ -46,6 +46,7 @@ public sealed class StdinDescriptorBroker
                 var f = frame ?? throw new InvalidOperationException("broker frame");
                 FinishRecord(f.Record() ?? throw new InvalidOperationException("ready record"), false);
                 f.Acknowledge();
+                if (!host.State.Staged) { ClearTail(); frame = null; }
                 break;
             case StdinByteFramer.Status.Eof: FinishRecord(null, false); break;
             default: ClearTail(); FinishRecord(null, true); frame = null; break;
