@@ -6,6 +6,7 @@ on:
       - 'compiler/**'
       - 'host/**'
       - 'scripts/publish-linux.sh'
+      - 'verification/foreign-math-symbolic/**'
   workflow_dispatch:
 permissions:
   contents: read
@@ -48,3 +49,33 @@ jobs:
             sha256sum "$work/case.atto" "$app"
           done
           echo 'FOREIGN_MATH_NATIVE_PARITY_PASS positive=5'
+  symbolic-reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Replay signed i64 Min/Max and clamp reference
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          z3 --version
+          root=verification/foreign-math-symbolic
+          for path in "$root/math_min_max.smt2" "$root/expected.txt"; do
+            test "$(git hash-object "$path")" = "$(git rev-parse "HEAD:$path")"
+          done
+          timeout 120s z3 -smt2 "$root/math_min_max.smt2" > "$RUNNER_TEMP/foreign-math-proof.txt"
+          cat "$RUNNER_TEMP/foreign-math-proof.txt"
+          diff -u "$root/expected.txt" "$RUNNER_TEMP/foreign-math-proof.txt"
+          test "$(grep -xc unsat "$RUNNER_TEMP/foreign-math-proof.txt")" -eq 10
+          test "$(grep -xc sat "$RUNNER_TEMP/foreign-math-proof.txt")" -eq 4
+          git diff --exit-code HEAD
+          echo 'FOREIGN_MATH_SYMBOLIC_REFERENCE_PASS unsat=10 sat=4 guest=NOT_EXECUTED'

@@ -12,3 +12,17 @@ mutant-unsigned-min
 sat
 mutant-swapped-member
 sat
+idempotence
+unsat
+associativity
+unsat
+absorption
+unsat
+monotonicity
+unsat
+clamp-bounds-and-fixed-point
+unsat
+mutant-omitted-upper-clamp
+sat
+mutant-unvalidated-inverted-bounds
+sat
