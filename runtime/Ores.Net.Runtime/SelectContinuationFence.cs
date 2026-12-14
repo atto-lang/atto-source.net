@@ -162,6 +162,23 @@ public sealed class SelectContinuationFence
         return true;
     }
 
+    /// <summary>
+    /// Trusted host retains physical I/O credit before starting an operation.
+    /// Dispose only after physical completion, not observer cancellation.
+    /// Shares the same capacity and generation fence as claimed callbacks.
+    /// </summary>
+    public Execution? TryRetainExternal(ulong expectedGeneration)
+    {
+        lock (_gate)
+        {
+            if (_closed || expectedGeneration != _generation ||
+                _executing >= _freeCount) return null;
+            var lease = new Execution(this, _generation);
+            _executing++;
+            return lease;
+        }
+    }
+
     public sealed class Execution : IDisposable
     {
         private readonly SelectContinuationFence _owner;
