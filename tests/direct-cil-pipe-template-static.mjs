@@ -19,7 +19,7 @@ try{
   ok('dotnet',['build',compiler,'-c','Release']);
   const compile=(...args)=>run('dotnet',['run','--project',compiler,'-c','Release','--no-build','--',...args]);
   fs.writeFileSync(src,'pub fnc render(int x):int { stdio.println(@@Q|param=${x}Q|); return 42; }\n'+
-    'pub fnc main():int { val int local = 40; val int max = 9223372036854775807;\n'+
+    'pub fnc main():int { int local = 40; int max = 9223372036854775807;\n'+
     records.map(([lit])=>'stdio.println('+lit+');').join('\n')+
     '\nstdio.println(@@Q|local=${local}, again=${ local }Q|); return second(render(-9223372036854775808),max); }\n'+
     'pub fnc second(int ignored,int x):int { stdio.print(@|max=${x}|); stdio.println(@||); return 42; }');
@@ -40,10 +40,10 @@ try{
     const r=compile(src,dll,'--allow-stdio');assert.equal(r.status,2,r.stderr.toString());assert.ok(r.stderr.toString().includes(diagnostic),r.stderr.toString());assert.ok(!fs.existsSync(dll));assert.ok(!fs.existsSync(dll+'.tmp'));
   }
   for(const body of ['stdio.print(@|${unknown}|);','stdio.print(@|${x+1}|);','stdio.print(@|${x}|, "other");','stdio.print(@|'+ 'a'.repeat(237)+'${x}|);','stdio.print(@|'+ '${x}'.repeat(9)+'|);']){
-    fs.writeFileSync(src,source('val int x=1; '+body));fs.rmSync(dll,{force:true});
+    fs.writeFileSync(src,source('int x=1; '+body));fs.rmSync(dll,{force:true});
     const r=compile(src,dll,'--allow-stdio');assert.equal(r.status,2,r.stderr.toString());assert.ok(!fs.existsSync(dll));assert.ok(!fs.existsSync(dll+'.tmp'));
   }
-  fs.writeFileSync(src,source('val int x=1; stdio.print(@|${x}|);'));
+  fs.writeFileSync(src,source('int x=1; stdio.print(@|${x}|);'));
   const denied=compile(src,dll);assert.equal(denied.status,2);assert.ok(denied.stderr.toString().includes('E_PERMISSION'));assert.ok(!fs.existsSync(dll));
   console.log('NET_PIPE_TEMPLATE_STATIC_PASS records=9 dynamic_records=3 coreclr=1 nativeaot=1 negative=12 permission_denials=1');
 }finally{fs.rmSync(dir,{recursive:true,force:true});}
