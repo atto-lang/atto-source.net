@@ -114,3 +114,64 @@ foreach (bool abort in new[]{false,true})
 var emptyDrain = new BufferedStdioAdmission(1,4,1,4);
 emptyDrain.Seal(); Check(emptyDrain.ShutdownDrainStatus==Result.Accepted);
 Console.WriteLine("NET_STDIO_SHUTDOWN_OBSERVATION_PASS");
+
+// Noncommitting immediate path must agree with owned admission on valid
+// immediate records and must not acquire a ticket or mutate on pressure.
+int fastHistories=0, fastProbes=0;
+for (int cap=1;cap<=8;cap++)
+for (int slots=1;slots<=3;slots++)
+foreach (var v1 in vectors)
+foreach (var v2 in vectors)
+foreach (var v3 in vectors)
+{
+    var fast=new BufferedStdioAdmission(slots,cap,2,cap);
+    var owned=new BufferedStdioAdmission(slots,cap,2,cap);
+    foreach(var v in new[]{v1,v2,v3})
+    {
+        var before=(fast.AcceptedBytes,fast.AcceptedRecords,fast.PendingBytes,fast.PendingRecords,fast.RetainedReceipts);
+        var expected=v.Bytes>cap?Result.Oversize:before.AcceptedRecords<slots && v.Bytes<=cap-before.AcceptedBytes?Result.Accepted:Result.Pending;
+        Check(fast.TryAdmitImmediate(a,v.Text)==expected);
+        if(expected==Result.Accepted) Check(owned.Admit(a,v.Text,out var noTicket)==Result.Accepted && noTicket==default);
+        else Check(before==(fast.AcceptedBytes,fast.AcceptedRecords,fast.PendingBytes,fast.PendingRecords,fast.RetainedReceipts));
+        Check(fast.AcceptedBytes==owned.AcceptedBytes && fast.AcceptedRecords==owned.AcceptedRecords);
+        fastProbes++;
+    }
+    fast.Seal();owned.Seal();
+    while(fast.TakeSink(out var ft,out var fb))
+    {
+        Check(owned.TakeSink(out var ot,out var ob));Check(ft.Id==ot.Id && fb!.AsSpan().SequenceEqual(ob!));
+        Check(fast.FinishSink(ft,true)==Result.Accepted && owned.FinishSink(ot,true)==Result.Accepted);
+    }
+    Check(fast.ShutdownDrainStatus==Result.Accepted && owned.ShutdownDrainStatus==Result.Accepted);
+    fastHistories++;
+}
+Check(fastHistories==8232 && fastProbes==24696);
+Console.WriteLine($"NET_STDIO_IMMEDIATE_PASS histories={fastHistories} probes={fastProbes}");
+foreach(string blockedPayload in new[]{"","é","😀"})
+{
+    var stdoutQueue=new BufferedStdioAdmission(1,8,2,8);
+    var stderrQueue=new BufferedStdioAdmission(1,8,2,8);
+    Check(stdoutQueue.TryAdmitImmediate(a,blockedPayload)==Result.Accepted);
+    Check(stdoutQueue.TakeSink(out var blocked,out var payload));
+    Check(payload!.AsSpan().SequenceEqual(Encoding.UTF8.GetBytes(blockedPayload)));
+    Check(stdoutQueue.TryAdmitImmediate(b,"tail")==Result.Pending);
+    Check(stdoutQueue.PendingRecords==0 && stdoutQueue.RetainedReceipts==0);
+    Check(stdoutQueue.Admit(b,"tail",out var waitTicket)==Result.Pending);
+    Check(stderrQueue.TryAdmitImmediate(a,"diag\n")==Result.Accepted);
+    Check(stderrQueue.TakeSink(out var diagnostic,out var diag));
+    Check(diag!.AsSpan().SequenceEqual(Encoding.UTF8.GetBytes("diag\n")));
+    Check(stderrQueue.FinishSink(blocked,true)==Result.Stale);
+    Check(stderrQueue.FinishSink(diagnostic,true)==Result.Accepted);
+    stdoutQueue.Abort();
+    Check(stdoutQueue.TakeReady(b,waitTicket)==Result.Failed);
+    Check(stdoutQueue.AcceptedBytes==Encoding.UTF8.GetByteCount(blockedPayload) && stdoutQueue.AcceptedRecords==1);
+    Check(stderrQueue.TryAdmitImmediate(a,"after\n")==Result.Accepted);
+    stderrQueue.Seal();
+    Check(stderrQueue.TakeSink(out var after,out _) && stderrQueue.FinishSink(after,true)==Result.Accepted);
+    Check(stderrQueue.ShutdownDrainStatus==Result.Accepted);
+    Check(stdoutQueue.FinishSink(blocked,true)==Result.Failed && stdoutQueue.Drained);
+    Check(stdoutQueue.ShutdownDrainStatus==Result.Failed);
+    Check(stdoutQueue.TryAdmitImmediate(a,"late")==Result.Failed);
+    Check(stderrQueue.TryAdmitImmediate(a,"late")==Result.Closed);
+}
+Console.WriteLine("NET_STDIO_INDEPENDENT_DESCRIPTOR_PASS cases=3");
