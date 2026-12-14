@@ -96,6 +96,12 @@ public sealed class StdinLeaseHost
         return Status.Ok;
     }
     public bool Ready(Lease? token)=>Owns(token)&&pending&&(staged is not null||eof||failure.HasValue);
+    // Cancel one demand without releasing the stream or physical ticket.
+    public bool CancelPending(Lease? token)
+    {
+        if (!Owns(token) || kind != Kind.Stream || !pending) return false;
+        pending = false; return true;
+    }
     public bool Cancel(Lease? token)
     {
         if (!Owns(token)) return false;
