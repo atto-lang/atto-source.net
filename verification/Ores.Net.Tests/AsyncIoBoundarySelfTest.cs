@@ -60,6 +60,21 @@ internal static class AsyncIoBoundarySelfTest
             !Forbidden.Any(r => r.Pattern.IsMatch(ReviewedMailboxCode(adt, "ActorRuntime.cs"))) ||
             !Forbidden.Any(r => r.Pattern.IsMatch(ReviewedMailboxCode(adt, "OtherRuntime.cs"))))
             throw new Exception("FAILED: ADT mailbox exception became broader than its reviewed site");
+        // Scoped replay adapter owns a typed in-memory ADT mailbox, not a socket.
+        const string replay = "private readonly ActorAdtMailboxV1 _inner; void Send() { _inner.Send(_scope, value); }";
+        const string replayFile = "ActorAdtScopedReplayMailboxV1.cs";
+        if (Forbidden.Any(r => r.Pattern.IsMatch(ReviewedMailboxCode(replay, replayFile))))
+            throw new Exception("FAILED: typed replay mailbox mistaken for socket I/O");
+        foreach (var (code, file) in new[] {
+            (replay + socket, replayFile), (replay.Replace("ActorAdtMailboxV1", "Socket"), replayFile),
+            (replay.Replace("_inner.Send", "other._inner.Send"), replayFile),
+            (replay.Replace("_scope, value", "other, value"), replayFile),
+            (replay + " _inner.Send(_scope, value);", replayFile),
+            (replay, "OtherRuntime.cs")
+        }) {
+            if (!Forbidden.Any(r => r.Pattern.IsMatch(ReviewedMailboxCode(code, file))))
+                throw new Exception("FAILED: replay mailbox exception became broader than its reviewed site");
+        }
         // Completed Task state is monotonic. Admit only the exact reviewed
         // helper bodies, not arbitrary waits in the file or a missing guard.
         const string completed = "internal static void ObserveCompleted(Task pending) { ArgumentNullException.ThrowIfNull(pending); if (!pending.IsCompleted) throw new InvalidOperationException(); pending.GetAwaiter().GetResult(); }";
@@ -115,6 +130,8 @@ internal static class AsyncIoBoundarySelfTest
         // Typed ADT copy transport: a private readonly ActorMailbox field.
         ("ActorAdtMailboxV1.cs", @"\bprivate\s+readonly\s+ActorMailbox\s+_mailbox\s*;",
             @"(?<![\w.])_mailbox\s*\.\s*Send\s*\("),
+        ("ActorAdtScopedReplayMailboxV1.cs", @"\bprivate\s+readonly\s+ActorAdtMailboxV1\s+_inner\s*;",
+            @"(?<![\w.])_inner\s*\.\s*Send\s*\((?=\s*_scope\s*,\s*value\s*\))"),
     };
 
     private static string ReviewedMailboxCode(string code, string fileName)
@@ -125,6 +142,9 @@ internal static class AsyncIoBoundarySelfTest
         if (site is null ||
             !Regex.IsMatch(code, site.Value.Declaration, RegexOptions.CultureInvariant) ||
             Regex.IsMatch(code, @"\bSocket\b|\bSystem\s*\.\s*Net\b", RegexOptions.CultureInvariant))
+            return code;
+        if (fileName == "ActorAdtScopedReplayMailboxV1.cs" &&
+            Regex.Matches(code, site.Value.Call, RegexOptions.CultureInvariant).Count != 1)
             return code;
         // No file-wide exemption: only this concrete bounded-memory call is
         // removed from this lexical socket audit. All other calls still scan.
