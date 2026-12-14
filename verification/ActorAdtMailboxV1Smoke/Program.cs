@@ -69,3 +69,38 @@ while(raced.TryReceive(out var item)){
 Check(received==128 && raced.QueuedMessages==0,"delivery accounting");
 box.Dispose(); Deny<ObjectDisposedException>(()=>box.Restart());
 Console.WriteLine("NET_ADT_NATIVE_MAILBOX_PASS|batch_atomic=yes|attempts=256|admitted=128|guest=no");
+
+using (var scoped = new ActorAdtScopedReplayMailboxV1(2,2,14,3))
+{
+    var aId=new ActorAdtScopedReplayMailboxV1.Id(1,1,1,2,1);
+    var bId=aId with { Sequence=2 };
+    var cId=aId with { Sequence=3 };
+    scoped.Send(bId,none); scoped.Send(aId,none);
+    Deny<InvalidOperationException>(()=>scoped.Send(cId,none));
+    foreach(var wrong in new[]{aId,bId with {Sender=9},bId with {SenderIncarnation=9},bId with {Receiver=9},bId with {ReceiverIncarnation=9}})
+    {
+        Check(!scoped.ReplayPoll(new(wrong,none),out _) && scoped.QueuedMessages==2,"wrong identity consumed");
+    }
+    Check(!scoped.ReplayPoll(new(bId,a),out _),"wrong value consumed");
+    Check(scoped.ReplayPoll(new(bId,none),out var got)&&got==none,"commit order");
+    Deny<InvalidOperationException>(()=>scoped.Send(bId,none));
+    scoped.Send(cId,none);
+    Check(scoped.ReplayPoll(new(aId,none),out _),"second");
+    scoped.Stop();Check(!scoped.ReplayPoll(new(cId,none),out _),"stopped replay");
+    scoped.RestartStopped();
+    Deny<InvalidOperationException>(()=>scoped.Send(aId,none));
+    var freshId=aId with {ReceiverIncarnation=2};scoped.Send(freshId,none);
+    Check(scoped.ReplayPoll(new(freshId,none),out _),"replacement");
+}
+for(int cycle=0;cycle<128;cycle++)
+{
+    using var scoped=new ActorAdtScopedReplayMailboxV1(2,1,7,1);
+    var id=new ActorAdtScopedReplayMailboxV1.Id(1,1,1,2,1);
+    scoped.Send(id,none);var expected=scoped.ReplayHead()!;
+    int count=0;
+    Parallel.Invoke(()=>{if(scoped.ReplayPoll(expected,out _))Interlocked.Increment(ref count);},
+                    ()=>{if(scoped.ReplayPoll(expected,out _))Interlocked.Increment(ref count);});
+    Check(count==1&&scoped.QueuedMessages==0,"competing replay");
+    Deny<InvalidOperationException>(()=>scoped.Send(id with {Sequence=2},none));
+}
+Console.WriteLine("NET_SCOPED_REPLAY_PASS races=128");
