@@ -21,7 +21,7 @@ internal static class PipeTemplateTextV1
         source.AsSpan(at).StartsWith("@|", StringComparison.Ordinal) ||
         source.AsSpan(at).StartsWith("@@", StringComparison.Ordinal);
 
-    internal static (int End, string Text, List<string> Segments, List<string> Holes) Read(string source, int start)
+    internal static (int End, string Text, List<string> Segments, List<Expression> Holes) Read(string source, int start)
     {
         int i = start + 2;
         string tag = "";
@@ -41,7 +41,8 @@ internal static class PipeTemplateTextV1
         }
         string close = tag + "|", escapedClose = tag + "\\|";
         var value = new StringBuilder();
-        List<string> segments = [], holes = [];
+        List<string> segments = [];
+        List<Expression> holes = [];
         while (i < source.Length)
         {
             if (source.AsSpan(i).StartsWith(close, StringComparison.Ordinal))
@@ -78,11 +79,30 @@ internal static class PipeTemplateTextV1
                 }
                 string name = source[from..i];
                 while (i < source.Length && source[i] is ' ' or '\t') i++;
+                Expression hole = new Arg(name);
+                if (i < source.Length && source[i] is '+' or '-')
+                {
+                    string op = source[i++].ToString();
+                    while (i < source.Length && source[i] is ' ' or '\t') i++;
+                    int digits = i;
+                    while (i < source.Length && char.IsAsciiDigit(source[i]))
+                    {
+                        if (i - digits == 19)
+                            throw new CompilerError("E_PIPE_TEMPLATE_INTERPOLATION_UNSUPPORTED", "i64 literal limit");
+                        i++;
+                    }
+                    string raw = source[digits..i];
+                    if (raw.Length == 0 || (raw.Length > 1 && raw[0] == '0') ||
+                        !long.TryParse(raw, NumberStyles.None, CultureInfo.InvariantCulture, out long n))
+                        throw new CompilerError("E_PIPE_TEMPLATE_INTERPOLATION_UNSUPPORTED", "canonical nonnegative i64 literal required");
+                    hole = new Binary(op, hole, new Literal(n));
+                    while (i < source.Length && source[i] is ' ' or '\t') i++;
+                }
                 if (i == source.Length || source[i++] != '}')
-                    throw new CompilerError("E_PIPE_TEMPLATE_INTERPOLATION_UNSUPPORTED", "bound i64 identifier required");
+                    throw new CompilerError("E_PIPE_TEMPLATE_INTERPOLATION_UNSUPPORTED", "bound i64 identifier or checked +/- literal required");
                 segments.Add(value.ToString());
                 value.Clear();
-                holes.Add(name);
+                holes.Add(hole);
                 continue;
             }
             if (char.IsHighSurrogate(c) && i + 1 < source.Length && char.IsLowSurrogate(source[i + 1]))
@@ -124,7 +144,7 @@ internal abstract record Statement;
 internal sealed record LocalBinding(string Name, Expression Initializer) : Statement;
 internal sealed record PrintLine(Expression Value) : Statement;
 internal sealed record PrintRecord(string Text) : Statement;
-internal sealed record PrintTemplateRecord(List<string> Segments, List<string> Holes, bool Newline) : Statement;
+internal sealed record PrintTemplateRecord(List<string> Segments, List<Expression> Holes, bool Newline) : Statement;
 internal sealed record MutablePointerCall(string Helper, string Storage, Expression? Scalar = null) : Statement;
 internal sealed record ReturnStmt(Expression Value) : Statement;
 internal sealed record ConditionalReturnStmt(Expression Condition, Expression Value) : Statement;
@@ -2196,9 +2216,13 @@ internal sealed class CIL(List<Function> functions, bool allowStdio)
                         if (template.Holes.Count is < 1 or > 8 || template.Segments.Count != template.Holes.Count + 1 ||
                             template.Segments.Sum(v => new UTF8Encoding(false, true).GetByteCount(v)) + 20 * template.Holes.Count > 256)
                             throw new CompilerError("E_PIPE_TEMPLATE_BUDGET", "dynamic template budget or shape");
-                        foreach (string name in template.Holes)
-                            if (WalkExpr(new Arg(name), function, scope, 0) != CheckedType.Int)
+                        foreach (Expression hole in template.Holes)
+                        {
+                            if (hole is not Arg && hole is not Binary("+" or "-", Arg, Literal { Number: >= 0 }))
+                                throw new CompilerError("E_PIPE_TEMPLATE_PROFILE", "invalid checked arithmetic hole");
+                            if (WalkExpr(hole, function, scope, 0) != CheckedType.Int)
                                 throw new CompilerError("E_TYPE", "dynamic template requires bound i64");
+                        }
                         break;
                     case PrintLine p:
                         if (!allowStdio)
@@ -2721,7 +2745,7 @@ internal sealed class CIL(List<Function> functions, bool allowStdio)
                         il.LoadString(metadata.GetOrAddUserString(template.Segments[0]));
                         for (int hole = 0; hole < template.Holes.Count; hole++)
                         {
-                            Generate(new Arg(template.Holes[hole]), f, il, bindings, 0);
+                            Generate(template.Holes[hole], f, il, bindings, 0);
                             il.Call(invariantCulture);
                             il.Call(convertInt);
                             il.Call(concatString);
