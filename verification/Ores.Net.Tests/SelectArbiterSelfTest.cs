@@ -281,6 +281,74 @@ internal static class SelectArbiterSelfTest
         Require(doubleArm, "double arm rejected");
     }
 
+    // Same seven-action, depth-five oracle as the LLVM host trace test.
+    private static void ExhaustiveLateArmTrace()
+    {
+        const int traces = 16807;
+        int edges = 0;
+        for (int trace = 0; trace < traces; trace++)
+        {
+            using var select = new SelectArbiter(2);
+            var regs = new[] { select.RegisterCase(0), select.RegisterCase(1) };
+            var armed = new bool[2];
+            var revoked = new int[2];
+            int terminal = -1; // pending; -2 cancelled; 0/1 winner
+            int bits = trace;
+            int commits = 0, expectedCommits = 0;
+            void Check()
+            {
+                Require(select.Winner == (terminal >= 0 ? (int?)terminal : null), "oracle winner");
+                Require(select.IsCancelled == (terminal == -2), "oracle cancellation");
+                Require(commits == expectedCommits, "oracle commit callback count");
+                for (int i = 0; i < 2; i++)
+                {
+                    Require(regs[i].IsWinner == (terminal == i), "oracle identity");
+                    Require(revoked[i] == (terminal != -1 && terminal != i && armed[i] ? 1 : 0),
+                        "oracle revocation count");
+                }
+            }
+            void Arm(int i)
+            {
+                if (armed[i]) return;
+                armed[i] = true;
+                regs[i].Arm(() => revoked[i]++);
+            }
+            for (int step = 0; step < 5; step++)
+            {
+                int action = bits % 7;
+                bits /= 7;
+                if (action < 2) Arm(action);
+                else if (action < 6)
+                {
+                    int i = (action - 2) % 2;
+                    bool succeeds = action >= 4;
+                    bool pending = terminal == -1;
+                    if (pending) expectedCommits++;
+                    Require(regs[i].TryWin(() => { commits++; return succeeds; }) ==
+                        (pending && succeeds), "oracle conditional commit");
+                    if (pending && succeeds) terminal = i;
+                }
+                else
+                {
+                    bool pending = terminal == -1;
+                    Require(select.Cancel() == pending, "oracle cancellation result");
+                    if (pending) terminal = -2;
+                }
+                Check();
+                edges++;
+            }
+            if (terminal == -1)
+            {
+                Require(select.Cancel(), "oracle final cancellation");
+                terminal = -2;
+            }
+            Arm(0);
+            Arm(1);
+            Check();
+        }
+        Require(edges == 84035, "oracle transition coverage");
+    }
+
     public static void Run()
     {
         FirstWinnerRevokesLosersExactlyOnce();
@@ -293,5 +361,6 @@ internal static class SelectArbiterSelfTest
         NestedDifferentArbitersPreserveReentryIsolation();
         DisposeCancelsLiveRegistrations();
         ValidationFailsClosed();
+        ExhaustiveLateArmTrace();
     }
 }
