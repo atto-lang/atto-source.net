@@ -255,3 +255,33 @@ static void StreamDemandCancellation()
     Console.WriteLine("PASS per-demand stream cancellation: 12 outcome/order cases and close/revoke fences");
 }
 StreamDemandCancellation();
+
+static void HeldStreamSelection()
+{
+    for(int outcome=0;outcome<4;outcome++){
+        var g=new StdinStreamContinuation(8,16);var l=g.Open();
+        var a=g.ReserveNext(l.Token);Check(a.Result.Status==S.Pending&&a.Token is not null);
+        var p=g.Drive();Check(p.Action==A.ReadChunk);
+        byte[]? bytes=outcome==0?new byte[]{88,10,89,10}:outcome==3?new byte[]{255,10}:null;
+        Check(g.CompleteChunk(p.Ticket,bytes,outcome==2)==C.Accepted);
+        if(outcome!=2)Check(g.Drive().Action==A.Published);
+        Check(g.Retire(a.Token)&&g.WakeToken==a.Token&&g.Abandon(a.Token));
+        var b=g.ReserveNext(l.Token);Check(b.Result.Status==S.Pending&&b.Token!=a.Token&&g.WakeToken is null);
+        Check(g.Dispatch(b.Token).Status==S.Pending&&g.Drive().Action==A.Idle);
+        Check(g.Next(l.Token).Result.Status==S.ReadBusy&&g.ReserveNext(l.Token).Result.Status==S.ReadBusy);
+        Check(g.Retire(b.Token)&&g.WakeToken==b.Token&&g.Abandon(b.Token));
+        Check(g.Dispatch(b.Token).Status==S.StaleLease);
+        var c=g.ReserveNext(l.Token);Check(c.Result.Status==S.Pending&&c.Token!=b.Token);
+        Check(!g.Abandon(a.Token)&&!g.Retire(b.Token)&&g.Retire(c.Token));
+        Check(g.WakeToken==c.Token&&g.Dispatch(b.Token).Status==S.StaleLease);
+        var r=g.Dispatch(c.Token);Check(r.Status==(outcome==0?S.Record:outcome==1?S.Eof:outcome==2?S.SourceFailure:S.InvalidRecord));
+        Check(g.Dispatch(c.Token).Status==S.StaleLease);
+        if(outcome==0){Check(r.Record=="X");var d=g.Next(l.Token);
+            Check(d.Result.Status==S.Pending&&g.Retire(d.Token)&&g.Drive().Action==A.Published);
+            Check(g.Dispatch(d.Token).Record=="Y"&&g.Close(l.Token));
+        }else Check(g.ReserveNext(l.Token).Result.Status==S.StaleLease);
+        g.Revoke();Check(g.Quiescent);
+    }
+    Console.WriteLine("PASS held stream selection: staged record and terminal outcomes remain unconsumed until commit");
+}
+HeldStreamSelection();
