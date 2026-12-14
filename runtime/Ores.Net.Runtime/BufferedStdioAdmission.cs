@@ -51,6 +51,10 @@ public sealed class BufferedStdioAdmission
     public int PendingBytes => pendingBytes;
     public int RetainedReceipts => ready.Count;
     public bool Drained => AcceptedRecords == 0;
+    // Owner-lane queue observation only; not a host flush receipt.
+    // Terminal failure is visible before physical sink retirement.
+    public Result? ShutdownDrainStatus => failed ? Result.Failed :
+        sealedAdmission && Drained ? Result.Accepted : null;
     private bool Fits(int bytes) => AcceptedRecords < recordsLimit && bytes <= bytesLimit - acceptedBytes;
     private void Commit(ulong id, byte[] payload)
     {
