@@ -12,6 +12,7 @@ internal static class CountedSelectI64CursorSelfTest
     {
         Aggregate();
         ProjectedAggregate();
+        LateProjectionFailure();
         var a = new SelectableI64Channel(2);
         var b = new SelectableI64Channel(2);
         a.TryWrite(10); a.TryWrite(30); b.TryWrite(20); b.TryWrite(40);
@@ -117,6 +118,35 @@ internal static class CountedSelectI64CursorSelfTest
         var foreign = new Thread(()=>{try{batch.Cancel();}catch(InvalidOperationException){rejected=true;}});
         foreign.Start();foreign.Join();
         Require(rejected && !batch.Completion.IsCompleted && batch.Cancel(),"foreign cancellation rejected");
+    }
+
+    private static void LateProjectionFailure()
+    {
+        for(int r=0;r<128;r++)
+        {
+            var a=new SelectableI64Channel(3); var b=new SelectableI64Channel(2);
+            var f=new SelectableI64Future(); var pending=new SelectableI64Future();
+            Require(a.TryWrite(7)&&a.TryWrite(9)&&b.TryWrite(33)&&f.Resolve(long.MinValue),"seed late failure");
+            int first=0,failed=0,losers=0;
+            var error=new OverflowException("checked negation overflow");
+            Func<long,long> loser=v=>{losers++;return v;};
+            var batch=new CountedSelectI64Batch(3,new object[]{a,f,b,f,pending},true,
+                new Func<long,long>[] {v=>{first++;return v;},v=>{
+                    failed++;Require(v==long.MinValue,"exact failing payload");
+                    Require(a.PendingReaders+b.PendingReaders+f.PendingWaiters+pending.PendingWaiters==0,"retired before projection");
+                    throw error;
+                },loser,loser,loser});
+            Require(batch.Pump()&&batch.Pump()&&!batch.Completion.IsCompleted,"prefix not published");
+            Require(batch.Pump()&&batch.Pump(),"late failure progress");
+            Require(ReferenceEquals(batch.Completion.Exception?.InnerException,error),"exact late failure");
+            Require(first==1&&failed==1&&losers==0&&!batch.Pump()&&!batch.Cancel(),"terminal once");
+            Require(a.PendingReaders+b.PendingReaders+f.PendingWaiters+pending.PendingWaiters==0,"no late waiter");
+            Require(pending.Status==SelectableI64Future.FutureStatus.Pending&&pending.Resolve(42),"losing producer survives");
+            var next=new CountedSelectI64Batch(3,new object[]{a,b,pending});
+            for(int i=0;i<6;i++)Require(next.Pump(),"reuse progress");
+            Require(next.Completion.Result.SequenceEqual(new long[]{9,33,42}),"preserved peer payloads");
+        }
+        Console.WriteLine("LATE_PROJECTION_FAILURE_PASS rounds=128");
     }
 
     private static void ProjectedAggregate()
