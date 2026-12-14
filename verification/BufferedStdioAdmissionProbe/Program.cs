@@ -206,3 +206,47 @@ foreach(string heldText in new[]{"abc","éa"})
     Check(fifo.FinishSink(emptyId,true)==Result.Accepted && fifo.ShutdownDrainStatus==Result.Accepted);
 }
 Console.WriteLine("NET_STDIO_PRESSURE_FIFO_IDENTITY_PASS cases=2 probes=256");
+
+ // Three independent trusted descriptor lanes; rotate the blocked lane.
+for(int blockedLane=0;blockedLane<3;blockedLane++)
+foreach(bool abort in new[]{false,true})
+{
+    var lanes=new[]{new BufferedStdioAdmission(1,4,2,8),new BufferedStdioAdmission(1,4,2,8),new BufferedStdioAdmission(1,4,2,8)};
+    var blocked=lanes[blockedLane];
+    Check(blocked.TryAdmitImmediate(a,"😀")==Result.Accepted);
+    Check(blocked.TakeSink(out var physical,out var data));
+    Check(Encoding.UTF8.GetString(data!)=="😀");
+    Check(blocked.Admit(a,"X",out var drop)==Result.Pending);
+    Check(blocked.Admit(b,"é",out var keep)==Result.Pending);
+    Check(blocked.Cancel(a,drop));
+    for(int i=0;i<3;i++)if(i!=blockedLane)
+    {
+        var peer=lanes[i];
+        Check(peer.TakeReady(b,keep)==Result.Stale && !peer.Cancel(b,keep));
+        Check(peer.TryAdmitImmediate(a,"peer")==Result.Accepted);
+        Check(peer.TakeSink(out var item,out var bytes));
+        Check(Encoding.UTF8.GetString(bytes!)=="peer");
+        Check(peer.FinishSink(physical,true)==Result.Stale);
+        peer.Seal();Check(peer.FinishSink(item,true)==Result.Accepted);
+        Check(peer.ShutdownDrainStatus==Result.Accepted && peer.Drained);
+    }
+    Check(blocked.AcceptedBytes==4 && blocked.PendingBytes==2);
+    if(abort)
+    {
+        blocked.Abort();Check(blocked.TakeReady(b,keep)==Result.Failed);
+        Check(blocked.AcceptedBytes==4 && !blocked.Drained);
+        Check(blocked.FinishSink(physical,true)==Result.Failed);
+        Check(blocked.ShutdownDrainStatus==Result.Failed);
+    }
+    else
+    {
+        Check(blocked.FinishSink(physical,true)==Result.Accepted);
+        Check(blocked.TakeReady(b,keep)==Result.Accepted);
+        blocked.Seal();Check(blocked.TakeSink(out var lastTicket,out var lastBytes));
+        Check(Encoding.UTF8.GetString(lastBytes!)=="é");
+        Check(blocked.FinishSink(lastTicket,true)==Result.Accepted);
+        Check(blocked.ShutdownDrainStatus==Result.Accepted);
+    }
+    Check(blocked.Drained && blocked.AcceptedBytes==0 && blocked.PendingBytes==0);
+}
+Console.WriteLine("NET_STDMETA_THREE_LANE_PASS cases=6");
