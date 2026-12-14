@@ -62,7 +62,7 @@ internal sealed class CountedReadyCompiler
                 var right = Expr(Prec(op) + 1, binding);
                 if (op is "+" or "-" or "*")
                 {
-                    var result = new Value("int", (op == "+" ? "Add" : op == "-" ? "Sub" : "Mul") + "(" + Check(left,"int") + "," + Check(right,"int") + ")");
+                    var result = new Value("int", (op == "+" ? "Add" : op == "-" ? "Sub" : "Mul") + "(" + Check(left,"int") + "," + Check(right,"int") + ")", Nodes: left.Nodes + right.Nodes + 1);
                     if (binding == "@count" && (left.Literal.HasValue || left.InvalidConstant) && (right.Literal.HasValue || right.InvalidConstant))
                     {
                         int nodes = left.Nodes + right.Nodes + 1;
@@ -100,7 +100,8 @@ internal sealed class CountedReadyCompiler
                 long v = -(long)magnitude;
                 return new("int", v.ToString(CultureInfo.InvariantCulture) + "L", v);
             }
-            return new("int","Neg(" + Check(Expr(7,binding),"int") + ")");
+            var operand = Expr(7,binding);
+            return new("int","Neg(" + Check(operand,"int") + ")", Nodes: operand.Nodes + 1);
         }
         if (Peek.Length > 0 && char.IsAsciiDigit(Peek[0]))
         {
@@ -151,7 +152,7 @@ internal sealed class CountedReadyCompiler
         Need("("); var countValue = Expr(0,"@count"); string count = Check(countValue,"int"); Need(")");
         bool literal = countValue.Literal.HasValue;
         long constant = countValue.Literal ?? -1;
-        if (countValue.InvalidConstant || (literal && (constant < 0 || constant > 16))) throw Bad("SelectCountInvalid: constant count expression");
+        if (countValue.Nodes > 64 || countValue.InvalidConstant || (literal && (constant < 0 || constant > 16))) throw Bad("SelectCountInvalid: constant count expression");
         bool fair = Eat("fair"); if (!fair) Eat("first");
         bool over = Eat("over"); if (!over) Need("{");
         List<string> sources = [], projections = []; HashSet<Slot> futures = [];
@@ -161,7 +162,9 @@ internal sealed class CountedReadyCompiler
             string kind = Eat("readch") ? "channel" : Eat("await") ? "future" : throw Bad("read/Future arm required");
             var s = Get(Name(),kind); if (kind == "future") futures.Add(s);
             Need(":"); Need("int"); string binder = Name(); Need("->"); Need("{"); Need("return");
-            projections.Add("static x => " + Check(Expr(0,binder),"int")); Need(";"); Need("}"); sources.Add(s.Code);
+            var projection = Expr(0,binder);
+            if (projection.Nodes > 64) throw Bad("counted projection budget");
+            projections.Add("static x => " + Check(projection,"int")); Need(";"); Need("}"); sources.Add(s.Code);
         }
         if (sources.Count == 0) throw Bad("at least one arm required");
         Need(over ? "end" : "}"); countSites++;
@@ -203,7 +206,10 @@ internal sealed class CountedReadyCompiler
         else code = Check(Expr(),type);
         Need(";"); string slot = "v" + slots.Count; slots.Add(n,new Slot(type,slot){ Mutable=mutable });
         if (type == "futureArray") outstanding = slot;
-        return "var " + slot + "=" + code + ";";
+        // A legal unused scalar lexical binding must not become CS0219 in
+        // strict NativeAOT emission. Read the already-evaluated scalar once;
+        // do not add a use to affine Future or channel capabilities.
+        return "var " + slot + "=" + code + ";" + (type == "int" ? "_ = " + slot + ";" : "");
     }
     private string Parse()
     {
