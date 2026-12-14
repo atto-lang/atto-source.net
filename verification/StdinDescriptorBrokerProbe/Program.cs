@@ -1,0 +1,49 @@
+using System;
+using System.Text;
+using Ores.Net.Runtime;
+using A = Ores.Net.Runtime.StdinDescriptorBroker.Action;
+using C = Ores.Net.Runtime.StdinDescriptorBroker.Completion;
+using S = Ores.Net.Runtime.StdinLeaseHost.Status;
+using K = Ores.Net.Runtime.StdinLeaseHost.Kind;
+
+static void Check(bool ok) { if (!ok) throw new Exception("broker invariant"); }
+byte[] input = Encoding.UTF8.GetBytes("😀\r\n\nlast");
+for (int cut = 1; cut < 6; cut++)
+{
+    var b = new StdinDescriptorBroker(8, 16); var a = b.Acquire(K.Stream).Token;
+    Check(b.Request(a).Status == S.Pending); var t = b.Drive(); Check(t.Action == A.ReadChunk);
+    Check(b.Drive().Action == A.Idle && b.Cancel(a));
+    byte[] prefix = input[..cut]; Check(b.CompleteChunk(t.Ticket, prefix) == C.Accepted); Array.Fill(prefix, (byte)99);
+    Check(b.Drive().Action == A.Idle && b.RetainedBytes == cut);
+    var s = b.Acquire(K.Stream).Token; Check(b.Request(s).Status == S.Pending);
+    var u = b.Drive(); Check(u.Action == A.ReadChunk && u.Ticket != t.Ticket);
+    Check(b.CompleteChunk(t.Ticket, new byte[]{10}) == C.Stale);
+    Check(b.CompleteChunk(u.Ticket, input[cut..]) == C.Accepted);
+    Check(b.Drive().Action == A.Published && b.Poll(a).Status == S.StaleLease);
+    var r = b.Poll(s); Check(r.Status == S.Record && r.Record == "😀");
+    Check(b.Request(s).Status == S.Pending && b.Drive().Action == A.Published);
+    r = b.Poll(s); Check(r.Status == S.Record && r.Record == "");
+    Check(b.Request(s).Status == S.Pending); var v = b.Drive(); Check(v.Action == A.ReadChunk);
+    Check(b.CompleteChunk(v.Ticket, null) == C.Accepted && b.Drive().Action == A.Published);
+    r = b.Poll(s); Check(r.Status == S.Record && r.Record == "last");
+    Check(b.Request(s).Status == S.Pending && b.Drive().Action == A.Published && b.Poll(s).Status == S.Eof);
+    b.Revoke(); Check(b.Quiescent && b.RetainedBytes == 0);
+}
+var x = new StdinDescriptorBroker(8,4); var y = new StdinDescriptorBroker(8,4);
+var lx = x.Acquire(K.Read).Token; var ly = y.Acquire(K.Read).Token;
+x.Request(lx); y.Request(ly); var p = x.Drive(); var q = y.Drive(); Check(p.Ticket != q.Ticket);
+Check(x.CompleteChunk(q.Ticket,new byte[]{10}) == C.Stale);
+x.Revoke(); Check(!x.Quiescent); Check(x.CompleteChunk(p.Ticket,input) == C.Accepted && x.Quiescent);
+Check(y.CompleteChunk(q.Ticket,input) == C.Accepted && y.Poll(ly).Status == S.SourceFailure);
+y.Revoke(); Check(y.Quiescent);
+var z = new StdinDescriptorBroker(8,8); var l = z.Acquire(K.Read).Token; z.Request(l); var c = z.Drive();
+Check(z.CompleteChunk(c.Ticket,new byte[]{65}) == C.Accepted); z.Revoke(); Check(z.Quiescent && z.RetainedBytes == 0);
+foreach (var (bytes,error) in new (byte[],S)[]{(new byte[]{255,10},S.InvalidRecord),(Array.Empty<byte>(),S.SourceFailure),(new byte[9],S.SourceFailure)})
+{
+    var bad = new StdinDescriptorBroker(8,8); var k = bad.Acquire(K.Read).Token; bad.Request(k); var w = bad.Drive();
+    Check(bad.CompleteChunk(w.Ticket,bytes) == C.Accepted);
+    if (error == S.InvalidRecord) Check(bad.Drive().Action == A.Published);
+    Check(bad.Poll(k).Status == error && bad.Request(bad.Acquire(K.Read).Token).Status == error);
+    bad.Revoke(); Check(bad.Quiescent);
+}
+Console.WriteLine("PASS 5 split/cancel histories, defensive copies, cross/stale tickets, EOF, revoke, quota, sticky UTF-8");
