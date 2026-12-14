@@ -142,3 +142,59 @@ public sealed class StdinReadContinuation
     public void Revoke(){broker.Revoke();if(wait is not null){abandoned=true;if(retired)Clear();}}
     public bool Quiescent=>wait is null&&broker.Quiescent;
 }
+
+// Serialized persistent stream gate. Object identity is distinct from stream
+// lease identity and remains unique while any delayed notification holds it.
+public sealed class StdinStreamContinuation
+{
+    public sealed class Op { internal Op() {} }
+    public readonly record struct NextResult(StdinLeaseHost.ReadResult Result, Op? Token = null);
+    private readonly StdinDescriptorBroker broker;
+    private StdinLeaseHost.Lease? stream;
+    private Op? wait;
+    private bool retired,abandoned;
+    public StdinStreamContinuation(int recordLimit,int chunkLimit){broker=new(recordLimit,chunkLimit);}
+    private void Clear(){wait=null;retired=abandoned=false;}
+    private bool Owns(Op? op)=>wait is not null&&ReferenceEquals(wait,op);
+    public StdinLeaseHost.Claim Open()
+    {
+        if(wait is not null)return new(StdinLeaseHost.Status.ReadBusy,null);
+        var c=broker.Acquire(StdinLeaseHost.Kind.Stream);
+        if(c.Status==StdinLeaseHost.Status.Ok)stream=c.Token;
+        return c;
+    }
+    public NextResult Next(StdinLeaseHost.Lease? lease)
+    {
+        if(stream is null||!ReferenceEquals(stream,lease))return new(new(StdinLeaseHost.Status.StaleLease));
+        if(wait is not null)return new(new(StdinLeaseHost.Status.ReadBusy));
+        var op=new Op();
+        var result=broker.Request(lease);
+        if(result.Status==StdinLeaseHost.Status.Pending){wait=op;return new(result,op);}
+        if(result.Status!=StdinLeaseHost.Status.Record)stream=null;
+        return new(result);
+    }
+    public bool Retire(Op? op)
+    {
+        if(!Owns(op)||retired)return false;
+        retired=true;if(abandoned)Clear();return true;
+    }
+    public Op? WakeToken=>wait is not null&&retired&&!abandoned&&broker.Ready(stream)?wait:null;
+    public StdinLeaseHost.ReadResult Dispatch(Op? op)
+    {
+        if(!Owns(op)||abandoned)return new(StdinLeaseHost.Status.StaleLease);
+        if(!retired)return new(StdinLeaseHost.Status.Pending);
+        var r=broker.Poll(stream);
+        if(r.Status!=StdinLeaseHost.Status.Pending){if(r.Status!=StdinLeaseHost.Status.Record)stream=null;Clear();}
+        return r;
+    }
+    public bool Close(StdinLeaseHost.Lease? lease)
+    {
+        if(stream is null||!ReferenceEquals(stream,lease)||!broker.Cancel(lease))return false;
+        stream=null;if(wait is not null){abandoned=true;if(retired)Clear();}return true;
+    }
+    public StdinDescriptorBroker.DriveResult Drive()=>broker.Drive();
+    public StdinDescriptorBroker.Completion CompleteChunk(StdinDescriptorBroker.Chunk? ticket,byte[]? bytes,bool failed=false)
+        =>broker.CompleteChunk(ticket,bytes,failed);
+    public void Revoke(){broker.Revoke();stream=null;if(wait is not null){abandoned=true;if(retired)Clear();}}
+    public bool Quiescent=>wait is null&&broker.Quiescent;
+}
