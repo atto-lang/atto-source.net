@@ -95,3 +95,22 @@ foreach (var v3 in vectors)
 }
 Check(histories==8232 && probes==24696 && accepted+pendingCount+quota+oversized==probes);
 Console.WriteLine($"NET_STDIO_OWNED_CAPACITY_PASS histories={histories} probes={probes} accepted={accepted} pending={pendingCount} quota={quota} oversized={oversized}");
+
+// Empty open and failed-but-retired queues are not successful shutdown drains.
+foreach (string payload in new[]{"","é","abc"})
+foreach (bool abort in new[]{false,true})
+{
+    var drain = new BufferedStdioAdmission(1,4,1,4);
+    Check(drain.Drained && drain.ShutdownDrainStatus is null);
+    Check(drain.Admit(a,payload,out _)==Result.Accepted);
+    Check(drain.TakeSink(out var held,out _));
+    drain.Seal(); Check(drain.ShutdownDrainStatus is null && !drain.Drained);
+    if(abort){drain.Abort(); Check(drain.ShutdownDrainStatus==Result.Failed);}
+    Check(!drain.Drained);
+    Check(drain.FinishSink(held,true)==(abort?Result.Failed:Result.Accepted));
+    Check(drain.Drained && drain.ShutdownDrainStatus==(abort?Result.Failed:Result.Accepted));
+    Check(drain.FinishSink(held,true)==Result.Stale);
+}
+var emptyDrain = new BufferedStdioAdmission(1,4,1,4);
+emptyDrain.Seal(); Check(emptyDrain.ShutdownDrainStatus==Result.Accepted);
+Console.WriteLine("NET_STDIO_SHUTDOWN_OBSERVATION_PASS");
