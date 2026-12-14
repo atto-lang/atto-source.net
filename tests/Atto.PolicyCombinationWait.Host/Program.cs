@@ -59,6 +59,39 @@ static Channel[] Make() => [new(2),new(2)];
     Check(cs.All(c=>c.Count==1)&&!f.RetirementReady);
     lease.Dispose();Check(f.RetirementReady);
 }
+// STOP races with group commit on a different thread. The fence gate must
+// give one complete linearization; no partial read and no premature retirement.
+int committedRaces=0,cancelledRaces=0;
+for(int race=0;race<256;race++){
+    var cs=Make();var f=new SelectContinuationFence(maxTickets:1);
+    var p=new Probe(cs,2,new Config(0,0,0,0,1),2);
+    Check(cs[0].TryWrite(41)&&cs[1].TryWrite(42));
+    using var lease=f.TryClaim(f.Register(1))!;
+    using var start=new Barrier(2);
+    var stopper=Task.Factory.StartNew(()=>{
+        if(!start.SignalAndWait(TimeSpan.FromSeconds(5)))throw new TimeoutException();
+        Check(f.Close());
+        Check(!f.RetirementReady); // main owns the lease until the join
+    },TaskCreationOptions.LongRunning);
+    Check(start.SignalAndWait(TimeSpan.FromSeconds(5)));
+    var result=p.TryReadClaimed(0,f,lease);
+    stopper.GetAwaiter().GetResult();
+    Check(f.Closed&&f.Executing==1&&!f.RetirementReady);
+    if(result.Status==Probe.Kind.Value){
+        Check(result.Values.Count==2&&result.Values[0].Value==41&&result.Values[1].Value==42);
+        Check(cs.All(c=>c.Count==0));
+        Check(p.TryRead(0).Status==Probe.Kind.Exhausted);
+        committedRaces++;
+    }else{
+        Check(result.Status==Probe.Kind.Cancelled&&cs.All(c=>c.Count==1));
+        // Standalone host probe demonstrates no credit was charged by STOP.
+        Check(p.TryRead(0).Status==Probe.Kind.Value&&cs.All(c=>c.Count==0));
+        cancelledRaces++;
+    }
+    lease.Dispose();Check(f.RetirementReady);
+}
+Check(committedRaces+cancelledRaces==256);
+Console.WriteLine($"NET_STOP_RACE_PASS total=256 committed={committedRaces} cancelled={cancelledRaces}");
 long traces=0,edges=0;
 for(int need=1;need<=2;need++)
 for(int seq=0;seq<32768;seq++){
