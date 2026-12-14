@@ -179,6 +179,20 @@ public sealed class SelectContinuationFence
         }
     }
 
+    // Internal trusted commit boundary: no notification or arbitrary guest code.
+    // Caller owns all endpoint locks; lock order is channel rank -> fence.
+    // No fence method may acquire channel locks.
+    internal bool TryCommitClaimed(Execution lease, Action commit)
+    {
+        lock (_gate)
+        {
+            if (_closed || !ReferenceEquals(lease.Owner, this) ||
+                lease.Generation != _generation || !lease.Active) return false;
+            commit();
+            return true;
+        }
+    }
+
     public sealed class Execution : IDisposable
     {
         private readonly SelectContinuationFence _owner;
@@ -188,6 +202,7 @@ public sealed class SelectContinuationFence
             _owner = owner;
             Generation = generation;
         }
+        internal SelectContinuationFence Owner => _owner;
         public ulong Generation { get; }
         public bool Active { get { lock (_owner._gate) return _active; } }
         public bool Close()

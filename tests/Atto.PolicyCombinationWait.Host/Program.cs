@@ -1,0 +1,97 @@
+using Ores.Net.Runtime;
+using Channel = Ores.Net.Runtime.SelectableI64Channel;
+using Probe = Ores.Net.Runtime.SelectableI64Channel.PolicyCombinationProbe;
+using Config = Ores.Net.Runtime.ReadyPolicyStateV1.Config;
+
+static void Check(bool ok)
+{
+    if (!ok) throw new InvalidOperationException("combination wait oracle mismatch");
+}
+static Channel[] Make() => [new(2),new(2)];
+{
+    var cs=Make();var f=new SelectContinuationFence(maxTickets:1);
+    using var w=new PolicyCombinationWaitV1(cs,2,new Config(0,0,0,0,1),2,f);
+    w.Begin();cs[0].TryWrite(11);Check(w.Dirty&&w.Pump(0).Status==Probe.Kind.Miss);
+    Check(cs[0].Count==1&&f.PendingTickets==1);
+    cs[1].TryWrite(22);Check(w.Dirty&&w.Pump(0).Values[1].Value==22);
+    Check(f.Executing==0&&f.PendingTickets==0&&cs.All(c=>c.PendingReaders==0));
+}
+{
+    var cs=Make();var f=new SelectContinuationFence(maxTickets:1);
+    using var w=new PolicyCombinationWaitV1(cs,2,new Config(1,10,0,0,0),2,f);
+    foreach(var c in cs)Check(c.TryWrite(1)&&c.TryWrite(2));
+    w.Begin();Check(w.Pump(0).Status==Probe.Kind.Value);
+    w.Begin();Check(w.Pump(0).NextTick==10);
+    var stale=w.Deadline!;Check(w.Cancel());
+    w.Begin();w.Pump(0);var token=w.Deadline!;
+    Check(!w.NotifyDeadline(stale,10)&&!w.NotifyDeadline(token,9)&&!w.Dirty);
+    Check(w.NotifyDeadline(token,10)&&!w.NotifyDeadline(token,10)&&w.Dirty);
+    Check(cs.All(c=>c.Count==1)&&w.Pump(10).Status==Probe.Kind.Value);
+    w.Begin();w.Pump(10);cs[1].Close();
+    Check(w.Dirty&&w.Pump(10).Status==Probe.Kind.Exhausted);
+}
+{
+    var cs=Make();var f=new SelectContinuationFence(maxTickets:1);
+    using var w=new PolicyCombinationWaitV1(cs,2,new Config(0,0,0,0,0),2,f);
+    w.Begin();Check(f.Advance(1));foreach(var c in cs)c.TryWrite(1);
+    Check(!w.Dirty&&w.Pump(0).Status==Probe.Kind.Cancelled&&cs.All(c=>c.Count==1));
+    Check(cs.All(c=>c.PendingReaders==0));
+}
+{
+    var cs=Make();var f=new SelectContinuationFence(maxTickets:1);
+    using var w=new PolicyCombinationWaitV1(cs,2,new Config(0,0,0,0,0),2,f);
+    foreach(var c in cs)Check(c.TryWrite(1)&&c.TryWrite(2));
+    bool observed=false,held=false;
+    var sub=cs[0].SubscribeWritable(_=>{
+        observed=cs.All(c=>c.Count==1);held=!f.Advance(1)&&f.Executing==1;
+        f.Close();Check(!f.RetirementReady);
+    });
+    w.Begin();Check(w.Pump(0).Status==Probe.Kind.Value&&observed&&held&&f.RetirementReady);
+    Check(sub.Close());
+}
+{
+    var cs=Make();var f=new SelectContinuationFence(maxTickets:1);
+    var p=new Probe(cs,2,new Config(0,0,0,0,1),2);
+    foreach(var c in cs)c.TryWrite(1);
+    using var lease=f.TryClaim(f.Register(1))!;
+    Check(f.Close());
+    Check(p.TryReadClaimed(0,f,lease).Status==Probe.Kind.Cancelled);
+    Check(cs.All(c=>c.Count==1)&&!f.RetirementReady);
+    lease.Dispose();Check(f.RetirementReady);
+}
+long traces=0,edges=0;
+for(int need=1;need<=2;need++)
+for(int seq=0;seq<32768;seq++){
+    var cs=Make();var f=new SelectContinuationFence(maxTickets:1);
+    using var w=new PolicyCombinationWaitV1(cs,need,new Config(1,2,0,0,2),2,f);
+    Queue<long>[] q=[new(),new()];bool waiting=false;
+    long now=0,last=-2;int count=0,digits=seq;
+    var tokens=new List<PolicyCombinationWaitV1.DeadlineToken>();
+    for(int j=0;j<5;j++,digits/=8){
+        int action=digits%8;
+        if(action==0)now++;
+        else if(action<=2){int i=action-1;long v=2L*j+i;bool ok=q[i].Count<2;
+            Check(cs[i].TryWrite(v)==ok);if(ok)q[i].Enqueue(v);}
+        else if(action==3&&!waiting){w.Begin();waiting=true;}
+        else if(action==4&&waiting){
+            var r=w.Pump(now);var ready=new List<int>();
+            for(int i=0;i<2;i++)if(q[i].Count!=0&&ready.Count<need)ready.Add(i);
+            if(count==2){Check(r.Status==Probe.Kind.Exhausted);waiting=false;}
+            else if(now-last<2)Check(r.Status==Probe.Kind.Miss&&r.NextTick==last+2);
+            else if(ready.Count<need)Check(r.Status==Probe.Kind.Miss);
+            else{
+                Check(r.Status==Probe.Kind.Value&&r.Values.Count==need);
+                for(int k=0;k<need;k++){int i=ready[k];Check(r.Values[k].Index==i&&r.Values[k].Value==q[i].Dequeue());}
+                last=now;count++;waiting=false;
+            }
+            if(w.Deadline is {} t)tokens.Add(t);
+        }else if(action==5){Check(w.Cancel()==waiting);waiting=false;}
+        else if(action>=6&&tokens.Count!=0)w.NotifyDeadline(action==6?tokens[0]:tokens[^1],now);
+        Check(w.Waiting==waiting&&f.PendingTickets==(waiting?1:0)&&f.Executing==0);
+        for(int i=0;i<2;i++)Check(cs[i].Count==q[i].Count&&cs[i].PendingReaders==(waiting?1:0));
+        edges++;
+    }
+    w.Dispose();Check(f.PendingTickets==0&&cs.All(c=>c.PendingReaders==0));traces++;
+}
+Check(traces==65536&&edges==327680);
+Console.WriteLine($"NET_COMBINATION_WAIT_PASS traces={traces} transitions={edges}");
