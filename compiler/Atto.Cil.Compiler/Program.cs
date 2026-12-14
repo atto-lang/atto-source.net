@@ -14,6 +14,65 @@ internal sealed class CompilerError(string code, string message, string? unresol
     // Resolver-owned detail, never reconstructed from legacy error text.
     internal string? UnresolvedValue { get; } = unresolvedValue;
 }
+// Static custom-delimiter reader for direct stdio values only.
+internal static class PipeTemplateTextV1
+{
+    internal static bool HasOpener(string source, int at) =>
+        source.AsSpan(at).StartsWith("@|", StringComparison.Ordinal) ||
+        source.AsSpan(at).StartsWith("@@", StringComparison.Ordinal);
+
+    internal static (int End, string Text) Read(string source, int start)
+    {
+        int i = start + 2;
+        string tag = "";
+        if (!HasOpener(source, start)) throw new CompilerError("E_PIPE_TEMPLATE_OPENER", "expected template opener");
+        if (source[start + 1] == '@')
+        {
+            int from = i;
+            while (i < source.Length && source[i] != '|')
+            {
+                if (source[i] < '!' || source[i] > '~' || source[i] == '\\')
+                    throw new CompilerError("E_PIPE_TEMPLATE_TAG_CHAR", "invalid template tag");
+                if (i - from == 64) throw new CompilerError("E_PIPE_TEMPLATE_FENCE_LIMIT", "tag exceeds 64 bytes");
+                i++;
+            }
+            if (i == source.Length || i == from) throw new CompilerError("E_PIPE_TEMPLATE_OPENER", "missing template tag or delimiter");
+            tag = source[from..i++];
+        }
+        string close = tag + "|", escapedClose = tag + "\\|";
+        var value = new StringBuilder();
+        while (i < source.Length)
+        {
+            if (source.AsSpan(i).StartsWith(close, StringComparison.Ordinal))
+            {
+                var text = value.ToString();
+                if (Encoding.UTF8.GetByteCount(text) > 4096)
+                    throw new CompilerError("E_LIMIT", "template text exceeds 4096 UTF-8 bytes");
+                return (i + close.Length, text);
+            }
+            if (tag.Length != 0 && source.AsSpan(i).StartsWith(escapedClose, StringComparison.Ordinal))
+            { value.Append(close); i += escapedClose.Length; continue; }
+            char c = source[i];
+            if (c == '\\' && i + 1 < source.Length && source[i + 1] is '\\' or '|' or '$')
+            { value.Append(source[i + 1]); i += 2; continue; }
+            if (source.AsSpan(i).StartsWith("$" + "{", StringComparison.Ordinal))
+                throw new CompilerError("E_PIPE_TEMPLATE_INTERPOLATION_UNSUPPORTED", "dynamic interpolation is not lowered");
+            if (char.IsHighSurrogate(c) && i + 1 < source.Length && char.IsLowSurrogate(source[i + 1]))
+            {
+                var category = CharUnicodeInfo.GetUnicodeCategory(source, i);
+                if (category is UnicodeCategory.Control or UnicodeCategory.Format or UnicodeCategory.LineSeparator or UnicodeCategory.ParagraphSeparator)
+                    throw new CompilerError("E_SOURCE", "unsafe template source scalar");
+                value.Append(c).Append(source[i + 1]); i += 2; continue;
+            }
+            if ((char.IsControl(c) && c is not ('\t' or '\r' or '\n')) ||
+                char.GetUnicodeCategory(c) is UnicodeCategory.Format or UnicodeCategory.Surrogate or UnicodeCategory.LineSeparator or UnicodeCategory.ParagraphSeparator)
+                throw new CompilerError("E_SOURCE", "unsafe template source scalar");
+            value.Append(c); i++;
+        }
+        throw new CompilerError("E_PIPE_TEMPLATE_UNTERMINATED", "missing exact template closing delimiter");
+    }
+}
+
 internal abstract record Expression;
 internal sealed record Literal(long Number) : Expression;
 internal sealed record BoolLiteral(bool Value) : Expression;
@@ -242,6 +301,13 @@ internal sealed class Parser
         for (int j = 0; j < source.Length; j++)
         {
             char c = source[j];
+            if (!inString && !inComment && PipeTemplateTextV1.HasOpener(source, j))
+            {
+                if (typedScalar || countedReady)
+                    throw new CompilerError("E_PIPE_TEMPLATE_BACKEND_UNSUPPORTED", "template unavailable in selected profile");
+                j = PipeTemplateTextV1.Read(source, j).End - 1;
+                continue;
+            }
             if (char.IsHighSurrogate(c) && j + 1 < source.Length &&
                 char.IsLowSurrogate(source[j + 1]) && inString && !escaped)
             {
@@ -282,7 +348,9 @@ internal sealed class Parser
             if (c > 127 && !(c == '•' && !typedScalar && !countedReady))
                 throw new CompilerError("E_SOURCE", "non-ASCII program token");
             int start = i++;
-            if (c == '"' && !typedScalar && !countedReady)
+            if (!typedScalar && !countedReady && PipeTemplateTextV1.HasOpener(source, start))
+                i = PipeTemplateTextV1.Read(source, start).End;
+            else if (c == '"' && !typedScalar && !countedReady)
             {
                 bool closed = false;
                 while (i < source.Length)
@@ -853,7 +921,14 @@ internal sealed class Parser
                         do
                         {
                             if (values.Count == 32) throw new CompilerError("E_STDIO_ARITY", "32 argument limit");
-                            if (Peek.StartsWith('"'))
+                            if (PipeTemplateTextV1.HasOpener(Peek, 0))
+                            {
+                                var literal = PipeTemplateTextV1.Read(Peek, 0);
+                                if (literal.End != Peek.Length) throw new CompilerError("E_STDIO_LITERAL", "invalid template token");
+                                values.Add(literal.Text);
+                                _position++;
+                            }
+                            else if (Peek.StartsWith('"'))
                             {
                                 try
                                 {
