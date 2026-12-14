@@ -42,26 +42,42 @@ jobs:
           dotnet publish verification/Ores.Net.SelectProbe/Ores.Net.SelectProbe.csproj -c Release -r '${{ matrix.rid }}' -o artifacts/select-native -warnaserror
           if ($LASTEXITCODE -ne 0) { throw 'Native select publish failed' }
           $app = './artifacts/select-native/Ores.Net.SelectProbe${{ matrix.suffix }}'
+          $expected = @(
+            'NET_SELECT_COMMIT_CANCEL_RACE_PASS rounds=256'
+            'NET_WINNER_REVOKER_RELEASE_PASS'
+            'NET_IMMEDIATE_FIFO_HISTORY_PASS histories=3072 capacities=3 negative_controls=1'
+            'DOTNET_SELECT_NATIVE_PASS'
+          )
           function Test-SelectReceipt([int]$exitCode, [string[]]$lines) {
-            return ($exitCode -eq 0 -and $lines.Count -eq 3 -and
-              $lines[0] -ceq 'NET_SELECT_COMMIT_CANCEL_RACE_PASS rounds=256' -and
-              $lines[1] -ceq 'NET_IMMEDIATE_FIFO_HISTORY_PASS histories=3072 capacities=3 negative_controls=1' -and
-              $lines[2] -ceq 'DOTNET_SELECT_NATIVE_PASS')
+            if ($exitCode -ne 0 -or $lines.Count -ne $expected.Count) { return $false }
+            for ($i=0; $i -lt $expected.Count; $i++) {
+              if ($lines[$i] -cne $expected[$i]) { return $false }
+            }
+            return $true
           }
-          $race = 'NET_SELECT_COMMIT_CANCEL_RACE_PASS rounds=256'
-          $history = 'NET_IMMEDIATE_FIFO_HISTORY_PASS histories=3072 capacities=3 negative_controls=1'
-          $marker = 'DOTNET_SELECT_NATIVE_PASS'
-          if (-not (Test-SelectReceipt 0 @($race, $history, $marker))) { throw 'Valid receipt rejected' }
-          if ((Test-SelectReceipt 1 @($race, $history, $marker)) -or
-              (Test-SelectReceipt 0 @($history, $marker)) -or
-              (Test-SelectReceipt 0 @($race, $marker)) -or
-              (Test-SelectReceipt 0 @($race, $history)) -or
-              (Test-SelectReceipt 0 @($history, $race, $marker)) -or
-              (Test-SelectReceipt 0 @($race, $history, $marker, 'extra')) -or
-              (Test-SelectReceipt 0 @($race.Replace('256', '255'), $history, $marker)) -or
-              (Test-SelectReceipt 0 @($race, $history.Replace('3072', '3071'), $marker)) -or
-              (Test-SelectReceipt 0 @($race, $history, $marker.ToLowerInvariant()))) { throw 'Invalid receipt accepted' }
-          Write-Output 'SELECT_RECEIPT_CONTROLS_PASS positive=1 negative=9'
+          if (-not (Test-SelectReceipt 0 $expected)) { throw 'Valid receipt rejected' }
+          $negative = 0
+          if (Test-SelectReceipt 1 $expected) { throw 'Invalid exit accepted' }
+          $negative++
+          for ($i=0; $i -lt $expected.Count; $i++) {
+            $missing = @(for ($j=0; $j -lt $expected.Count; $j++) { if ($j -ne $i) { $expected[$j] } })
+            if (Test-SelectReceipt 0 $missing) { throw "Missing receipt $i accepted" }
+            $negative++
+            $wrong = @($expected.Clone())
+            $wrong[$i] = $wrong[$i].ToLowerInvariant()
+            if (Test-SelectReceipt 0 $wrong) { throw "Wrong case $i accepted" }
+            $negative++
+          }
+          if (Test-SelectReceipt 0 @($expected[1],$expected[0],$expected[2],$expected[3])) { throw 'Reordered receipt accepted' }
+          $negative++
+          if (Test-SelectReceipt 0 @($expected + 'extra')) { throw 'Extra output accepted' }
+          $negative++
+          if (Test-SelectReceipt 0 @($expected[0].Replace('256','255'),$expected[1],$expected[2],$expected[3])) { throw 'Wrong race count accepted' }
+          $negative++
+          if (Test-SelectReceipt 0 @($expected[0],$expected[1],$expected[2].Replace('3072','3071'),$expected[3])) { throw 'Wrong history count accepted' }
+          $negative++
+          if ($negative -ne 13) { throw 'Incomplete negative controls' }
+          Write-Output "SELECT_RECEIPT_CONTROLS_PASS positive=1 negative=$negative"
           $result = @(& $app)
           $exitCode = $LASTEXITCODE
           if (-not (Test-SelectReceipt $exitCode $result)) { throw "Native select tests failed (exit $exitCode): $result" }
