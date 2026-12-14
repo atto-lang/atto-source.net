@@ -12,6 +12,7 @@ internal static class DotnetHostImportTests
         StructuredSourceAbs();
         StructuredForeignOverflowRegion();
         StructuredForeignOverflowDifferential();
+        StructuredOverflowDifferential();
         SimultaneousCfgEdgeTransfers();
         const string source =
             "import dotnet \"System.Math\" as HostMath; " +
@@ -452,7 +453,7 @@ internal static class DotnetHostImportTests
             }
             finally { context.Unload(); }
         }
-        foreach (string invalid in new[] { "1+2", "--1", "-(-9223372036854775808)", "-9223372036854775809" })
+        foreach (string invalid in new[] { "1+2", "-(1+2)", "--1", "-(-9223372036854775808)", "9223372036854775808", "-9223372036854775809" })
             Reject(() => OresStructuredCfgLowering.LowerModule(prefix + start +
                 "Math.Abs(-9223372036854775808);}catch(e){return " + invalid + ";}finally{}}", grant),
                 "nonliteral or unrepresentable catch return: " + invalid);
@@ -493,6 +494,67 @@ internal static class DotnetHostImportTests
         Reject(() => OresCfgVerifier.Verify(new CfgFunction(valid.Name, valid.ResultType, valid.Entry, bypass), hostPolicy: grant),
             "ordinary edge cannot enter handler");
     }
+
+    // Independent wide-integer oracle; run production-generated CIL, not a
+    // handwritten implementation of the emitted operations.
+    private static void StructuredOverflowDifferential()
+    {
+        const string prefix = "import dotnet \"System.Math\" as Math; ";
+        const string handler = " } catch(err){if err is type ArithmeticOverflowError{return -9223372036854775808;}else{return 99;}fi} finally{} }";
+        var values = new List<long> {
+            long.MinValue, long.MinValue + 1, long.MinValue + 2,
+            -4294967296L, -2147483649L, -2147483648L, -129L, -128L,
+            -73L, -2L, -1L, 0L, 1L, 2L, 73L, 127L, 128L,
+            2147483647L, 2147483648L, 4294967296L, long.MaxValue - 1, long.MaxValue
+        };
+        ulong seed = 0xD1B54A32D192ED03UL;
+        for (int i = 0; i < 32; i++)
+        {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            values.Add(unchecked((long)seed));
+        }
+
+        foreach (long input in values)
+        {
+            var wide = new System.Numerics.BigInteger(input);
+            var magnitude = wide.Sign < 0 ? -wide : wide;
+            bool overflow = magnitude > long.MaxValue;
+            string literal = input.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            for (int mode = 0; mode < 2; mode++)
+            {
+                // Catch sentinel is negative and cannot alias a normal result.
+                // The second shape also exercises nested foreign Min/Max and
+                // the exceptional return across two separately emitted methods.
+                var bounded = magnitude < 97 ? magnitude : new System.Numerics.BigInteger(97);
+                bounded = bounded > 11 ? bounded : new System.Numerics.BigInteger(11);
+                long expected = overflow ? long.MinValue : (long)(mode == 0 ? magnitude : bounded);
+                string source = mode == 0
+                    ? prefix + "pub fnc main():int{try{return Math.Abs(" + literal + ");" + handler
+                    : prefix + "fnc inner(int x):int{return Math.Abs(x);} fnc outer(int x):int{return Math.Max(11,Math.Min(97,inner(x)));} pub fnc main():int{try{return outer(" + literal + ");" + handler;
+                var module = OresStructuredCfgLowering.LowerModule(source, DotnetHostImportPolicy.MathI64V0);
+                var bytes = CilEmitter.BuildLibrary(module);
+                // Collectible context avoids retaining every generated assembly.
+                var context = new System.Runtime.Loader.AssemblyLoadContext("overflow-oracle", isCollectible: true);
+                try
+                {
+                    using var stream = new MemoryStream(bytes);
+                    var assembly = context.LoadFromStream(stream);
+                    var actual = assembly.GetType("Oreslang.Generated.OresProgram", throwOnError: true)!
+                        .GetMethod("Run")!.Invoke(null, null);
+                    Check(actual is long result && result == expected,
+                        "structured overflow differential mode=" + mode + " input=" + literal + " expected=" + expected);
+                }
+                finally
+                {
+                    context.Unload();
+                }
+            }
+        }
+        Console.WriteLine("NET_STRUCTURED_OVERFLOW_DIFFERENTIAL_PASS cases=" + values.Count * 2);
+    }
+
 
     private static void StructuredForeignOverflowDifferential()
     {

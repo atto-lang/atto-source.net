@@ -165,6 +165,10 @@ public sealed class ActorMailbox : IDisposable
     }
 
     public void Send(ActorRef destination, ReadOnlySpan<byte> data)
+        => AdmitMailboxMessage(destination, data);
+
+    // Bounded in-memory mailbox admission; no transport I/O.
+    internal void AdmitMailboxMessage(ActorRef destination, ReadOnlySpan<byte> data)
     {
         lock (_gate)
         {

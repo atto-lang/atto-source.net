@@ -4,7 +4,4 @@
     <AssemblyName>owner-completion-pump</AssemblyName>
     <IsAotCompatible>true</IsAotCompatible>
   </PropertyGroup>
-  <ItemGroup>
-    <Compile Include="../../runtime/Ores.Net.Runtime/OwnerCompletionPump.cs" Link="OwnerCompletionPump.cs" />
-  </ItemGroup>
 </Project>
