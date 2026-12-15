@@ -118,6 +118,7 @@ internal static class Program
 
     public static void Main()
     {
+        SignedPrepare.Run();
         byte[] d = Fill(16, 1), t = Fill(16, 2), x = Fill(16, 3);
         Part[] p = [new(Fill(16,1),1,Fill(32,11)), new(Fill(16,2),(1UL<<53)+1,Fill(32,12)),
                     new(Fill(16,3),ulong.MaxValue,Fill(32,13))];
