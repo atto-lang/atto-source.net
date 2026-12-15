@@ -9,6 +9,25 @@ import class BigIntValue, BigIntDivRem from './bigint';
 // a nonnegative decimal scale. No binary float conversion is used.
 define module decimal_math as
 
+  // One string-to-mode mapping; the enum makes arithmetic dispatch exhaustive.
+  define enum RoundingMode {
+    HalfEven, HalfUp, HalfDown, Up, Down, Ceiling, Floor, Unnecessary, Invalid
+  }
+
+  fnc decode_rounding(String rounding): RoundingMode {
+    return match<RoundingMode> rounding over
+      on "HALF_EVEN" -> RoundingMode.HalfEven,
+      on "HALF_UP" -> RoundingMode.HalfUp,
+      on "HALF_DOWN" -> RoundingMode.HalfDown,
+      on "UP" -> RoundingMode.Up,
+      on "DOWN" -> RoundingMode.Down,
+      on "CEILING" -> RoundingMode.Ceiling,
+      on "FLOOR" -> RoundingMode.Floor,
+      on "UNNECESSARY" -> RoundingMode.Unnecessary,
+      on _ -> RoundingMode.Invalid
+    end;
+  }
+
   pub define class DecimalContext as
     pub val int precision;
     pub val String rounding;
@@ -21,16 +40,12 @@ define module decimal_math as
       if max_scale < 0 || max_scale > 256; do
         throw! new Error("decimal: max_scale outside bounded context");
       fi
-      if rounding != "HALF_EVEN"
-          && rounding != "HALF_UP"
-          && rounding != "HALF_DOWN"
-          && rounding != "UP"
-          && rounding != "DOWN"
-          && rounding != "CEILING"
-          && rounding != "FLOOR"
-          && rounding != "UNNECESSARY"; do
-        throw! new Error("decimal: unsupported rounding mode");
-      fi
+      do match decode_rounding(rounding) over
+        on Invalid -> {
+          throw! new Error("decimal: unsupported rounding mode");
+        }
+        on _ -> {}
+      end
       self.precision = precision;
       self.rounding = rounding;
       self.max_scale = max_scale;
@@ -337,6 +352,19 @@ define module decimal_math as
     return ratio_exponent + right.scale - left.scale;
   }
 
+  // Compare twice the remainder with the positive denominator, exactly.
+  // A tie increments only when the chosen mode requests it.
+  fnc half_increment(
+    &BigIntValue remainder,
+    &BigIntValue denominator,
+    bool increment_on_tie
+  ): bool {
+    val BigIntValue two = bigint_math.from_int(2);
+    val BigIntValue doubled_remainder = bigint_math.mul(&remainder, &two);
+    val int halfway = bigint_math.compare(&doubled_remainder, &denominator);
+    return halfway > 0 || (halfway == 0 && increment_on_tie);
+  }
+
   fnc rounded_quotient(
     &BigIntValue numerator,
     &BigIntValue denominator,
@@ -349,59 +377,27 @@ define module decimal_math as
       return bigint_math.add(&division.quotient, &zero);
     fi
 
-    if rounding == "UNNECESSARY"; do
-      throw! new Error("decimal: rounding required under UNNECESSARY context");
-    fi
-
-    let bool increment = false;
-    if rounding == "UP"; do
-      // Away from zero: magnitude always increases for an inexact result.
-      increment = true;
-    else
-      if rounding == "DOWN"; do
-        // Toward zero: truncated positive magnitude is already correct.
-        increment = false;
-      else
-        if rounding == "CEILING"; do
-          // Toward +infinity increases positive results only.
-          increment = !negative_result;
-        else
-          if rounding == "FLOOR"; do
-            // Toward -infinity increases the magnitude of negative results.
-            increment = negative_result;
-          else
-            val BigIntValue two = bigint_math.from_int(2);
-            val BigIntValue doubled_remainder =
-              bigint_math.mul(&division.remainder, &two);
-            val int halfway =
-              bigint_math.compare(&doubled_remainder, &denominator);
-
-            if halfway > 0; do
-              increment = true;
-            else
-              if halfway == 0; do
-                if rounding == "HALF_UP"; do
-                  increment = true;
-                else
-                  if rounding == "HALF_DOWN"; do
-                    increment = false;
-                  else
-                    if rounding == "HALF_EVEN"; do
-                      if division.quotient.signum() != 0
-                          && (division.quotient.limb_at(0) & 1) != 0; do
-                        increment = true;
-                      fi
-                    else
-                      raise! new Error("decimal: internal unsupported rounding mode");
-                    fi
-                  fi
-                fi
-              fi
-            fi
-          fi
-        fi
-      fi
-    fi
+    val bool increment = match<bool> decode_rounding(rounding) over
+      on Unnecessary -> {
+        throw! new Error("decimal: rounding required under UNNECESSARY context");
+      }
+      // Directed modes operate on the positive quotient magnitude.
+      on Up -> true,
+      on Down -> false,
+      on Ceiling -> !negative_result,
+      on Floor -> negative_result,
+      on HalfUp -> half_increment(&division.remainder, &denominator, true),
+      on HalfDown -> half_increment(&division.remainder, &denominator, false),
+      on HalfEven -> half_increment(
+        &division.remainder,
+        &denominator,
+        division.quotient.signum() != 0
+          && (division.quotient.limb_at(0) & 1) != 0
+      ),
+      on Invalid -> {
+        raise! new Error("decimal: internal unsupported rounding mode");
+      }
+    end;
 
     if !increment; do
       val BigIntValue zero = bigint_math.from_int(0);
