@@ -49,6 +49,22 @@ public sealed class SelectableI64Channel
         public Action<Subscription>? Notify;
     }
 
+    // Immutable global lock rank for combination operations. CAS prevents
+    // wrapping or reusing a rank even after permanent counter exhaustion.
+    private static long _lastRank;
+    private static long AllocateRank()
+    {
+        while (true)
+        {
+            long prior = System.Threading.Volatile.Read(ref _lastRank);
+            if (prior == long.MaxValue) throw new OverflowException("channel lock rank exhausted");
+            long next = prior + 1;
+            if (System.Threading.Interlocked.CompareExchange(ref _lastRank, next, prior) == prior)
+                return next;
+        }
+    }
+    private readonly long _rank = AllocateRank();
+
     private readonly object _gate = new();
     private readonly long[] _values;
     private readonly Waiter[] _readers;
@@ -300,6 +316,133 @@ public sealed class SelectableI64Channel
         }
         notifications?.Dispatch();
         return result;
+    }
+
+    // Trusted, immediate buffered-read combination. Owner-thread confined
+    // activation; all channel locks acquired in immutable identity order.
+    // No retained waiters, suspension, cross-owner cancellation or guest ABI.
+    public sealed class PolicyCombinationProbe
+    {
+        public enum Kind { Value, Miss, Exhausted, Cancelled }
+        public readonly record struct Item(int Index, long Value);
+        public readonly record struct Outcome(Kind Status, IReadOnlyList<Item> Values, long NextTick);
+        private readonly int _owner = Environment.CurrentManagedThreadId;
+        private readonly SelectableI64Channel[] _channels;
+        private readonly SelectableI64Channel[] _order;
+        private readonly int _quorum;
+        private readonly ReadyPolicyStateV1 _policy;
+        private long _last = -1;
+        private bool _busy;
+
+        public PolicyCombinationProbe(SelectableI64Channel[] channels, int quorum,
+            ReadyPolicyStateV1.Config config, int historyCapacity)
+        {
+            ArgumentNullException.ThrowIfNull(channels);
+            if (channels.Length is < 2 or > 64 || quorum < 1 || quorum > channels.Length)
+                throw new ArgumentOutOfRangeException(nameof(quorum));
+            _channels = (SelectableI64Channel[])channels.Clone();
+            for (int i = 0; i < _channels.Length; i++)
+            {
+                ArgumentNullException.ThrowIfNull(_channels[i]);
+                for (int j = 0; j < i; j++)
+                    if (ReferenceEquals(_channels[i], _channels[j]))
+                        throw new ArgumentException("aliased combination endpoint", nameof(channels));
+            }
+            _order = (SelectableI64Channel[])_channels.Clone();
+            Array.Sort(_order, static (a,b) => a._rank.CompareTo(b._rank));
+            _quorum = quorum;
+            _policy = new ReadyPolicyStateV1(config, historyCapacity);
+        }
+
+        public Outcome TryRead(long now) => TryReadCore(now, null, null);
+
+        internal Outcome TryReadClaimed(long now, SelectContinuationFence fence,
+            SelectContinuationFence.Execution lease) => TryReadCore(now, fence, lease);
+
+        private Outcome TryReadCore(long now, SelectContinuationFence? fence,
+            SelectContinuationFence.Execution? lease)
+        {
+            if (Environment.CurrentManagedThreadId != _owner || _busy)
+                throw new InvalidOperationException("combination requires serialized owner");
+            if (now < 0 || now < _last)
+                throw new ArgumentOutOfRangeException(nameof(now), "invalid or backward clock");
+            _busy = true;
+            _last = now;
+            try
+            {
+                var deadline = _policy.NextEligible(now);
+                switch (deadline.Kind)
+                {
+                    case ReadyPolicyStateV1.DeadlineKind.Invalid:
+                    case ReadyPolicyStateV1.DeadlineKind.OutOfRange:
+                        throw new ArgumentOutOfRangeException(nameof(now), "invalid policy deadline");
+                    case ReadyPolicyStateV1.DeadlineKind.Exhausted:
+                        return new(Kind.Exhausted, Array.Empty<Item>(), -1);
+                    case ReadyPolicyStateV1.DeadlineKind.Future:
+                        if (fence is null) return new(Kind.Miss, Array.Empty<Item>(), deadline.Tick);
+                        break;
+                }
+                var held = new bool[_order.Length];
+                var items = new Item[_quorum];
+                var batches = new NotificationBatch?[_quorum];
+                Outcome outcome;
+                try
+                {
+                    for (int i = 0; i < _order.Length; i++)
+                        System.Threading.Monitor.Enter(_order[i]._gate, ref held[i]);
+                    int count = 0, possible = 0;
+                    for (int i = 0; i < _channels.Length; i++)
+                    {
+                        var c = _channels[i];
+                        if (c._count != 0 || !c._closed) possible++;
+                        if (c._count != 0 && count < _quorum)
+                            items[count++] = new Item(i, c._values[c._head]);
+                    }
+                    if (possible < _quorum)
+                        return new(Kind.Exhausted, Array.Empty<Item>(), -1);
+                    if (deadline.Kind == ReadyPolicyStateV1.DeadlineKind.Future)
+                        return new(Kind.Miss, Array.Empty<Item>(), deadline.Tick);
+                    if (count != _quorum)
+                        return new(Kind.Miss, Array.Empty<Item>(), -1);
+                    // All allocations and snapshots precede all mutation.
+                    for (int k = 0; k < count; k++)
+                    {
+                        var c = _channels[items[k].Index];
+                        var waiters = c._closed && c._count == 1 ? c._readers : c._writers;
+                        if (ActiveCount(waiters) == 0) continue;
+                        var batch = c.CreateNotificationBatch();
+                        c.Capture(waiters, batch);
+                        batches[k] = batch;
+                    }
+                    outcome = new(Kind.Value, Array.AsReadOnly(items), -1);
+                    // Private policy, exact clock, no external callbacks.
+                    // Charge first while all locks are held; subsequent ring
+                    // mutations are bounded, nonallocating and nonthrowing.
+                    void Commit()
+                    {
+                        if (!_policy.TryCommit(now, true))
+                            throw new InvalidOperationException("combination policy invariant");
+                        foreach (var item in items)
+                        {
+                            var c = _channels[item.Index];
+                            c._head = (c._head + 1) % c._values.Length;
+                            c._count--;
+                        }
+                    }
+                    if (fence is null) Commit();
+                    else if (!fence.TryCommitClaimed(lease!, Commit))
+                        return new(Kind.Cancelled, Array.Empty<Item>(), -1);
+                }
+                finally
+                {
+                    for (int i = held.Length - 1; i >= 0; i--)
+                        if (held[i]) System.Threading.Monitor.Exit(_order[i]._gate);
+                }
+                foreach (var batch in batches) batch?.Dispatch();
+                return outcome;
+            }
+            finally { _busy = false; }
+        }
     }
 
     public bool TryRead(out long value)

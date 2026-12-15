@@ -74,7 +74,7 @@ try {
         if ($LASTEXITCODE -ne 1 -or
             $rejection -cnotmatch 'oresnet:' -or
             ($null -ne $outFile -and (Test-Path -LiteralPath $outFile))) {
-            throw "Unverified async source admitted through $mode: exit=$LASTEXITCODE output=$rejection"
+            throw "Unverified async source admitted through ${mode}: exit=$LASTEXITCODE output=$rejection"
         }
     }
     Write-Output 'NET_ASYNC_ADDITIONAL_COMMANDS_REJECTED; cases=5; artifacts=false'

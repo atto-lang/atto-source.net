@@ -6,5 +6,5 @@
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <IsAotCompatible>true</IsAotCompatible>
   </PropertyGroup>
-  <ItemGroup><Compile Include="../../runtime/Ores.Net.Runtime/BufferedStdioAdmission.cs" Link="BufferedStdioAdmission.cs" /></ItemGroup>
+  <ItemGroup><Compile Include="../../runtime/Ores.Net.Runtime/BufferedStdioAdmission.cs" Link="BufferedStdioAdmission.cs" /><Compile Include="../../runtime/Ores.Net.Runtime/BufferedStdioOutputs.cs" Link="BufferedStdioOutputs.cs" /></ItemGroup>
 </Project>

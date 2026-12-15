@@ -25,7 +25,7 @@ jobs:
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           test "$(git hash-object 'runtime/Ores.Net.Runtime/MultiPoolReservationLedgerV1.cs')" = 2bf695acd00b0e76e3b8f50d23d71efbc15fb246
           test "$(git hash-object 'runtime/Ores.Net.Runtime/MultiPoolScopedAllocationV1.cs')" = f621f17901f8f2e268ccf3ae7cd8091b8163b656
-          test "$(git hash-object 'verification/ScopedMultiPoolAllocation/Program.cs')" = 7d853c6fc06309a652e58eb6bf6dad00436c5c39
+          test "$(git hash-object 'verification/ScopedMultiPoolAllocation/Program.cs')" = 7645b3e2726433901e167d804a1a222263ce7f37
           test "$(git hash-object 'verification/ScopedMultiPoolAllocation/ScopedMultiPoolAllocation.csproj')" = 32349938241d4b44fd68f62db952214b94e717f3
           test "$(git hash-object verification/ScopedMultiPoolAllocation/DisposeHistory.cs)" = 8ed41af1f7703fa83a092db3058305c0c6c8a691
           test "$(git hash-object formal/ScopedDisposeMonitor.smt2)" = da9a95922d6d93fa4b9c2f6fc5024b1c73ca01d2
@@ -46,10 +46,12 @@ jobs:
             dotnet build "$d/ScopedMultiPoolAllocation.csproj" -c "$mode" --nologo
             dotnet "$d/bin/$mode/net8.0/ScopedMultiPoolAllocation.dll" | tee "$RUNNER_TEMP/$mode.out"
             grep -Fx 'NET_SCOPED_ALLOC_PASS cases=756 success=432 rollback=324 dispose_races=64' "$RUNNER_TEMP/$mode.out"
+            grep -Fx 'NET_SCOPED_IMMEDIATE_REUSE_PASS rounds=256' "$RUNNER_TEMP/$mode.out"
             grep -Fx 'NET_DISPOSE_HISTORY_PASS rounds=128 operations=512 oracle_controls=3' "$RUNNER_TEMP/$mode.out"
           done
           dotnet publish "$d/ScopedMultiPoolAllocation.csproj" -c Release -r linux-x64 --self-contained true -p:PublishAot=true -o "$RUNNER_TEMP/native"
           file "$RUNNER_TEMP/native/ScopedMultiPoolAllocation" | grep -F 'ELF 64-bit'
           "$RUNNER_TEMP/native/ScopedMultiPoolAllocation" | tee "$RUNNER_TEMP/native.out"
           grep -Fx 'NET_SCOPED_ALLOC_PASS cases=756 success=432 rollback=324 dispose_races=64' "$RUNNER_TEMP/native.out"
+          grep -Fx 'NET_SCOPED_IMMEDIATE_REUSE_PASS rounds=256' "$RUNNER_TEMP/native.out"
           grep -Fx 'NET_DISPOSE_HISTORY_PASS rounds=128 operations=512 oracle_controls=3' "$RUNNER_TEMP/native.out"
