@@ -29,49 +29,59 @@ public sealed class ProxyReceiptGateV1
 {
     private readonly ReceiptIdentityV1 expected;
     public ProxyReceiptGateV1(ReceiptIdentityV1 identity) => expected = identity;
-    public ReceiptStageV1 Stage { get; private set; } = ReceiptStageV1.Dispatched;
-    public ReceiptOutcomeV1 Outcome { get; private set; } = ReceiptOutcomeV1.Pending;
-    public bool DurableInbox { get; private set; }
-    public bool DurableResult { get; private set; }
-    public bool DestinationAdmitted => Stage >= ReceiptStageV1.Admitted;
+    private readonly object sync = new();
+    private ReceiptStageV1 stage = ReceiptStageV1.Dispatched;
+    private ReceiptOutcomeV1 outcome = ReceiptOutcomeV1.Pending;
+    private bool durableInbox, durableResult;
+    public readonly record struct StateSnapshot(ReceiptStageV1 Stage, ReceiptOutcomeV1 Outcome, bool DurableInbox, bool DurableResult);
+    public StateSnapshot Snapshot() { lock (sync) return new(stage, outcome, durableInbox, durableResult); }
+    public ReceiptStageV1 Stage => Snapshot().Stage;
+    public ReceiptOutcomeV1 Outcome => Snapshot().Outcome;
+    public bool DurableInbox => Snapshot().DurableInbox;
+    public bool DurableResult => Snapshot().DurableResult;
+    public bool DestinationAdmitted => Snapshot().Stage >= ReceiptStageV1.Admitted;
 
     public bool ApplyVerified(ReceiptIdentityV1 observed, ReceiptEventV1 eventKind)
     {
-        if (!expected.IsValid || observed != expected || Outcome != ReceiptOutcomeV1.Pending)
+        lock (sync) return ApplyLocked(observed, eventKind);
+    }
+    private bool ApplyLocked(ReceiptIdentityV1 observed, ReceiptEventV1 eventKind)
+    {
+        if (!expected.IsValid || observed != expected || outcome != ReceiptOutcomeV1.Pending)
             return false;
         switch (eventKind)
         {
             case ReceiptEventV1.Admitted:
-                if (Stage < ReceiptStageV1.Admitted) Stage = ReceiptStageV1.Admitted;
+                if (stage < ReceiptStageV1.Admitted) stage = ReceiptStageV1.Admitted;
                 return true;
             case ReceiptEventV1.Started:
-                if (Stage < ReceiptStageV1.Admitted) return false;
-                if (Stage < ReceiptStageV1.Started) Stage = ReceiptStageV1.Started;
+                if (stage < ReceiptStageV1.Admitted) return false;
+                if (stage < ReceiptStageV1.Started) stage = ReceiptStageV1.Started;
                 return true;
             case ReceiptEventV1.Processed:
-                if (Stage < ReceiptStageV1.Started) return false;
-                Stage = ReceiptStageV1.Processed;
+                if (stage < ReceiptStageV1.Started) return false;
+                stage = ReceiptStageV1.Processed;
                 return true;
-            case ReceiptEventV1.DurableInbox:
-                if (Stage < ReceiptStageV1.Admitted) return false;
-                DurableInbox = true;
+            case ReceiptEventV1.durableInbox:
+                if (stage < ReceiptStageV1.Admitted) return false;
+                durableInbox = true;
                 return true;
-            case ReceiptEventV1.DurableResult:
-                if (Stage != ReceiptStageV1.Processed) return false;
-                DurableResult = true;
+            case ReceiptEventV1.durableResult:
+                if (stage != ReceiptStageV1.Processed) return false;
+                durableResult = true;
                 return true;
             case ReceiptEventV1.Rejected:
-                if (Stage != ReceiptStageV1.Dispatched) return false;
-                Outcome = ReceiptOutcomeV1.Rejected;
+                if (stage != ReceiptStageV1.Dispatched) return false;
+                outcome = ReceiptOutcomeV1.Rejected;
                 return true;
             case ReceiptEventV1.Failed:
-                if (Stage == ReceiptStageV1.Dispatched || Stage == ReceiptStageV1.Processed)
+                if (stage == ReceiptStageV1.Dispatched || stage == ReceiptStageV1.Processed)
                     return false;
-                Outcome = ReceiptOutcomeV1.Failed;
+                outcome = ReceiptOutcomeV1.Failed;
                 return true;
             case ReceiptEventV1.Indeterminate:
-                if (Stage == ReceiptStageV1.Processed) return false;
-                Outcome = ReceiptOutcomeV1.Indeterminate;
+                if (stage == ReceiptStageV1.Processed) return false;
+                outcome = ReceiptOutcomeV1.Indeterminate;
                 return true;
             default: return false;
         }
