@@ -233,13 +233,12 @@ Console.WriteLine("NET_COMBINATION_SHARED_PHYSICAL_TIMER_PASS");
     bool rejected=false, reentrant=false;
     using var entered=new ManualResetEventSlim();
     using var release=new ManualResetEventSlim();
+    Check(cs[0].TryWrite(43)&&cs[1].TryWrite(44));
     var sub=cs[0].SubscribeWritable(_=>{
         try{w.Cancel();}catch(InvalidOperationException){reentrant=true;}
         entered.Set();
         Check(release.Wait(TimeSpan.FromSeconds(5)));
     });
-    // Fill both channels so that removing one element signals writable.
-    Check(cs[0].TryWrite(43)&&cs[1].TryWrite(44));
     Exception? error=null;
     var owner=new Thread(()=>{try{Check(w.Pump(0).Status==Probe.Kind.Value);}catch(Exception e){error=e;}});
     owner.Start();
