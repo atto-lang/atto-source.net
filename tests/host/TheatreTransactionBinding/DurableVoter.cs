@@ -177,7 +177,32 @@ internal static partial class DurableVoter
         Need(!AdmitPublication(keys,scope,proof,EffectSign(1,PublicationMessage(scope,proof))));
         Console.WriteLine("SETTLED_PUBLICATION_PARITY_PASS golden=1 bitflips=2048 scope=3 duplicate=1 missing=1 wrong_key=1 guest_atto=0");
     }
+
+    private static byte[] ReservationMessage(string scope,int id,int read,string decision)=>Encoding.ASCII.GetBytes(FormattableString.Invariant($"atto-reservation-reference-v2/{scope}/{id}/{read}/{decision}"));
+    private static bool ReservationCertificate(string scope,int id,int read,string decision,byte[][] keys,(byte Id,byte[] Sig)[] proof){
+        if(scope.Length!=64||scope.Any(c=>!(c>='0'&&c<='9'||c>='a'&&c<='f'))||id<0||id>1||read<1||read>3||(decision!="commit"&&decision!="abort")||proof.Length<3||proof.Length>5)return false;
+        int seen=0;byte[] m=ReservationMessage(scope,id,read,decision);
+        foreach(var v in proof){if(v.Id<1||v.Id>5)return false;int bit=1<<(v.Id-1);if((seen&bit)!=0)return false;seen|=bit;if(!PublicationSignature(keys[v.Id-1],m,v.Sig))return false;}return true;
+    }
+    private static void ReservationCertificateTest(){
+        const string scope="f5a5c89b9dc480de4742fc69e22dbebd441ffe8548da5c73d8cff2af2ce03a61";
+        byte[][] keys=Enumerable.Range(1,5).Select(i=>Pub((byte)i)).ToArray();
+        var votes=Enumerable.Range(1,5).Select(i=>(Id:(byte)i,Sig:EffectSign((byte)i,ReservationMessage(scope,0,3,"commit")))).ToArray();
+        Need(votes[0].Sig.SequenceEqual(Convert.FromHexString("3cd0f806079bfe410edfc9f80325e50bd2f34c29498022067edd017ac4bb73ce8c41620ad6d1ed899f23cd827d8edf1bf5dc7a7fa37669d33bdebc25342b2703")));
+        for(int mask=0;mask<32;mask++){var proof=votes.Where((_,i)=>(mask&(1<<i))!=0).ToArray();Need(ReservationCertificate(scope,0,3,"commit",keys,proof)==(proof.Length>=3));}
+        var good=votes[..3];
+        Need(!ReservationCertificate(new string('0',64),0,3,"commit",keys,good));
+        Need(!ReservationCertificate(scope,1,3,"commit",keys,good));
+        Need(!ReservationCertificate(scope,0,2,"commit",keys,good));
+        Need(!ReservationCertificate(scope,0,3,"abort",keys,good));
+        Need(!ReservationCertificate(scope,0,3,"commit",keys,[good[0],good[0],good[2]]));
+        for(int bit=0;bit<512;bit++){var bad=(byte[])good[1].Sig.Clone();bad[bit/8]^=(byte)(1<<(bit%8));Need(!ReservationCertificate(scope,0,3,"commit",keys,[good[0],((byte)2,bad),good[2]]));}
+        var abort=Enumerable.Range(1,3).Select(i=>(Id:(byte)i,Sig:EffectSign((byte)i,ReservationMessage(scope,0,3,"abort")))).ToArray();
+        Need(ReservationCertificate(scope,0,3,"abort",keys,abort));Need(!ReservationCertificate(scope,0,3,"commit",keys,abort));Need(ReservationCertificate(scope,0,3,"commit",keys,good));
+        Console.WriteLine("RESERVATION_INSTANCE_CERTIFICATE_PASS subsets=32 bitflips=512 cross_scope=4 abort=1 guest_atto=0");
+    }
     internal static void Run(){
+        ReservationCertificateTest();
         SettledPublicationTest();
         HistoryTest();
         EffectProofTest();
