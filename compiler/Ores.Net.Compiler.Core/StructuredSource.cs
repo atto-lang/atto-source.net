@@ -55,7 +55,7 @@ public enum StructuredOperator { Add, Subtract, Multiply, EqualI64, LessThanI64,
     EqualBool, NotEqualBool, LogicalAnd, LogicalOr, LogicalXor,
     // atto-spec bitwise-and-stream-operators-v1: <<<, >>> and infix ashr.
     ShiftLeft, ShiftRightLogical, ShiftRightArithmetic, DivideQuantity,
-    Divide, EqualGuestError, NotEqualGuestError, EqualGuestText, NotEqualGuestText, Remainder, Modulo, BitXor, BitAnd, ConcatGuestText }
+    Divide, EqualGuestError, NotEqualGuestError, EqualGuestText, NotEqualGuestText, Remainder, Modulo, BitXor, BitAnd, ConcatGuestText, BitOr }
 public sealed record StructuredBinary(int At, StructuredOperator Operator,
     StructuredExpr Left, StructuredExpr Right, IrValueType ResultType)
     : StructuredExpr(At, ResultType);
@@ -1264,6 +1264,16 @@ public static partial class OresStructuredParser
                 if (name is "Inject" or "StateBacked" or "MutableStateContainer" or "StateContainer")
                     throw new FormatException(
                         $"STATE_INJECTION_UNSUPPORTED: @{name} requires typed container ownership, borrow checks and Native AOT lowering at offset {offset}");
+                // Only the local declaration boundary may admit a sigil.
+                if (previousToken is "{" or ";" ||
+                    (previousToken is "int" or "bool" && beforePreviousToken is "{" or ";"))
+                {
+                    beforePreviousToken = previousToken;
+                    previousToken = "@";
+                    Remember(previousToken);
+                    index++;
+                    return new Token("@", offset, newlineBefore);
+                }
                 throw new FormatException(
                     $"Annotations require verified compiler lowering at offset {offset}");
             }
@@ -3268,8 +3278,9 @@ public static partial class OresStructuredParser
                 return (new StructuredOverflowCatchReturn(
                     at, protectedValue, typeTest, matchValue, fallbackValue), true);
             }
-            if ((Current.Text is "let" or "val" or "const") || StartsScalarTypeFirst())
+            if ((Current.Text is "let" or "val" or "const" or "@") || StartsScalarTypeFirst())
             {
+                bool sigil = Current.Text == "@";
                 // Type-first scalar locals are exactly const. All ordinary
                 // scalar const forms permit eager, once-only runtime initialization.
                 bool typeFirstImmutable = StartsScalarTypeFirst();
@@ -3289,6 +3300,13 @@ public static partial class OresStructuredParser
                     index++; // ordinary explicit-qualifier branch consumes mut
                 }
 
+                if (!typeFirstImmutable && Current.Text == "val" &&
+                    index + 1 < tokens.Count && tokens[index + 1].Text == "mut")
+                {
+                    index++;
+                    Console.Error.WriteLine($"warning[redundant_mut] offset={Current.Offset}: 'val' already implies mutable contents");
+                }
+
                 bool annotated;
                 IrValueType type = IrValueType.I64;
                 string name;
@@ -3297,6 +3315,11 @@ public static partial class OresStructuredParser
                 {
                     annotated = true;
                     type = Type();
+                    if (Take("@"))
+                    {
+                        sigil = true;
+                        if (Take("mut")) kind = StructuredBindingKind.Val;
+                    }
                     nameAt = Current.Offset;
                     name = Name();
                 }
@@ -3352,6 +3375,8 @@ public static partial class OresStructuredParser
                     Require(initializer, type, "Local initializer has wrong type");
                 else
                     type = initializer.Type; // No i64 fallback for bool or unsupported types.
+                if (sigil && type is not (IrValueType.I64 or IrValueType.Bool))
+                    throw Error("E_SIGIL_SCALAR_ONLY: this sigil profile supports int and bool");
                 if (type == IrValueType.FixedArrayI64 && kind != StructuredBindingKind.Val)
                     throw Error("E_ARRAY_IMMUTABLE_ONLY: fixed Array<int> requires val; mutable borrow, resize and const folding are unsupported");
                 long? constantValue = null;
@@ -3881,6 +3906,7 @@ public static partial class OresStructuredParser
                         StructuredOperator.Modulo => Ores.Net.Runtime.StrictSigned64Arithmetic.Mod(left, right),
                         StructuredOperator.BitXor => left ^ right,
                         StructuredOperator.BitAnd => left & right,
+                        StructuredOperator.BitOr => left | right,
                         StructuredOperator.ShiftLeft => left << ConstantShiftDistance(right),
                         StructuredOperator.ShiftRightLogical => (long)((ulong)left >> ConstantShiftDistance(right)),
                         StructuredOperator.ShiftRightArithmetic => left >> ConstantShiftDistance(right),
@@ -4185,12 +4211,12 @@ public static partial class OresStructuredParser
         private StructuredExpr LogicalAnd(int depth)
         {
             Budget(depth);
-            var left = IntegerXor(depth + 1);
+            var left = IntegerOr(depth + 1);
             while (Current.Text is "and" or "&&")
             {
                 int at = Current.Offset;
                 index++;
-                var right = IntegerXor(depth + 1);
+                var right = IntegerOr(depth + 1);
                 Require(left, IrValueType.Bool, "Logical operator requires bool operands");
                 Require(right, IrValueType.Bool, "Logical operator requires bool operands");
                 left = CheckedBinary(at, StructuredOperator.LogicalAnd,
@@ -4228,6 +4254,21 @@ public static partial class OresStructuredParser
         }
         // Equality binds more tightly than integer XOR, which binds more
         // tightly than logical conjunction. Boolean punctuation XOR is invalid.
+        private StructuredExpr IntegerOr(int depth)
+        {
+            Budget(depth);
+            var left = IntegerXor(depth + 1);
+            while (Current.Text == "|")
+            {
+                int at = Current.Offset;
+                index++;
+                var right = IntegerXor(depth + 1);
+                Require(left, IrValueType.I64, "Integer OR requires int operands");
+                Require(right, IrValueType.I64, "Integer OR requires int operands");
+                left = CheckedBinary(at, StructuredOperator.BitOr, left, right, IrValueType.I64);
+            }
+            return left;
+        }
         private StructuredExpr IntegerXor(int depth)
         {
             Budget(depth);

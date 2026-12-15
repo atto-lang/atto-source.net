@@ -26,8 +26,9 @@ public static partial class OresStructuredParser
         private sealed record Field(string Name, string Type);
         private sealed record Leaf(string Path, IrValueType Type);
         private sealed record DelegationArgument(string Type, string? Parameter, StructuredExpr? Literal);
+        private sealed record ClassInitializer(string Field, string? Parameter, string? Helper);
         private sealed record Constructor(List<Field> Parameters, List<(string Field, string Parameter)> Assignments,
-            List<DelegationArgument>? Delegation = null);
+            List<DelegationArgument>? Delegation = null, List<ClassInitializer>? ClassInitializers = null);
         private sealed record DelegationPlan(int[] Targets, int[] Ranks);
         private sealed record Method(string Internal, IrValueType Type);
         private sealed record Mutation(List<Field> Parameters, List<(string Path,string Helper)> Writes);
@@ -383,21 +384,63 @@ public static partial class OresStructuredParser
             var parameters = Formals();
             Require(parameters.All(p => p.Type == "int"), "E_CLASS_PROFILE", "int constructor parameters required");
             var assigned = new HashSet<string>(StringComparer.Ordinal);
-            var assignments = new List<(string Field, string Parameter)>();
+            var initializers = new List<ClassInitializer>();
             Expect("{");
             while (Eat("self"))
             {
-                Expect("."); string field = Word(); Expect("="); string parameter = Word(); Expect(";");
-                Require(owner.Fields.Any(f => f.Name == field) && parameters.Any(p => p.Name == parameter),
-                    "E_CLASS_INIT", "direct parameter to deferred final field required");
-                Require(assigned.Add(field), "E_CLASS_INIT", "duplicate initialization");
-                assignments.Add((field, parameter));
+                Expect("."); string field = Word(); Expect("=");
+                Require(owner.Fields.Any(f => f.Name == field), "E_CLASS_INIT", "unknown deferred final field");
+                Require(!assigned.Contains(field), "E_CLASS_INIT", "duplicate initialization");
+                // Preserve the direct parameter-copy lowering. Other RHS expressions
+                // get an immutable helper frame containing only formals and prior
+                // committed fields, never the under-construction object itself.
+                var direct = parameters.Find(p => p.Name == current.Text);
+                if (direct is not null && Peek().Text == ";")
+                {
+                    Next(); Expect(";");
+                    initializers.Add(new(field, direct.Name, null));
+                }
+                else
+                {
+                    Require(parameters.Count + initializers.Count <= 16, "E_SOURCE_LIMIT", "class initializer helper frame");
+                    var ps = new List<StructuredParameter>();
+                    var env = new Dictionary<string, StructuredExpr>(StringComparer.Ordinal);
+                    foreach (var p in parameters)
+                    {
+                        string slot = Slot();
+                        ps.Add(new(slot, IrValueType.I64));
+                        env.Add("$arg." + p.Name, new StructuredRead(current.Offset, slot, IrValueType.I64));
+                    }
+                    foreach (var prior in initializers)
+                    {
+                        string slot = Slot();
+                        ps.Add(new(slot, IrValueType.I64));
+                        env.Add(prior.Field, new StructuredRead(current.Offset, slot, IrValueType.I64));
+                    }
+                    StructuredExpr expression;
+                    try { expression = Expression(env); }
+                    catch (FormatException ex) when (ex.Message.StartsWith("E_TYPE:", StringComparison.Ordinal)
+                        || ex.Message.StartsWith("E_CLASS_PROFILE:", StringComparison.Ordinal))
+                    {
+                        throw Error("E_CLASS_INIT", "invalid initializer expression: " + ex.Message);
+                    }
+                    Expect(";");
+                    Require(expression.Type == IrValueType.I64, "E_CLASS_INIT", "initializer must have int type");
+                    Require(order.Count < 64, "E_SOURCE_LIMIT", "class initializer helper budget");
+                    string helper = "_atto_class_init_" + order.Count;
+                    functions.Add(helper, new StructuredFunction(helper, ps, expression.Type, expression,
+                        new StructuredStmt[] { new StructuredReturn(expression.Offset, expression) }));
+                    order.Add(helper);
+                    initializers.Add(new(field, null, helper));
+                }
+                // A successfully parsed initializer contributes exactly one slot.
+                assigned.Add(field);
             }
             if (Eat("return")) Expect(";");
             Require(current.Text == "}", "E_CLASS_PROFILE", "constructor permits only direct field initialization and optional return");
             Expect("}"); Expect("end");
             Require(assigned.Count == owner.Fields.Count, "E_CLASS_INIT", "missing field initialization");
-            owner.Constructors.Add(new(parameters, assignments));
+            owner.Constructors.Add(new(parameters, new(), ClassInitializers: initializers));
             owners.Add(name, owner);
         }
         private void Declaration()
@@ -566,9 +609,38 @@ public static partial class OresStructuredParser
                     }
                     Require(remaining == 0, "E_STRUCT_INIT", "invalid terminal distance");
                 }
-                foreach(var assignment in ctor.Assignments){
-                    int index=ctor.Parameters.FindIndex(p=>p.Name==assignment.Parameter);
-                    foreach(var leaf in args[index].Slots)slots.Add(Path(assignment.Field,leaf.Key),Snapshot(leaf.Value));
+                if (ctor.ClassInitializers is { } initializers)
+                {
+                    var prior = new List<StructuredExpr>();
+                    foreach (var init in initializers)
+                    {
+                        StructuredExpr rhs;
+                        if (init.Parameter is { } parameter)
+                        {
+                            int index = ctor.Parameters.FindIndex(p => p.Name == parameter);
+                            Require(index >= 0, "E_CLASS_INIT", "unknown initializer parameter");
+                            rhs = args[index].Slots[""];
+                        }
+                        else
+                        {
+                            // Arguments and earlier initializer results have already
+                            // been snapshotted. Calls therefore cannot reevaluate a
+                            // previous RHS, nor read a not-yet-initialized slot.
+                            string helper = init.Helper!;
+                            var operands = args.Select(a => a.Slots[""]).Concat(prior).ToArray();
+                            rhs = new StructuredCall(current.Offset, helper, operands, functions[helper].ResultType);
+                        }
+                        var committed = Snapshot(rhs);
+                        slots.Add(init.Field, committed);
+                        prior.Add(committed);
+                    }
+                }
+                else
+                {
+                    foreach(var assignment in ctor.Assignments){
+                        int index=ctor.Parameters.FindIndex(p=>p.Name==assignment.Parameter);
+                        foreach(var leaf in args[index].Slots)slots.Add(Path(assignment.Field,leaf.Key),Snapshot(leaf.Value));
+                    }
                 }
             }
             Require(annotated is null || ReferenceEquals(annotated,owner),"E_TYPE","nominal binding mismatch");

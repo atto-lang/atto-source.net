@@ -69,8 +69,8 @@ internal static class DisjointFieldPlaceAdmissionTests
         foreach (string verb in new[] { "take!", "move!", "borrow!", "share!" })
         {
             string mixed = "/* borrow! ignored */ define class C as end " +
-                "pub fnc main(): int { return " + verb + "value; }";
-            string scalar = "pub fnc main(): int { return " + verb + "value; }";
+                "pub fnc main(): int { return " + verb + " value; }";
+            string scalar = "pub fnc main(): int { return " + verb + " value; }";
             foreach (string source in new[] { mixed, scalar })
             {
                 int offset = source.LastIndexOf(verb, StringComparison.Ordinal);
@@ -85,7 +85,7 @@ internal static class DisjointFieldPlaceAdmissionTests
             }
         }
         const string copyMixed = "/* copy! ignored */ define class C as end " +
-            "pub fnc main(): int { return copy!value; }";
+            "pub fnc main(): int { return copy! value; }";
         RejectNominal(() => { _ = OresStructuredParser.Parse(copyMixed); },
             "structured", "checked-scalar-copy-with-nominal",
             copyMixed.IndexOf("class C", StringComparison.Ordinal));
