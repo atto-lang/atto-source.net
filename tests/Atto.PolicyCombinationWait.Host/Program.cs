@@ -128,3 +128,41 @@ for(int seq=0;seq<32768;seq++){
 }
 Check(traces==65536&&edges==327680);
 Console.WriteLine($"NET_COMBINATION_WAIT_PASS traces={traces} transitions={edges}");
+
+ // Cross-thread producers only signal readiness; only Pump commits.
+{
+    var cs=Make();var f=new SelectContinuationFence(maxTickets:1);
+    using var w=new PolicyCombinationWaitV1(cs,2,new Config(0,0,0,0,0),2,f);
+    w.Begin();Check(w.Readiness.IsCompleted);
+    Check(w.Pump(0).Status==Probe.Kind.Miss);
+    var receipt=w.Readiness;
+    Check(!receipt.IsCompleted&&ReferenceEquals(receipt,w.Readiness));
+    var producer=new Thread(()=>{Check(cs[0].TryWrite(41));});
+    producer.Start();Check(producer.Join(TimeSpan.FromSeconds(5)));
+    Check(receipt.IsCompletedSuccessfully&&w.Dirty&&cs[0].Count==1);
+    Check(w.Pump(0).Status==Probe.Kind.Miss);
+    var second=w.Readiness;
+    Check(!second.IsCompleted&&!ReferenceEquals(receipt,second));
+    Check(cs[1].TryWrite(42));
+    Check(second.IsCompletedSuccessfully&&w.Pump(0).Status==Probe.Kind.Value);
+    w.Begin();Check(w.Pump(0).Status==Probe.Kind.Miss);
+    var retired=w.Readiness;Check(!retired.IsCompleted&&w.Cancel());
+    Check(retired.IsCompletedSuccessfully);
+    w.Begin();Check(w.Pump(0).Status==Probe.Kind.Miss);
+    var fresh=w.Readiness;Check(!fresh.IsCompleted&&!ReferenceEquals(retired,fresh));
+    Check(w.Cancel()&&fresh.IsCompletedSuccessfully);
+}
+{
+    var cs=Make();var f=new SelectContinuationFence(maxTickets:1);
+    using var w=new PolicyCombinationWaitV1(cs,2,new Config(1,10,0,0,0),2,f);
+    foreach(var c in cs)Check(c.TryWrite(1)&&c.TryWrite(2));
+    w.Begin();Check(w.Pump(0).Status==Probe.Kind.Value);
+    w.Begin();Check(w.Pump(0).NextTick==10);
+    var token=w.Deadline!;var ready=w.Readiness;
+    Check(!ready.IsCompleted&&!w.NotifyDeadline(token,9)&&!ready.IsCompleted);
+    var producer=new Thread(()=>Check(w.NotifyDeadline(token,10)));
+    producer.Start();Check(producer.Join(TimeSpan.FromSeconds(5)));
+    Check(ready.IsCompletedSuccessfully&&cs.All(c=>c.Count==1));
+    Check(w.Pump(10).Status==Probe.Kind.Value);
+}
+Console.WriteLine("NET_COMBINATION_ADVISORY_READINESS_PASS");
