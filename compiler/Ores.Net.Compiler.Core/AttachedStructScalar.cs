@@ -25,7 +25,11 @@ public static partial class OresStructuredParser
     {
         private sealed record Field(string Name, string Type);
         private sealed record Leaf(string Path, IrValueType Type);
-        private sealed record Constructor(List<Field> Parameters, List<(string Field, string Parameter)> Assignments);
+        private sealed record DelegationArgument(string Type, string? Parameter, StructuredExpr? Literal);
+        private sealed record ClassInitializer(string Field, string? Parameter, string? Helper);
+        private sealed record Constructor(List<Field> Parameters, List<(string Field, string Parameter)> Assignments,
+            List<DelegationArgument>? Delegation = null, List<ClassInitializer>? ClassInitializers = null);
+        private sealed record DelegationPlan(int[] Targets, int[] Ranks);
         private sealed record Method(string Internal, IrValueType Type);
         private sealed record Mutation(List<Field> Parameters, List<(string Path,string Helper)> Writes);
 
@@ -35,6 +39,7 @@ public static partial class OresStructuredParser
             public List<Field> Fields { get; } = new();
             public List<Leaf> Leaves { get; } = new();
             public List<Constructor> Constructors { get; } = new();
+            public DelegationPlan? Plan { get; set; }
             public Dictionary<string, Method> Methods { get; } = new(StringComparer.Ordinal);
             public Dictionary<string, Mutation> Mutations { get; } = new(StringComparer.Ordinal);
         }
@@ -73,7 +78,7 @@ public static partial class OresStructuredParser
             string s = current.Text;
             if (scalarClass && s is ("class" or "actor" or "isoactor" or "as" or "end" or "final" or "extends" or "implements" or "rt" or "unsafe" or "suspends" or "await" or "spawn" or "if" or "else" or "while" or "for"))
                 throw Error("E_CLASS_PROFILE", "reserved class profile word");
-            if (!IsSimpleNominalWord(s) || s is "self" or "true" or "false" or "int" or "bool" or "void" or "let" or "mut" or "return" or "with" or "constructor" or "mtd" or "define" or "type" or "struct" or "fnc" or "pub" or "private" or "const" or "val" or "new" or "copy" or "take" or "move" or "borrow" or "share")
+            if (!IsSimpleNominalWord(s) || s is "self" or "true" or "false" or "int" or "bool" or "void" or "let" or "mut" or "return" or "with" or "constructor" or "mtd" or "define" or "type" or "struct" or "fnc" or "pub" or "private" or "const" or "val" or "new" or "make" or "copy" or "take" or "move" or "borrow" or "share")
                 throw Error("E_STRUCT_SYNTAX", "expected unreserved identifier");
             Next(); return s;
         }
@@ -132,6 +137,47 @@ public static partial class OresStructuredParser
                 var assignments = new List<(string Field, string Parameter)>();
                 var assigned = new HashSet<string>(StringComparer.Ordinal);
                 Expect("{");
+                if (Eat("constructor"))
+                {
+                    Require(parameters.All(p => Scalar(p.Type)), "E_STRUCT_INIT", "delegation requires scalar parameters");
+                    var delegation = new List<DelegationArgument>();
+                    Expect("(");
+                    if (!Eat(")"))
+                    {
+                        do
+                        {
+                            int at = current.Offset;
+                            if (Eat("true")) delegation.Add(new("bool", null, new StructuredBool(at, true)));
+                            else if (Eat("false")) delegation.Add(new("bool", null, new StructuredBool(at, false)));
+                            else if (long.TryParse(current.Text, NumberStyles.None, CultureInfo.InvariantCulture, out long n))
+                            { Next(); delegation.Add(new("int", null, new StructuredInt(at, n))); }
+                            else if (Eat("-"))
+                            {
+                                if (current.Text == "9223372036854775808")
+                                { Next(); delegation.Add(new("int", null, new StructuredInt(at, long.MinValue))); }
+                                else
+                                {
+                                    Require(long.TryParse(current.Text, NumberStyles.None, CultureInfo.InvariantCulture, out n),
+                                        "E_STRUCT_INIT", "delegation argument requires integer literal");
+                                    Next(); delegation.Add(new("int", null, new StructuredInt(at, -n)));
+                                }
+                            }
+                            else
+                            {
+                                var param = parameters.Find(p => p.Name == current.Text);
+                                Require(param is not null && Scalar(param.Type), "E_STRUCT_INIT", "delegation requires scalar parameter or literal");
+                                Next(); delegation.Add(new(param!.Type, param.Name, null));
+                            }
+                            Require(delegation.Count <= 16, "E_SOURCE_LIMIT", "delegation argument budget");
+                            Require(current.Text is "," or ")", "E_STRUCT_INIT", "delegation argument must be a literal or parameter");
+                        } while (Eat(","));
+                        Expect(")");
+                    }
+                    Expect(";"); Expect("}");
+                    owner.Constructors.Add(new(parameters, assignments, delegation));
+                    CheckMemberBudget(owner);
+                    return;
+                }
                 while (!Eat("}"))
                 {
                     Expect("self"); Expect("."); string field = Word(); Expect("=");
@@ -180,8 +226,81 @@ public static partial class OresStructuredParser
                 order.Add(generated);
                 owner.Methods.Add(name,new Method(generated,result.Type));
             }
-            Require(owner.Constructors.Count + owner.Methods.Count + owner.Mutations.Count <= 64,"E_SOURCE_LIMIT","member budget");
+            CheckMemberBudget(owner);
         }
+        private static void CheckMemberBudget(Owner owner)
+        {
+            Require(owner.Constructors.Count <= 64 && owner.Methods.Count + owner.Mutations.Count <= 64,
+                "E_SOURCE_LIMIT", "constructor or method family budget");
+        }
+
+        private static DelegationPlan Certify(Owner owner)
+        {
+            int n = owner.Constructors.Count;
+            var edges = new int[n];
+            var ranks = new int[n];
+            Array.Fill(edges, -1);
+            Array.Fill(ranks, -1);
+            // Nominal type identifiers cannot contain commas. This is the
+            // same exact signature key used to reject duplicate declarations.
+            var signatures = new Dictionary<string, int>(StringComparer.Ordinal);
+            for (int i = 0; i < n; i++)
+                Require(signatures.TryAdd(string.Join(",", owner.Constructors[i].Parameters.Select(p => p.Type)), i),
+                    "E_STRUCT_INIT", "duplicate constructor signature");
+            for (int i = 0; i < n; i++)
+            {
+                var args = owner.Constructors[i].Delegation;
+                if (args is null) { ranks[i] = 0; continue; }
+                Require(signatures.TryGetValue(string.Join(",", args.Select(a => a.Type)), out int target),
+                    "E_STRUCT_INIT", "unresolved exact sibling constructor");
+                edges[i] = target;
+            }
+            // Each vertex enters the path once. Memoize certified suffixes
+            // and reject cycles, including in unused constructor declarations.
+            var active = new bool[n];
+            var path = new int[n];
+            for (int start = 0; start < n; start++)
+            {
+                int current = start, length = 0;
+                while (ranks[current] < 0)
+                {
+                    Require(!active[current], "E_STRUCT_INIT", "delegation cycle or invalid rank");
+                    active[current] = true;
+                    path[length++] = current;
+                    current = edges[current];
+                }
+                int rank = ranks[current];
+                while (length != 0)
+                {
+                    int vertex = path[--length];
+                    ranks[vertex] = ++rank;
+                    active[vertex] = false;
+                }
+            }
+            var plan = new DelegationPlan(edges, ranks);
+            ValidatePlan(owner, plan);
+            return plan;
+        }
+
+        private static void ValidatePlan(Owner owner, DelegationPlan plan)
+        {
+            int n = owner.Constructors.Count;
+            Require(n > 0 && n <= 64 && plan.Targets.Length == n && plan.Ranks.Length == n,
+                "E_STRUCT_INIT", "invalid constructor certificate shape");
+            for (int i = 0; i < n; i++)
+            {
+                int target = plan.Targets[i], rank = plan.Ranks[i];
+                var args = owner.Constructors[i].Delegation;
+                Require(rank >= 0 && rank < n, "E_STRUCT_INIT", "delegation cycle or invalid rank");
+                if (args is null)
+                    Require(target == -1 && rank == 0, "E_STRUCT_INIT", "invalid terminal rank");
+                else
+                    Require(target >= 0 && target < n && rank == plan.Ranks[target] + 1 &&
+                        owner.Constructors[target].Parameters.Select(p => p.Type).SequenceEqual(args.Select(a => a.Type)),
+                        "E_STRUCT_INIT", "invalid exact sibling rank edge");
+            }
+        }
+
         // Each leaf write is a separately checked pure scalar helper. Calls
         // snapshot arguments once, and later writes observe earlier writes.
         // No mutable alias, pointer, aggregate escape or nested call is admitted.
@@ -220,8 +339,8 @@ public static partial class OresStructuredParser
                 order.Add(helper); writes.Add((field,helper));
             }
             Require(writes.Count>0,"E_STRUCT_SYNTAX","empty mutation outside profile");
-            Require(owner.Constructors.Count + owner.Methods.Count + owner.Mutations.Count <64,"E_SOURCE_LIMIT","member budget");
             owner.Mutations.Add(name,new(formals,writes));
+            CheckMemberBudget(owner);
         }
         private void InvokeMutation()
         {
@@ -265,21 +384,63 @@ public static partial class OresStructuredParser
             var parameters = Formals();
             Require(parameters.All(p => p.Type == "int"), "E_CLASS_PROFILE", "int constructor parameters required");
             var assigned = new HashSet<string>(StringComparer.Ordinal);
-            var assignments = new List<(string Field, string Parameter)>();
+            var initializers = new List<ClassInitializer>();
             Expect("{");
             while (Eat("self"))
             {
-                Expect("."); string field = Word(); Expect("="); string parameter = Word(); Expect(";");
-                Require(owner.Fields.Any(f => f.Name == field) && parameters.Any(p => p.Name == parameter),
-                    "E_CLASS_INIT", "direct parameter to deferred final field required");
-                Require(assigned.Add(field), "E_CLASS_INIT", "duplicate initialization");
-                assignments.Add((field, parameter));
+                Expect("."); string field = Word(); Expect("=");
+                Require(owner.Fields.Any(f => f.Name == field), "E_CLASS_INIT", "unknown deferred final field");
+                Require(!assigned.Contains(field), "E_CLASS_INIT", "duplicate initialization");
+                // Preserve the direct parameter-copy lowering. Other RHS expressions
+                // get an immutable helper frame containing only formals and prior
+                // committed fields, never the under-construction object itself.
+                var direct = parameters.Find(p => p.Name == current.Text);
+                if (direct is not null && Peek().Text == ";")
+                {
+                    Next(); Expect(";");
+                    initializers.Add(new(field, direct.Name, null));
+                }
+                else
+                {
+                    Require(parameters.Count + initializers.Count <= 16, "E_SOURCE_LIMIT", "class initializer helper frame");
+                    var ps = new List<StructuredParameter>();
+                    var env = new Dictionary<string, StructuredExpr>(StringComparer.Ordinal);
+                    foreach (var p in parameters)
+                    {
+                        string slot = Slot();
+                        ps.Add(new(slot, IrValueType.I64));
+                        env.Add("$arg." + p.Name, new StructuredRead(current.Offset, slot, IrValueType.I64));
+                    }
+                    foreach (var prior in initializers)
+                    {
+                        string slot = Slot();
+                        ps.Add(new(slot, IrValueType.I64));
+                        env.Add(prior.Field, new StructuredRead(current.Offset, slot, IrValueType.I64));
+                    }
+                    StructuredExpr expression;
+                    try { expression = Expression(env); }
+                    catch (FormatException ex) when (ex.Message.StartsWith("E_TYPE:", StringComparison.Ordinal)
+                        || ex.Message.StartsWith("E_CLASS_PROFILE:", StringComparison.Ordinal))
+                    {
+                        throw Error("E_CLASS_INIT", "invalid initializer expression: " + ex.Message);
+                    }
+                    Expect(";");
+                    Require(expression.Type == IrValueType.I64, "E_CLASS_INIT", "initializer must have int type");
+                    Require(order.Count < 64, "E_SOURCE_LIMIT", "class initializer helper budget");
+                    string helper = "_atto_class_init_" + order.Count;
+                    functions.Add(helper, new StructuredFunction(helper, ps, expression.Type, expression,
+                        new StructuredStmt[] { new StructuredReturn(expression.Offset, expression) }));
+                    order.Add(helper);
+                    initializers.Add(new(field, null, helper));
+                }
+                // A successfully parsed initializer contributes exactly one slot.
+                assigned.Add(field);
             }
             if (Eat("return")) Expect(";");
             Require(current.Text == "}", "E_CLASS_PROFILE", "constructor permits only direct field initialization and optional return");
             Expect("}"); Expect("end");
             Require(assigned.Count == owner.Fields.Count, "E_CLASS_INIT", "missing field initialization");
-            owner.Constructors.Add(new(parameters, assignments));
+            owner.Constructors.Add(new(parameters, new(), ClassInitializers: initializers));
             owners.Add(name, owner);
         }
         private void Declaration()
@@ -308,6 +469,7 @@ public static partial class OresStructuredParser
                 } else Member(owner);
             } while(current.Text=="with");
             Require(owner.Constructors.Count>0,"E_STRUCT_INIT","constructor required");
+            if (owner.Constructors.Any(c => c.Delegation is not null)) owner.Plan = Certify(owner);
             owners.Add(name,owner);
         }
         private static int Prec(string op) => op switch {
@@ -393,6 +555,7 @@ public static partial class OresStructuredParser
                 foreach(var leaf in owner.Leaves)slots.Add(leaf.Path,Snapshot(existing.Slots[leaf.Path]));
             } else {
                 Require(!explicitCopy,"E_TYPE","copy requires a nominal local");
+                if (!scalarClass) Eat("make");
                 string target=Word();
                 if(!owners.TryGetValue(target,out var selected))throw Error("E_TYPE","unknown nominal constructor");
                 owner=selected;
@@ -417,9 +580,67 @@ public static partial class OresStructuredParser
                 var candidates=owner.Constructors.Where(c=>c.Parameters.Select(p=>p.Type).SequenceEqual(args.Select(a=>a.Type))).ToArray();
                 Require(candidates.Length==1,"E_TYPE","no unique exact nominal constructor");
                 var ctor=candidates[0];
-                foreach(var assignment in ctor.Assignments){
-                    int index=ctor.Parameters.FindIndex(p=>p.Name==assignment.Parameter);
-                    foreach(var leaf in args[index].Slots)slots.Add(Path(assignment.Field,leaf.Key),Snapshot(leaf.Value));
+                if (owner.Plan is { } plan)
+                {
+                    ValidatePlan(owner, plan);
+                    int index = owner.Constructors.IndexOf(ctor);
+                    int remaining = plan.Ranks[index];
+                    while (ctor.Delegation is { } delegation)
+                    {
+                        Require(remaining-- > 0, "E_STRUCT_INIT", "invalid delegation path");
+                        // Source frame is immutable until every argument in the
+                        // next frame has been independently snapshotted.
+                        var next = new List<Argument>();
+                        foreach (var a in delegation)
+                        {
+                            StructuredExpr expr;
+                            if (a.Parameter is { } parameter)
+                            {
+                                int slot = ctor.Parameters.FindIndex(p => p.Name == parameter);
+                                Require(slot >= 0 && args[slot].Type == a.Type, "E_STRUCT_INIT", "invalid parameter identity");
+                                expr = args[slot].Slots[""];
+                            }
+                            else expr = a.Literal!;
+                            next.Add(new(a.Type, new(StringComparer.Ordinal) { { "", Snapshot(expr) } }));
+                        }
+                        index = plan.Targets[index];
+                        ctor = owner.Constructors[index];
+                        args = next;
+                    }
+                    Require(remaining == 0, "E_STRUCT_INIT", "invalid terminal distance");
+                }
+                if (ctor.ClassInitializers is { } initializers)
+                {
+                    var prior = new List<StructuredExpr>();
+                    foreach (var init in initializers)
+                    {
+                        StructuredExpr rhs;
+                        if (init.Parameter is { } parameter)
+                        {
+                            int index = ctor.Parameters.FindIndex(p => p.Name == parameter);
+                            Require(index >= 0, "E_CLASS_INIT", "unknown initializer parameter");
+                            rhs = args[index].Slots[""];
+                        }
+                        else
+                        {
+                            // Arguments and earlier initializer results have already
+                            // been snapshotted. Calls therefore cannot reevaluate a
+                            // previous RHS, nor read a not-yet-initialized slot.
+                            string helper = init.Helper!;
+                            var operands = args.Select(a => a.Slots[""]).Concat(prior).ToArray();
+                            rhs = new StructuredCall(current.Offset, helper, operands, functions[helper].ResultType);
+                        }
+                        var committed = Snapshot(rhs);
+                        slots.Add(init.Field, committed);
+                        prior.Add(committed);
+                    }
+                }
+                else
+                {
+                    foreach(var assignment in ctor.Assignments){
+                        int index=ctor.Parameters.FindIndex(p=>p.Name==assignment.Parameter);
+                        foreach(var leaf in args[index].Slots)slots.Add(Path(assignment.Field,leaf.Key),Snapshot(leaf.Value));
+                    }
                 }
             }
             Require(annotated is null || ReferenceEquals(annotated,owner),"E_TYPE","nominal binding mismatch");

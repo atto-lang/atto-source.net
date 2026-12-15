@@ -27,6 +27,9 @@ static class Program
         var first = Admit(a, Route(101), 11);
         var firstTurn = a.Begin()!;
         Check(firstTurn.Value == 11);
+        var forged = new HostTurnV1(first, 999);
+        Check(!a.Commit(forged, 999) && !a.Panic(forged));
+        Check(a.Snapshot(first)!.State == HostTicketStateV1.Started);
         var queued = Admit(a, Route(102), 12);
         Check(a.TrySendTicket(Route(103), 13).Status == HostTicketAdmissionStateV1.Full);
         var other = Admit(b, Route(104), 70);
@@ -153,6 +156,27 @@ static class Program
         Console.WriteLine("ATTO_NET_HOST_TERMINAL_RACES_64=PASS");
     }
 
+    private static void ReceiptTerminalRaces()
+    {
+        var id = Route(765);
+        for (int i = 0; i < 256; ++i)
+        {
+            var gate = new ProxyReceiptGateV1(id);
+            Check(gate.ApplyVerified(id, ReceiptEventV1.Admitted));
+            Check(gate.ApplyVerified(id, ReceiptEventV1.Started));
+            using var start = new System.Threading.Barrier(3);
+            bool processed = false, failed = false;
+            var a = new System.Threading.Thread(() => { start.SignalAndWait(); processed = gate.ApplyVerified(id, ReceiptEventV1.Processed); });
+            var b = new System.Threading.Thread(() => { start.SignalAndWait(); failed = gate.ApplyVerified(id, ReceiptEventV1.Failed); });
+            a.Start(); b.Start(); start.SignalAndWait(); a.Join(); b.Join();
+            var s = gate.Snapshot();
+            Check(processed != failed);
+            Check(s.Stage == (processed ? ReceiptStageV1.Processed : ReceiptStageV1.Started));
+            Check(s.Outcome == (failed ? ReceiptOutcomeV1.Failed : ReceiptOutcomeV1.Pending));
+            Check(gate.ApplyVerified(id, ReceiptEventV1.DurableResult) == processed);
+        }
+        Console.WriteLine("NET_RECEIPT_TERMINAL_RACES_PASS rounds=256");
+    }
     private static int Main()
     {
         var id = new ReceiptIdentityV1(1, 11, 12, 13, 14, 17, 15, 16, 1);
@@ -194,6 +218,7 @@ static class Program
         Check(!failed.ApplyVerified(id, ReceiptEventV1.Processed));
         var invalid = new ProxyReceiptGateV1(id with {Tenant = 0});
         Check(!invalid.ApplyVerified(id with {Tenant = 0}, ReceiptEventV1.Admitted));
+        ReceiptTerminalRaces();
         HostMailboxTickets();
         TerminalRaceTenantFence();
         Console.WriteLine("HOST_MODEL_ONLY proxy receipt v1 assertions passed");

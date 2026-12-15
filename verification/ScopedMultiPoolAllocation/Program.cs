@@ -42,4 +42,32 @@ for(int i=0;i<64;i++){
 Req(cases==756&&accepted==432&&rollback==324);
 Console.WriteLine($"NET_SCOPED_ALLOC_PASS cases={cases} success={accepted} rollback={rollback} dispose_races=64");
 
+// One ledger slot and full capacity: explicit disposal before immediate reuse.
+var reuse=new L(new ulong[]{8,8},1);
+for(int i=0;i<256;i++){
+    Req(S.Open(reuse,new ulong?[]{8,8},2) is null);
+    Balance(reuse,0,0);
+    var first=S.TryOpen(reuse,new ulong?[]{8,8})??throw new InvalidOperationException("first denied");
+    using(first){
+        first.Write(0,0,42);first.Write(1,0,43);
+        Req(S.TryOpen(reuse,new ulong?[]{0,0}) is null);
+    }
+    Balance(reuse,0,0);Closed(first);
+    var second=S.TryOpen(reuse,new ulong?[]{8,8})??throw new InvalidOperationException("second denied");
+    try{
+        using(second){
+            Req(second.Read(0,0)==0&&second.Read(1,0)==0);
+            first.Dispose();Closed(first);Balance(reuse,8,8);
+            second.Write(0,0,44);Req(second.Read(0,0)==44);
+            throw new ArgumentException("body");
+        }
+    }catch(ArgumentException e){Req(e.Message=="body");}
+    Balance(reuse,0,0);Closed(second);
+    using(var third=S.TryOpen(reuse,new ulong?[]{8,8})??throw new InvalidOperationException("third denied")){
+        Req(third.Read(0,0)==0);
+    }
+    Balance(reuse,0,0);
+}
+Console.WriteLine("NET_SCOPED_IMMEDIATE_REUSE_PASS rounds=256");
+
 DisposeHistory.Run();

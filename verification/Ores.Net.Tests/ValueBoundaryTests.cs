@@ -49,6 +49,27 @@ internal static class ValueBoundaryTests
         _ = OresParser.Parse(ignoredRegions);
         _ = OresStructuredParser.Parse(ignoredRegions);
         Console.WriteLine("GPU_LEGACY_REGION_CASES=7 FRONTEND_REJECTIONS=14 COMMENT_CONTROLS=2");
+        // Restore the exact local v1 source spellings from the older branch.
+        // Use the current Task-v2 diagnostic and preserve static-select admission.
+        const string legacyIgnored = "fnc main():int{return 42;} // cpu gpu nb";
+        _ = OresParser.Parse(legacyIgnored);
+        _ = OresStructuredParser.Parse(legacyIgnored);
+        var legacyLocalDomains = new (string Name, string Source, string Keyword)[]
+        {
+            ("cpu expression", "fnc main():int{return cpu { 1 };}", "cpu"),
+            ("gpu expression", "fnc main():int{return gpu { 1 };}", "gpu"),
+            ("nested cpu-gpu", "fnc main():int{return cpu { gpu { 1 } };}", "cpu"),
+            ("nested gpu-cpu-gpu", "fnc main():int{return gpu { cpu { gpu { 1 } } };}", "gpu"),
+            ("nb gpu", "fnc main():int{return nb gpu { 1 };}", "nb"),
+            ("nb cpu", "fnc main():int{return nb cpu { 1 };}", "nb"),
+            ("reserved identifier", "fnc main():int{return gpu;}", "gpu")
+        };
+        foreach (var (name, source, keyword) in legacyLocalDomains)
+        {
+            RejectLegacyRegion(() => { _ = OresParser.Parse(source); }, name + "/shipping", keyword);
+            RejectLegacyRegion(() => { _ = OresStructuredParser.Parse(source); }, name + "/structured", keyword);
+        }
+        Console.WriteLine("GPU_LEGACY_LOCAL_CASES=7 FRONTEND_REJECTIONS=14 COMMENT_CONTROLS=2");
         // Stronger than generic parse failure: ordinary borrowed task
         // captures must stop at the contextual Task boundary until there
         // is a typed Send/Sync/loan and physical-quiescence lowering.

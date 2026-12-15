@@ -11,6 +11,9 @@ internal sealed record LinkedModuleContext(string UnitIdentity, bool Entry,
     IReadOnlyDictionary<string, StructuredFunction> Bindings,
     IReadOnlyDictionary<string, StructuredFunction> Methods, IReadOnlyList<string> MethodOrder)
 {
+    internal bool AllowsHostedText => !UnitIdentity.StartsWith('@') &&
+        UnitIdentity.EndsWith(".atto", StringComparison.Ordinal);
+
     internal string CanonicalName(string local) => "m_" +
         Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(UnitIdentity + "\0" + local)));
 }
@@ -31,7 +34,7 @@ public sealed class SourceModuleCompilation
 /// <summary>
 /// Build-time local module graph and typed AST linker. Files are parsed in
 /// their original scopes; no Oreslang source concatenation or rewriting occurs.
-/// This first executable slice admits the existing checked int/bool function ABI.
+/// Local .atto units support checked int/bool and immutable hosted text.
 /// </summary>
 public static class OresSourceModuleCompiler
 {
@@ -69,10 +72,14 @@ public static class OresSourceModuleCompiler
         new Dictionary<string, (string, string, string)>(StringComparer.Ordinal)
         {
             ["core/num"] = ("core", "Atto.Lib.Core.Num", "42b0adc66e34c44918538e71b3b6de935ee2c48e0b047ac443191db35614e1e3"),
-            ["core/cmp"] = ("core", "Atto.Lib.Core.Cmp", "bf5c656df7e539e077f6bd7cfbe4f80d0b4980c539b57e11c79414cb05501d3a"),
+            ["core/cmp"] = ("core", "Atto.Lib.Core.Cmp", "798cc7fd12f6e679ed4c7bf6876c8685bd8c59f0168c06d8fdb0883a3b05dafe"),
             ["core/mem"] = ("core", "Atto.Lib.Core.Mem", "8450235b9d7194f44910423738dfb395ab15753860e78bb7abee36d51b094fe4"),
+            ["core/byte_budget"] = ("core", "Atto.Lib.Core.ByteBudget", "862f0393fab9df148f376cc84ed27e10cf68082a8899e2ba67e600d561e3b31a"),
             ["alloc/capacity_plan"] = ("alloc", "Atto.Lib.Alloc.CapacityPlan", "1091afb10d0438ff19cbdde38c1a643543f45fe6dec275819063a12f09a2e428"),
-            ["std/stream_watermarks"] = ("std", "Atto.Lib.Std.StreamWatermarks", "70884bad65374bafe649eb7a99e3a9e45ec7149a22c9ebf164309d6a34f55edb"),
+            ["std/stream_watermarks"] = ("std", "Atto.Lib.Std.StreamWatermarks", "e68572c4e9af518416894bcdae6cad20bed7f9d464793f84be795e8901f60eae"),
+            ["core/utf8_width_v1"] = ("core", "Atto.Lib.Core.Utf8WidthV1", "77e2b3fc4dc2ef41b261d63dddc92a8ebb8c309f8faca691d6dc78e26deabdbd"),
+            ["alloc/budget_growth_v2"] = ("alloc", "Atto.Lib.Alloc.BudgetGrowthV2", "bfcdc8e8a3facab39f4812f9806095c6b468ee21f5ef759e7abf6418c9ef86cc"),
+            ["std/html_text_width_v1"] = ("std", "Atto.Lib.Std.HtmlTextWidthV1", "86c8419a6d9c9f96fb2939acb8a7e5a92adf0cc1ed59b31d082384778cab34e0"),
         };
     private static readonly HashSet<string> V1Catalog = new(StringComparer.Ordinal)
     {

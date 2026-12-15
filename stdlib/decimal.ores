@@ -1,7 +1,7 @@
 import module bigint_math from './bigint';
 import class BigIntValue, BigIntDivRem from './bigint';
 
-// Pure-Oreslang exact decimal reference foundation.
+// Pure-AttoLang exact decimal reference foundation.
 //
 // The reserved primitive `decimal` remains compiler-rejected until every
 // backend has a distinct exact base-10 representation. DecimalValue is the
@@ -9,47 +9,62 @@ import class BigIntValue, BigIntDivRem from './bigint';
 // a nonnegative decimal scale. No binary float conversion is used.
 define module decimal_math as
 
-  pub define class DecimalContext as
+  // One string-to-mode mapping; the enum makes arithmetic dispatch exhaustive.
+  enum RoundingMode {
+    HalfEven, HalfUp, HalfDown, Up, Down, Ceiling, Floor, Unnecessary, Invalid
+  }
+
+  fnc decode_rounding(String rounding): RoundingMode {
+    return match<RoundingMode> rounding over
+      on "HALF_EVEN" -> RoundingMode.HalfEven,
+      on "HALF_UP" -> RoundingMode.HalfUp,
+      on "HALF_DOWN" -> RoundingMode.HalfDown,
+      on "UP" -> RoundingMode.Up,
+      on "DOWN" -> RoundingMode.Down,
+      on "CEILING" -> RoundingMode.Ceiling,
+      on "FLOOR" -> RoundingMode.Floor,
+      on "UNNECESSARY" -> RoundingMode.Unnecessary,
+      on _ -> RoundingMode.Invalid
+    end;
+  }
+
+  pub class DecimalContext as
     pub val int precision;
     pub val String rounding;
     pub val int max_scale;
 
     pub constructor(int precision, String rounding, int max_scale) {
       if precision < 1 || precision > 1024; do
-        rt fail("decimal: precision outside bounded context");
+        throw! new Error("decimal: precision outside bounded context");
       fi
       if max_scale < 0 || max_scale > 256; do
-        rt fail("decimal: max_scale outside bounded context");
+        throw! new Error("decimal: max_scale outside bounded context");
       fi
-      if rounding != "HALF_EVEN"
-          && rounding != "HALF_UP"
-          && rounding != "HALF_DOWN"
-          && rounding != "UP"
-          && rounding != "DOWN"
-          && rounding != "CEILING"
-          && rounding != "FLOOR"
-          && rounding != "UNNECESSARY"; do
-        rt fail("decimal: unsupported rounding mode");
-      fi
+      do match decode_rounding(rounding) over
+        on Invalid -> {
+          throw! new Error("decimal: unsupported rounding mode");
+        }
+        on _ -> {}
+      end
       self.precision = precision;
       self.rounding = rounding;
       self.max_scale = max_scale;
     }
   end
 
-  pub define class DecimalValue as
+  pub class DecimalValue as
     pub val BigIntValue coefficient;
     pub val int scale;
 
     pub constructor(BigIntValue coefficient, int scale) {
       if scale < -256 || scale > 256; do
-        rt fail("decimal: signed scale outside bounded domain");
+        throw! new Error("decimal: signed scale outside bounded domain");
       fi
       // Keep every DecimalValue inside the coefficient width that all current
       // exact add/sub/mul/scale-alignment algorithms can process predictably.
       // The future primitive may expose larger profiles explicitly.
       if coefficient.limb_count() > 256; do
-        rt fail("decimal: coefficient exceeds bounded limb policy");
+        throw! new Error("decimal: coefficient exceeds bounded limb policy");
       fi
       self.coefficient = coefficient;
       self.scale = scale;
@@ -58,7 +73,7 @@ define module decimal_math as
 
   fnc ten_power(int exponent): BigIntValue {
     if exponent < 0 || exponent > 768; do
-      rt fail("decimal: power-of-ten exponent outside bounded domain");
+      throw! new Error("decimal: power-of-ten exponent outside bounded domain");
     fi
     let BigIntValue value = bigint_math.from_int(1);
     val BigIntValue ten = bigint_math.from_int(10);
@@ -73,7 +88,7 @@ define module decimal_math as
     int target_scale
   ): BigIntValue {
     if target_scale < value.scale; do
-      rt fail("decimal: target scale cannot discard precision");
+      throw! new Error("decimal: target scale cannot discard precision");
     fi
     if target_scale == value.scale; do
       val BigIntValue zero = bigint_math.from_int(0);
@@ -82,7 +97,7 @@ define module decimal_math as
 
     val BigIntValue factor = ten_power(target_scale - value.scale);
     if value.coefficient.limb_count() + factor.limb_count() > 257; do
-      rt fail("decimal: scale alignment exceeds bounded coefficient policy");
+      throw! new Error("decimal: scale alignment exceeds bounded coefficient policy");
     fi
     return bigint_math.mul(&value.coefficient, &factor);
   }
@@ -140,12 +155,12 @@ define module decimal_math as
   pub fnc mul(&DecimalValue left, &DecimalValue right): DecimalValue {
     val int result_scale = left.scale + right.scale;
     if result_scale < -256 || result_scale > 256; do
-      rt fail("decimal: multiplication exceeds bounded signed-scale policy");
+      throw! new Error("decimal: multiplication exceeds bounded signed-scale policy");
     fi
     // An n-limb by m-limb nonzero product needs at least n+m-1 limbs.
     // Reject before schoolbook work when the result cannot fit this profile.
     if left.coefficient.limb_count() + right.coefficient.limb_count() > 257; do
-      rt fail("decimal: multiplication exceeds bounded coefficient policy");
+      throw! new Error("decimal: multiplication exceeds bounded coefficient policy");
     fi
     return new DecimalValue(
       bigint_math.mul(&left.coefficient, &right.coefficient),
@@ -195,8 +210,7 @@ define module decimal_math as
       x = y;
       y = bigint_math.abs(&step.remainder);
     }
-    rt fail("decimal: gcd exceeds bounded operation policy");
-    return bigint_math.from_int(1);
+    throw! new Error("decimal: gcd exceeds bounded operation policy");
   }
 
   pub fnc div_exact(
@@ -204,14 +218,14 @@ define module decimal_math as
     &DecimalValue right
   ): DecimalValue {
     if right.coefficient.signum() == 0; do
-      rt fail("decimal: division by zero");
+      throw! new Error("decimal: division by zero");
     fi
     if left.coefficient.signum() == 0; do
       return new DecimalValue(bigint_math.from_int(0), 0);
     fi
     if left.coefficient.limb_count() > 96
         || right.coefficient.limb_count() > 96; do
-      rt fail("decimal: exact division exceeds bounded coefficient policy");
+      throw! new Error("decimal: exact division exceeds bounded coefficient policy");
     fi
 
     val BigIntValue left_magnitude = bigint_math.abs(&left.coefficient);
@@ -237,7 +251,7 @@ define module decimal_math as
     val BigIntDivRem extra_two =
       bigint_math.div_rem(&denominator, &two);
     if extra_two.remainder.signum() == 0; do
-      rt fail("decimal: factorization exceeds bounded operation policy");
+      throw! new Error("decimal: factorization exceeds bounded operation policy");
     fi
 
     for (let int i = 0; i < 512; i = i + 1) {
@@ -251,11 +265,11 @@ define module decimal_math as
     val BigIntDivRem extra_five =
       bigint_math.div_rem(&denominator, &five);
     if extra_five.remainder.signum() == 0; do
-      rt fail("decimal: factorization exceeds bounded operation policy");
+      throw! new Error("decimal: factorization exceeds bounded operation policy");
     fi
 
     if !bigint_math.equal(&denominator, &one); do
-      rt fail("decimal: nonterminating exact division requires context");
+      throw! new Error("decimal: nonterminating exact division requires context");
     fi
 
     let int decimal_places = powers_of_two;
@@ -264,7 +278,7 @@ define module decimal_math as
     fi
     let int result_scale = left.scale - right.scale + decimal_places;
     if result_scale < -256 || result_scale > 256; do
-      rt fail("decimal: exact quotient exceeds bounded signed-scale policy");
+      throw! new Error("decimal: exact quotient exceeds bounded signed-scale policy");
     fi
 
     if powers_of_two > powers_of_five; do
@@ -290,7 +304,7 @@ define module decimal_math as
       return 1;
     fi
     if magnitude.limb_count() > 96; do
-      rt fail("decimal: digit counting exceeds bounded division domain");
+      throw! new Error("decimal: digit counting exceeds bounded division domain");
     fi
 
     val BigIntValue ten = bigint_math.from_int(10);
@@ -305,7 +319,7 @@ define module decimal_math as
       digits = digits + 1;
     }
     if remaining.signum() != 0; do
-      rt fail("decimal: digit counting exceeded bounded precision");
+      throw! new Error("decimal: digit counting exceeded bounded precision");
     fi
     return digits;
   }
@@ -338,6 +352,19 @@ define module decimal_math as
     return ratio_exponent + right.scale - left.scale;
   }
 
+  // With 0 <= remainder < denominator, compare the two distances.
+  // Avoid doubling a bounded magnitude or allocating an extra high limb.
+  // A tie increments only when the chosen mode requests it.
+  fnc half_increment(
+    &BigIntValue remainder,
+    &BigIntValue denominator,
+    bool increment_on_tie
+  ): bool {
+    val BigIntValue remaining = bigint_math.sub(&denominator, &remainder);
+    val int halfway = bigint_math.compare(&remainder, &remaining);
+    return halfway > 0 || (halfway == 0 && increment_on_tie);
+  }
+
   fnc rounded_quotient(
     &BigIntValue numerator,
     &BigIntValue denominator,
@@ -350,59 +377,27 @@ define module decimal_math as
       return bigint_math.add(&division.quotient, &zero);
     fi
 
-    if rounding == "UNNECESSARY"; do
-      rt fail("decimal: rounding required under UNNECESSARY context");
-    fi
-
-    let bool increment = false;
-    if rounding == "UP"; do
-      // Away from zero: magnitude always increases for an inexact result.
-      increment = true;
-    else
-      if rounding == "DOWN"; do
-        // Toward zero: truncated positive magnitude is already correct.
-        increment = false;
-      else
-        if rounding == "CEILING"; do
-          // Toward +infinity increases positive results only.
-          increment = !negative_result;
-        else
-          if rounding == "FLOOR"; do
-            // Toward -infinity increases the magnitude of negative results.
-            increment = negative_result;
-          else
-            val BigIntValue two = bigint_math.from_int(2);
-            val BigIntValue doubled_remainder =
-              bigint_math.mul(&division.remainder, &two);
-            val int halfway =
-              bigint_math.compare(&doubled_remainder, &denominator);
-
-            if halfway > 0; do
-              increment = true;
-            else
-              if halfway == 0; do
-                if rounding == "HALF_UP"; do
-                  increment = true;
-                else
-                  if rounding == "HALF_DOWN"; do
-                    increment = false;
-                  else
-                    if rounding == "HALF_EVEN"; do
-                      if division.quotient.signum() != 0
-                          && (division.quotient.limb_at(0) & 1) != 0; do
-                        increment = true;
-                      fi
-                    else
-                      rt fail("decimal: internal unsupported rounding mode");
-                    fi
-                  fi
-                fi
-              fi
-            fi
-          fi
-        fi
-      fi
-    fi
+    val bool increment = match<bool> decode_rounding(rounding) over
+      on Unnecessary -> {
+        throw! new Error("decimal: rounding required under UNNECESSARY context");
+      }
+      // Directed modes operate on the positive quotient magnitude.
+      on Up -> true,
+      on Down -> false,
+      on Ceiling -> !negative_result,
+      on Floor -> negative_result,
+      on HalfUp -> half_increment(&division.remainder, &denominator, true),
+      on HalfDown -> half_increment(&division.remainder, &denominator, false),
+      on HalfEven -> half_increment(
+        &division.remainder,
+        &denominator,
+        division.quotient.signum() != 0
+          && (division.quotient.limb_at(0) & 1) != 0
+      ),
+      on Invalid -> {
+        raise! new Error("decimal: internal unsupported rounding mode");
+      }
+    end;
 
     if !increment; do
       val BigIntValue zero = bigint_math.from_int(0);
@@ -420,14 +415,14 @@ define module decimal_math as
     &DecimalContext context
   ): DecimalValue {
     if right.coefficient.signum() == 0; do
-      rt fail("decimal: division by zero");
+      throw! new Error("decimal: division by zero");
     fi
     if left.coefficient.signum() == 0; do
       return new DecimalValue(bigint_math.from_int(0), 0);
     fi
     if left.coefficient.limb_count() > 96
         || right.coefficient.limb_count() > 96; do
-      rt fail("decimal: division exceeds bounded coefficient policy");
+      throw! new Error("decimal: division exceeds bounded coefficient policy");
     fi
 
     val int exponent = floor_decimal_exponent(&left, &right);
@@ -436,7 +431,7 @@ define module decimal_math as
         || result_scale > context.max_scale
         || result_scale < -256
         || result_scale > 256; do
-      rt fail("decimal: required result scale exceeds context bound");
+      throw! new Error("decimal: required result scale exceeds context bound");
     fi
 
     val BigIntValue left_magnitude = bigint_math.abs(&left.coefficient);

@@ -25,6 +25,38 @@ static class Program {
   var x=GrowingArrayBackingV1.TryOpen(l,8)??throw new Exception();x.Dispose();x.Dispose();
   try{x.Get(0);throw new Exception("access");}catch(InvalidOperationException){}
   Need(l.AcknowledgeReclaimValue(peer));Debt(l,0,0);
+  int faults=0,retries=0;
+  for(int budget=8;budget<=248;budget++){
+   var ledger=new MultiPoolReservationLedgerV1(new ulong[]{248,8},2);
+   using(var sibling=MultiPoolScopedAllocationV1.TryOpen(ledger,new ulong?[]{null,8})??throw new Exception("peer")){
+    sibling.Write(1,0,91);
+    for(int fault=1;fault<=2;fault++){
+     Debt(ledger,0,8);
+     if(fault==1)Need(GrowingArrayBackingV1.Open(ledger,budget,fault) is null);
+     else {
+      try{using var bad=GrowingArrayBackingV1.Open(ledger,budget,fault);throw new Exception("missing fault");}
+      catch(InvalidOperationException e){Need(e.Message=="injected array publication failure");}
+     }
+     faults++;Debt(ledger,0,8);Need(sibling.Read(1,0)==91);
+     using(var a=GrowingArrayBackingV1.TryOpen(ledger,budget)??throw new Exception("retry")){
+      Debt(ledger,248,8);Need(a.Add(long.MinValue)&&a.Get(0)==long.MinValue);
+      Need(GrowingArrayBackingV1.TryOpen(ledger,budget) is null);
+     }
+     retries++;Debt(ledger,0,8);Need(sibling.Read(1,0)==91);
+    }
+   }
+   Debt(ledger,0,0);
+  }
+  var tight=new MultiPoolReservationLedgerV1(new ulong[]{247,8},2);
+  Need(GrowingArrayBackingV1.TryOpen(tight,248) is null);Debt(tight,0,0);
+  var slots=new MultiPoolReservationLedgerV1(new ulong[]{248,8},1);
+  using(var sibling=MultiPoolScopedAllocationV1.TryOpen(slots,new ulong?[]{null,8})??throw new Exception("peer")){
+   Need(GrowingArrayBackingV1.TryOpen(slots,248) is null);Debt(slots,0,8);
+  }
+  using(var a=GrowingArrayBackingV1.TryOpen(slots,248)??throw new Exception("retry slot")){Debt(slots,248,0);}
+  Debt(slots,0,0);
+  Need(faults==482&&retries==482);
+  Console.WriteLine($"MANAGED_ARRAY_FAILURE_PASS faults={faults} retries={retries} pressure=2");
   Need(cases==482&&denied==482&&accepted==2752);
   Console.WriteLine($"MANAGED_ARRAY_BACKING_PASS cases={cases} adds={accepted} denials={denied} foreign=964");
  }

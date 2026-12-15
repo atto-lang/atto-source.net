@@ -281,6 +281,196 @@ internal static class SelectArbiterSelfTest
         Require(doubleArm, "double arm rejected");
     }
 
+    // Same seven-action, depth-five oracle as the LLVM host trace test.
+    private static void ExhaustiveLateArmTrace()
+    {
+        const int traces = 16807;
+        int edges = 0;
+        for (int trace = 0; trace < traces; trace++)
+        {
+            using var select = new SelectArbiter(2);
+            var regs = new[] { select.RegisterCase(0), select.RegisterCase(1) };
+            var armed = new bool[2];
+            var revoked = new int[2];
+            int terminal = -1; // pending; -2 cancelled; 0/1 winner
+            int bits = trace;
+            int commits = 0, expectedCommits = 0;
+            void Check()
+            {
+                Require(select.Winner == (terminal >= 0 ? (int?)terminal : null), "oracle winner");
+                Require(select.IsCancelled == (terminal == -2), "oracle cancellation");
+                Require(commits == expectedCommits, "oracle commit callback count");
+                Require(select.RetainedRevokerCount == (terminal == -1 ? armed.Count(a => a) : 0), "oracle retained revoker ownership");
+                for (int i = 0; i < 2; i++)
+                {
+                    Require(regs[i].IsWinner == (terminal == i), "oracle identity");
+                    Require(revoked[i] == (terminal != -1 && terminal != i && armed[i] ? 1 : 0),
+                        "oracle revocation count");
+                }
+            }
+            void Arm(int i)
+            {
+                if (armed[i]) return;
+                armed[i] = true;
+                regs[i].Arm(() => revoked[i]++);
+            }
+            for (int step = 0; step < 5; step++)
+            {
+                int action = bits % 7;
+                bits /= 7;
+                if (action < 2) Arm(action);
+                else if (action < 6)
+                {
+                    int i = (action - 2) % 2;
+                    bool succeeds = action >= 4;
+                    bool pending = terminal == -1;
+                    if (pending) expectedCommits++;
+                    Require(regs[i].TryWin(() => { commits++; return succeeds; }) ==
+                        (pending && succeeds), "oracle conditional commit");
+                    if (pending && succeeds) terminal = i;
+                }
+                else
+                {
+                    bool pending = terminal == -1;
+                    Require(select.Cancel() == pending, "oracle cancellation result");
+                    if (pending) terminal = -2;
+                }
+                Check();
+                edges++;
+            }
+            if (terminal == -1)
+            {
+                Require(select.Cancel(), "oracle final cancellation");
+                terminal = -2;
+            }
+            Arm(0);
+            Arm(1);
+            Check();
+        }
+        Require(edges == 84035, "oracle transition coverage");
+    }
+
+    private static void ExhaustiveThreeCaseTrace()
+    {
+        const int traces = 100000;
+        int edges = 0;
+        for (int trace = 0; trace < traces; trace++)
+        {
+            using var select = new SelectArbiter(3);
+            var regs = new[] { select.RegisterCase(0), select.RegisterCase(1), select.RegisterCase(2) };
+            var armed = new bool[3];
+            var revoked = new int[3];
+            int terminal = -1; // pending; -2 cancelled; 0/1 winner
+            int bits = trace;
+            int commits = 0, expectedCommits = 0;
+            void Check()
+            {
+                Require(select.Winner == (terminal >= 0 ? (int?)terminal : null), "oracle winner");
+                Require(select.IsCancelled == (terminal == -2), "oracle cancellation");
+                Require(commits == expectedCommits, "oracle commit callback count");
+                Require(select.RetainedRevokerCount == (terminal == -1 ? armed.Count(a => a) : 0), "oracle retained revoker ownership");
+                for (int i = 0; i < 3; i++)
+                {
+                    Require(regs[i].IsWinner == (terminal == i), "oracle identity");
+                    Require(revoked[i] == (terminal != -1 && terminal != i && armed[i] ? 1 : 0),
+                        "oracle revocation count");
+                }
+            }
+            void Arm(int i)
+            {
+                if (armed[i]) return;
+                armed[i] = true;
+                regs[i].Arm(() => revoked[i]++);
+            }
+            for (int step = 0; step < 5; step++)
+            {
+                int action = bits % 10;
+                bits /= 10;
+                if (action < 3) Arm(action);
+                else if (action < 9)
+                {
+                    int i = (action - 3) % 3;
+                    bool succeeds = action >= 6;
+                    bool pending = terminal == -1;
+                    if (pending) expectedCommits++;
+                    Require(regs[i].TryWin(() => { commits++; return succeeds; }) ==
+                        (pending && succeeds), "oracle conditional commit");
+                    if (pending && succeeds) terminal = i;
+                }
+                else
+                {
+                    bool pending = terminal == -1;
+                    Require(select.Cancel() == pending, "oracle cancellation result");
+                    if (pending) terminal = -2;
+                }
+                Check();
+                edges++;
+            }
+            if (terminal == -1)
+            {
+                Require(select.Cancel(), "oracle final cancellation");
+                terminal = -2;
+            }
+            Arm(0);
+            Arm(1);
+            Arm(2);
+            Check();
+        }
+        Require(edges == 500000, "oracle transition coverage");
+    }
+
+    private static void ConcurrentCommitCancelAndLateArm()
+    {
+        for (int round = 0; round < 256; round++)
+        {
+            using var select = new SelectArbiter(3);
+            var regs = new[] { select.RegisterCase(0), select.RegisterCase(1), select.RegisterCase(2) };
+            var revoked = new int[3];
+            int calls = 0, wins = 0, cancels = 0;
+            using var start = new ManualResetEventSlim(false);
+            regs[0].Arm(() => Interlocked.Increment(ref revoked[0]));
+            var first = Task.Run(() => { start.Wait();
+                if (regs[0].TryWin(() => { Interlocked.Increment(ref calls); return true; }))
+                    Interlocked.Increment(ref wins); });
+            var second = Task.Run(() => { start.Wait();
+                regs[1].Arm(() => Interlocked.Increment(ref revoked[1]));
+                if (regs[1].TryWin(() => { Interlocked.Increment(ref calls); return true; }))
+                    Interlocked.Increment(ref wins); });
+            var cancel = Task.Run(() => { start.Wait();
+                if (select.Cancel()) Interlocked.Increment(ref cancels); });
+            start.Set();
+            Require(Task.WaitAll(new[] { first, second, cancel }, TimeSpan.FromSeconds(10)),
+                "commit/cancel workers did not finish");
+            regs[2].Arm(() => Interlocked.Increment(ref revoked[2]));
+            Require(wins + cancels == 1 && calls == wins, "one terminal operation and callback");
+            Require(select.Winner.HasValue == (wins == 1), "winner publication");
+            Require(select.IsCancelled == (cancels == 1), "cancellation publication");
+            Require(!select.Cancel() && !regs[2].TryWin(), "terminal stability");
+            for (int i = 0; i < 3; i++)
+                Require(revoked[i] == (select.Winner == i ? 0 : 1), "late/armed loser retirement");
+        }
+        Console.WriteLine("NET_SELECT_COMMIT_CANCEL_RACE_PASS rounds=256");
+    }
+
+    private static void WinnerRevokerReleasedOnlyOnCommit()
+    {
+        using var select = new SelectArbiter(2);
+        var winner = select.RegisterCase(0);
+        var loser = select.RegisterCase(1);
+        int winnerCalls = 0, loserCalls = 0;
+        winner.Arm(() => winnerCalls++); loser.Arm(() => loserCalls++);
+        Require(select.RetainedRevokerCount == 2, "pending revokers retained");
+        Require(!winner.TryWin(() => false) && select.RetainedRevokerCount == 2, "failed commit retains authority");
+        try { winner.TryWin(() => throw new InvalidOperationException("failed")); }
+        catch (InvalidOperationException e) when (e.Message == "failed") { }
+        Require(select.RetainedRevokerCount == 2, "throw retains authority");
+        Require(winner.TryWin() && select.RetainedRevokerCount == 0, "winner drops capture");
+        Require(winnerCalls == 0 && loserCalls == 1, "only loser revoked");
+        winner.Arm(() => winnerCalls++);
+        Require(select.RetainedRevokerCount == 0 && !select.Cancel() && winnerCalls == 0, "late winner never retained");
+        Console.WriteLine("NET_WINNER_REVOKER_RELEASE_PASS");
+    }
+
     public static void Run()
     {
         FirstWinnerRevokesLosersExactlyOnce();
@@ -293,5 +483,9 @@ internal static class SelectArbiterSelfTest
         NestedDifferentArbitersPreserveReentryIsolation();
         DisposeCancelsLiveRegistrations();
         ValidationFailsClosed();
+        ExhaustiveLateArmTrace();
+        ExhaustiveThreeCaseTrace();
+        ConcurrentCommitCancelAndLateArm();
+        WinnerRevokerReleasedOnlyOnCommit();
     }
 }

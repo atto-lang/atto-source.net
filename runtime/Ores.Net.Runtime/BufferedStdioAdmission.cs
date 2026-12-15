@@ -51,6 +51,10 @@ public sealed class BufferedStdioAdmission
     public int PendingBytes => pendingBytes;
     public int RetainedReceipts => ready.Count;
     public bool Drained => AcceptedRecords == 0;
+    // Owner-lane queue observation only; not a host flush receipt.
+    // Terminal failure is visible before physical sink retirement.
+    public Result? ShutdownDrainStatus => failed ? Result.Failed :
+        sealedAdmission && Drained ? Result.Accepted : null;
     private bool Fits(int bytes) => AcceptedRecords < recordsLimit && bytes <= bytesLimit - acceptedBytes;
     private void Commit(ulong id, byte[] payload)
     {
@@ -66,6 +70,24 @@ public sealed class BufferedStdioAdmission
             Commit(w.Ticket.Id, w.Payload);
             ready.Add(new(w.Ticket, Result.Accepted));
         }
+    }
+    // Pending here means no commit, ticket, or waiter was created. The caller
+    // must use owned Admit on pressure, never spin on a scheduler carrier.
+    public Result TryAdmitImmediate(Owner owner, string text)
+    {
+        if (owner.Execution == 0 || owner.Generation == 0 || text is null) return Result.Invalid;
+        if (failed) return Result.Failed;
+        if (sealedAdmission) return Result.Closed;
+        if (text.Length > 65536) return Result.Oversize;
+        int bytes;
+        try { bytes = StrictUtf8.GetByteCount(text); }
+        catch (EncoderFallbackException) { return Result.Invalid; }
+        if (bytes > 65536 || bytes > bytesLimit) return Result.Oversize;
+        if (next == ulong.MaxValue) return Result.Quota;
+        if (waiting.Count != 0 || !Fits(bytes)) return Result.Pending;
+        byte[] payload = StrictUtf8.GetBytes(text);
+        Commit(++next, payload);
+        return Result.Accepted;
     }
     public Result Admit(Owner owner, string text, out Ticket ticket)
     {

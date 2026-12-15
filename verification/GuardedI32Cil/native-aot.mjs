@@ -3,7 +3,10 @@ import {readFileSync,writeFileSync,mkdirSync,existsSync,rmSync,copyFileSync} fro
 import {join,resolve} from 'node:path';
 import {createHash} from 'node:crypto';
 import {spawnSync} from 'node:child_process';
-const [source,compiler,work]=process.argv.slice(2).map(x=>resolve(x));
+const args=process.argv.slice(2);
+assert.ok(args.length===3||(args.length===4&&args[3]==='--full'),'usage: native-aot.mjs SOURCE COMPILER WORK [--full]');
+const full=args.length===4;
+const [source,compiler,work]=args.slice(0,3).map(x=>resolve(x));
 const raw=readFileSync(join(source,'verification/GuardedI32Cil/checked-i32-guarded-guest-v1.json'));
 assert.equal(createHash('sha1').update('blob '+raw.length+'\0').update(raw).digest('hex'),'feb5b7b3ddeb226af4a96005c87be33821390470');
 const m=JSON.parse(raw);
@@ -29,9 +32,9 @@ function execute(c,mode,negative){
  console.log('NATIVE_AOT_GUEST',c.id,mode?'static':'runtime',createHash('sha256').update(bytes).digest('hex'));
 }
 try{
- for(const id of ['upper','rhs-and','rhs-or']){const c=m.positive.find(x=>x.id===id);assert.ok(c);for(const mode of [false,true])execute(c,mode,false);}
- for(const id of ['unsafe-rhs-and','unsafe-rhs-or','min-negation']){const c=m.negative.find(x=>x.id===id);assert.ok(c);execute(c,false,true);}
+ for(const id of (full?m.positive.map(x=>x.id):['upper','rhs-and','rhs-or'])){const c=m.positive.find(x=>x.id===id);assert.ok(c);for(const mode of [false,true])execute(c,mode,false);}
+ for(const id of (full?m.negative.map(x=>x.id):['unsafe-rhs-and','unsafe-rhs-or','min-negation'])){const c=m.negative.find(x=>x.id===id);assert.ok(c);execute(c,false,true);}
  for(const c of m.negative){const {a,r}=emit(c,true,join(work,c.id+'-denied'));assert.equal(r.status,2,c.id);assert.ok(!existsSync(a));assert.match(r.stderr,/E_CHECKED_I32_UNPROVEN/);denials++;}
- assert.deepEqual([values,traps,denials,native],[54,3,8,9]);
- console.log('NET_I32_NATIVE_AOT_SUBSET_PASS values=54 traps=3 static_denials=8 native_executables=9');
+ assert.deepEqual([values,traps,denials,native],full?[180,8,8,28]:[54,3,8,9]);
+ console.log(full?'NET_I32_NATIVE_AOT_FULL_PASS values=180 traps=8 static_denials=8 native_executables=28':'NET_I32_NATIVE_AOT_SUBSET_PASS values=54 traps=3 static_denials=8 native_executables=9');
 }finally{rmSync(work,{recursive:true,force:true});}

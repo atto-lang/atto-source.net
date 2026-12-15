@@ -136,8 +136,58 @@ internal static class StructuredSourceTests
         RejectFeature("fnc main():int{return false ? 7 : {};}", "E_VALUE_ARM");
     }
 
+    public static void RunTemporalRankMut()
+    {
+        var parsed = OresStructuredParser.Parse("fnc main():int{let mut int i=0; while i<3 do set i <- i+1; done return i;}");
+        Require(parsed.Body.Count == 3 && parsed.Body[0] is StructuredLet { Kind: StructuredBindingKind.Let },
+            "explicit mut scalar loop binding keeps checked mutable local identity");
+        _ = OresStructuredParser.Parse("fnc main():int{let mut bool b=false; set b <- true; if b then return 42; fi return 7;}");
+        // The earlier collection boundary must continue to reject array literals.
+        RejectFeature("fnc main():int{let mut Array<int> x=[1];return 0;}", "E_SAFE_COLLECTION_ACCESS_UNSUPPORTED");
+        // Use a source without collection syntax to exercise the new qualifier gate itself.
+        RejectFeature("fnc main():int{let mut x=42;return x;}", "E_MUT_LOCAL_SCALAR_ONLY");
+        RejectFeature("fnc main():int{let mut Option<int> x=None;return 0;}", "E_MUT_LOCAL_SCALAR_ONLY");
+        RejectFeature("fnc main():int{let mut int i=0;set i <- false;return i;}", "Assignment has wrong type");
+        RejectFeature("fnc main():int{const int i=0;set i <- 1;return i;}", "E_IMMUTABLE_REBIND");
+    }
+
+    public static void RunTemporalRankGuardChain()
+    {
+        // Check first/middle/last and no-match paths with the full-size
+        // guard chain. The unchanged canonical guest is a separate AOT lane.
+        foreach (int target in new[] { 0, 31, 65, 99 })
+        {
+            string chain = "fnc main():int{let int target=" + target + ";" +
+                string.Concat(Enumerable.Range(0,66).Select(i =>
+                    "if target eq " + i + " then return " + (i+1) + "; fi ")) +
+                "return 100;}";
+            var cfg = OresStructuredCfgLowering.Lower(chain);
+            Require(CfgReferenceEvaluator.Evaluate(cfg) == (target < 66 ? target+1 : 100),
+                "shared literal return preserves first matching guard");
+        }
+        // Do not speculate a later condition after an earlier true guard.
+        string early = "fnc main():int{let int zero=0;if true then return 42; fi " +
+            string.Concat(Enumerable.Range(0,65).Select(i =>
+                "if 1/zero eq " + i + " then return 7; fi ")) + "return 100;}";
+        Require(CfgReferenceEvaluator.Evaluate(OresStructuredCfgLowering.Lower(early)) == 42,
+            "shared literal return does not evaluate later failing guards");
+        string tooLarge = "fnc main():int{" +
+            string.Concat(Enumerable.Range(0,128).Select(i =>
+                "if false then return " + i + "; fi ")) + "return 100;}";
+        try { _ = OresStructuredCfgLowering.Lower(tooLarge); }
+        catch (FormatException error)
+        {
+            Require(error.Message.Contains("block budget", StringComparison.OrdinalIgnoreCase),
+                "unchanged block budget must reject oversized chain: " + error.Message);
+            return;
+        }
+        throw new Exception("Oversized guard chain incorrectly admitted");
+    }
+
     public static void Run()
     {
+        RunTemporalRankGuardChain();
+        RunTemporalRankMut();
         // These are admission gates, not guest parity. The compiler must
         // reject until registration, unwind and lifetime lowering are real.
         foreach (string registration in new[] {
@@ -476,7 +526,8 @@ pub async routine main(): void {
                "fnc main():int{const x=inc(41);x=0;return x;}",
             "runtime-initialized untyped const must still deny assignment");
         foreach (string spelling in new[] { "int x=inc(41);", "const int x=inc(41);",
-            "const x:int=inc(41);", "const x as int=inc(41);" })
+            "const x:int=inc(41);", "const x as int=inc(41);",
+            "@x=inc(41);", "@ x:int=inc(41);", "@ int x=inc(41);", "int @x=inc(41);" })
         {
             var runtime = OresStructuredParser.Parse(
                 "fnc inc(int p):int{return p+1;}fnc main():int{" + spelling + "return x;}");
@@ -487,7 +538,8 @@ pub async routine main(): void {
                 "runtime const remains immutable");
         }
         foreach (string spelling in new[] { "const mut int x=42;", "const mut x:int=42;",
-            "const mut x as int=42;", "const mut x=42;", "val int x=42;" })
+            "const mut x as int=42;", "const mut x=42;", "val int x=42;",
+            "@mut x=42;", "@ mut x:int=42;", "int @ mut x=42;", "val mut x=42;" })
         {
             var fixedLocal = OresStructuredParser.Parse("fnc main():int{" + spelling + "return x;}");
             Require(fixedLocal.Body[0] is StructuredLet {

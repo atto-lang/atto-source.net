@@ -115,6 +115,8 @@ internal sealed class CfgGuestResultEmitter
             CfgOpcode.GuestErrorIsType => Method("IsErrorType", Slot.Bool, Slot.Error, Slot.Text),
             CfgOpcode.GuestErrorHasMessage => Method("ErrorHasMessage", Slot.Bool, Slot.Error, Slot.Text),
             CfgOpcode.GuestTextEqual or CfgOpcode.GuestTextNotEqual => Method("TextEquals", Slot.Bool, Slot.Text, Slot.Text),
+            CfgOpcode.GuestTextConcat => Method("ConcatText", Slot.Text, Slot.Text, Slot.Text),
+            CfgOpcode.GuestTextReplaceLiteral => Method("ReplaceLiteralText", Slot.Text, Slot.Text, Slot.Text, Slot.Text),
             CfgOpcode.ResultOk => Method("Ok", Slot.Result, Slot.I64),
             CfgOpcode.ResultOkOption => Method("OkOption", Slot.Result, Slot.Bool, Slot.I64),
             CfgOpcode.TrapNormalizeOption => Method("NormalizeTrapOption", Slot.Result, Slot.Bool, Slot.I64),
@@ -135,6 +137,8 @@ internal sealed class CfgGuestResultEmitter
         if (method.IsNil) return false;
         if (op.Left is int left) il.LoadLocal(left);
         if (op.Right is int right) il.LoadLocal(right);
+        if (op.Opcode == CfgOpcode.GuestTextReplaceLiteral)
+            foreach (int argument in op.Arguments!) il.LoadLocal(argument);
         if (op.TextOperand is string text) il.LoadString(metadata.GetOrAddUserString(text));
         il.Call(method);
         if (op.Opcode == CfgOpcode.GuestTextNotEqual)

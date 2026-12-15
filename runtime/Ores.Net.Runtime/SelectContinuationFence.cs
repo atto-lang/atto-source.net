@@ -162,6 +162,37 @@ public sealed class SelectContinuationFence
         return true;
     }
 
+    /// <summary>
+    /// Trusted host retains physical I/O credit before starting an operation.
+    /// Dispose only after physical completion, not observer cancellation.
+    /// Shares the same capacity and generation fence as claimed callbacks.
+    /// </summary>
+    public Execution? TryRetainExternal(ulong expectedGeneration)
+    {
+        lock (_gate)
+        {
+            if (_closed || expectedGeneration != _generation ||
+                _executing >= _freeCount) return null;
+            var lease = new Execution(this, _generation);
+            _executing++;
+            return lease;
+        }
+    }
+
+    // Internal trusted commit boundary: no notification or arbitrary guest code.
+    // Caller owns all endpoint locks; lock order is channel rank -> fence.
+    // No fence method may acquire channel locks.
+    internal bool TryCommitClaimed(Execution lease, Action commit)
+    {
+        lock (_gate)
+        {
+            if (_closed || !ReferenceEquals(lease.Owner, this) ||
+                lease.Generation != _generation || !lease.Active) return false;
+            commit();
+            return true;
+        }
+    }
+
     public sealed class Execution : IDisposable
     {
         private readonly SelectContinuationFence _owner;
@@ -171,6 +202,7 @@ public sealed class SelectContinuationFence
             _owner = owner;
             Generation = generation;
         }
+        internal SelectContinuationFence Owner => _owner;
         public ulong Generation { get; }
         public bool Active { get { lock (_owner._gate) return _active; } }
         public bool Close()

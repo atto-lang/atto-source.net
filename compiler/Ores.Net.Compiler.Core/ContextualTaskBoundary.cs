@@ -12,6 +12,20 @@ internal static class ContextualTaskBoundary
 {
     internal static bool OpensBlock(string source, int index)
     {
+        int next = SkipTrivia(source, index);
+        return next < source.Length && source[next] == '{';
+    }
+
+    internal static void RejectRemovedRtFail(string source, int index, int offset)
+    {
+        int next = SkipTrivia(source, index);
+        if (source.AsSpan(next).StartsWith("fail", StringComparison.Ordinal) &&
+            PortableUnicodeIdentifier.PartWidth(source, next + 4) == 0)
+            throw new FormatException($"E_REMOVED_RT_FAIL: use typed throw! or raise! at offset {offset}");
+    }
+
+    private static int SkipTrivia(string source, int index)
+    {
         while (index < source.Length)
         {
             if (char.IsWhiteSpace(source[index]))
@@ -54,9 +68,9 @@ internal static class ContextualTaskBoundary
                 }
                 continue;
             }
-            return source[index] == '{';
+            return index;
         }
-        return false;
+        return index;
     }
 }
 
