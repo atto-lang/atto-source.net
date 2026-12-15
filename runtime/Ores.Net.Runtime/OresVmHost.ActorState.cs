@@ -236,8 +236,12 @@ public sealed partial class OresVmHost
                 CheckTurn(state, _actor, _turn);
                 CheckRunningTurn(_actor, _turn);
                 CheckScheduledCarrierThread(_turn);
-                if (_turn.CancellationRequested || !_turn.ManagedContinuation)
+                if (!_turn.ManagedContinuation)
                     throw new InvalidOperationException("selection owner unavailable");
+                // This is a cancellation of this exact scheduled receive,
+                // not an unexpected failure of the entire actor pump.
+                if (_turn.CancellationRequested)
+                    throw new ScheduledActorTurnCancelledException();
                 return _turn.SelectionFence ??= new SelectContinuationFence(_turn.Generation, maxTickets: 1);
             }
         }

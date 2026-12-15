@@ -108,6 +108,69 @@ internal static class ActorPumpCombinationSelfTest
             finally { timers.DisposeAsync().AsTask().GetAwaiter().GetResult(); }
         }
         Check(timers.Outstanding == 0);
+        CheckStopBeforeAdmission();
         Console.WriteLine("NET_ACTOR_PUMP_COMBINATION_PASS");
+    }
+    private static void CheckStopBeforeAdmission()
+    {
+        var host = new OresVmHost(maxTenants: 1);
+        var tenant = host.CreateIsolate("pump-combo-stop", maxActors: 1);
+        host.Start(tenant);
+        var actor = host.RegisterActor(tenant, 1, serial: true);
+        host.ConfigureNamedActorState(tenant, actor, "Combo", "Combo|1:I",
+            new[] { new OresVmHost.ActorStateField(OresVmHost.ActorStateScalarKind.Int64) });
+        var scheduler = host.CreateTrustedScheduler();
+        var a = new SelectableI64Channel(1, 2);
+        var b = new SelectableI64Channel(1, 2);
+        Check(a.TryWrite(41) && b.TryWrite(42));
+        var timers = new PolicyCombinationTimerQueueV1(1);
+        using var stop = new CancellationTokenSource();
+        using var release = new ManualResetEventSlim();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var sibling = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        OresVmHost.ActorTurnTicket? turn = null;
+        var timeout = TimeSpan.FromSeconds(10);
+        var pump = scheduler.RunPumpAsync(tenant, actor, "Combo|1:I", (scope, data) =>
+        {
+            if (data.Span[0] == 1)
+            {
+                turn = actor.ActiveTurn;
+                entered.TrySetResult();
+                Check(release.Wait(timeout)); // deterministic test seam before selection admission
+                var operation = scope.CreateCombinationOperation(new[] { a, b }, 2,
+                    new ReadyPolicyStateV1.Config(0,0,0,0,0), 2, timers);
+                return operation.Await(scope, (_, _) =>
+                    throw new Exception("cancelled selection committed"));
+            }
+            Check(turn is not null && turn.Completed);
+            Check(a.Count == 1 && b.Count == 1 && a.PendingReaders == 0 && b.PendingReaders == 0);
+            sibling.TrySetResult();
+            return null;
+        }, _ => null, (_, _) => { }, stop.Token);
+        try
+        {
+            host.SendActor(tenant, actor, actor.CurrentRef, new byte[] { 1 });
+            entered.Task.WaitAsync(timeout).GetAwaiter().GetResult();
+            host.CancelActorTurn(tenant, actor, turn!);
+            release.Set();
+            host.SendActor(tenant, actor, actor.CurrentRef, new byte[] { 2 });
+            sibling.Task.WaitAsync(timeout).GetAwaiter().GetResult();
+            host.BeginShutdown(tenant);
+            pump.WaitAsync(timeout).GetAwaiter().GetResult();
+            Check(host.ActorReceiveSnapshot(tenant, actor).Live == 0);
+            host.RetireActor(tenant, actor);
+            host.CompleteShutdown(tenant);
+            host.Destroy(tenant);
+        }
+        finally
+        {
+            release.Set();
+            stop.Cancel();
+            try { pump.WaitAsync(timeout).GetAwaiter().GetResult(); }
+            catch (OperationCanceledException) { }
+            finally { timers.DisposeAsync().AsTask().GetAwaiter().GetResult(); }
+        }
+        Check(timers.Outstanding == 0);
+        Console.WriteLine("NET_ACTOR_COMBINATION_STOP_ADMISSION_PASS");
     }
 }
