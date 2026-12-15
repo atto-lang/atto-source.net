@@ -8,6 +8,7 @@ on:
       - 'build/**'
       - 'verification/assert-linux-class-computed-initializers.sh'
       - 'verification/formal/constructor-snapshot-order.smt2'
+      - 'verification/formal/constructor-unused-rhs-overflow.smt2'
       - '.github/workflows/class-computed-initializers-nativeaot.yml'
   workflow_dispatch:
 permissions:
@@ -40,6 +41,8 @@ jobs:
           z3 --version
           z3 -T:30 verification/formal/constructor-snapshot-order.smt2 > "$RUNNER_TEMP/proof"
           printf '%s\n' unsat unsat unsat sat sat | diff - "$RUNNER_TEMP/proof"
+          z3 -T:30 verification/formal/constructor-unused-rhs-overflow.smt2 > "$RUNNER_TEMP/overflow-proof"
+          printf '%s\n' unsat unsat sat sat | diff - "$RUNNER_TEMP/overflow-proof"
           bash -n verification/assert-linux-class-computed-initializers.sh
           bash verification/assert-linux-class-computed-initializers.sh | tee "$RUNNER_TEMP/constructor.log"
           grep -Fx 'NET_CLASS_COMPUTED_SUMMARY positive=4 runtime_traps=1 negative=6 failures=0' "$RUNNER_TEMP/constructor.log"
