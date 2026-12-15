@@ -526,7 +526,8 @@ pub async routine main(): void {
                "fnc main():int{const x=inc(41);x=0;return x;}",
             "runtime-initialized untyped const must still deny assignment");
         foreach (string spelling in new[] { "int x=inc(41);", "const int x=inc(41);",
-            "const x:int=inc(41);", "const x as int=inc(41);" })
+            "const x:int=inc(41);", "const x as int=inc(41);",
+            "@x=inc(41);", "@ x:int=inc(41);", "@ int x=inc(41);", "int @x=inc(41);" })
         {
             var runtime = OresStructuredParser.Parse(
                 "fnc inc(int p):int{return p+1;}fnc main():int{" + spelling + "return x;}");
@@ -537,7 +538,8 @@ pub async routine main(): void {
                 "runtime const remains immutable");
         }
         foreach (string spelling in new[] { "const mut int x=42;", "const mut x:int=42;",
-            "const mut x as int=42;", "const mut x=42;", "val int x=42;" })
+            "const mut x as int=42;", "const mut x=42;", "val int x=42;",
+            "@mut x=42;", "@ mut x:int=42;", "int @ mut x=42;", "val mut x=42;" })
         {
             var fixedLocal = OresStructuredParser.Parse("fnc main():int{" + spelling + "return x;}");
             Require(fixedLocal.Body[0] is StructuredLet {
