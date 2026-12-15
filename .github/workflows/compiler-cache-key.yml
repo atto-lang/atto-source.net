@@ -58,14 +58,16 @@ jobs:
           for lane in cold warm edit; do
             dotnet run --project "$work" --configuration Release --no-build -- "$work/persistent" "$lane"
           done
+          for cache in artifacts persistent; do
           for lane in cold warm edit; do
-            host="$work/host-$lane"
+            host="$work/host-$cache-$lane"
             mkdir -p "$host"
-            cp "$work/persistent/$lane.dll" "$host/OresGenerated.dll"
+            cp "$work/$cache/$lane.dll" "$host/OresGenerated.dll"
             printf '%s\n' '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net10.0</TargetFramework><PublishAot>true</PublishAot><SelfContained>true</SelfContained><InvariantGlobalization>true</InvariantGlobalization></PropertyGroup><ItemGroup><Reference Include="OresGenerated"><HintPath>OresGenerated.dll</HintPath><Private>true</Private></Reference></ItemGroup></Project>' > "$host/Host.csproj"
             printf '%s\n' 'return checked((int)Oreslang.Generated.OresProgram.Run());' > "$host/Program.cs"
             dotnet publish "$host/Host.csproj" -c Release -r linux-x64 -o "$host/out"
             rc=0; "$host/out/Host" || rc=$?
             if [ "$lane" = edit ]; then test "$rc" = 43; else test "$rc" = 42; fi
-            echo "INCREMENTAL_NET_NATIVEAOT|$lane|$rc"
+            echo "INCREMENTAL_NET_NATIVEAOT|$cache|$lane|$rc"
+          done
           done
