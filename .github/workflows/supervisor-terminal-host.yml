@@ -55,6 +55,10 @@ jobs:
           grep -Fx NET_TWO_AWAIT_ACTOR_FRAMES_TESTS_PASS supervisor-terminal.log
           grep -Fx NET_TRAPPED_ACTOR_AWAIT_TESTS_PASS supervisor-terminal.log
           grep -Fx NET_CAPTURED_ACTOR_TASKS_TESTS_PASS supervisor-terminal.log
+          dotnet run --project verification/Ores.Net.Tests/Ores.Net.Tests.csproj -c Release --no-build -- --actor-turn-select-fence | tee actor-turn-select.log
+          grep -Fx NET_ACTOR_TURN_SELECT_FENCE_PASS actor-turn-select.log
+          dotnet run --project verification/Ores.Net.Tests/Ores.Net.Tests.csproj -c Release --no-build -- --actor-pump-combination | tee actor-pump-combination.log
+          grep -Fx NET_ACTOR_PUMP_COMBINATION_PASS actor-pump-combination.log
       - name: Verify CLI-generated source identity and standalone NativeAOT actor frame
         shell: bash
         run: |
@@ -78,3 +82,5 @@ jobs:
           grep -Fx NET_TWO_AWAIT_ACTOR_FRAMES_TESTS_PASS actor-await-native.log
           grep -Fx NET_TRAPPED_ACTOR_AWAIT_TESTS_PASS actor-await-native.log
           grep -Fx NET_CAPTURED_ACTOR_TASKS_TESTS_PASS actor-await-native.log
+          grep -Fx NET_ACTOR_TURN_SELECT_FENCE_PASS actor-await-native.log
+          grep -Fx NET_ACTOR_PUMP_COMBINATION_PASS actor-await-native.log

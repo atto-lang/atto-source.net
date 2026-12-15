@@ -11,6 +11,18 @@ internal static class StaticSelectAdmission
     internal static FormatException Unsupported(int offset) =>
         new($"{Diagnostic} at offset {offset}");
 
+    internal static FormatException Retired(int offset) =>
+        new($"E_SELECT_RETIRED: nb select is retired; use select or await select. {Diagnostic} at offset {offset}");
+
+    // Check from the end of the lexed nb token, not by searching source text.
+    // A contiguous hyphenated alias is retired too; ordinary select(...) calls
+    // are not mistaken for a static body by the existing contextual lookahead.
+    internal static bool FollowedByRetiredSelect(string source, int offset) =>
+        FollowedByStaticSelect(source, offset) ||
+        (offset < source.Length && source[offset] == '-' &&
+            offset + 1 < source.Length && source[offset + 1] == 's' &&
+            FollowedByStaticSelect(source, offset + 1));
+
     internal static bool FollowedByStaticSelect(string source, int offset)
     {
         int i = offset;
