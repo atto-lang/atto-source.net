@@ -128,3 +128,91 @@ for(int seq=0;seq<32768;seq++){
 }
 Check(traces==65536&&edges==327680);
 Console.WriteLine($"NET_COMBINATION_WAIT_PASS traces={traces} transitions={edges}");
+
+ // Cross-thread producers only signal readiness; only Pump commits.
+{
+    var cs=Make();var f=new SelectContinuationFence(maxTickets:1);
+    using var w=new PolicyCombinationWaitV1(cs,2,new Config(0,0,0,0,0),2,f);
+    w.Begin();Check(w.Readiness.IsCompleted);
+    Check(w.Pump(0).Status==Probe.Kind.Miss);
+    var receipt=w.Readiness;
+    Check(!receipt.IsCompleted&&ReferenceEquals(receipt,w.Readiness));
+    var producer=new Thread(()=>{Check(cs[0].TryWrite(41));});
+    producer.Start();Check(producer.Join(TimeSpan.FromSeconds(5)));
+    Check(receipt.IsCompletedSuccessfully&&w.Dirty&&cs[0].Count==1);
+    Check(w.Pump(0).Status==Probe.Kind.Miss);
+    var second=w.Readiness;
+    Check(!second.IsCompleted&&!ReferenceEquals(receipt,second));
+    Check(cs[1].TryWrite(42));
+    Check(second.IsCompletedSuccessfully&&w.Pump(0).Status==Probe.Kind.Value);
+    w.Begin();Check(w.Pump(0).Status==Probe.Kind.Miss);
+    var retired=w.Readiness;Check(!retired.IsCompleted&&w.Cancel());
+    Check(retired.IsCompletedSuccessfully);
+    w.Begin();Check(w.Pump(0).Status==Probe.Kind.Miss);
+    var fresh=w.Readiness;Check(!fresh.IsCompleted&&!ReferenceEquals(retired,fresh));
+    Check(w.Cancel()&&fresh.IsCompletedSuccessfully);
+}
+{
+    var cs=Make();var f=new SelectContinuationFence(maxTickets:1);
+    using var w=new PolicyCombinationWaitV1(cs,2,new Config(1,10,0,0,0),2,f);
+    foreach(var c in cs)Check(c.TryWrite(1)&&c.TryWrite(2));
+    w.Begin();Check(w.Pump(0).Status==Probe.Kind.Value);
+    w.Begin();Check(w.Pump(0).NextTick==10);
+    var token=w.Deadline!;var ready=w.Readiness;
+    Check(!ready.IsCompleted&&!w.NotifyDeadline(token,9)&&!ready.IsCompleted);
+    var producer=new Thread(()=>Check(w.NotifyDeadline(token,10)));
+    producer.Start();Check(producer.Join(TimeSpan.FromSeconds(5)));
+    Check(ready.IsCompletedSuccessfully&&cs.All(c=>c.Count==1));
+    Check(w.Pump(10).Status==Probe.Kind.Value);
+}
+Console.WriteLine("NET_COMBINATION_ADVISORY_READINESS_PASS");
+
+ // One real shared timer drives two logical waits, but never consumes a channel.
+{
+    var timer=new PolicyCombinationTimerQueueV1(2);
+    var a=Make();var b=Make();
+    using var x=new PolicyCombinationWaitV1(a,2,new Config(1,50_000_000,0,0,0),2,new SelectContinuationFence(maxTickets:1));
+    using var y=new PolicyCombinationWaitV1(b,2,new Config(1,75_000_000,0,0,0),2,new SelectContinuationFence(maxTickets:1));
+    foreach(var c in a.Concat(b))Check(c.TryWrite(41)&&c.TryWrite(42));
+    long now=timer.Now;
+    x.Begin();y.Begin();Check(x.Pump(now).Status==Probe.Kind.Value&&y.Pump(now).Status==Probe.Kind.Value);
+    x.Begin();y.Begin();Check(x.Pump(now).NextTick==now+50_000_000&&y.Pump(now).NextTick==now+75_000_000);
+    var tx=x.Deadline!;var ty=y.Deadline!;var rx=x.Readiness;var ry=y.Readiness;
+    timer.Arm(x,tx);timer.Arm(y,ty);
+    Check(rx.Wait(TimeSpan.FromSeconds(5))&&ry.Wait(TimeSpan.FromSeconds(5)));
+    Check(timer.Now>=ty.Tick&&a.Concat(b).All(c=>c.Count==1));
+    Check(x.Pump(timer.Now).Status==Probe.Kind.Value&&y.Pump(timer.Now).Status==Probe.Kind.Value);
+    timer.DisposeAsync().AsTask().GetAwaiter().GetResult();
+    Check(timer.Outstanding==0);
+    timer.DisposeAsync().AsTask().GetAwaiter().GetResult();
+}
+{
+    var timer=new PolicyCombinationTimerQueueV1(1);
+    var cs=Make();
+    using var w=new PolicyCombinationWaitV1(cs,2,new Config(1,30_000_000_000,0,0,0),2,new SelectContinuationFence(maxTickets:1));
+    foreach(var c in cs)Check(c.TryWrite(1)&&c.TryWrite(2));
+    long now=timer.Now;w.Begin();Check(w.Pump(now).Status==Probe.Kind.Value);
+    w.Begin();w.Pump(now);var old=w.Deadline!;var oldReg=timer.Arm(w,old);
+    bool duplicate=false;
+    try {timer.Arm(w,old);} catch(InvalidOperationException){duplicate=true;}
+    Check(duplicate&&timer.Outstanding==1);
+    var other=Make();
+    using(var v=new PolicyCombinationWaitV1(other,2,new Config(1,30_000_000_000,0,0,0),2,new SelectContinuationFence(maxTickets:1))){
+        foreach(var c in other)Check(c.TryWrite(1)&&c.TryWrite(2));
+        v.Begin();Check(v.Pump(now).Status==Probe.Kind.Value);
+        v.Begin();v.Pump(now);
+        bool full=false;try{timer.Arm(v,v.Deadline!);}catch(InvalidOperationException){full=true;}
+        Check(full&&timer.Outstanding==1&&v.Cancel());
+    }
+    Check(oldReg.Cancel()&&!oldReg.Cancel()&&timer.Outstanding==0&&w.Cancel());
+    w.Begin();w.Pump(now);var fresh=w.Deadline!;var receipt=w.Readiness;
+    bool stale=false;try{timer.Arm(w,old);}catch(InvalidOperationException){stale=true;}
+    Check(stale&&!ReferenceEquals(old,fresh));
+    var freshReg=timer.Arm(w,fresh);Check(!oldReg.Cancel()&&timer.Outstanding==1);
+    timer.DisposeAsync().AsTask().GetAwaiter().GetResult();
+    Check(timer.Outstanding==0&&!freshReg.Cancel()&&!receipt.IsCompleted);
+    Check(w.Cancel()&&receipt.IsCompletedSuccessfully);
+    bool closed=false;try{timer.Arm(w,fresh);}catch(ObjectDisposedException){closed=true;}
+    Check(closed);
+}
+Console.WriteLine("NET_COMBINATION_SHARED_PHYSICAL_TIMER_PASS");
