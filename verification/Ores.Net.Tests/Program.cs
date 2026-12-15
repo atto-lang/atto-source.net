@@ -9,6 +9,12 @@ if (args.Length == 2 && args[0] == "--electrical-dimensions-cil")
     return;
 }
 
+if (args is ["--actor-pump-combination"])
+{
+    ActorPumpCombinationSelfTest.Run();
+    return;
+}
+
 if (args is ["--actor-turn-select-fence"])
 {
     ActorTurnSelectFenceSelfTest.Run();
