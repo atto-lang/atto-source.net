@@ -80,6 +80,7 @@ public sealed partial class OresVmHost
         // Only the owning host gate may mint/close this per-logical-turn fence.
         // No actor pointer or physical carrier is held by the fence itself.
         internal SelectContinuationFence? SelectionFence { get; set; }
+        internal ActorCombinationOperation? SelectionOperation { get; set; }
         internal void RequestCancellation()
         {
             // The fence's lock linearizes cancellation against channel commit.
@@ -607,6 +608,12 @@ public sealed partial class OresVmHost
         if (turn.SelectionFence is { } fence)
         {
             fence.Close();
+            // The scheduled segment has returned. Dispose subscriptions and
+            // advisory timer registration before dropping logical admission.
+            // A claimed timer callback retains only its old wait/fence, never
+            // actor state or a dispatch scope; the timer service drains it.
+            turn.SelectionOperation?.Retire();
+            turn.SelectionOperation = null;
             if (!fence.RetirementReady)
                 throw new InvalidOperationException("selection execution has not physically retired");
         }
