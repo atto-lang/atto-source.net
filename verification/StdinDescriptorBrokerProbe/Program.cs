@@ -368,3 +368,40 @@ static void PairSelectionCommit()
     Console.WriteLine("PASS pair selection commit: 16 histories, exact held tokens, retirement and loser replay");
 }
 PairSelectionCommit();
+
+static void SharedDescriptorGate()
+{
+    foreach(bool retireFirst in new[]{false,true}){
+        var g=new StdinStreamContinuation(8,16);var a=g.BeginRead();
+        Check(a.Result.Status==S.Pending&&g.Open().Status==S.ReadBusy&&g.BeginRead().Result.Status==S.ReadBusy);
+        var physical=g.Drive();Check(physical.Action==A.ReadChunk);
+        if(retireFirst)Check(g.Retire(a.Token));
+        Check(g.Abandon(a.Token)&&g.Dispatch(a.Token).Status==S.StaleLease);
+        if(!retireFirst)Check(g.Open().Status==S.ReadBusy&&g.Retire(a.Token));
+        var s=g.Open();Check(s.Status==S.Ok&&g.BeginRead().Result.Status==S.ConsumerBusy);
+        var b=g.ReserveNext(s.Token);Check(b.Result.Status==S.Pending&&b.Token!=a.Token);
+        Check(g.Drive().Action==A.Idle&&!g.Retire(a.Token));
+        Check(g.CompleteChunk(physical.Ticket,new byte[]{97,10,98,10,99,10})==C.Accepted);
+        Check(g.Drive().Action==A.Published&&g.Retire(b.Token)&&g.Dispatch(b.Token).Record=="a");
+        Check(g.BeginRead().Result.Status==S.ConsumerBusy&&g.Close(s.Token));
+        var c=g.BeginRead();Check(c.Result.Status==S.Pending&&g.Retire(c.Token));
+        Check(g.Drive().Action==A.Published&&g.Dispatch(c.Token).Record=="b");
+        var t=g.Open();var d=g.Next(t.Token);Check(d.Result.Status==S.Pending&&g.Retire(d.Token));
+        Check(g.Drive().Action==A.Published&&g.Dispatch(d.Token).Record=="c"&&g.Close(t.Token));
+        var e=g.ReserveRead();Check(e.Result.Status==S.Pending&&g.Retire(e.Token));var q=g.Drive();
+        Check(q.Action==A.ReadChunk&&g.CompleteChunk(q.Ticket,null)==C.Accepted);
+        Check(g.Drive().Action==A.Published&&g.Dispatch(e.Token).Status==S.Eof);
+        var f=g.BeginRead();Check(f.Result.Status==S.Pending&&g.Retire(f.Token)&&g.Dispatch(f.Token).Status==S.Eof);
+        g.Revoke();Check(g.Quiescent);
+    }
+    var xg=new StdinStreamContinuation(8,8);var yg=new StdinStreamContinuation(8,8);
+    var x=xg.ReserveRead();var y=yg.ReserveRead();var ap=xg.Drive();var bp=yg.Drive();
+    Check(xg.CompleteChunk(ap.Ticket,new byte[]{120,10})==C.Accepted&&xg.Drive().Action==A.Published&&xg.Retire(x.Token));
+    Check(yg.CompleteChunk(bp.Ticket,new byte[]{121,10})==C.Accepted&&yg.Drive().Action==A.Published);
+    Check(StdinStreamContinuation.CommitPair(xg,x.Token,yg,y.Token).Record=="x");
+    Check(yg.Open().Status==S.ReadBusy&&yg.Retire(y.Token));var sl=yg.Open();var z=yg.ReserveNext(sl.Token);
+    Check(yg.Retire(z.Token)&&yg.Dispatch(z.Token).Record=="y"&&yg.Close(sl.Token));
+    xg.Revoke();yg.Revoke();Check(xg.Quiescent&&yg.Quiescent);
+    Console.WriteLine("PASS shared descriptor gate: one-shot/stream handoff, physical replay and selection");
+}
+SharedDescriptorGate();
