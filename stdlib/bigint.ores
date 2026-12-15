@@ -1,4 +1,4 @@
-// Pure-Oreslang arbitrary-precision integer reference foundation.
+// Pure-AttoLang arbitrary-precision integer reference foundation.
 //
 // This deliberately does NOT define the reserved primitive `bigint` type yet.
 // The compiler rejects that spelling until every backend has a distinct
