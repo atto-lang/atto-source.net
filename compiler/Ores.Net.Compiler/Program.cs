@@ -18,6 +18,27 @@ if (launcherCheck)
     args = new[] { "check", args[2] };
 }
 
+if (args.Length > 0 && args[0] == "emit-finite-ontology-v1")
+{
+    try
+    {
+        if (args.Length != 3 || args[1].StartsWith("-", StringComparison.Ordinal) ||
+            Path.GetExtension(args[1]) != ".atto")
+            throw new FormatException("usage: oresnet emit-finite-ontology-v1 SOURCE.atto ONTOLOGY");
+        byte[] bytes = FrozenPackageArchive.ReadBounded(args[1], FiniteOntologySource.MaximumSourceBytes);
+        string source = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true)
+            .GetString(bytes);
+        var emitted = FiniteOntologySource.Compile(source, args[2]);
+        Console.Write(emitted.FiniteIr);
+        return 0;
+    }
+    catch (Exception ex) when (ex is FormatException or IOException or UnauthorizedAccessException or ArgumentException)
+    {
+        Console.Error.WriteLine("oresnet: " + ex.Message);
+        return 1;
+    }
+}
+
 // Explicit bounded Array source emission; no default-mode fallback.
 if (args.Length > 0 && args[0] == "emit-growing-array-host-backed-v1")
 {

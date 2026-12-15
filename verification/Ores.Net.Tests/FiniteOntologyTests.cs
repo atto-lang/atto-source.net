@@ -1,4 +1,5 @@
 using System.Text;
+using Ores.Net.Compiler;
 using Ores.Net.Runtime;
 
 internal static class FiniteOntologyTests
@@ -15,6 +16,7 @@ internal static class FiniteOntologyTests
 
     internal static void Run()
     {
+        SourceConcepts();
         var empty = Evaluate(string.Empty);
         Check(empty.Status == FiniteOntologyStatus.Complete && empty.Work == 1 && empty.Facts.Count == 0,
             "empty fixed point");
@@ -43,6 +45,52 @@ internal static class FiniteOntologyTests
         for (int graph = 0; graph < 512; graph++)
             CheckGraph(graph);
         Console.WriteLine("ATTO_FINITE_ONTOLOGY_NET_HOST_PASS graphs=512 cutoff_vectors=12");
+    }
+
+    private static void SourceConcepts()
+    {
+        const string source = """
+            // Declarations can follow their use.
+            define ontology DistributedSystems as
+                fact coordinates(coordinator, lease_protocol);
+                relation coordinates(Actor, Protocol);
+                constant lease_protocol: Protocol;
+                entity Protocol;
+                entity Actor;
+                constant coordinator: Actor;
+                entity Unused;
+            end
+            define ontology Testing as
+                entity Actor;
+                relation ready();
+                fact ready();
+            end
+            """;
+        var exported = FiniteOntologySource.Compile(source, "DistributedSystems");
+        Check(exported.Entities.SequenceEqual(new[] { "Actor", "Protocol", "Unused" }),
+            "include unused concepts in source metadata");
+        Check(exported.FiniteIr == Header + "C|coordinator|Actor\nC|lease_protocol|Protocol\n" +
+            "R|coordinates|Actor|Protocol\nF|coordinates|coordinator|lease_protocol\n", "canonical source export");
+        var closure = FiniteOntologyInference.Evaluate(Encoding.ASCII.GetBytes(exported.FiniteIr));
+        Check(closure.Status == FiniteOntologyStatus.Complete && closure.Facts.Count == 1,
+            "source-to-interchange-to-host execution");
+        Check(FiniteOntologySource.Compile(source, "Testing").FiniteIr == Header + "R|ready\nF|ready\n",
+            "separate concept scopes");
+        foreach (string mutant in new[]
+        {
+            source.Replace("Actor, Protocol", "Protocol, Actor", StringComparison.Ordinal),
+            source.Replace("entity Unused;", "entity Actor;", StringComparison.Ordinal),
+            source.Replace("constant lease_protocol: Protocol;", "", StringComparison.Ordinal),
+            source.Replace("fact ready();", "fact ready(); fact ready();", StringComparison.Ordinal),
+            source.Replace("entity Actor;", "entity Actor extends Parent;", StringComparison.Ordinal),
+            source.Replace("fact ready();", "rule goal: ready();", StringComparison.Ordinal),
+            source + "\0" + source,
+        })
+        {
+            try { _ = FiniteOntologySource.Compile(mutant, "DistributedSystems"); }
+            catch (FormatException) { continue; }
+            throw new Exception("Invalid ontology source produced an artifact");
+        }
     }
 
     private static void Rejected(FiniteOntologyResult result, FiniteOntologyStatus status) =>
