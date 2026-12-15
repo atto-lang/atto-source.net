@@ -755,6 +755,8 @@ public static partial class OresParser
                     if (after >= text.Length || text[after] is not (' ' or '\t' or '\r' or '\n' or '\v' or '\f'))
                         throw new FormatException($"E_BANG_KEYWORD_WHITESPACE: whitespace required after bang keyword at offset {start}");
                 }
+                if (word == "nb" && StaticSelectAdmission.FollowedByRetiredSelect(text, _i))
+                    throw StaticSelectAdmission.Retired(start);
                 if (word == "select" &&
                     StaticSelectAdmission.FollowedByStaticSelect(text, start))
                     throw StaticSelectAdmission.Unsupported(start);

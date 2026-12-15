@@ -72,6 +72,22 @@ internal static class StaticSelectAdmissionTests
     public static void Run()
     {
         PortableCountedAdmission();
+        // Preserve the unsupported static gate, but distinguish a retired
+        // spelling from a merely unimplemented canonical selection.
+        foreach (string prefix in new[] { "nb select", "nb-select", "do nb select", "do nb-select",
+                                         "await nb select", "nb /* trivia */ select" })
+        {
+            string source = prefix + "<int> { default: -> { return 42; } }";
+            RejectDiagnostic(() => OresParser.Parse(source), "E_SELECT_RETIRED", source);
+            RejectDiagnostic(() => OresStructuredParser.Parse(source), "E_SELECT_RETIRED", source);
+        }
+        Require(!StaticSelectAdmission.FollowedByRetiredSelect("select(3)", 0),
+            "ordinary contextual select call is not a retired static form");
+        Require(!StaticSelectAdmission.FollowedByRetiredSelect("selective<int>", 0),
+            "identifier prefix is not a retired select");
+        Require(!StaticSelectAdmission.FollowedByRetiredSelect("-selective<int>", 0),
+            "hyphenated identifier prefix is not a retired select");
+        Console.WriteLine("NET_RETIRED_SELECT_DIAGNOSTIC_PASS 12 lexical denials and 3 lookahead controls");
         // Typed static select must fail with the select-specific diagnostic in
         // both compiler entry points, even when trivia separates the tokens. It is
         // never silently downgraded to scalar arithmetic or a CPU execution region.
