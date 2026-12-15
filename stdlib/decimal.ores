@@ -352,16 +352,16 @@ define module decimal_math as
     return ratio_exponent + right.scale - left.scale;
   }
 
-  // Compare twice the remainder with the positive denominator, exactly.
+  // With 0 <= remainder < denominator, compare the two distances.
+  // Avoid doubling a bounded magnitude or allocating an extra high limb.
   // A tie increments only when the chosen mode requests it.
   fnc half_increment(
     &BigIntValue remainder,
     &BigIntValue denominator,
     bool increment_on_tie
   ): bool {
-    val BigIntValue two = bigint_math.from_int(2);
-    val BigIntValue doubled_remainder = bigint_math.mul(&remainder, &two);
-    val int halfway = bigint_math.compare(&doubled_remainder, &denominator);
+    val BigIntValue remaining = bigint_math.sub(&denominator, &remainder);
+    val int halfway = bigint_math.compare(&remainder, &remaining);
     return halfway > 0 || (halfway == 0 && increment_on_tie);
   }
 
