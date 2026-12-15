@@ -955,6 +955,7 @@ SuiteLedger.Run("AsyncInteropFailClosedTests.Run", () => AsyncInteropFailClosedT
 SuiteLedger.Run("EtsPgFailClosedTests.Run", () => EtsPgFailClosedTests.Run());
 await HostTaskObservationTests.Run();
 await AsyncSourceSliceTests.Run();
+FiniteOntologyTests.Run();
 SuiteLedger.Run("TaskI64SourceTests.Run", () => TaskI64SourceTests.Run());
 await RootTaskI64Tests.Run();
 
