@@ -242,6 +242,22 @@ public sealed partial class OresVmHost
             }
         }
 
+        internal void CheckCombinationOwner(ActorCombinationOperation operation)
+        {
+            lock (_host._gate)
+            {
+                CheckLive();
+                var state = _host.Check(_isolate);
+                CheckTurn(state, _actor, _turn);
+                CheckRunningTurn(_actor, _turn);
+                CheckScheduledCarrierThread(_turn);
+                if (!_turn.ManagedContinuation || !ReferenceEquals(_turn.SelectionOperation, operation))
+                    throw new InvalidOperationException("foreign combination operation");
+                if (_turn.CancellationRequested)
+                    throw new ScheduledActorTurnCancelledException();
+            }
+        }
+
         // One bounded policy activation per logical receive, reused across
         // successive groups. No new actor dispatcher or per-arm task.
         internal ActorCombinationOperation CreateCombinationOperation(

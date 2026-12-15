@@ -26,8 +26,9 @@ public sealed partial class OresVmHost
 
         private void CheckOwner(ActorDispatchScope scope)
         {
-            if (_retired || !ReferenceEquals(scope.GetSelectionFence(), _fence))
-                throw new InvalidOperationException("foreign or retired combination operation");
+            if (_retired)
+                throw new InvalidOperationException("retired combination operation");
+            scope.CheckCombinationOwner(this);
         }
 
         internal ActorPumpStep? Await(ActorDispatchScope scope,
@@ -35,7 +36,9 @@ public sealed partial class OresVmHost
         {
             ArgumentNullException.ThrowIfNull(onResult);
             CheckOwner(scope);
-            _wait.Begin();
+            try { _wait.Begin(); }
+            catch (InvalidOperationException) when (_fence.Closed)
+            { throw new ScheduledActorTurnCancelledException(); }
             return Advance(scope, onResult);
         }
 
