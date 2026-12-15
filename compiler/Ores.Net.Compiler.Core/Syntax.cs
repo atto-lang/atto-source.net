@@ -741,6 +741,8 @@ public static partial class OresParser
                     (text[_i] is >= 'A' and <= 'Z' or >= 'a' and <= 'z' or >= '0' and <= '9' or '_'))
                     _i++;
                 var word = text[start.._i];
+                if (word == "rt")
+                    ContextualTaskBoundary.RejectRemovedRtFail(text, _i, start);
                 // Mandatory whitespace follows the entire contextual keyword suffix.
                 // Keep exact inequality tokens distinct.
                 if ((word is "trap" or "throw" or "raise" or "panic" or "copy" or "take" or "move" or
