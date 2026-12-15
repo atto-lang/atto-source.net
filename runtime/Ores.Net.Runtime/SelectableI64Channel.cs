@@ -326,17 +326,22 @@ public sealed class SelectableI64Channel
         public enum Kind { Value, Miss, Exhausted, Cancelled }
         public readonly record struct Item(int Index, long Value);
         public readonly record struct Outcome(Kind Status, IReadOnlyList<Item> Values, long NextTick);
-        private readonly int _owner = Environment.CurrentManagedThreadId;
+        private readonly int _owner;
         private readonly SelectableI64Channel[] _channels;
         private readonly SelectableI64Channel[] _order;
         private readonly int _quorum;
         private readonly ReadyPolicyStateV1 _policy;
         private long _last = -1;
-        private bool _busy;
+        private int _busy;
 
         public PolicyCombinationProbe(SelectableI64Channel[] channels, int quorum,
             ReadyPolicyStateV1.Config config, int historyCapacity)
+            : this(channels, quorum, config, historyCapacity, false) { }
+
+        internal PolicyCombinationProbe(SelectableI64Channel[] channels, int quorum,
+            ReadyPolicyStateV1.Config config, int historyCapacity, bool serializedCarrierMigration)
         {
+            _owner = serializedCarrierMigration ? 0 : Environment.CurrentManagedThreadId;
             ArgumentNullException.ThrowIfNull(channels);
             if (channels.Length is < 2 or > 64 || quorum < 1 || quorum > channels.Length)
                 throw new ArgumentOutOfRangeException(nameof(quorum));
@@ -362,14 +367,14 @@ public sealed class SelectableI64Channel
         private Outcome TryReadCore(long now, SelectContinuationFence? fence,
             SelectContinuationFence.Execution? lease)
         {
-            if (Environment.CurrentManagedThreadId != _owner || _busy)
+            if ((_owner != 0 && Environment.CurrentManagedThreadId != _owner) ||
+                Interlocked.CompareExchange(ref _busy, 1, 0) != 0)
                 throw new InvalidOperationException("combination requires serialized owner");
-            if (now < 0 || now < _last)
-                throw new ArgumentOutOfRangeException(nameof(now), "invalid or backward clock");
-            _busy = true;
-            _last = now;
             try
             {
+                if (now < 0 || now < _last)
+                    throw new ArgumentOutOfRangeException(nameof(now), "invalid or backward clock");
+                _last = now;
                 var deadline = _policy.NextEligible(now);
                 switch (deadline.Kind)
                 {
@@ -441,7 +446,7 @@ public sealed class SelectableI64Channel
                 foreach (var batch in batches) batch?.Dispatch();
                 return outcome;
             }
-            finally { _busy = false; }
+            finally { Volatile.Write(ref _busy, 0); }
         }
     }
 
