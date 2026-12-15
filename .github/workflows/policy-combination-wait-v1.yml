@@ -40,7 +40,7 @@ jobs:
           grep -Fx 'NET_COMBINATION_WAIT_PASS traces=65536 transitions=327680' "$RUNNER_TEMP/policy-managed.log"
           grep -Fx NET_COMBINATION_ADVISORY_READINESS_PASS "$RUNNER_TEMP/policy-managed.log"
           grep -Fx NET_COMBINATION_SHARED_PHYSICAL_TIMER_PASS "$RUNNER_TEMP/policy-managed.log"
-          grep -E '^NET_STOP_RACE_PASS total=256 committed=[0-9]+ cancelled=[0-9]+
+          grep -E '^NET_STOP_RACE_PASS total=256 committed=[0-9]+ cancelled=[0-9]+$' "$RUNNER_TEMP/policy-managed.log"
       - run: >
           dotnet publish tests/Atto.PolicyCombinationWait.Host/Atto.PolicyCombinationWait.Host.csproj
           -c Release -r linux-x64 -p:PublishAot=true -p:SelfContained=true
@@ -52,17 +52,4 @@ jobs:
           grep -Fx 'NET_COMBINATION_WAIT_PASS traces=65536 transitions=327680' "$RUNNER_TEMP/policy-native.log"
           grep -Fx NET_COMBINATION_ADVISORY_READINESS_PASS "$RUNNER_TEMP/policy-native.log"
           grep -Fx NET_COMBINATION_SHARED_PHYSICAL_TIMER_PASS "$RUNNER_TEMP/policy-native.log"
-          grep -E '^NET_STOP_RACE_PASS total=256 committed=[0-9]+ cancelled=[0-9]+
- "$RUNNER_TEMP/policy-managed.log"
-      - run: >
-          dotnet publish tests/Atto.PolicyCombinationWait.Host/Atto.PolicyCombinationWait.Host.csproj
-          -c Release -r linux-x64 -p:PublishAot=true -p:SelfContained=true
-          -o "${{ runner.temp }}/policy-wait-native"
-      - run: '"${{ runner.temp }}/policy-wait-native/Atto.PolicyCombinationWait.Host"'
- "$RUNNER_TEMP/policy-native.log"
- "$RUNNER_TEMP/policy-managed.log"
-      - run: >
-          dotnet publish tests/Atto.PolicyCombinationWait.Host/Atto.PolicyCombinationWait.Host.csproj
-          -c Release -r linux-x64 -p:PublishAot=true -p:SelfContained=true
-          -o "${{ runner.temp }}/policy-wait-native"
-      - run: '"${{ runner.temp }}/policy-wait-native/Atto.PolicyCombinationWait.Host"'
+          grep -E '^NET_STOP_RACE_PASS total=256 committed=[0-9]+ cancelled=[0-9]+$' "$RUNNER_TEMP/policy-native.log"
