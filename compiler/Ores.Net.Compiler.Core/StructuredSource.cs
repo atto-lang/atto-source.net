@@ -1312,6 +1312,8 @@ public static partial class OresStructuredParser
             {
                 index = PortableUnicodeIdentifier.End(source, index);
                 string word = source[offset..index];
+                if (word == "rt")
+                    ContextualTaskBoundary.RejectRemovedRtFail(source, index, offset);
                 // Check complete keyword suffix before any effect token is consumed.
                 if ((word is "trap" or "throw" or "raise" or "panic" or "copy" or "take" or "move" or
                     "borrow" or "share" or "pin" or "drop" or "pipe" or "rpipe" or "stop" or "expand") &&
