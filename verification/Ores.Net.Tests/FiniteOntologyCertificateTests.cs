@@ -138,6 +138,32 @@ internal static class FiniteOntologyCertificateTests
             }
 
         Check(valid == 1536 && mutants == 3370 && cuts == 4542);
+        // Prefix identifiers distinguish tuple order from pipe-delimited input-record order.
+        string[] names = { "a", "a-", "a.", "a0", "a:", "aA", "a_", "aa", "b" };
+        int differentWireOrder = 0;
+        for (int mask = 0; mask < 512; mask++)
+        {
+            var rows = new List<string>();
+            for (int i = 0; i < names.Length; i++)
+                if ((mask & (1 << i)) != 0)
+                    for (int j = 0; j < names.Length; j++)
+                        if ((j + mask) % 3 == 0)
+                            rows.Add("F|" + names[i] + "|" + names[j]);
+            var wire = H + string.Concat(names.Select(n => "C|" + n + "|N").OrderBy(x => x, StringComparer.Ordinal).Select(x => x + "\n"))
+                + string.Concat(names.Select(n => "R|" + n + "|N").OrderBy(x => x, StringComparer.Ordinal).Select(x => x + "\n"))
+                + string.Concat(rows.OrderBy(x => x, StringComparer.Ordinal).Select(x => x + "\n"));
+            // Independent component comparator, not delimiter-key sorting.
+            var expected = rows.OrderBy(x => x.Split('|')[1], StringComparer.Ordinal)
+                .ThenBy(x => x.Split('|')[2], StringComparer.Ordinal).ToArray();
+            if (!expected.SequenceEqual(rows.OrderBy(x => x, StringComparer.Ordinal))) differentWireOrder++;
+            var evaluated = FiniteOntologyInference.Evaluate(Encoding.ASCII.GetBytes(wire));
+            var checkedTrace = Verify(wire, T);
+            Check(evaluated.Status == FiniteOntologyStatus.Complete && evaluated.Facts.SequenceEqual(expected));
+            Check(checkedTrace.Status == FiniteOntologyStatus.Complete && checkedTrace.Facts.SequenceEqual(expected));
+            Check(Verify(wire, T, expected.Length, checkedTrace.Work).Facts.SequenceEqual(expected));
+        }
+        Check(differentWireOrder == 254);
+
         // A body-only variable, wrong type, omitted step, missing LF and empty domain.
         string typed = H + "C|a|X\nC|b|Y\nR|edge|X|Y\nR|goal|X\nF|edge|a|b\nQ|r|goal,?x|edge,?x,?y\n";
         var good = Verify(typed, T + "P|r|a|b\n");
