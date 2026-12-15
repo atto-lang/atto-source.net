@@ -49,7 +49,7 @@ internal static partial class DurableVoter
         if(ballot==0||proof.Length<3||proof.Length>5||fallback.Length!=32)return null;
         var seen=new HashSet<byte>();var priors=new Dictionary<ulong,byte[]>();ulong high=0;byte[] selected=fallback;
         foreach(var v in proof){
-            if(v.Ballot!=ballot||v.Prior>ballot||!seen.Add(v.Id)||!Verify(1,v))return null;
+            if(v.Ballot!=ballot||v.Prior>ballot||v.Prior==0&&!v.Value.SequenceEqual(new byte[32])||!seen.Add(v.Id)||!Verify(1,v))return null;
             if(v.Prior==0)continue;
             if(priors.TryGetValue(v.Prior,out var old)&&!old.SequenceEqual(v.Value))return null;
             priors[v.Prior]=v.Value;if(v.Prior>high){high=v.Prior;selected=v.Value;}
@@ -62,7 +62,7 @@ internal static partial class DurableVoter
         private byte[] Identity=>[..Domain,..Roster,..Fill(16,id)];
         private State Read(){
             using var f=new FileStream(PathName,FileMode.Open,FileAccess.Read,FileShare.Read);
-            Need(f.Length==112);byte[] b=new byte[112];f.ReadExactly(b);
+            Need(f.Length==112);byte[] b=new byte[112];f.ReadExactly(b);Need(f.ReadByte()==-1);
             Need(b.AsSpan(0,64).SequenceEqual(Identity));ulong p=BinaryPrimitives.ReadUInt64BigEndian(b.AsSpan(64)),a=BinaryPrimitives.ReadUInt64BigEndian(b.AsSpan(72));
             Need(a<=p&&(a!=0||b.AsSpan(80).SequenceEqual(new byte[32])));return new(p,a,b[80..]);
         }
@@ -130,7 +130,17 @@ internal static partial class DurableVoter
             Vote[] old=Enumerable.Range(1,3).Select(i=>V(i).Accept(1,a,first)!).ToArray();
             Need(Certify(1,a,old)&&!Certify(1,a,old[..2]));Need(V(1).Accept(1,b,first)==null);
             Vote[] next=Enumerable.Range(3,3).Select(i=>V(i).Prepare(ulong.MaxValue)!).ToArray();
-            Need(Choose(ulong.MaxValue,next,b)!.SequenceEqual(a));Need(V(3).Prepare(1)==null);Need(V(4).Accept(ulong.MaxValue,b,next)==null);
+            Need(Choose(ulong.MaxValue,next,b)!.SequenceEqual(a));
+            var malformed=(Vote[])next.Clone();malformed[1]=malformed[1] with{Value=Fill(32,1)};
+            Need(Choose(ulong.MaxValue,malformed,b)==null);
+            string state=Path.Combine(root,"v4","state");byte[] saved=File.ReadAllBytes(state);
+            void RejectStore(byte[] contents){
+                File.WriteAllBytes(state,contents);bool rejected=false;
+                try{V(4).Prepare(ulong.MaxValue);}catch(InvalidOperationException){rejected=true;}
+                Need(rejected);
+            }
+            try{byte[] corrupt=(byte[])saved.Clone();corrupt[80]=1;RejectStore(corrupt);RejectStore(new byte[111]);RejectStore(new byte[113]);}finally{File.WriteAllBytes(state,saved);}
+            Console.WriteLine("NET_VOTER_CANONICAL_READ_PASS malformed=4 guest_atto=0");Need(V(3).Prepare(1)==null);Need(V(4).Accept(ulong.MaxValue,b,next)==null);
             var bad=(Vote[])next.Clone();byte[] sig=(byte[])bad[0].Sig.Clone();sig[0]^=1;bad[0]=bad[0] with{Sig=sig};Need(V(4).Accept(ulong.MaxValue,a,bad)==null);
             Vote[] final=Enumerable.Range(3,3).Select(i=>V(i).Accept(ulong.MaxValue,a,next)!).ToArray();
             Need(Certify(ulong.MaxValue,a,final)&&!Certify(ulong.MaxValue,b,final));Need(V(3).Accept(ulong.MaxValue,a,next)!=null);
