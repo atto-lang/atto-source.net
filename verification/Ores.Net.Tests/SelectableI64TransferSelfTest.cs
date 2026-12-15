@@ -87,7 +87,7 @@ internal static class SelectableI64TransferSelfTest
             if (e1 is not null || e2 is not null) throw new Exception("worker failed", e1 ?? e2);
             var all = new List<long>();
             while (a.TryRead(out var v)) all.Add(v);
-            while (b.TryRead(out var v)) all.Add(v);
+            while (b.TryRead(out var w)) all.Add(w);
             all.Sort(); Check(all.SequenceEqual(new long[]{1,2,3}), "lost or duplicated value");
         }
         Console.WriteLine("NET_TRANSFER_PASS histories=100 opposing_attempts=200000");
