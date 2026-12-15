@@ -235,6 +235,37 @@ internal static class SelectableI64FutureSelfTest
         }
     }
 
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private static (SelectableI64Future.Subscription, WeakReference) Capture(SelectableI64Future f)
+    {
+        var target = new object();
+        var weak = new WeakReference(target);
+        var ticket = f.SubscribeReady(_ => GC.KeepAlive(target));
+        return (ticket, weak);
+    }
+
+    private static void TerminalReceiptDoesNotRetainCallbackCapture()
+    {
+        foreach (bool late in new[] { false, true })
+        {
+            var f = new SelectableI64Future(1);
+            if (late) Require(f.Resolve(42), "early completion");
+            var (ticket, weak) = Capture(f);
+            if (!late) Require(f.Resolve(42), "late completion");
+            // The ticket is intentionally still live, but the one-shot
+            // closure is no longer needed. No reflection or timing sleep.
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            GC.Collect();
+            Require(!weak.IsAlive, "terminal receipt retained callback capture");
+            Require(ticket.Active && f.PendingWaiters == 1, "receipt stays live");
+            Require(f.TryCommit(ticket, out var result) && result.Value == 42, "receipt still commits");
+            Require(!ticket.Active && f.PendingWaiters == 0, "receipt retired");
+            GC.KeepAlive(f);
+        }
+    }
+
     public static void Run()
     {
         PendingResolveWinsWithValue();
@@ -245,5 +276,6 @@ internal static class SelectableI64FutureSelfTest
         NotificationFailureIsRecorded();
         ForeignSubscriptionFailsClosed();
         MixedFutureAndChannel();
+        TerminalReceiptDoesNotRetainCallbackCapture();
     }
 }

@@ -22,6 +22,13 @@ if (args is ["--par-filesession-denial"])
     return;
 }
 
+if (args is ["--temporal-rank-guard-chain"])
+{
+    StructuredSourceTests.RunTemporalRankGuardChain();
+    Console.WriteLine("NET_TEMPORAL_RANK_GUARD_CHAIN_PASS");
+    return;
+}
+
 if (args is ["--temporal-rank-mut"])
 {
     StructuredSourceTests.RunTemporalRankMut();

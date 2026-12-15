@@ -151,8 +151,42 @@ internal static class StructuredSourceTests
         RejectFeature("fnc main():int{const int i=0;set i <- 1;return i;}", "E_IMMUTABLE_REBIND");
     }
 
+    public static void RunTemporalRankGuardChain()
+    {
+        // Check first/middle/last and no-match paths with the full-size
+        // guard chain. The unchanged canonical guest is a separate AOT lane.
+        foreach (int target in new[] { 0, 31, 65, 99 })
+        {
+            string chain = "fnc main():int{let int target=" + target + ";" +
+                string.Concat(Enumerable.Range(0,66).Select(i =>
+                    "if target eq " + i + " then return " + (i+1) + "; fi ")) +
+                "return 100;}";
+            var cfg = OresStructuredCfgLowering.Lower(chain);
+            Require(CfgReferenceEvaluator.Evaluate(cfg) == (target < 66 ? target+1 : 100),
+                "shared literal return preserves first matching guard");
+        }
+        // Do not speculate a later condition after an earlier true guard.
+        string early = "fnc main():int{let int zero=0;if true then return 42; fi " +
+            string.Concat(Enumerable.Range(0,65).Select(i =>
+                "if 1/zero eq " + i + " then return 7; fi ")) + "return 100;}";
+        Require(CfgReferenceEvaluator.Evaluate(OresStructuredCfgLowering.Lower(early)) == 42,
+            "shared literal return does not evaluate later failing guards");
+        string tooLarge = "fnc main():int{" +
+            string.Concat(Enumerable.Range(0,128).Select(i =>
+                "if false then return " + i + "; fi ")) + "return 100;}";
+        try { _ = OresStructuredCfgLowering.Lower(tooLarge); }
+        catch (FormatException error)
+        {
+            Require(error.Message.Contains("block budget", StringComparison.OrdinalIgnoreCase),
+                "unchanged block budget must reject oversized chain: " + error.Message);
+            return;
+        }
+        throw new Exception("Oversized guard chain incorrectly admitted");
+    }
+
     public static void Run()
     {
+        RunTemporalRankGuardChain();
         RunTemporalRankMut();
         // These are admission gates, not guest parity. The compiler must
         // reject until registration, unwind and lifetime lowering are real.
