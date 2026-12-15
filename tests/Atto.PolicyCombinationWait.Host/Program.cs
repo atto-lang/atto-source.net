@@ -216,3 +216,46 @@ Console.WriteLine("NET_COMBINATION_ADVISORY_READINESS_PASS");
     Check(closed);
 }
 Console.WriteLine("NET_COMBINATION_SHARED_PHYSICAL_TIMER_PASS");
+
+ // Existing public owner remains thread-affine; only trusted internal construction
+ // permits serialized migration. The busy gate covers callback publication too.
+{
+    var cs=Make();
+    var fence=new SelectContinuationFence(maxTickets:1);
+    using var w=new PolicyCombinationWaitV1(cs,2,new Config(0,0,0,0,0),2,fence,true);
+    void OnCarrier(Action action){
+        Exception? failure=null;
+        var t=new Thread(()=>{try{action();}catch(Exception e){failure=e;}});
+        t.Start();Check(t.Join(TimeSpan.FromSeconds(5)));if(failure is not null)throw failure;
+    }
+    OnCarrier(()=>{w.Begin();Check(w.Pump(0).Status==Probe.Kind.Miss);});
+    Check(cs[0].TryWrite(41)&&cs[1].TryWrite(42));
+    bool rejected=false, reentrant=false;
+    using var entered=new ManualResetEventSlim();
+    using var release=new ManualResetEventSlim();
+    var sub=cs[0].SubscribeWritable(_=>{
+        try{w.Cancel();}catch(InvalidOperationException){reentrant=true;}
+        entered.Set();
+        Check(release.Wait(TimeSpan.FromSeconds(5)));
+    });
+    // Fill both channels so that removing one element signals writable.
+    Check(cs[0].TryWrite(43)&&cs[1].TryWrite(44));
+    Exception? error=null;
+    var owner=new Thread(()=>{try{Check(w.Pump(0).Status==Probe.Kind.Value);}catch(Exception e){error=e;}});
+    owner.Start();
+    try{
+        Check(entered.Wait(TimeSpan.FromSeconds(5)));
+        try{w.Cancel();}catch(InvalidOperationException){rejected=true;}
+    }finally{release.Set();}
+    Check(owner.Join(TimeSpan.FromSeconds(5)));if(error is not null)throw error;
+    Check(rejected&&reentrant&&fence.PendingTickets==0&&fence.Executing==0);
+    sub.Close();
+    OnCarrier(()=>{w.Begin();Check(w.Pump(1).Status==Probe.Kind.Value);});
+    Check(cs.All(x=>x.Count==0));
+}
+{
+    var cs=Make();using var w=new PolicyCombinationWaitV1(cs,2,new Config(0,0,0,0,0),2,new SelectContinuationFence(maxTickets:1));
+    bool rejected=false;var t=new Thread(()=>{try{w.Begin();}catch(InvalidOperationException){rejected=true;}});
+    t.Start();Check(t.Join(TimeSpan.FromSeconds(5))&&rejected&&!w.Waiting);
+}
+Console.WriteLine("NET_COMBINATION_SERIALIZED_CARRIER_PASS");
