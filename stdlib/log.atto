@@ -3,7 +3,7 @@
 // Stage 1: pure filtering, severity names and overflow-safe sink byte policy.
 // Stage 2: typed records, bounded queue, async sink and real guest test remain gated.
 // This source is owned independently of other atto-source.* implementations.
-namespace log;
+use namespace log;
 
 pub fnc valid_severity(int severity) -> bool {
   if severity == 10 || severity == 20 || severity == 30; do return true; fi
