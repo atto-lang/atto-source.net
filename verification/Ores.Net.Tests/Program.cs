@@ -9,6 +9,12 @@ if (args.Length == 2 && args[0] == "--electrical-dimensions-cil")
     return;
 }
 
+if (args is ["--actor-turn-select-fence"])
+{
+    ActorTurnSelectFenceSelfTest.Run();
+    return;
+}
+
 if (args.Length == 1 && args[0] == "--supervisor-terminal-host-only")
 {
     VmIsolateHostTests.RunSupervisorTerminalChecks();
