@@ -162,7 +162,12 @@ public static partial class OresStructuredCfgLowering
             callSignatures = signatures;
             var entry = NewBlock();
             var environment = new Dictionary<string, Binding>(StringComparer.Ordinal);
-            if (EmitStatements(program.Body, entry, environment) is not null)
+            // A long sequence of literal-only terminal guards needs just
+            // one shared typed return block. Keep the existing hard caps.
+            bool shareLiteralReturns = program.Body.Count(IsLiteralReturnGuard)
+                >= OresCfgVerifier.MaxBlocks / 2;
+            if (EmitStatements(program.Body, entry, environment,
+                    shareLiteralReturns: shareLiteralReturns) is not null)
                 throw new FormatException("Structured CFG has an unterminated return path");
             return OresCfgVerifier.Verify(new CfgFunction(program.Name,
                 IrValueType.I64, entry.Name, blocks.Select(b => b.Freeze()).ToArray()),
@@ -718,8 +723,10 @@ public static partial class OresStructuredCfgLowering
 
         private Block? EmitStatements(IReadOnlyList<StructuredStmt> statements,
             Block start, Dictionary<string, Binding> variables,
-            Action<Block, Dictionary<string, Binding>, int?>? localExit = null)
+            Action<Block, Dictionary<string, Binding>, int?>? localExit = null,
+            bool shareLiteralReturns = false)
         {
+            Block? sharedLiteralReturn = null;
             Block? current = start;
             foreach (var stmt in statements)
             {
@@ -822,6 +829,11 @@ public static partial class OresStructuredCfgLowering
                     case StructuredOverflowCatchReturn caught:
                         current = OverflowCatch(caught, current, variables);
                         break;
+                    case StructuredIf conditional when shareLiteralReturns &&
+                        localExit is null && IsLiteralReturnGuard(conditional):
+                        current = LiteralReturnGuard(conditional, current, variables,
+                            ref sharedLiteralReturn);
+                        break;
                     case StructuredIf conditional:
                         current = If(conditional, current, variables, localExit);
                         break;
@@ -911,6 +923,38 @@ public static partial class OresStructuredCfgLowering
 
             joinBlock.Terminator = new CfgReturn(joinValue);
             return null;
+        }
+
+        // Only a direct main-body if without else, with exactly one
+        // literal i64 return, may share this exit. No calls, cleanup, local
+        // exits, or mutable environment changes are moved across branches.
+        private static bool IsLiteralReturnGuard(StructuredStmt statement) =>
+            statement is StructuredIf conditional && conditional.Else is null &&
+            conditional.Then.Count == 1 &&
+            conditional.Then[0] is StructuredReturn { Value: StructuredInt };
+
+        private Block LiteralReturnGuard(StructuredIf statement, Block origin,
+            Dictionary<string, Binding> variables, ref Block? sharedReturn)
+        {
+            Block conditionBlock = origin;
+            int condition = Expression(statement.Condition, ref conditionBlock, variables);
+            var literal = (StructuredInt)((StructuredReturn)statement.Then[0]).Value;
+            if (sharedReturn is null)
+            {
+                sharedReturn = NewBlock();
+                int parameter = NextValue();
+                sharedReturn.Parameters.Add(new CfgParameter(parameter, IrValueType.I64));
+                sharedReturn.Terminator = new CfgReturn(parameter);
+            }
+            // Materialize a side-effect-free literal only after evaluating
+            // the original condition. Its SSA value is sent on the true
+            // edge; the false edge retains the dominating environment.
+            int value = Emit(conditionBlock, CfgOpcode.ConstantI64, IrValueType.I64,
+                value: literal.Value);
+            Block next = NewBlock();
+            conditionBlock.Terminator = new CfgBranch(condition, sharedReturn.Name,
+                new[] { value }, next.Name, Array.Empty<int>());
+            return next;
         }
 
         private Block? If(StructuredIf statement, Block origin,
