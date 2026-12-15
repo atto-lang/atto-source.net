@@ -120,27 +120,30 @@ internal static partial class DurableVoter
 
 
     // Fixed trusted historical descriptors, not a membership protocol.
-    private static byte[] HistoryDigest(int first)=>SHA256.HashData([..Encoding.ASCII.GetBytes("atto-reference-roster-v1"),..Domain,5,..Enumerable.Range(first,5).SelectMany(i=>Fill(16,(byte)i).Concat(Pub((byte)i)))]);
+    private static byte[] HistoryDigest(int first,int count)=>SHA256.HashData([..Encoding.ASCII.GetBytes("atto-reference-roster-v1"),..Domain,(byte)count,..Enumerable.Range(first,count).SelectMany(i=>Fill(16,(byte)i).Concat(Pub((byte)i)))]);
     private static byte[] HistoryMessage(byte[] digest,Vote v)=>[..Encoding.ASCII.GetBytes("atto-reference-vote-v1"),2,..Domain,..digest,..Fill(16,v.Id),..U64(v.Ballot),..v.Value];
     private static bool HistoryVerify(int version,byte[] digest,Vote[] proof){
-        if(version<1||version>2||proof.Length<3||proof.Length>5)return false;
-        int first=version==1?1:4;byte[] pinned=HistoryDigest(first);if(!pinned.SequenceEqual(digest))return false;
+        if(version<1||version>3)return false;
+        int first=version==1?1:4,count=version==3?3:5;if(proof.Length<=count/2||proof.Length>count)return false;
+        byte[] pinned=HistoryDigest(first,count);if(!pinned.SequenceEqual(digest))return false;
         var seen=new HashSet<byte>();
         foreach(var v in proof){
-            if(v.Id<first||v.Id>=first+5||v.Ballot!=ulong.MaxValue||!v.Value.SequenceEqual(Fill(32,9))||v.Sig.Length!=64||!seen.Add(v.Id))return false;
+            if(v.Id<first||v.Id>=first+count||v.Ballot!=ulong.MaxValue||!v.Value.SequenceEqual(Fill(32,9))||v.Sig.Length!=64||!seen.Add(v.Id))return false;
             nint k=EVP_PKEY_new_raw_public_key_ex(0,"ED25519",0,Pub(v.Id),32),c=0;
             try{if(k==0)return false;c=EVP_MD_CTX_new();byte[] m=HistoryMessage(pinned,v);if(c==0||EVP_DigestVerifyInit(c,0,0,0,k)!=1||EVP_DigestVerify(c,v.Sig,64,m,(nuint)m.Length)!=1)return false;}
             finally{if(c!=0)EVP_MD_CTX_free(c);if(k!=0)EVP_PKEY_free(k);}
         }return true;
     }
     private static void HistoryTest(){
-        byte[][] d=[HistoryDigest(1),HistoryDigest(4)];Need(d[0].SequenceEqual(Roster));Need(Convert.ToHexString(d[1]).Equals("99d342acd117036806ce0c85ed98ca0e28a7cda7fba29c8fac8facce5542535c",StringComparison.OrdinalIgnoreCase));
-        Vote[][] all=new Vote[2][];
-        for(int v=0;v<2;v++){int first=v==0?1:4;var a=new Vote[5];for(int j=0;j<5;j++){var x=new Vote((byte)(first+j),ulong.MaxValue,0,Fill(32,9),[]);a[j]=x with{Sig=EffectSign(x.Id,HistoryMessage(d[v],x))};}
-            all[v]=a;for(int m=0;m<32;m++){var p=a.Where((_,i)=>(m&(1<<i))!=0).ToArray();Need(HistoryVerify(v+1,d[v],p)==(p.Length>=3));}}
-        var old=all[0];var next=all[1];Need(!HistoryVerify(0,d[0],old)&&!HistoryVerify(3,d[1],next)&&!HistoryVerify(2,d[0],old));
+        byte[][] d=[HistoryDigest(1,5),HistoryDigest(4,5),HistoryDigest(4,3)];Need(d[2].SequenceEqual(Convert.FromHexString("2733cab9b5cbedb3b11951340423ac849965107133fa515076609e01aa8c3d6c")));Need(d[0].SequenceEqual(Roster));Need(Convert.ToHexString(d[1]).Equals("99d342acd117036806ce0c85ed98ca0e28a7cda7fba29c8fac8facce5542535c",StringComparison.OrdinalIgnoreCase));
+        Vote[][] all=new Vote[3][];
+        for(int v=0;v<3;v++){int first=v==0?1:4,count=v==2?3:5;var a=new Vote[count];for(int j=0;j<count;j++){var x=new Vote((byte)(first+j),ulong.MaxValue,0,Fill(32,9),[]);a[j]=x with{Sig=EffectSign(x.Id,HistoryMessage(d[v],x))};}
+            all[v]=a;for(int m=0;m<(1<<count);m++){var p=a.Where((_,i)=>(m&(1<<i))!=0).ToArray();Need(HistoryVerify(v+1,d[v],p)==(p.Length>count/2));}}
+        var old=all[0];var next=all[1];Need(!HistoryVerify(0,d[0],old)&&!HistoryVerify(4,d[1],next)&&!HistoryVerify(2,d[0],old));
         Need(!HistoryVerify(1,d[0],[old[0],next[0],next[1]])&&!HistoryVerify(1,d[0],[old[0],old[0],old[2]]));
-        Need(HistoryVerify(1,d[0],old)&&HistoryVerify(2,d[1],next));Console.WriteLine("NET_HISTORY_PASS subsets=64 negative=5 guest_atto=0");
+        Need(HistoryVerify(1,d[0],old)&&HistoryVerify(2,d[1],next));var small=all[2];Need(!HistoryVerify(3,d[2],next[..2])&&!HistoryVerify(2,d[1],small));var pair=small[..2];Need(HistoryVerify(3,d[2],pair));
+        for(int bit=0;bit<512;bit++){byte[] sig=(byte[])small[1].Sig.Clone();sig[bit/8]^=(byte)(1<<(bit%8));pair[1]=small[1] with{Sig=sig};Need(!HistoryVerify(3,d[2],pair));}
+        pair[1]=small[1];Need(HistoryVerify(3,d[2],pair));Console.WriteLine("NET_HISTORY_PASS subsets=72 goldens=3 bitflips=512 cross_roster=2 guest_atto=0");
     }
     internal static void Run(){
         HistoryTest();
