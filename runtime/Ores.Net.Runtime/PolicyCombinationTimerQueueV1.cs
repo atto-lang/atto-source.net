@@ -12,7 +12,7 @@ public sealed class PolicyCombinationTimerQueueV1 : IAsyncDisposable
     private readonly object _gate = new();
     private readonly long _origin = Stopwatch.GetTimestamp();
     private readonly Timer _timer;
-    private readonly Registration?[] _slots;
+    private readonly Entry?[] _slots;
     private ulong _next;
     private bool _closed, _dispatching;
     private Task? _drain;
@@ -21,7 +21,7 @@ public sealed class PolicyCombinationTimerQueueV1 : IAsyncDisposable
     {
         if (capacity < 1 || capacity > 4096)
             throw new ArgumentOutOfRangeException(nameof(capacity));
-        _slots = new Registration?[capacity];
+        _slots = new Entry?[capacity];
         _timer = new Timer(static state => ((PolicyCombinationTimerQueueV1)state!).Fire(),
             this, Timeout.Infinite, Timeout.Infinite);
     }
@@ -43,18 +43,24 @@ public sealed class PolicyCombinationTimerQueueV1 : IAsyncDisposable
     public sealed class Registration
     {
         private readonly PolicyCombinationTimerQueueV1 _owner;
-        internal readonly PolicyCombinationWaitV1 Wait;
-        internal readonly PolicyCombinationWaitV1.DeadlineToken Token;
         internal readonly int Slot;
         internal readonly ulong Id;
-        internal bool Claimed;
-        internal Registration(PolicyCombinationTimerQueueV1 owner, PolicyCombinationWaitV1 wait,
-            PolicyCombinationWaitV1.DeadlineToken token, int slot, ulong id)
-        { _owner = owner; Wait = wait; Token = token; Slot = slot; Id = id; }
+        internal Registration(PolicyCombinationTimerQueueV1 owner, int slot, ulong id)
+        { _owner = owner; Slot = slot; Id = id; }
 
         /// False if already cancelled, delivered or physically claimed.
         /// Cancelling a logical wait is the owner's separate operation.
         public bool Cancel() => _owner.Cancel(this);
+    }
+
+    // Public tickets do not retain the wait or callback payload after removal.
+    private sealed class Entry(Registration handle, PolicyCombinationWaitV1 wait,
+        PolicyCombinationWaitV1.DeadlineToken token)
+    {
+        internal readonly Registration Handle = handle;
+        internal readonly PolicyCombinationWaitV1 Wait = wait;
+        internal readonly PolicyCombinationWaitV1.DeadlineToken Token = token;
+        internal bool Claimed;
     }
 
     public Registration Arm(PolicyCombinationWaitV1 wait, PolicyCombinationWaitV1.DeadlineToken token)
@@ -76,11 +82,12 @@ public sealed class PolicyCombinationTimerQueueV1 : IAsyncDisposable
             }
             if (slot < 0) throw new InvalidOperationException("combination timer capacity exhausted");
             if (_next == ulong.MaxValue) throw new OverflowException("combination timer identity exhausted");
-            var entry = new Registration(this, wait, token, slot, _next + 1);
+            var handle = new Registration(this, slot, _next + 1);
+            var entry = new Entry(handle, wait, token);
             _next++;
             _slots[slot] = entry;
             if (!_dispatching) RearmLocked();
-            return entry;
+            return handle;
         }
     }
 
@@ -88,7 +95,7 @@ public sealed class PolicyCombinationTimerQueueV1 : IAsyncDisposable
     {
         lock (_gate)
         {
-            if (!ReferenceEquals(_slots[entry.Slot], entry) || entry.Claimed)
+            if (_slots[entry.Slot] is not { } current || !ReferenceEquals(current.Handle, entry) || current.Claimed)
                 return false;
             _slots[entry.Slot] = null;
             if (!_closed && !_dispatching) RearmLocked();
@@ -96,12 +103,12 @@ public sealed class PolicyCombinationTimerQueueV1 : IAsyncDisposable
         }
     }
 
-    private Registration? EarliestLocked()
+    private Entry? EarliestLocked()
     {
-        Registration? next = null;
+        Entry? next = null;
         foreach (var e in _slots)
             if (e is not null && !e.Claimed && (next is null ||
-                e.Token.Tick < next.Token.Tick || e.Token.Tick == next.Token.Tick && e.Id < next.Id))
+                e.Token.Tick < next.Token.Tick || e.Token.Tick == next.Token.Tick && e.Handle.Id < next.Handle.Id))
                 next = e;
         return next;
     }
@@ -130,7 +137,7 @@ public sealed class PolicyCombinationTimerQueueV1 : IAsyncDisposable
             // Bound one callback's work even with concurrent arms.
             for (int i = 0; i < _slots.Length; i++)
             {
-                Registration? next;
+                Entry? next;
                 long now;
                 lock (_gate)
                 {
@@ -146,7 +153,7 @@ public sealed class PolicyCombinationTimerQueueV1 : IAsyncDisposable
                     lock (_gate)
                     {
                         // A claimed entry cannot be cancelled or reused.
-                        _slots[next.Slot] = null;
+                        _slots[next.Handle.Slot] = null;
                     }
                 }
             }

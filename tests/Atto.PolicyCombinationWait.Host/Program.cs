@@ -196,6 +196,14 @@ Console.WriteLine("NET_COMBINATION_ADVISORY_READINESS_PASS");
     bool duplicate=false;
     try {timer.Arm(w,old);} catch(InvalidOperationException){duplicate=true;}
     Check(duplicate&&timer.Outstanding==1);
+    var other=Make();
+    using(var v=new PolicyCombinationWaitV1(other,2,new Config(1,30_000_000_000,0,0,0),2,new SelectContinuationFence(maxTickets:1))){
+        foreach(var c in other)Check(c.TryWrite(1)&&c.TryWrite(2));
+        v.Begin();Check(v.Pump(now).Status==Probe.Kind.Value);
+        v.Begin();v.Pump(now);
+        bool full=false;try{timer.Arm(v,v.Deadline!);}catch(InvalidOperationException){full=true;}
+        Check(full&&timer.Outstanding==1&&v.Cancel());
+    }
     Check(oldReg.Cancel()&&!oldReg.Cancel()&&timer.Outstanding==0&&w.Cancel());
     w.Begin();w.Pump(now);var fresh=w.Deadline!;var receipt=w.Readiness;
     bool stale=false;try{timer.Arm(w,old);}catch(InvalidOperationException){stale=true;}
