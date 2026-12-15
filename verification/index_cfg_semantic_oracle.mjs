@@ -278,7 +278,7 @@ if(process.argv.length>2){
     // Canonical logical unit is not a physical filename. Preserve exact keys.
     const path=join(root,'chain.atto');
     const validUnits=['logical/日本😀/chain','main.ores','main.ATTO','x'.repeat(4096),
-      'é'.repeat(600),'src/é','src/e\u0301','src/a"b'];
+      'é'.repeat(600),'src/é','src/e\u0301','src/a"b','x'.repeat(1025),'日本😀'.repeat(400)];
     for(const unit of validUnits){
       const raw=execFileSync('dotnet',[dll,'--index-cfg-v1',path,unit],
         {timeout:60000,maxBuffer:16*1024*1024});

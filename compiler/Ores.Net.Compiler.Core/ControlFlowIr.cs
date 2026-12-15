@@ -1,3 +1,5 @@
+using System.Text;
+
 namespace Ores.Net.Compiler;
 
 // Experimental typed CFG/CIL path is exposed only through opt-in oresnet
@@ -72,7 +74,13 @@ public enum CfgOpcode
     BitAndI64,
     BitOrI64,
     DeferredStdoutLiteral,
-    TrapNormalizeOption
+    TrapNormalizeOption,
+    GuestTextConcat,
+    GuestTextReplaceLiteral,
+    // Checked signed-i32 range boundary with an i64 SSA representation.
+    CheckedI32,
+    // Left is the value; Arguments supplies the inclusive signed bounds.
+    CheckRefinement
 }
 
 public readonly record struct CfgParameter(int Id, IrValueType Type);
@@ -137,13 +145,19 @@ public sealed class VerifiedCfgFunction
 public sealed class VerifiedCfgModule
 {
     internal VerifiedCfgModule(VerifiedCfgFunction main,
-        IReadOnlyList<VerifiedCfgFunction> helpers)
+        IReadOnlyList<VerifiedCfgFunction> helpers,
+        IReadOnlyList<VerifiedProtocol>? protocols = null,
+        IReadOnlyList<VerifiedProtocolActor>? protocolActors = null)
     {
         Main = main;
         Helpers = helpers;
+        Protocols = protocols ?? Array.Empty<VerifiedProtocol>();
+        ProtocolActors = protocolActors ?? Array.Empty<VerifiedProtocolActor>();
     }
     public VerifiedCfgFunction Main { get; }
     public IReadOnlyList<VerifiedCfgFunction> Helpers { get; }
+    internal IReadOnlyList<VerifiedProtocol> Protocols { get; }
+    internal IReadOnlyList<VerifiedProtocolActor> ProtocolActors { get; }
 }
 
 public sealed record CfgCallSignature(IrValueType ResultType,
@@ -151,6 +165,7 @@ public sealed record CfgCallSignature(IrValueType ResultType,
 
 public static class OresCfgVerifier
 {
+    private static readonly UTF8Encoding StrictUtf8 = new(false, true);
     public const int MaxBlocks = 128;
     internal const int MaxMethodParameters = 16;
     public const int MaxValues = OresIrVerifier.MaxInstructions;
@@ -301,6 +316,7 @@ public static class OresCfgVerifier
         }
 
         int overflowRegionCount = 0;
+        var overflowHandlers = new Dictionary<int, int>();
         for (int i = 0; i < blocks.Length; i++)
         {
             var block = blocks[i];
@@ -328,6 +344,9 @@ public static class OresCfgVerifier
                     block.OverflowTarget == protectedExit.Target)
                     throw new FormatException("Invalid CFG arithmetic-overflow region");
 
+                if (handlerIndex == entry)
+                    throw new FormatException("CFG overflow handler cannot be entry");
+                overflowHandlers.Add(handlerIndex, i);
                 var handler = blocks[handlerIndex];
                 if (handler.Parameters.Count != 0 ||
                     handler.OverflowTarget is not null ||
@@ -346,6 +365,7 @@ public static class OresCfgVerifier
                     op.Opcode is CfgOpcode.CheckedAdd or
                         CfgOpcode.CheckedSubtract or
                         CfgOpcode.CheckedMultiply or
+                        CfgOpcode.CheckedI32 or
                         CfgOpcode.ShiftLeftI64 or
                         CfgOpcode.ShiftRightLogicalI64 or
                         CfgOpcode.ShiftRightArithmeticI64 or
@@ -358,6 +378,10 @@ public static class OresCfgVerifier
                 RegisterEdge(i, block.OverflowTarget, Array.Empty<int>());
             }
         }
+
+        foreach (var (handler, source) in overflowHandlers)
+            if (predecessors[handler].Count != 1 || predecessors[handler][0] != source)
+                throw new FormatException("CFG overflow handler has an ordinary predecessor");
 
         var visited = new bool[blocks.Length];
         var queue = new Queue<int>();
@@ -445,7 +469,15 @@ public static class OresCfgVerifier
                             ? IrValueType.GuestError : IrValueType.GuestText);
                         CheckGuestOp(op, left: false);
                         if (op.TextOperand is null || op.TextOperand.Length > 16_384)
-                            throw new FormatException("Invalid guest Error literal");
+                            throw new FormatException("Invalid guest text or Error literal");
+                        if (op.Opcode == CfgOpcode.GuestTextLiteral)
+                        {
+                            try { _ = StrictUtf8.GetByteCount(op.TextOperand); }
+                            catch (EncoderFallbackException failure)
+                            {
+                                throw new FormatException("Invalid Unicode in CFG String literal", failure);
+                            }
+                        }
                         break;
                     case CfgOpcode.GuestErrorIsType:
                     case CfgOpcode.GuestErrorHasMessage:
@@ -462,15 +494,26 @@ public static class OresCfgVerifier
                     case CfgOpcode.GuestErrorNotEqual:
                     case CfgOpcode.GuestTextEqual:
                     case CfgOpcode.GuestTextNotEqual:
+                    case CfgOpcode.GuestTextConcat:
                     {
-                        RequireType(op.Type, IrValueType.Bool);
+                        RequireType(op.Type, op.Opcode == CfgOpcode.GuestTextConcat
+                            ? IrValueType.GuestText : IrValueType.Bool);
                         CheckGuestOp(op, right: true);
-                        var type = op.Opcode is CfgOpcode.GuestTextEqual or CfgOpcode.GuestTextNotEqual
-                            ? IrValueType.GuestText : IrValueType.GuestError;
+                        var type = op.Opcode is CfgOpcode.GuestErrorEqual or CfgOpcode.GuestErrorNotEqual
+                            ? IrValueType.GuestError : IrValueType.GuestText;
                         Use(i, opIndex, op.Left!.Value, type);
                         Use(i, opIndex, op.Right!.Value, type);
                         break;
                     }
+                    case CfgOpcode.GuestTextReplaceLiteral:
+                        RequireType(op.Type, IrValueType.GuestText);
+                        if (op.Left is not null || op.Right is not null || op.Target is not null ||
+                            op.I64Constant is not null || op.BoolConstant is not null ||
+                            op.Arguments is not { Count: 3 } textArgs)
+                            throw new FormatException("Malformed CFG String.replace_literal");
+                        foreach (int arg in textArgs)
+                            Use(i, opIndex, arg, IrValueType.GuestText);
+                        break;
                     case CfgOpcode.ResultOk:
                         if (!op.Type.IsResult() || op.Type.Payload() != IrValueType.I64)
                             throw new FormatException("Result scalar success requires a verified scalar Result layout");
@@ -642,6 +685,22 @@ public static class OresCfgVerifier
                             op.Target is not null || op.Arguments is not null)
                             throw new FormatException("Malformed CFG bool constant");
                         break;
+                    case CfgOpcode.CheckedI32:
+                        RequireType(op.Type, IrValueType.I64);
+                        if (op.Left is null || op.Right is not null || op.I64Constant is not null ||
+                            op.BoolConstant is not null || op.Target is not null || op.Arguments is not null)
+                            throw new FormatException("Malformed CFG checked i32 boundary");
+                        Use(i, opIndex, op.Left.Value, IrValueType.I64);
+                        break;
+                    case CfgOpcode.CheckRefinement:
+                        RequireType(op.Type, IrValueType.I64);
+                        if (op.Left is null || op.Right is not null || op.I64Constant is not null ||
+                            op.BoolConstant is not null || op.Target is not null || op.Arguments is not { Count: 2 })
+                            throw new FormatException("Malformed CFG checked refinement");
+                        Use(i, opIndex, op.Left.Value, IrValueType.I64);
+                        Use(i, opIndex, op.Arguments[0], IrValueType.I64);
+                        Use(i, opIndex, op.Arguments[1], IrValueType.I64);
+                        break;
                     case CfgOpcode.CheckedAdd:
                     case CfgOpcode.CheckedSubtract:
                     case CfgOpcode.CheckedMultiply:
@@ -745,8 +804,15 @@ public static class OresCfgVerifier
                 if (definition.Instruction >= atInstruction)
                     throw new FormatException("CFG SSA use precedes definition");
             }
-            else if (!dominators[block].Contains(definition.Block))
-                throw new FormatException("CFG SSA use not dominated by definition");
+            else
+            {
+                // An exceptional edge can leave before a protected SSA definition.
+                // Export protected results only via the checked normal-edge join.
+                if (blocks[definition.Block].OverflowTarget is not null)
+                    throw new FormatException("CFG protected SSA value escapes exceptional region");
+                if (!dominators[block].Contains(definition.Block))
+                    throw new FormatException("CFG SSA use not dominated by definition");
+            }
         }
 
         void VerifyEdgeValues(int from, int at, string targetName, IReadOnlyList<int> args)

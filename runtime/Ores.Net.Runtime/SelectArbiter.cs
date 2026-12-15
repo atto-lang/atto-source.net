@@ -51,6 +51,12 @@ public sealed class SelectArbiter : IDisposable
 
     public int Capacity => _slots.Length;
 
+    // Diagnostic: slot-retained callbacks, excluding already-dispatched cleanup.
+    public int RetainedRevokerCount
+    {
+        get { lock (_gate) { int count = 0; foreach (var slot in _slots) if (slot.Revoke is not null) count++; return count; } }
+    }
+
     public int? Winner
     {
         get
@@ -167,6 +173,8 @@ public sealed class SelectArbiter : IDisposable
             _terminal = Terminal.Won;
             _winner = index;
             _slots[index].State = SlotState.Winner;
+            // Successful consumption no longer needs the winning revoker.
+            _slots[index].Revoke = null;
 
             for (var i = 0; i < _slots.Length; i++)
             {

@@ -62,6 +62,7 @@ public sealed class ActorMailbox : IDisposable
     private readonly int _maxQueuedBytes;
     private readonly NativeFixedBufferPoolV1? _nativePool;
     private readonly FixedBufferActorIdentity _nativeIdentity;
+    private readonly Envelope[]? _nativeBatchStage;
     private ulong _generation = 1;
     private Guid _nonce;
     private Func<Guid> _nextNonce = Guid.NewGuid;
@@ -100,6 +101,8 @@ public sealed class ActorMailbox : IDisposable
             nativeSlotBytes > maxQueuedBytes)
             throw new ArgumentOutOfRangeException(nameof(nativeSlotBytes));
         ArgumentNullException.ThrowIfNull(nativeBudget);
+        // Allocate bounded metadata before reserving native storage.
+        _nativeBatchStage = new Envelope[maxMessages];
         _nativePool = new NativeFixedBufferPoolV1(
             maxMessages, nativeSlotBytes, nativeBudget);
         _nativeIdentity = new FixedBufferActorIdentity(1, id, _generation);
@@ -314,6 +317,73 @@ public sealed class ActorMailbox : IDisposable
     }
 
     /// <summary>
+    /// Trusted synchronous native-only batch admission. Packed bytes and frame
+    /// lengths are borrowed for this call; callers must not mutate them
+    /// concurrently. No arbitrary list callbacks run under the mailbox gate.
+    /// The staged metadata is owned by this mailbox and cleared on every exit.
+    /// </summary>
+    internal void SendPackedBatchAtomic(ActorRef destination,
+        scoped ReadOnlySpan<byte> packed, scoped ReadOnlySpan<int> lengths)
+    {
+        lock (_gate)
+        {
+            ValidateSendLocked(destination, 0);
+            if (_nativePool is null || _nativeBatchStage is null)
+                throw new InvalidOperationException("Packed batch requires native storage");
+            if (lengths.Length > _maxMessages - _messages.Count)
+                throw new InvalidOperationException("Mailbox capacity exceeded");
+            int total = 0;
+            foreach (int length in lengths)
+            {
+                if (length < 0 || length > _nativePool.SlotSize ||
+                    length > packed.Length - total)
+                    throw new ArgumentOutOfRangeException(nameof(lengths));
+                if (length > _maxQueuedBytes - _queuedBytes - total)
+                    throw new InvalidOperationException("Mailbox capacity exceeded");
+                total += length;
+            }
+            if (total != packed.Length)
+                throw new ArgumentException("Packed length mismatch", nameof(packed));
+            if (lengths.IsEmpty) return;
+
+            // Grow the queue, if necessary, before acquiring any receipt.
+            _messages.EnsureCapacity(checked(_messages.Count + lengths.Length));
+            int staged = 0;
+            int offset = 0;
+            try
+            {
+                for (int i = 0; i < lengths.Length; ++i)
+                {
+                    int length = lengths[i];
+                    var receipt = _nativePool.TryStoreMailbox(_nativeIdentity,
+                        packed.Slice(offset, length)) ??
+                        throw new InvalidOperationException("Native mailbox capacity exhausted");
+                    _nativeBatchStage[staged++] = new Envelope(null, receipt, length, false);
+                    offset += length;
+                }
+            }
+            catch
+            {
+                for (int i = 0; i < staged; ++i)
+                {
+                    _nativePool.ReleaseMailbox(_nativeBatchStage[i].NativeLease!.Value, _nativeIdentity);
+                    _nativeBatchStage[i] = default;
+                }
+                throw;
+            }
+
+            // Queue capacity was ensured before staging and no external code
+            // runs in this locked section. Publication cannot observe a prefix.
+            for (int i = 0; i < staged; ++i)
+            {
+                _messages.Enqueue(_nativeBatchStage[i]);
+                _nativeBatchStage[i] = default;
+            }
+            _queuedBytes += total;
+        }
+    }
+
+    /// <summary>
     /// Trusted synchronous copy into caller-owned storage. Never exposes a
     /// pooled pointer or a retainable view. Empty, CONTROL-front and short
     /// destinations return false without changing the FIFO or destination.
@@ -342,6 +412,38 @@ public sealed class ActorMailbox : IDisposable
             written = front.Length;
             return true;
         }
+    }
+
+    public enum PollStatus { Message, OpenEmpty, Closed, Stale, ControlPending }
+
+    // Host-only generation-pinned DATA dequeue. The check and consumption
+    // share the same lock as Stop, Restart and publication.
+    internal PollStatus Poll(ActorRef expected, out byte[]? payload)
+    {
+        lock (_gate)
+        {
+            payload = null;
+            if (expected.Id != _id || expected.Generation != _generation ||
+                expected.Nonce != _nonce)
+                return PollStatus.Stale;
+            if (_closed) return PollStatus.Closed;
+            if (_messages.Count == 0) return PollStatus.OpenEmpty;
+            if (_messages.Peek().IsControl) return PollStatus.ControlPending;
+            // Monitor locks are reentrant. Preserve the existing native lease
+            // and owned-copy dequeue path without exposing a pooled pointer.
+            if (!TryReceive(out payload))
+                throw new InvalidOperationException("DATA poll invariant");
+            return PollStatus.Message;
+        }
+    }
+
+    // Trusted scheduler inspection only. Never consume or expose a receipt.
+    // An unconfigured generated dispatch cannot block independent CONTROL.
+    internal bool HasRunnableOrdinaryHead(bool canDispatchReceipt)
+    {
+        lock (_gate)
+            return !_closed && _messages.Count != 0 &&
+                (!_messages.Peek().IsControl || canDispatchReceipt);
     }
 
     public bool TryReceive(out byte[]? payload)

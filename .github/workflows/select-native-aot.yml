@@ -32,10 +32,15 @@ jobs:
         with:
           dotnet-version: 10.0.x
       - name: Publish and execute native select regressions
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
+          $head = (git rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $head -cne $env:EXPECTED_HEAD) { throw 'Wrong source head' }
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          if ($LASTEXITCODE -ne 0) { throw 'Missing source identity' }
           dotnet publish verification/Ores.Net.SelectProbe/Ores.Net.SelectProbe.csproj -c Release -r '${{ matrix.rid }}' -o artifacts/select-native -warnaserror
           if ($LASTEXITCODE -ne 0) { throw 'Native select publish failed' }
           $app = './artifacts/select-native/Ores.Net.SelectProbe${{ matrix.suffix }}'
-          $result = (& $app | Out-String).Trim()
-          if ($LASTEXITCODE -ne 0 -or $result -ne 'DOTNET_SELECT_NATIVE_PASS') { throw "Native select tests failed: $result" }
+          & ./verification/verify-select-native-receipt.ps1 -app $app
           Get-FileHash $app -Algorithm SHA256

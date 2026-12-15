@@ -1,7 +1,7 @@
-name: Direct CIL supplementary literal qualification
+name: Direct CIL supplementary and static pipe literal qualification
 on:
   pull_request:
-    paths: ['compiler/Atto.Cil.Compiler/**','tests/direct-cil-unicode-literal.mjs','verification/formal/utf16-surrogate-pair.smt2','.github/workflows/direct-cil-unicode-literal.yml']
+    paths: ['compiler/Atto.Cil.Compiler/**','tests/direct-cil-unicode-literal.mjs','tests/direct-cil-pipe-template-static.mjs','verification/formal/utf16-surrogate-pair.smt2','.github/workflows/direct-cil-unicode-literal.yml']
 permissions:
   contents: read
 jobs:
@@ -30,5 +30,6 @@ jobs:
           sudo apt-get install -y --no-install-recommends z3
           test "$(z3 -smt2 verification/formal/utf16-surrogate-pair.smt2)" = "$(printf '%s\n' unsat unsat unsat sat sat)"
           node tests/direct-cil-unicode-literal.mjs
+          node tests/direct-cil-pipe-template-static.mjs
           bash tests/direct-cil-static-stdio-v1.sh
           git diff --exit-code HEAD --

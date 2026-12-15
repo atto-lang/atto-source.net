@@ -125,6 +125,70 @@ internal static class ActorMailboxBoundsSelfTest
         Console.WriteLine("MAILBOX_VALUE_RECEIPT_BOUNDARY_PASS");
     }
 
+    private static void BorrowedDispatch()
+    {
+        using var runtime = new ActorRuntime(new ActorRuntimeOptions
+        {
+            MaxActors = 2, MailboxMessages = 32, MailboxBytes = 256,
+            NativeMailboxSlotBytes = 8, ActorPersistentBytes = 256,
+            ActorScratchBytes = 64, ActorStackBytes = 16, NativeBudgetBytes = 4096
+        });
+        int seen = 0;
+        int failures = 0;
+        ActorContext? retained = null;
+        var actor = runtime.SpawnBorrowed(ActorKind.Private, (context, message) =>
+        {
+            int expected = seen;
+            if (message.Length != expected % 9)
+                Interlocked.Increment(ref failures);
+            else
+                for (int i = 0; i < message.Length; ++i)
+                    if (message[i] != (byte)(expected + i))
+                        Interlocked.Increment(ref failures);
+            retained = context;
+            Interlocked.Increment(ref seen);
+        });
+        Span<byte> input = stackalloc byte[8];
+        for (int batch = 0; batch < 128; ++batch)
+        {
+            for (int j = 0; j < 32; ++j)
+            {
+                int n = batch * 32 + j;
+                for (int i = 0; i < input.Length; ++i) input[i] = (byte)(n + i);
+                runtime.Send(actor, input[..(n % 9)]);
+                input.Clear();
+            }
+            if (!SpinWait.SpinUntil(() => runtime.CompletedMessages == (batch + 1) * 32L,
+                TimeSpan.FromSeconds(15)))
+                throw new Exception("borrowed actor dispatch timed out");
+        }
+        if (seen != 4096 || failures != 0 || runtime.FaultedTurns != 0 || retained is null)
+            throw new Exception("borrowed dispatch lost snapshot or FIFO order");
+        try
+        {
+            retained.AllocatePersistent(1);
+            throw new Exception("retained context became active");
+        }
+        catch (InvalidOperationException) { }
+        var malformed = runtime.SpawnBorrowed(ActorKind.Private, (_, message) =>
+        {
+            if (message.Length != 8) throw new InvalidOperationException("wrong frame width");
+        });
+        runtime.Send(malformed, ReadOnlySpan<byte>.Empty);
+        if (!SpinWait.SpinUntil(() => runtime.FaultedTurns == 1 && runtime.LiveActors == 1,
+            TimeSpan.FromSeconds(15)))
+            throw new Exception("borrowed handler fault failed to retire actor");
+        input.Clear();
+        runtime.Send(actor, input[..1]);
+        if (!SpinWait.SpinUntil(() => runtime.CompletedMessages == 4097, TimeSpan.FromSeconds(15)) ||
+            failures != 0)
+            throw new Exception("borrowed sibling fault damaged healthy actor");
+        runtime.Dispose();
+        if (runtime.NativeReservedBytes != 0)
+            throw new Exception("borrowed dispatch leaked native backing");
+        Console.WriteLine("ACTOR_BORROWED_DISPATCH_PASS messages=4097 sibling_faults=1 retired_native_bytes=0");
+    }
+
     public static void Run()
     {
         static void DenyLimit(Action action)
@@ -230,6 +294,7 @@ internal static class ActorMailboxBoundsSelfTest
         Console.WriteLine("MAILBOX_EMPTY_METADATA_PASS cycles=4096 managed_bytes=0");
         CallerOwnedReceive();
         ValueReceiptBoundaries();
+        BorrowedDispatch();
         Console.WriteLine("PASS .NET mailbox limits, exact byte refund, empty data, restart, dispose scrub");
     }
 }
