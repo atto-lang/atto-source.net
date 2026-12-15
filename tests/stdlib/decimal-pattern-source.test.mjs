@@ -12,7 +12,7 @@ function verify(source) {
     assert.ok(a >= 0 && b > a, start);
     return source.slice(a,b);
   };
-  const mapping = block("fnc decode_rounding(", "pub define class DecimalContext");
+  const mapping = block("fnc decode_rounding(", "pub class DecimalContext");
   const entries = [...mapping.matchAll(/on "([A-Z_]+)" -> RoundingMode\.(\w+),/g)];
   const expected = ["HALF_EVEN","HALF_UP","HALF_DOWN","UP","DOWN","CEILING","FLOOR","UNNECESSARY"];
   assert.equal(entries.length, expected.length);
@@ -20,7 +20,7 @@ function verify(source) {
   assert.deepEqual([...decode.keys()].sort(), [...expected].sort());
   assert.equal(new Set(decode.values()).size, expected.length);
   assert.ok(mapping.includes("on _ -> RoundingMode.Invalid"));
-  const variants = block("define enum RoundingMode {", "fnc decode_rounding(").match(/\{([^}]+)\}/)[1].split(",").map(s => s.trim());
+  const variants = block("enum RoundingMode {", "fnc decode_rounding(").match(/\{([^}]+)\}/)[1].split(",").map(s => s.trim());
   assert.deepEqual([...variants].sort(), [...decode.values(),"Invalid"].sort());
   const validation = block("pub constructor(int precision", "self.precision = precision;");
   assert.ok(compact(validation).includes('domatchdecode_rounding(rounding)overonInvalid->{throw!newError("decimal:unsupportedroundingmode");}on_->{}end'));
