@@ -20,8 +20,8 @@ internal static class ActorTurnSelectFenceSelfTest
         var actor = host.RegisterActor(isolate, 1, serial: true);
         var other = host.RegisterActor(isolate, 2, serial: true);
         var layout = new[] { new OresVmHost.ActorStateField(OresVmHost.ActorStateScalarKind.Int64) };
-        host.ConfigureActorState(isolate, actor, layout, "Select|1:I");
-        host.ConfigureActorState(isolate, other, layout, "Select|1:I");
+        host.ConfigureNamedActorState(isolate, actor, "Select", "Select|1:I", layout);
+        host.ConfigureNamedActorState(isolate, other, "Select", "Select|1:I", layout);
         var scheduler = host.CreateTrustedScheduler();
         SelectContinuationFence? fence = null;
         SelectContinuationFence.Ticket? ticket = null;
