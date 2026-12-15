@@ -4,7 +4,8 @@ namespace Ores.Net.Runtime;
 
 public enum FiniteOntologyStatus { Complete, Invalid, Indeterminate }
 
-/// <summary>Host inference result. Facts are canonical F records and carry no admission authority.</summary>
+/// <summary>Host inference result. Facts are F records in tuple order, not input wire order.
+/// Sort records ordinally before canonical wire export. No admission authority.</summary>
 public sealed record FiniteOntologyResult(
     FiniteOntologyStatus Status, IReadOnlyList<string> Facts, int Work);
 
