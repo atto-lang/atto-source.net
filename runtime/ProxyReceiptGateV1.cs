@@ -62,11 +62,11 @@ public sealed class ProxyReceiptGateV1
                 if (stage < ReceiptStageV1.Started) return false;
                 stage = ReceiptStageV1.Processed;
                 return true;
-            case ReceiptEventV1.durableInbox:
+            case ReceiptEventV1.DurableInbox:
                 if (stage < ReceiptStageV1.Admitted) return false;
                 durableInbox = true;
                 return true;
-            case ReceiptEventV1.durableResult:
+            case ReceiptEventV1.DurableResult:
                 if (stage != ReceiptStageV1.Processed) return false;
                 durableResult = true;
                 return true;
