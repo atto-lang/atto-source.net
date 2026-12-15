@@ -3301,6 +3301,11 @@ public static partial class OresStructuredParser
                 else
                 {
                     index++;
+                    // Canonical explicit mutable scalar local. Do not admit
+                    // inferred or aggregate mut qualifiers through this lane.
+                    if (kind == StructuredBindingKind.Let && Take("mut") &&
+                        Current.Text is not ("int" or "bool"))
+                        throw Error("E_MUT_LOCAL_SCALAR_ONLY: explicit mut local requires int or bool");
                     // Prefix forms admit const int x=e, const x:int=e, const x=e.
                     // A declaration's type is a check; it is not a cast.
                     annotated = StartsScalarTypeFirst() || Current.Text is "Option" or "Array" or "Result" or "Error";
