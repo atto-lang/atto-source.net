@@ -63,6 +63,14 @@ internal static class ActorStateAdmission
                 tokens.Add("<literal>");
                 continue;
             }
+            // Opaque static templates cannot fabricate actor declaration tokens.
+            if (PipeTemplateTextV1.HasOpener(source, i))
+            {
+                i = PipeTemplateTextV1.Read(source, i).End;
+                tokens.Add("<literal>");
+                if (tokens.Count > 8192) throw new CompilerError("E_LIMIT", "actor source token limit");
+                continue;
+            }
             var start = i;
             if (char.IsAsciiLetter(source[i]) || source[i] == '_')
             {

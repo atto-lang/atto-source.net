@@ -47,6 +47,7 @@ public sealed class HostProxyMailboxTicketsV1
     private readonly int capacity;
     private readonly Queue<(long Value, HostMailboxTicketV1 Ticket)> queued = new();
     private HostMailboxTicketV1? current;
+    private HostTurnV1? currentTurn;
     private bool closed, fenced;
     private long admitted, processed, failed, abandoned;
 
@@ -89,12 +90,15 @@ public sealed class HostProxyMailboxTicketsV1
         lock (gate)
         {
             if (fenced || current is not null || queued.Count == 0) return null;
-            var item = queued.Dequeue();
+            var item = queued.Peek();
             if (item.Ticket.State != HostTicketStateV1.Admitted)
                 throw new InvalidOperationException("mailbox conservation failed");
+            var turn = new HostTurnV1(item.Ticket, item.Value);
+            queued.Dequeue();
             item.Ticket.State = HostTicketStateV1.Started;
             current = item.Ticket;
-            return new HostTurnV1(item.Ticket, item.Value);
+            currentTurn = turn;
+            return turn;
         }
     }
     public bool Commit(HostTurnV1 turn, long result)
@@ -102,12 +106,14 @@ public sealed class HostProxyMailboxTicketsV1
         lock (gate)
         {
             if (turn is null || fenced || current is null ||
+                !ReferenceEquals(turn, currentTurn) ||
                 !ReferenceEquals(turn.Ticket, current) ||
                 current.State != HostTicketStateV1.Started) return false;
             current.ResultValue = result;
             current.HasResult = true;
             current.State = HostTicketStateV1.Processed;
             current = null;
+            currentTurn = null;
             processed = checked(processed + 1);
             return true;
         }
@@ -119,10 +125,12 @@ public sealed class HostProxyMailboxTicketsV1
         lock (gate)
         {
             if (turn is null || fenced || current is null ||
+                !ReferenceEquals(turn, currentTurn) ||
                 !ReferenceEquals(turn.Ticket, current) ||
                 current.State != HostTicketStateV1.Started) return false;
             current.State = HostTicketStateV1.Failed;
             current = null;
+            currentTurn = null;
             failed = checked(failed + 1);
             fenced = true;
             closed = true;

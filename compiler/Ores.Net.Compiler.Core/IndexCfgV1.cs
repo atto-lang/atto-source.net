@@ -15,6 +15,90 @@ public static class IndexCfgV1
         _ => throw new FormatException("Unsupported CFG evidence type")
     };
 
+    /// <summary>
+    /// Experimental advisory call inventory of the verified normal-flow CFG.
+    /// Ordinals are per-caller CFG block/instruction order, not source spans,
+    /// runtime execution order or the expression-tree preorder of another IR.
+    /// The scope deliberately never marks actor communication complete.
+    /// </summary>
+    public static string EmitCallSites(string source, string unit)
+    {
+        using var cfg = JsonDocument.Parse(Emit(source, unit));
+        var root = cfg.RootElement;
+        var functions = root.GetProperty("functions").EnumerateArray().ToArray();
+        if (functions.Length is < 1 or > 512)
+            throw new FormatException("Call inventory procedure budget");
+        var ids = new Dictionary<string, (string Id, int Arity)>(StringComparer.Ordinal);
+        foreach (var fn in functions)
+        {
+            string name = fn.GetProperty("name").GetString() ??
+                throw new FormatException("Missing CFG function name");
+            int arity = fn.GetProperty("params").GetArrayLength();
+            if (name.Length is < 1 or > 200 || arity > 128 ||
+                !ids.TryAdd(name, ($"__root__.{name}/{arity}", arity)))
+                throw new FormatException("Invalid CFG procedure identity");
+        }
+        var sites = new List<(string Caller, int Ordinal, string Callee)>();
+        var edges = new HashSet<(string Caller, string Callee)>();
+        int visited = 0;
+        foreach (var fn in functions)
+        {
+            var caller = ids[fn.GetProperty("name").GetString()!].Id;
+            int ordinal = 0;
+            foreach (var block in fn.GetProperty("blocks").EnumerateArray())
+            foreach (var op in block.GetProperty("ops").EnumerateArray())
+            {
+                if (++visited > 32768)
+                    throw new FormatException("Call inventory traversal budget");
+                if (op.GetProperty("op").GetString() != "Call") continue;
+                string target = op.GetProperty("target").GetString() ??
+                    throw new FormatException("Missing verified call target");
+                if (!ids.TryGetValue(target, out var callee) ||
+                    op.GetProperty("args").GetArrayLength() != callee.Arity)
+                    throw new FormatException("Unresolved verified call target or arity");
+                if (sites.Count >= 8192)
+                    throw new FormatException("Call inventory site budget");
+                sites.Add((caller, ordinal++, callee.Id));
+                edges.Add((caller, callee.Id));
+            }
+        }
+        using var stream = new MemoryStream();
+        using var j = new Utf8JsonWriter(stream);
+        j.WriteStartObject();
+        j.WriteString("version", "atto-static-call-sites/v1");
+        j.WriteString("unit", "sha256:" + root.GetProperty("source_sha256").GetString());
+        j.WriteString("scope", "verified-scalar-cfg");
+        j.WriteBoolean("call_sites_complete", true);
+        j.WriteBoolean("communication_complete", false);
+        j.WriteStartArray("procedures");
+        foreach (var id in ids.Values.Select(x => x.Id).OrderBy(x => x, StringComparer.Ordinal))
+            j.WriteStringValue(id);
+        j.WriteEndArray();
+        j.WriteStartArray("sites");
+        foreach (var s in sites.OrderBy(x => x.Caller, StringComparer.Ordinal).ThenBy(x => x.Ordinal))
+        {
+            j.WriteStartObject();
+            j.WriteString("caller", s.Caller); j.WriteString("callee", s.Callee);
+            j.WriteNumber("ordinal", s.Ordinal);
+            j.WriteString("relation", "call"); j.WriteString("guard", "unproved");
+            j.WriteEndObject();
+        }
+        j.WriteEndArray();
+        j.WriteStartArray("distinct_call_edges");
+        foreach (var e in edges.OrderBy(x => x.Caller, StringComparer.Ordinal)
+                               .ThenBy(x => x.Callee, StringComparer.Ordinal))
+        {
+            j.WriteStartObject(); j.WriteString("caller", e.Caller);
+            j.WriteString("callee", e.Callee); j.WriteEndObject();
+        }
+        j.WriteEndArray();
+        j.WriteNumber("site_count", sites.Count);
+        j.WriteNumber("distinct_edge_count", edges.Count);
+        j.WriteEndObject(); j.Flush();
+        if (stream.Length > 1_048_576) throw new FormatException("Call inventory receipt budget");
+        return Encoding.UTF8.GetString(stream.ToArray());
+    }
+
     public static string Emit(string source, string unit)
     {
         ArgumentNullException.ThrowIfNull(source);

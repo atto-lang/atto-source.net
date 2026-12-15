@@ -15,6 +15,55 @@ static class Program
     {
         if (!ok) throw new Exception("continuation census: " + reason);
     }
+    private static void ExternalCreditParity()
+    {
+        for (int i = 0; i < 256; i++)
+        {
+            var f = new SelectContinuationFence(maxTickets: 2);
+            var pending = f.Register(1);
+            Require(f.TryRetainExternal(0) is null, "stale external generation");
+            SelectContinuationFence.Execution? physical = null;
+            SelectContinuationFence.Ticket? competing = null;
+            using var start = new Barrier(2);
+            Parallel.Invoke(
+                () => { start.SignalAndWait(); physical = f.TryRetainExternal(1); },
+                () =>
+                {
+                    start.SignalAndWait();
+                    try { competing = f.Register(1); }
+                    catch (InvalidOperationException) {}
+                });
+            Require((physical is not null) != (competing is not null), "one shared credit winner");
+            Require(f.Executing + f.PendingTickets == 2, "combined capacity");
+            var claimed = f.TryClaim(pending);
+            Require(claimed is not null, "existing pending claim");
+            Require(!f.Advance(1), "physical lease blocks rollover");
+            Require(f.Close(), "terminal close");
+            Require(!f.RetirementReady && f.PendingTickets == 0, "physical retirement remains");
+            Require(f.TryRetainExternal(1) is null, "closed external admission");
+            Require(competing is null || !competing.Active, "pending revoked");
+            Require(claimed!.Close() && !claimed.Close(), "claimed credit once");
+            if (physical is not null)
+            {
+                Require(!f.RetirementReady, "external credit retained after callback");
+                Require(physical.Close() && !physical.Close(), "external credit once");
+            }
+            Require(f.RetirementReady && f.Executing == 0, "retirement");
+        }
+        var generation = new SelectContinuationFence(maxTickets: 1);
+        using (var lease = generation.TryRetainExternal(1))
+        {
+            Require(lease is not null && lease.Generation == 1, "external generation");
+            Require(!generation.Advance(1), "rollover denied");
+        }
+        Require(generation.Advance(1), "rollover after release");
+        Require(generation.TryRetainExternal(1) is null, "old generation rejected");
+        using (var lease = generation.TryRetainExternal(2))
+            Require(lease is not null && lease.Generation == 2, "new generation");
+        Require(generation.Close() && generation.RetirementReady, "new generation retired");
+        Console.WriteLine("EXTERNAL_CREDIT_PARITY_PASS races=256 guest_executed=0");
+    }
+
     static int Main()
     {
         int histories = 1;
@@ -134,6 +183,7 @@ static class Program
             catch(OperationCanceledException e){cancelled=e.CancellationToken==cancel.Token;}
             Require(cancelled&&f.RetirementReady&&f.Executing==0&&!t.Active,"cancelled lease retires exactly once");
         }
+        ExternalCreditParity();
         Console.WriteLine($"CONTINUATION_CREDIT_CENSUS_PASS histories={histories} transitions={transitions} admitted={admitted} denied={denied} async_cancellations=64 guest_executed=0");
         return 0;
     }

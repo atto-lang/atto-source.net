@@ -60,6 +60,39 @@ internal static class AsyncIoBoundarySelfTest
             !Forbidden.Any(r => r.Pattern.IsMatch(ReviewedMailboxCode(adt, "ActorRuntime.cs"))) ||
             !Forbidden.Any(r => r.Pattern.IsMatch(ReviewedMailboxCode(adt, "OtherRuntime.cs"))))
             throw new Exception("FAILED: ADT mailbox exception became broader than its reviewed site");
+        // Scoped replay adapter owns a typed in-memory ADT mailbox, not a socket.
+        const string replay = "private readonly ActorAdtMailboxV1 _inner; void Send() { _inner.Send(_scope, value); }";
+        const string replayFile = "ActorAdtScopedReplayMailboxV1.cs";
+        if (Forbidden.Any(r => r.Pattern.IsMatch(ReviewedMailboxCode(replay, replayFile))))
+            throw new Exception("FAILED: typed replay mailbox mistaken for socket I/O");
+        foreach (var (code, file) in new[] {
+            (replay + socket, replayFile), (replay.Replace("ActorAdtMailboxV1", "Socket"), replayFile),
+            (replay.Replace("_inner.Send", "other._inner.Send"), replayFile),
+            (replay.Replace("_scope, value", "other, value"), replayFile),
+            (replay + " _inner.Send(_scope, value);", replayFile),
+            (replay, "OtherRuntime.cs")
+        }) {
+            if (!Forbidden.Any(r => r.Pattern.IsMatch(ReviewedMailboxCode(code, file))))
+                throw new Exception("FAILED: replay mailbox exception became broader than its reviewed site");
+        }
+        // Completed Task state is monotonic. Admit only the exact reviewed
+        // helper bodies, not arbitrary waits in the file or a missing guard.
+        const string completed = "internal static void ObserveCompleted(Task pending) { ArgumentNullException.ThrowIfNull(pending); if (!pending.IsCompleted) throw new InvalidOperationException(); pending.GetAwaiter().GetResult(); }";
+        const string scalar = "internal static long ReadCompletedI64(Task<long> pending) { ArgumentNullException.ThrowIfNull(pending); if (!pending.IsCompleted) throw new InvalidOperationException(); return pending.GetAwaiter().GetResult(); }";
+        bool ForbiddenWait(string value, string file) =>
+            Forbidden.Any(r => r.Pattern.IsMatch(ReviewedCompletedTaskCode(value, file)));
+        if (ForbiddenWait(completed + "\n" + scalar, "GuestAwaitResults.cs"))
+            throw new Exception("FAILED: reviewed completed-task pair was denied");
+        foreach (var (name, code, file) in new[] {
+            ("wrong file", completed + "\n" + scalar, "OtherRuntime.cs"),
+            ("inverted guard", completed.Replace("!pending.IsCompleted", "pending.IsCompleted") + "\n" + scalar, "GuestAwaitResults.cs"),
+            ("missing guard", completed + "\n" + scalar.Replace("if (!pending.IsCompleted) throw new InvalidOperationException();", ""), "GuestAwaitResults.cs"),
+            ("extra wait", completed + "\n" + scalar + "\n another.GetAwaiter().GetResult();", "GuestAwaitResults.cs"),
+            ("duplicate method", completed + "\n" + completed + "\n" + scalar, "GuestAwaitResults.cs")
+        }) {
+            if (!ForbiddenWait(code, file))
+                throw new Exception("FAILED: completed-task audit admitted " + name);
+        }
         string root = FindRepositoryRoot();
         string runtime = Path.Combine(root, "runtime");
         int scanned = 0;
@@ -74,6 +107,7 @@ internal static class AsyncIoBoundarySelfTest
             scanned++;
             string code = StripCommentsAndLiterals(File.ReadAllText(path, Encoding.UTF8));
             code = ReviewedMailboxCode(code, Path.GetFileName(path));
+            code = ReviewedCompletedTaskCode(code, Path.GetFileName(path));
             foreach (var rule in Forbidden)
             {
                 if (rule.Pattern.IsMatch(code))
@@ -96,6 +130,8 @@ internal static class AsyncIoBoundarySelfTest
         // Typed ADT copy transport: a private readonly ActorMailbox field.
         ("ActorAdtMailboxV1.cs", @"\bprivate\s+readonly\s+ActorMailbox\s+_mailbox\s*;",
             @"(?<![\w.])_mailbox\s*\.\s*Send\s*\("),
+        ("ActorAdtScopedReplayMailboxV1.cs", @"\bprivate\s+readonly\s+ActorAdtMailboxV1\s+_inner\s*;",
+            @"(?<![\w.])_inner\s*\.\s*Send\s*\((?=\s*_scope\s*,\s*value\s*\))"),
     };
 
     private static string ReviewedMailboxCode(string code, string fileName)
@@ -107,10 +143,34 @@ internal static class AsyncIoBoundarySelfTest
             !Regex.IsMatch(code, site.Value.Declaration, RegexOptions.CultureInvariant) ||
             Regex.IsMatch(code, @"\bSocket\b|\bSystem\s*\.\s*Net\b", RegexOptions.CultureInvariant))
             return code;
+        if (fileName == "ActorAdtScopedReplayMailboxV1.cs" &&
+            Regex.Matches(code, site.Value.Call, RegexOptions.CultureInvariant).Count != 1)
+            return code;
         // No file-wide exemption: only this concrete bounded-memory call is
         // removed from this lexical socket audit. All other calls still scan.
         return Regex.Replace(code, site.Value.Call,
             "VerifiedActorMailboxAdmission(", RegexOptions.CultureInvariant);
+    }
+
+    internal static string AuditCompletedTaskObservations(string source) =>
+        ReviewedCompletedTaskCode(StripCommentsAndLiterals(source), "GuestAwaitResults.cs");
+
+    private static string ReviewedCompletedTaskCode(string code, string fileName)
+    {
+        if (fileName != "GuestAwaitResults.cs") return code;
+        const string guard = @"ArgumentNullException\s*\.\s*ThrowIfNull\s*\(\s*pending\s*\)\s*;\s*if\s*\(\s*!\s*pending\s*\.\s*IsCompleted\s*\)\s*throw\s+new\s+InvalidOperationException\s*\(\s*\)\s*;\s*";
+        const string observe = @"pending\s*\.\s*GetAwaiter\s*\(\s*\)\s*\.\s*GetResult\s*\(\s*\)\s*;\s*\}";
+        var patterns = new[] {
+            @"\binternal\s+static\s+void\s+ObserveCompleted\s*\(\s*Task\s+pending\s*\)\s*\{\s*" + guard + observe,
+            @"\binternal\s+static\s+long\s+ReadCompletedI64\s*\(\s*Task\s*<\s*long\s*>\s+pending\s*\)\s*\{\s*" + guard + @"return\s+" + observe
+        };
+        // A duplicate reviewed method is itself invalid; never exempt it.
+        foreach (var pattern in patterns)
+            if (Regex.Matches(code, pattern, RegexOptions.CultureInvariant).Count != 1)
+                return code;
+        foreach (var pattern in patterns)
+            code = Regex.Replace(code, pattern, " VerifiedCompletedTaskObservation ", RegexOptions.CultureInvariant);
+        return code;
     }
 
     private static string FindRepositoryRoot()

@@ -14,6 +14,113 @@ internal sealed class CompilerError(string code, string message, string? unresol
     // Resolver-owned detail, never reconstructed from legacy error text.
     internal string? UnresolvedValue { get; } = unresolvedValue;
 }
+// Bounded custom-delimiter reader for direct stdio values only.
+internal static class PipeTemplateTextV1
+{
+    internal static bool HasOpener(string source, int at) =>
+        source.AsSpan(at).StartsWith("@|", StringComparison.Ordinal) ||
+        source.AsSpan(at).StartsWith("@@", StringComparison.Ordinal);
+
+    internal static (int End, string Text, List<string> Segments, List<Expression> Holes) Read(string source, int start)
+    {
+        int i = start + 2;
+        string tag = "";
+        if (!HasOpener(source, start)) throw new CompilerError("E_PIPE_TEMPLATE_OPENER", "expected template opener");
+        if (source[start + 1] == '@')
+        {
+            int from = i;
+            while (i < source.Length && source[i] != '|')
+            {
+                if (source[i] < '!' || source[i] > '~' || source[i] == '\\')
+                    throw new CompilerError("E_PIPE_TEMPLATE_TAG_CHAR", "invalid template tag");
+                if (i - from == 64) throw new CompilerError("E_PIPE_TEMPLATE_FENCE_LIMIT", "tag exceeds 64 bytes");
+                i++;
+            }
+            if (i == source.Length || i == from) throw new CompilerError("E_PIPE_TEMPLATE_OPENER", "missing template tag or delimiter");
+            tag = source[from..i++];
+        }
+        string close = tag + "|", escapedClose = tag + "\\|";
+        var value = new StringBuilder();
+        List<string> segments = [];
+        List<Expression> holes = [];
+        while (i < source.Length)
+        {
+            if (source.AsSpan(i).StartsWith(close, StringComparison.Ordinal))
+            {
+                var text = value.ToString();
+                segments.Add(text);
+                int bytes = segments.Sum(v => Encoding.UTF8.GetByteCount(v));
+                if (bytes > 4096)
+                    throw new CompilerError("E_LIMIT", "template text exceeds 4096 UTF-8 bytes");
+                if (holes.Count != 0 && bytes + 20 * holes.Count > 256)
+                    throw new CompilerError("E_PIPE_TEMPLATE_BUDGET", "dynamic template exceeds 256 UTF-8 bytes");
+                return (i + close.Length, text, segments, holes);
+            }
+            if (tag.Length != 0 && source.AsSpan(i).StartsWith(escapedClose, StringComparison.Ordinal))
+            { value.Append(close); i += escapedClose.Length; continue; }
+            char c = source[i];
+            if (c == '\\' && i + 1 < source.Length && source[i + 1] is '\\' or '|' or '$')
+            { value.Append(source[i + 1]); i += 2; continue; }
+            if (source.AsSpan(i).StartsWith("$" + "{", StringComparison.Ordinal))
+            {
+                if (holes.Count == 8)
+                    throw new CompilerError("E_PIPE_TEMPLATE_BUDGET", "eight dynamic holes maximum");
+                i += 2;
+                while (i < source.Length && source[i] is ' ' or '\t') i++;
+                int from = i;
+                if (i == source.Length || !(char.IsAsciiLetter(source[i]) || source[i] == '_'))
+                    throw new CompilerError("E_PIPE_TEMPLATE_INTERPOLATION_UNSUPPORTED", "bound i64 identifier required");
+                i++;
+                while (i < source.Length && (char.IsAsciiLetterOrDigit(source[i]) || source[i] == '_'))
+                {
+                    if (i - from == 64)
+                        throw new CompilerError("E_PIPE_TEMPLATE_INTERPOLATION_UNSUPPORTED", "identifier too long");
+                    i++;
+                }
+                string name = source[from..i];
+                while (i < source.Length && source[i] is ' ' or '\t') i++;
+                Expression hole = new Arg(name);
+                if (i < source.Length && source[i] is '+' or '-')
+                {
+                    string op = source[i++].ToString();
+                    while (i < source.Length && source[i] is ' ' or '\t') i++;
+                    int digits = i;
+                    while (i < source.Length && char.IsAsciiDigit(source[i]))
+                    {
+                        if (i - digits == 19)
+                            throw new CompilerError("E_PIPE_TEMPLATE_INTERPOLATION_UNSUPPORTED", "i64 literal limit");
+                        i++;
+                    }
+                    string raw = source[digits..i];
+                    if (raw.Length == 0 || (raw.Length > 1 && raw[0] == '0') ||
+                        !long.TryParse(raw, NumberStyles.None, CultureInfo.InvariantCulture, out long n))
+                        throw new CompilerError("E_PIPE_TEMPLATE_INTERPOLATION_UNSUPPORTED", "canonical nonnegative i64 literal required");
+                    hole = new Binary(op, hole, new Literal(n));
+                    while (i < source.Length && source[i] is ' ' or '\t') i++;
+                }
+                if (i == source.Length || source[i++] != '}')
+                    throw new CompilerError("E_PIPE_TEMPLATE_INTERPOLATION_UNSUPPORTED", "bound i64 identifier or checked +/- literal required");
+                segments.Add(value.ToString());
+                value.Clear();
+                holes.Add(hole);
+                continue;
+            }
+            if (char.IsHighSurrogate(c) && i + 1 < source.Length && char.IsLowSurrogate(source[i + 1]))
+            {
+                var category = CharUnicodeInfo.GetUnicodeCategory(source, i);
+                if (category is UnicodeCategory.Control or UnicodeCategory.Format or UnicodeCategory.LineSeparator or UnicodeCategory.ParagraphSeparator)
+                    throw new CompilerError("E_SOURCE", "unsafe template source scalar");
+                value.Append(c).Append(source[i + 1]); i += 2; continue;
+            }
+            if ((char.IsControl(c) && c is not ('\t' or '\r' or '\n')) ||
+                char.GetUnicodeCategory(c) is UnicodeCategory.Format or UnicodeCategory.Surrogate or UnicodeCategory.LineSeparator or UnicodeCategory.ParagraphSeparator)
+                throw new CompilerError("E_SOURCE", "unsafe template source scalar");
+            value.Append(c); i++;
+        }
+        throw new CompilerError("E_PIPE_TEMPLATE_UNTERMINATED", "missing exact template closing delimiter");
+    }
+}
+
 internal abstract record Expression;
 internal sealed record Literal(long Number) : Expression;
 internal sealed record BoolLiteral(bool Value) : Expression;
@@ -36,7 +143,9 @@ internal sealed record ValueMatch(Expression Subject, List<ValueArm> Arms) : Exp
 internal abstract record Statement;
 internal sealed record LocalBinding(string Name, Expression Initializer) : Statement;
 internal sealed record PrintLine(Expression Value) : Statement;
-internal sealed record PrintRecord(string Text) : Statement;
+internal enum StdioTarget { Stdout, Stderr, Metadata }
+internal sealed record PrintRecord(string Text, StdioTarget Target = StdioTarget.Stdout) : Statement;
+internal sealed record PrintTemplateRecord(List<string> Segments, List<Expression> Holes, bool Newline) : Statement;
 internal sealed record MutablePointerCall(string Helper, string Storage, Expression? Scalar = null) : Statement;
 internal sealed record ReturnStmt(Expression Value) : Statement;
 internal sealed record ConditionalReturnStmt(Expression Condition, Expression Value) : Statement;
@@ -242,6 +351,13 @@ internal sealed class Parser
         for (int j = 0; j < source.Length; j++)
         {
             char c = source[j];
+            if (!inString && !inComment && PipeTemplateTextV1.HasOpener(source, j))
+            {
+                if (typedScalar || countedReady)
+                    throw new CompilerError("E_PIPE_TEMPLATE_BACKEND_UNSUPPORTED", "template unavailable in selected profile");
+                j = PipeTemplateTextV1.Read(source, j).End - 1;
+                continue;
+            }
             if (char.IsHighSurrogate(c) && j + 1 < source.Length &&
                 char.IsLowSurrogate(source[j + 1]) && inString && !escaped)
             {
@@ -282,7 +398,9 @@ internal sealed class Parser
             if (c > 127 && !(c == '•' && !typedScalar && !countedReady))
                 throw new CompilerError("E_SOURCE", "non-ASCII program token");
             int start = i++;
-            if (c == '"' && !typedScalar && !countedReady)
+            if (!typedScalar && !countedReady && PipeTemplateTextV1.HasOpener(source, start))
+                i = PipeTemplateTextV1.Read(source, start).End;
+            else if (c == '"' && !typedScalar && !countedReady)
             {
                 bool closed = false;
                 while (i < source.Length)
@@ -297,7 +415,7 @@ internal sealed class Parser
             else if (c is >= 'a' and <= 'z' or >= 'A' and <= 'Z' or '_')
                 while (i < source.Length && (source[i] is >= 'a' and <= 'z' or >= 'A' and <= 'Z' or >= '0' and <= '9' or '_')) i++;
             else if (c is >= '0' and <= '9')
-                while (i < source.Length && source[i] is >= '0' and <= '9') i++;
+                while (i < source.Length && (source[i] is >= '0' and <= '9' || (countedReady && source[i] == '_'))) i++;
             else if (c == '-' && i < source.Length && source[i] == '>') i++;
             else if (c is '=' or '>' && i < source.Length && source[i] == '=') i++;
             else if (!typedScalar && !countedReady && _tokens.Count >= 2 && _tokens[0] == "const" && _tokens[1] == "Pattern" &&
@@ -318,7 +436,17 @@ internal sealed class Parser
                 && i < source.Length && source[i] == '!'
                 && (i + 1 == source.Length || source[i + 1] != '='))
                 i++;
-            _tokens.Add(source[start..i]);
+            string rawToken = source[start..i];
+            if (countedReady && char.IsAsciiDigit(c))
+            {
+                if (rawToken.Length > 64) throw new CompilerError("E_COUNTED_READY_PROFILE", "integer literal limit");
+                for (int j = 0; j < rawToken.Length; j++)
+                    if (rawToken[j] == '_' && (j == 0 || j + 1 == rawToken.Length ||
+                        !char.IsAsciiDigit(rawToken[j-1]) || !char.IsAsciiDigit(rawToken[j+1])))
+                        throw new CompilerError("E_COUNTED_READY_PROFILE", "invalid integer literal separator");
+                rawToken = rawToken.Replace("_", "", StringComparison.Ordinal);
+            }
+            _tokens.Add(rawToken);
             _offsets.Add(start);
             if (_tokens.Count > 8192) throw new CompilerError("E_LIMIT", "8192 token limit");
         }
@@ -837,10 +965,49 @@ internal sealed class Parser
                     statements.Add(new LocalBinding(localName, initializer));
                     continue;
                 }
-                if (Eat("stdio"))
+                if (Peek is "stdio" or "process")
                 {
                     outputStarted = true;
+                    string root = Peek;
+                    _position++;
                     Require(".");
+                    // Closed literal endpoint profile. Keep metadata as a
+                    // distinct checked logical target even when the trusted
+                    // hosted CIL profile physically falls back to stderr.
+                    StdioTarget? endpoint = (root, Peek) switch
+                    {
+                        ("stdio", "out") or ("process", "stdout") => StdioTarget.Stdout,
+                        ("stdio", "err") or ("process", "stderr") => StdioTarget.Stderr,
+                        ("stdio", "meta") or ("process", "stdmeta") => StdioTarget.Metadata,
+                        _ => null
+                    };
+                    if (endpoint is StdioTarget target)
+                    {
+                        _position++;
+                        Require(".");
+                        string op = Peek;
+                        if (op is not ("write" or "write_line"))
+                            throw new CompilerError("E_STDIO", "unsupported direct output endpoint member");
+                        _position++;
+                        Require("(");
+                        if (!Peek.StartsWith('"'))
+                            throw new CompilerError("E_STDIO_LITERAL", "one static string literal required");
+                        string value;
+                        try
+                        {
+                            value = System.Text.Json.JsonSerializer.Deserialize<string>(Peek)
+                                ?? throw new CompilerError("E_STDIO_LITERAL", "invalid string");
+                        }
+                        catch (System.Text.Json.JsonException)
+                        { throw new CompilerError("E_STDIO_LITERAL", "invalid string escape"); }
+                        _position++;
+                        Require(")");
+                        Require(";");
+                        statements.Add(new PrintRecord(value + (op == "write_line" ? "\n" : ""), target));
+                        continue;
+                    }
+                    if (root != "stdio")
+                        throw new CompilerError("E_STDIO", "unsupported direct process endpoint");
                     string mode = Peek;
                     if (mode is not ("print" or "println" or "log"))
                         throw new CompilerError("E_STDIO", "unsupported direct stdio member");
@@ -853,7 +1020,14 @@ internal sealed class Parser
                         do
                         {
                             if (values.Count == 32) throw new CompilerError("E_STDIO_ARITY", "32 argument limit");
-                            if (Peek.StartsWith('"'))
+                            if (PipeTemplateTextV1.HasOpener(Peek, 0))
+                            {
+                                var literal = PipeTemplateTextV1.Read(Peek, 0);
+                                if (literal.End != Peek.Length) throw new CompilerError("E_STDIO_LITERAL", "invalid template token");
+                                values.Add(literal.Holes.Count == 0 ? (object)literal.Text : new PrintTemplateRecord(literal.Segments, literal.Holes, mode != "print"));
+                                _position++;
+                            }
+                            else if (Peek.StartsWith('"'))
                             {
                                 try
                                 {
@@ -889,6 +1063,13 @@ internal sealed class Parser
                     }
                     Require(";");
                     if (legacyDynamic) continue;
+                    if (values.Any(v => v is PrintTemplateRecord))
+                    {
+                        if (values.Count != 1 || values[0] is not PrintTemplateRecord template)
+                            throw new CompilerError("E_PIPE_TEMPLATE_PROFILE", "one direct dynamic template operand required");
+                        statements.Add(template);
+                        continue;
+                    }
                     List<string> parts = [];
                     foreach (object value in values)
                         parts.Add(value switch
@@ -2069,6 +2250,20 @@ internal sealed class CIL(List<Function> functions, bool allowStdio)
                         catch (EncoderFallbackException)
                         { throw new CompilerError("E_STDIO_LITERAL", "invalid Unicode scalar text"); }
                         break;
+                    case PrintTemplateRecord template:
+                        if (!allowStdio)
+                            throw new CompilerError("E_PERMISSION", "stdio requires host --allow-stdio");
+                        if (template.Holes.Count is < 1 or > 8 || template.Segments.Count != template.Holes.Count + 1 ||
+                            template.Segments.Sum(v => new UTF8Encoding(false, true).GetByteCount(v)) + 20 * template.Holes.Count > 256)
+                            throw new CompilerError("E_PIPE_TEMPLATE_BUDGET", "dynamic template budget or shape");
+                        foreach (Expression hole in template.Holes)
+                        {
+                            if (hole is not Arg && hole is not Binary("+" or "-", Arg, Literal { Number: >= 0 }))
+                                throw new CompilerError("E_PIPE_TEMPLATE_PROFILE", "invalid checked arithmetic hole");
+                            if (WalkExpr(hole, function, scope, 0) != CheckedType.Int)
+                                throw new CompilerError("E_TYPE", "dynamic template requires bound i64");
+                        }
+                        break;
                     case PrintLine p:
                         if (!allowStdio)
                             throw new CompilerError("E_PERMISSION", "stdio requires host --allow-stdio");
@@ -2357,7 +2552,9 @@ internal sealed class CIL(List<Function> functions, bool allowStdio)
         // process-global System.Console. This grant is not a TenantVM
         // capability proof; untrusted tenants must use host-owned channels.
         MemberReferenceHandle consoleWriteLine = default, consoleWriteRecord = default;
-        if (_functions.Any(f => f.Body.Any(stmt => stmt is PrintLine or PrintRecord)))
+        MemberReferenceHandle consoleGetError = default, writerWriteRecord = default;
+        MemberReferenceHandle invariantCulture = default, convertInt = default, concatString = default;
+        if (_functions.Any(f => f.Body.Any(stmt => stmt is PrintLine or PrintRecord or PrintTemplateRecord)))
         {
             if (!allowStdio)
                 throw new CompilerError("E_PERMISSION", "stdio requires host --allow-stdio");
@@ -2374,13 +2571,53 @@ internal sealed class CIL(List<Function> functions, bool allowStdio)
                 pars => pars.AddParameter().Type().Int64());
             consoleWriteLine = metadata.AddMemberReference(consoleType,
                 metadata.GetOrAddString("WriteLine"), metadata.GetOrAddBlob(signature));
-            if (_functions.Any(f => f.Body.Any(stmt => stmt is PrintRecord)))
+            if (_functions.Any(f => f.Body.Any(stmt => stmt is PrintRecord or PrintTemplateRecord)))
             {
                 var recordSignature = new BlobBuilder();
                 new BlobEncoder(recordSignature).MethodSignature().Parameters(1,
                     ret => ret.Void(), pars => pars.AddParameter().Type().String());
                 consoleWriteRecord = metadata.AddMemberReference(consoleType,
                     metadata.GetOrAddString("Write"), metadata.GetOrAddBlob(recordSignature));
+            }
+            if (_functions.Any(f => f.Body.Any(stmt => stmt is PrintRecord { Target: not StdioTarget.Stdout })))
+            {
+                // In this restricted process-global profile both logical error
+                // and metadata targets share the same Console.Error writer.
+                // Never probe fd3 or silently discover an unrelated descriptor.
+                var writerType = metadata.AddTypeReference(runtimeRef,
+                    metadata.GetOrAddString("System.IO"), metadata.GetOrAddString("TextWriter"));
+                var getterSig = new BlobBuilder();
+                new BlobEncoder(getterSig).MethodSignature().Parameters(0,
+                    ret => ret.Type().Type(writerType, false), _ => {});
+                consoleGetError = metadata.AddMemberReference(consoleType,
+                    metadata.GetOrAddString("get_Error"), metadata.GetOrAddBlob(getterSig));
+                var writerSig = new BlobBuilder();
+                new BlobEncoder(writerSig).MethodSignature(isInstanceMethod:true).Parameters(1,
+                    ret => ret.Void(), pars => pars.AddParameter().Type().String());
+                writerWriteRecord = metadata.AddMemberReference(writerType,
+                    metadata.GetOrAddString("Write"), metadata.GetOrAddBlob(writerSig));
+            }
+            if (_functions.Any(f => f.Body.Any(stmt => stmt is PrintTemplateRecord)))
+            {
+                TypeReferenceHandle TypeRef(string ns, string name) =>
+                    metadata.AddTypeReference(runtimeRef, metadata.GetOrAddString(ns), metadata.GetOrAddString(name));
+                var culture = TypeRef("System.Globalization", "CultureInfo");
+                var provider = TypeRef("System", "IFormatProvider");
+                var convert = TypeRef("System", "Convert");
+                var str = TypeRef("System", "String");
+                var cultureSig = new BlobBuilder();
+                new BlobEncoder(cultureSig).MethodSignature().Parameters(0,
+                    ret => ret.Type().Type(culture, false), _ => {});
+                invariantCulture = metadata.AddMemberReference(culture, metadata.GetOrAddString("get_InvariantCulture"),
+                    metadata.GetOrAddBlob(cultureSig));
+                var convertSig = new BlobBuilder();
+                new BlobEncoder(convertSig).MethodSignature().Parameters(2, ret => ret.Type().String(),
+                    pars => { pars.AddParameter().Type().Int64(); pars.AddParameter().Type().Type(provider, false); });
+                convertInt = metadata.AddMemberReference(convert, metadata.GetOrAddString("ToString"), metadata.GetOrAddBlob(convertSig));
+                var concatSig = new BlobBuilder();
+                new BlobEncoder(concatSig).MethodSignature().Parameters(2, ret => ret.Type().String(),
+                    pars => { pars.AddParameter().Type().String(); pars.AddParameter().Type().String(); });
+                concatString = metadata.AddMemberReference(str, metadata.GetOrAddString("Concat"), metadata.GetOrAddBlob(concatSig));
             }
         }
 
@@ -2558,9 +2795,35 @@ internal sealed class CIL(List<Function> functions, bool allowStdio)
                     case PrintRecord record:
                         if (record.Text.Length != 0)
                         {
-                            il.LoadString(metadata.GetOrAddUserString(record.Text));
-                            il.Call(consoleWriteRecord);
+                            if (record.Target == StdioTarget.Stdout)
+                            {
+                                il.LoadString(metadata.GetOrAddUserString(record.Text));
+                                il.Call(consoleWriteRecord);
+                            }
+                            else
+                            {
+                                il.Call(consoleGetError);
+                                il.LoadString(metadata.GetOrAddUserString(record.Text));
+                                il.OpCode(ILOpCode.Callvirt);
+                                il.Token(writerWriteRecord);
+                            }
                         }
+                        break;
+                    case PrintTemplateRecord template:
+                        // Build the complete bounded record before a single sink call.
+                        il.LoadString(metadata.GetOrAddUserString(template.Segments[0]));
+                        for (int hole = 0; hole < template.Holes.Count; hole++)
+                        {
+                            Generate(template.Holes[hole], f, il, bindings, 0);
+                            il.Call(invariantCulture);
+                            il.Call(convertInt);
+                            il.Call(concatString);
+                            string tail = template.Segments[hole + 1];
+                            if (hole + 1 == template.Holes.Count && template.Newline) tail += "\n";
+                            il.LoadString(metadata.GetOrAddUserString(tail));
+                            il.Call(concatString);
+                        }
+                        il.Call(consoleWriteRecord);
                         break;
                     case PrintLine p:
                         Generate(p.Value, f, il, bindings, 0);
