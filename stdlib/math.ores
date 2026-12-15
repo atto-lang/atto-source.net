@@ -1,4 +1,4 @@
-// Native Oreslang math primitives.
+// Native AttoLang math primitives.
 //
 // This module intentionally contains no Java/host interop. Fixed-width integer
 // overflow semantics are owned by Oreslang: unary negation is checked, so
