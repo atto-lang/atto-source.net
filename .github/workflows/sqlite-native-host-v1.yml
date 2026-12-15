@@ -3,7 +3,7 @@ on:
   pull_request:
     paths:
       - 'host/Atto.SqliteNativeHost/**'
-      - 'verification/sqlite-host-mutations.py'
+      - 'verification/sqlite-host-mutations.rs'
       - '.github/workflows/sqlite-native-host-v1.yml'
 permissions:
   contents: read
@@ -41,4 +41,9 @@ jobs:
       - name: Actual native mutation sensitivity (managed host)
         run: |
           set -euo pipefail
-          python3 verification/sqlite-host-mutations.py .sqlite-provider host/Atto.SqliteNativeHost/bin/Release/net10.0/atto-sqlite-host-check.dll
+          ulimit -c 0
+          d=$(mktemp -d)
+          trap 'rm -rf "$d"' EXIT
+          mkdir "$d/cases"
+          rustc --edition=2021 -D warnings -O verification/sqlite-host-mutations.rs -o "$d/mutants"
+          "$d/mutants" .sqlite-provider host/Atto.SqliteNativeHost/bin/Release/net10.0/atto-sqlite-host-check.dll "$d/cases"
