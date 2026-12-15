@@ -145,7 +145,40 @@ internal static partial class DurableVoter
         for(int bit=0;bit<512;bit++){byte[] sig=(byte[])small[1].Sig.Clone();sig[bit/8]^=(byte)(1<<(bit%8));pair[1]=small[1] with{Sig=sig};Need(!HistoryVerify(3,d[2],pair));}
         pair[1]=small[1];Need(HistoryVerify(3,d[2],pair));Console.WriteLine("NET_HISTORY_PASS subsets=72 goldens=3 bitflips=512 cross_roster=2 guest_atto=0");
     }
+
+    // Host-only settled publication fixture; keys are public test seeds.
+    private static byte[] SettledMessage(byte[] scope,byte id)=>[..Encoding.ASCII.GetBytes("atto-fixture-settled-v1\0"),..scope,..Fill(16,id),..U64(9007199254740993UL)];
+    private static byte[] PublicationMessage(byte[] scope,byte[] proof)=>[..Encoding.ASCII.GetBytes("atto-fixture-publication-v1\0"),..scope,..SHA256.HashData(proof)];
+    private static bool PublicationSignature(byte[] key,byte[] message,byte[] sig){
+        if(sig.Length!=64)return false;
+        nint k=EVP_PKEY_new_raw_public_key_ex(0,"ED25519",0,key,32),c=0;
+        try{if(k==0)return false;c=EVP_MD_CTX_new();return c!=0&&EVP_DigestVerifyInit(c,0,0,0,k)==1&&EVP_DigestVerify(c,sig,64,message,(nuint)message.Length)==1;}
+        finally{if(c!=0)EVP_MD_CTX_free(c);if(k!=0)EVP_PKEY_free(k);}
+    }
+    private static bool AdmitPublication(byte[][] keys,byte[] scope,byte[] proof,byte[] sig){
+        if(scope.Length!=96||proof.Length!=192||sig.Length!=64)return false;
+        for(int i=0;i<3;i++)if(!PublicationSignature(keys[i],SettledMessage(scope,(byte)(i+1)),proof[(i*64)..((i+1)*64)]))return false;
+        return PublicationSignature(keys[3],PublicationMessage(scope,proof),sig);
+    }
+    private static void SettledPublicationTest(){
+        byte[] plan=SHA256.HashData(Encoding.ASCII.GetBytes("fixture committed plan"));
+        byte[] scope=[..plan,..SHA256.HashData((byte[])[..Encoding.ASCII.GetBytes("atto-fixture-event-v1\0"),..plan]),..SHA256.HashData(Encoding.ASCII.GetBytes("committed transfer"))];
+        byte[][] keys=[Pub(1),Pub(2),Pub(3),Pub(9)];
+        byte[] proof=Enumerable.Range(1,3).SelectMany(i=>EffectSign((byte)i,SettledMessage(scope,(byte)i))).ToArray();
+        byte[] sig=EffectSign(9,PublicationMessage(scope,proof));
+        Need(SHA256.HashData((byte[])[..proof,..sig]).SequenceEqual(Convert.FromHexString("cb846483173fb41f6477f93d9555a0776927dd60a21460c5ccdc6ec70c4447cb")));
+        Need(AdmitPublication(keys,scope,proof,sig));
+        for(int bit=0;bit<512;bit++){byte[] bad=(byte[])sig.Clone();bad[bit/8]^=(byte)(1<<(bit%8));Need(!AdmitPublication(keys,scope,proof,bad));}
+        for(int bit=0;bit<1536;bit++){byte[] bad=(byte[])proof.Clone();bad[bit/8]^=(byte)(1<<(bit%8));Need(!AdmitPublication(keys,scope,bad,EffectSign(9,PublicationMessage(scope,bad))));}
+        foreach(int offset in new[]{0,32,64}){byte[] foreign=(byte[])scope.Clone();foreign[offset]^=1;Need(!AdmitPublication(keys,foreign,proof,EffectSign(9,PublicationMessage(foreign,proof))));}
+        byte[] dup=(byte[])proof.Clone();Array.Copy(dup,0,dup,64,64);
+        Need(!AdmitPublication(keys,scope,dup,EffectSign(9,PublicationMessage(scope,dup))));
+        Need(!AdmitPublication(keys,scope,proof[..128],sig));
+        Need(!AdmitPublication(keys,scope,proof,EffectSign(1,PublicationMessage(scope,proof))));
+        Console.WriteLine("SETTLED_PUBLICATION_PARITY_PASS golden=1 bitflips=2048 scope=3 duplicate=1 missing=1 wrong_key=1 guest_atto=0");
+    }
     internal static void Run(){
+        SettledPublicationTest();
         HistoryTest();
         EffectProofTest();
         string root=Path.Combine(Path.GetTempPath(),"atto-voters-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(root);
