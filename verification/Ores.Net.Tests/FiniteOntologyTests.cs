@@ -1,3 +1,5 @@
+using System.Globalization;
+using System.Security.Cryptography;
 using System.Text;
 using Ores.Net.Compiler;
 using Ores.Net.Runtime;
@@ -42,8 +44,14 @@ internal static class FiniteOntologyTests
         })
             Rejected(Evaluate(malformed), FiniteOntologyStatus.Invalid);
 
+        var workLedger = new StringBuilder();
         for (int graph = 0; graph < 512; graph++)
-            CheckGraph(graph);
+            workLedger.Append(CheckGraph(graph).ToString(CultureInfo.InvariantCulture)).Append('\n');
+        // Exact C++ host evaluator at atto-source.llvm 549b4299ef7c, in mask order.
+        string workDigest = Convert.ToHexStringLower(SHA256.HashData(
+            Encoding.ASCII.GetBytes(workLedger.ToString())));
+        Check(workDigest == "681afbfa8366182791d37e0708dc9bbcb64e9d5cf8f9deb1a84139015eb01800",
+            "all 512 work counts agree with the C++ evaluator");
         Console.WriteLine("ATTO_FINITE_ONTOLOGY_NET_HOST_PASS graphs=512 cutoff_vectors=12");
     }
 
@@ -97,7 +105,7 @@ internal static class FiniteOntologyTests
         Check(result.Status == status && result.Facts.Count == 0 && result.Work == 0,
             $"expected atomic {status}, received {result.Status}");
 
-    private static void CheckGraph(int mask)
+    private static int CheckGraph(int mask)
     {
         var reachable = new bool[3, 3];
         var source = new StringBuilder("C|a|Node\nC|b|Node\nC|c|Node\nR|edge|Node|Node\nR|path|Node|Node\n");
@@ -125,5 +133,6 @@ internal static class FiniteOntologyTests
         Rejected(Evaluate(source.ToString(), work: actual.Work - 1), FiniteOntologyStatus.Indeterminate);
         Check(Evaluate(source.ToString(), work: actual.Work).Facts.SequenceEqual(expected),
             $"stable exact cutoff for graph {mask}");
+        return actual.Work;
     }
 }
