@@ -22,6 +22,13 @@ if (args is ["--par-filesession-denial"])
     return;
 }
 
+if (args is ["--temporal-rank-mut"])
+{
+    StructuredSourceTests.RunTemporalRankMut();
+    Console.WriteLine("NET_TEMPORAL_RANK_MUT_ADMISSION_PASS");
+    return;
+}
+
 if (args is ["--strict-i64"])
 {
     StrictI64ProofTests.Run();
