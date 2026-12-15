@@ -19,6 +19,7 @@ internal static class FiniteOntologyTests
     internal static void Run()
     {
         SourceConcepts();
+        FiniteOntologyCertificateTests.Run();
         var empty = Evaluate(string.Empty);
         Check(empty.Status == FiniteOntologyStatus.Complete && empty.Work == 1 && empty.Facts.Count == 0,
             "empty fixed point");
