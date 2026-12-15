@@ -76,7 +76,18 @@ public sealed partial class OresVmHost
         public ulong Generation { get; }
         internal bool Suspended { get; set; }
         internal bool Completed { get; set; }
-        internal bool CancellationRequested { get; set; }
+        internal bool CancellationRequested { get; private set; }
+        // Only the owning host gate may mint/close this per-logical-turn fence.
+        // No actor pointer or physical carrier is held by the fence itself.
+        internal SelectContinuationFence? SelectionFence { get; set; }
+        internal ActorCombinationOperation? SelectionOperation { get; set; }
+        internal void RequestCancellation()
+        {
+            // The fence's lock linearizes cancellation against channel commit.
+            // Never acquire channel locks or execute callbacks from this path.
+            SelectionFence?.Close();
+            CancellationRequested = true;
+        }
         // Non-null only while a scheduler-owned physical dispatch segment is live.
         internal object? ScheduledCarrierLease { get; set; }
         internal int ScheduledCarrierThread { get; set; }
@@ -566,7 +577,7 @@ public sealed partial class OresVmHost
     {
         lock (_gate) {
             var s = Check(handle); CheckTurn(s, actor, turn);
-            turn.CancellationRequested = true;
+            turn.RequestCancellation();
             SignalActorPump(actor);
         }
     }
@@ -592,6 +603,20 @@ public sealed partial class OresVmHost
 
     private static void RetireLogicalTurn(ActorTicket actor, ActorTurnTicket turn)
     {
+        // A normal return also invalidates pending receipts; a physical
+        // claim must retire before the logical turn can release its admission.
+        if (turn.SelectionFence is { } fence)
+        {
+            fence.Close();
+            // The scheduled segment has returned. Dispose subscriptions and
+            // advisory timer registration before dropping logical admission.
+            // A claimed timer callback retains only its old wait/fence, never
+            // actor state or a dispatch scope; the timer service drains it.
+            turn.SelectionOperation?.Retire();
+            turn.SelectionOperation = null;
+            if (!fence.RetirementReady)
+                throw new InvalidOperationException("selection execution has not physically retired");
+        }
         if (!actor.LiveTurns.Remove(turn))
             throw new InvalidOperationException("stale logical retirement");
         if (ReferenceEquals(actor.ActiveTurn, turn)) actor.ActiveTurn = null;

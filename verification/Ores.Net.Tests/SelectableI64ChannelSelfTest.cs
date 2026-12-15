@@ -937,6 +937,7 @@ internal static class SelectableI64ChannelSelfTest
 
     public static void Run()
     {
+        SelectableI64TransferSelfTest.Run();
         ConcurrentImmediateFifoHistories();
         BoundedBatchHistoryRefinement();
         RecycledWaiterSlotPreservesRegistrationAge();

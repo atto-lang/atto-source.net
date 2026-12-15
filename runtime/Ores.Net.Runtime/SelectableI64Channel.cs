@@ -318,6 +318,82 @@ public sealed class SelectableI64Channel
         return result;
     }
 
+    public enum TransferStatus { Transferred, SourceEof, DestinationClosed, SourceEmpty, DestinationFull }
+
+    /// <summary>
+    /// One-shot advisory publication following an atomic buffered transfer.
+    /// The trusted caller must publish after leaving its own commit boundary.
+    /// Concurrent or reentrant Publish calls cannot dispatch a second time.
+    /// </summary>
+    public sealed class TransferPublication
+    {
+        private readonly NotificationBatch? _source;
+        private readonly NotificationBatch? _destination;
+        private int _published;
+        internal TransferPublication(NotificationBatch? source, NotificationBatch? destination)
+        {
+            _source = source;
+            _destination = destination;
+        }
+        public bool Publish()
+        {
+            if (Interlocked.Exchange(ref _published, 1) != 0) return false;
+            _source?.Dispatch();
+            _destination?.Dispatch();
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// Atomically move the oldest buffered value between distinct channels.
+    /// Never consume on a miss. Source EOF takes precedence over sink closure.
+    /// Capture both notification sets and allocate the publication before
+    /// mutating either ring. No guest callbacks run under the channel locks.
+    /// Host substrate only; does not admit guest pump syntax.
+    /// </summary>
+    public static TransferStatus TryTransferDeferred(SelectableI64Channel source,
+        SelectableI64Channel destination, out TransferPublication? publication)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        ArgumentNullException.ThrowIfNull(destination);
+        if (ReferenceEquals(source, destination))
+            throw new ArgumentException("aliased transfer endpoints", nameof(destination));
+        publication = null;
+        var first = source._rank < destination._rank ? source : destination;
+        var second = ReferenceEquals(first, source) ? destination : source;
+        lock (first._gate)
+        lock (second._gate)
+        {
+            if (source._closed && source._count == 0) return TransferStatus.SourceEof;
+            if (destination._closed) return TransferStatus.DestinationClosed;
+            if (source._count == 0) return TransferStatus.SourceEmpty;
+            if (destination._count == destination._values.Length) return TransferStatus.DestinationFull;
+
+            NotificationBatch? from = null, to = null;
+            var sourceWaiters = source._closed && source._count == 1
+                ? source._readers : source._writers;
+            if (ActiveCount(sourceWaiters) != 0)
+            {
+                from = source.CreateNotificationBatch();
+                source.Capture(sourceWaiters, from);
+            }
+            if (ActiveCount(destination._readers) != 0)
+            {
+                to = destination.CreateNotificationBatch();
+                destination.Capture(destination._readers, to);
+            }
+            var receipt = new TransferPublication(from, to);
+            var value = source._values[source._head];
+            source._head = (source._head + 1) % source._values.Length;
+            source._count--;
+            destination._values[destination._tail] = value;
+            destination._tail = (destination._tail + 1) % destination._values.Length;
+            destination._count++;
+            publication = receipt;
+            return TransferStatus.Transferred;
+        }
+    }
+
     // Trusted, immediate buffered-read combination. Owner-thread confined
     // activation; all channel locks acquired in immutable identity order.
     // No retained waiters, suspension, cross-owner cancellation or guest ABI.
@@ -326,17 +402,22 @@ public sealed class SelectableI64Channel
         public enum Kind { Value, Miss, Exhausted, Cancelled }
         public readonly record struct Item(int Index, long Value);
         public readonly record struct Outcome(Kind Status, IReadOnlyList<Item> Values, long NextTick);
-        private readonly int _owner = Environment.CurrentManagedThreadId;
+        private readonly int _owner;
         private readonly SelectableI64Channel[] _channels;
         private readonly SelectableI64Channel[] _order;
         private readonly int _quorum;
         private readonly ReadyPolicyStateV1 _policy;
         private long _last = -1;
-        private bool _busy;
+        private int _busy;
 
         public PolicyCombinationProbe(SelectableI64Channel[] channels, int quorum,
             ReadyPolicyStateV1.Config config, int historyCapacity)
+            : this(channels, quorum, config, historyCapacity, false) { }
+
+        internal PolicyCombinationProbe(SelectableI64Channel[] channels, int quorum,
+            ReadyPolicyStateV1.Config config, int historyCapacity, bool serializedCarrierMigration)
         {
+            _owner = serializedCarrierMigration ? 0 : Environment.CurrentManagedThreadId;
             ArgumentNullException.ThrowIfNull(channels);
             if (channels.Length is < 2 or > 64 || quorum < 1 || quorum > channels.Length)
                 throw new ArgumentOutOfRangeException(nameof(quorum));
@@ -362,14 +443,14 @@ public sealed class SelectableI64Channel
         private Outcome TryReadCore(long now, SelectContinuationFence? fence,
             SelectContinuationFence.Execution? lease)
         {
-            if (Environment.CurrentManagedThreadId != _owner || _busy)
+            if ((_owner != 0 && Environment.CurrentManagedThreadId != _owner) ||
+                Interlocked.CompareExchange(ref _busy, 1, 0) != 0)
                 throw new InvalidOperationException("combination requires serialized owner");
-            if (now < 0 || now < _last)
-                throw new ArgumentOutOfRangeException(nameof(now), "invalid or backward clock");
-            _busy = true;
-            _last = now;
             try
             {
+                if (now < 0 || now < _last)
+                    throw new ArgumentOutOfRangeException(nameof(now), "invalid or backward clock");
+                _last = now;
                 var deadline = _policy.NextEligible(now);
                 switch (deadline.Kind)
                 {
@@ -441,7 +522,7 @@ public sealed class SelectableI64Channel
                 foreach (var batch in batches) batch?.Dispatch();
                 return outcome;
             }
-            finally { _busy = false; }
+            finally { Volatile.Write(ref _busy, 0); }
         }
     }
 

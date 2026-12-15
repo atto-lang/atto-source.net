@@ -1321,6 +1321,8 @@ public static partial class OresStructuredParser
                         (index + 3 == source.Length ||
                         PortableUnicodeIdentifier.PartWidth(source, index + 3) == 0)))
                     index++;
+                if (word == "nb" && StaticSelectAdmission.FollowedByRetiredSelect(source, index))
+                    throw StaticSelectAdmission.Retired(offset);
                 if (word == "select" &&
                     StaticSelectAdmission.FollowedByStaticSelect(source, offset))
                     throw StaticSelectAdmission.Unsupported(offset);
