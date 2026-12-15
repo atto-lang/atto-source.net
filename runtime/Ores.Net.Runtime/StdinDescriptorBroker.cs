@@ -191,16 +191,22 @@ public sealed class StdinStreamContinuation
         return new(result);
     }
     // Trusted serialized owner lane; no external callbacks during commit.
-    public static StdinLeaseHost.ReadResult CommitPair(StdinStreamContinuation? winner,Op? w,
-                                                         StdinStreamContinuation? loser,Op? l)
+    public readonly record struct Arm(StdinStreamContinuation? Gate,Op? Token);
+    public static StdinLeaseHost.ReadResult CommitMany(Arm[]? arms,int winner)
     {
-        if(winner is null||loser is null||ReferenceEquals(winner,loser)||!winner.Owns(w)||!winner.held||winner.abandoned||
-           !loser.Owns(l)||!loser.held||loser.abandoned)return new(StdinLeaseHost.Status.StaleLease);
-        if(winner.WakeToken!=w)return new(StdinLeaseHost.Status.Pending);
-        var result=winner.Dispatch(w);
-        if(!loser.Abandon(l))throw new InvalidOperationException("serialized selection invariant");
+        if(arms is null||arms.Length<2||arms.Length>64||winner<0||winner>=arms.Length)return new(StdinLeaseHost.Status.StaleLease);
+        for(int i=0;i<arms.Length;i++){
+            var a=arms[i];var g=a.Gate;
+            if(g is null||!g.Owns(a.Token)||!g.held||g.abandoned)return new(StdinLeaseHost.Status.StaleLease);
+            for(int j=0;j<i;j++)if(ReferenceEquals(arms[j].Gate,g))return new(StdinLeaseHost.Status.StaleLease);
+        }
+        var w=arms[winner];if(w.Gate!.WakeToken!=w.Token)return new(StdinLeaseHost.Status.Pending);
+        var result=w.Gate.Dispatch(w.Token);
+        for(int i=0;i<arms.Length;i++)if(i!=winner&&!arms[i].Gate!.Abandon(arms[i].Token))throw new InvalidOperationException("serialized selection invariant");
         return result;
     }
+    public static StdinLeaseHost.ReadResult CommitPair(StdinStreamContinuation? winner,Op? w,StdinStreamContinuation? loser,Op? l)
+        =>CommitMany(new Arm[]{new(winner,w),new(loser,l)},0);
     public bool Retire(Op? op)
     {
         if(!Owns(op)||retired)return false;

@@ -405,3 +405,30 @@ static void SharedDescriptorGate()
     Console.WriteLine("PASS shared descriptor gate: one-shot/stream handoff, physical replay and selection");
 }
 SharedDescriptorGate();
+
+static void MultiSelectionCommit()
+{
+    for(int winner=0;winner<3;winner++){
+        var a=new StdinStreamContinuation(8,8);var b=new StdinStreamContinuation(8,8);var c=new StdinStreamContinuation(8,8);
+        var gates=new[]{a,b,c};var bl=b.Open();
+        var arms=new StdinStreamContinuation.Arm[]{new(a,a.ReserveRead().Token),new(b,b.ReserveNext(bl.Token).Token),new(c,c.ReserveRead().Token)};
+        for(int i=0;i<3;i++){var q=gates[i].Drive();Check(gates[i].CompleteChunk(q.Ticket,new byte[]{(byte)(97+i),10})==C.Accepted&&gates[i].Drive().Action==A.Published);}
+        Check(StdinStreamContinuation.CommitMany(arms,winner).Status==S.Pending);
+        Check(gates[winner].Retire(arms[winner].Token));var last=arms[2];arms[2]=default;
+        Check(StdinStreamContinuation.CommitMany(arms,winner).Status==S.StaleLease);
+        arms[2]=arms[0];Check(StdinStreamContinuation.CommitMany(arms,winner).Status==S.StaleLease);
+        arms[2]=last;Check(StdinStreamContinuation.CommitMany(arms,3).Status==S.StaleLease);
+        Check(StdinStreamContinuation.CommitMany(new StdinStreamContinuation.Arm[65],0).Status==S.StaleLease);
+        Check(gates[winner].WakeToken==arms[winner].Token);
+        Check(StdinStreamContinuation.CommitMany(arms,winner).Record==((char)(97+winner)).ToString());
+        Check(StdinStreamContinuation.CommitMany(arms,winner).Status==S.StaleLease);
+        for(int i=0;i<3;i++)if(i!=winner){
+            Check(gates[i].Dispatch(arms[i].Token).Status==S.StaleLease&&gates[i].Retire(arms[i].Token));
+            var n=i==1?b.ReserveNext(bl.Token):gates[i].BeginRead();
+            Check(gates[i].Retire(n.Token)&&gates[i].Dispatch(n.Token).Record==((char)(97+i)).ToString());
+        }
+        Check(b.Close(bl.Token));foreach(var g in gates){g.Revoke();Check(g.Quiescent);}
+    }
+    Console.WriteLine("PASS multi selection commit: mixed arms, all winners, preflight and loser replay");
+}
+MultiSelectionCommit();
