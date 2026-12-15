@@ -154,9 +154,9 @@ public sealed class StdinStreamContinuation
     private readonly StdinDescriptorBroker broker;
     private StdinLeaseHost.Lease? stream;
     private Op? wait;
-    private bool retired,abandoned,held;
+    private bool retired,abandoned,held,oneShot;
     public StdinStreamContinuation(int recordLimit,int chunkLimit){broker=new(recordLimit,chunkLimit);}
-    private void Clear(){wait=null;retired=abandoned=held=false;}
+    private void Clear(){wait=null;retired=abandoned=held=oneShot=false;}
     private bool Owns(Op? op)=>wait is not null&&ReferenceEquals(wait,op);
     public StdinLeaseHost.Claim Open()
     {
@@ -165,11 +165,24 @@ public sealed class StdinStreamContinuation
         if(c.Status==StdinLeaseHost.Status.Ok)stream=c.Token;
         return c;
     }
+    // Same broker and lease authority for one-shot reads and persistent streams.
+    public NextResult BeginRead()=>AdmitRead(false);
+    public NextResult ReserveRead()=>AdmitRead(true);
+    private NextResult AdmitRead(bool selected)
+    {
+        if(wait is not null)return new(new(StdinLeaseHost.Status.ReadBusy));
+        if(stream is not null)return new(new(StdinLeaseHost.Status.ConsumerBusy));
+        var op=new Op();var c=broker.Acquire(StdinLeaseHost.Kind.Read);
+        if(c.Status!=StdinLeaseHost.Status.Ok)return new(new(c.Status));
+        var r=broker.Reserve(c.Token);
+        if(r.Status!=StdinLeaseHost.Status.Pending){broker.Cancel(c.Token);return new(r);}
+        stream=c.Token;wait=op;held=selected;oneShot=true;return new(r,op);
+    }
     public NextResult Next(StdinLeaseHost.Lease? lease)=>Admit(lease,false);
     public NextResult ReserveNext(StdinLeaseHost.Lease? lease)=>Admit(lease,true);
     private NextResult Admit(StdinLeaseHost.Lease? lease,bool held)
     {
-        if(stream is null||!ReferenceEquals(stream,lease))return new(new(StdinLeaseHost.Status.StaleLease));
+        if(oneShot||stream is null||!ReferenceEquals(stream,lease))return new(new(StdinLeaseHost.Status.StaleLease));
         if(wait is not null)return new(new(StdinLeaseHost.Status.ReadBusy));
         var op=new Op();
         var result=held?broker.Reserve(lease):broker.Request(lease);
@@ -199,17 +212,19 @@ public sealed class StdinStreamContinuation
         if(!Owns(op)||abandoned)return new(StdinLeaseHost.Status.StaleLease);
         if(!retired)return new(StdinLeaseHost.Status.Pending);
         var r=broker.Poll(stream);
-        if(r.Status!=StdinLeaseHost.Status.Pending){if(r.Status!=StdinLeaseHost.Status.Record)stream=null;Clear();}
+        if(r.Status!=StdinLeaseHost.Status.Pending){if(oneShot||r.Status!=StdinLeaseHost.Status.Record)stream=null;Clear();}
         return r;
     }
     public bool Abandon(Op? op)
     {
-        if(!Owns(op)||abandoned||!broker.CancelPending(stream))return false;
+        if(!Owns(op)||abandoned)return false;
+        if(oneShot){if(!broker.Cancel(stream))return false;stream=null;}
+        else if(!broker.CancelPending(stream))return false;
         abandoned=true;if(retired)Clear();return true;
     }
     public bool Close(StdinLeaseHost.Lease? lease)
     {
-        if(stream is null||!ReferenceEquals(stream,lease)||!broker.Cancel(lease))return false;
+        if(oneShot||stream is null||!ReferenceEquals(stream,lease)||!broker.Cancel(lease))return false;
         stream=null;if(wait is not null){abandoned=true;if(retired)Clear();}return true;
     }
     public StdinDescriptorBroker.DriveResult Drive()=>broker.Drive();
