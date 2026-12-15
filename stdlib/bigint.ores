@@ -16,16 +16,16 @@ define module bigint_math as
 
     pub constructor(int sign, int used, List<int> source) {
       if used < 0 || used > 1024 || source.size < used; do
-        rt fail("bigint: limb count outside bounded domain");
+        throw! new Error("bigint: limb count outside bounded domain");
       fi
 
       if used == 0; do
         if sign != 0; do
-          rt fail("bigint: zero must have sign 0");
+          throw! new Error("bigint: zero must have sign 0");
         fi
       else
         if sign != 1 && sign != -1; do
-          rt fail("bigint: nonzero sign must be -1 or 1");
+          throw! new Error("bigint: nonzero sign must be -1 or 1");
         fi
       fi
 
@@ -33,13 +33,13 @@ define module bigint_math as
       for (let int i = 0; i < used; i = i + 1) {
         val int limb = source.get(i);
         if limb < 0 || limb > 65535; do
-          rt fail("bigint: limb outside base-2^16 range");
+          throw! new Error("bigint: limb outside base-2^16 range");
         fi
         copy.add(limb);
       }
 
       if used > 0 && copy.get(used - 1) == 0; do
-        rt fail("bigint: nonzero value must be canonically trimmed");
+        throw! new Error("bigint: nonzero value must be canonically trimmed");
       fi
 
       self.sign = sign;
@@ -57,7 +57,7 @@ define module bigint_math as
 
     pub fnc limb_at(int index): int {
       if index < 0 || index >= self.used; do
-        rt fail("bigint: limb index outside canonical value");
+        throw! new Error("bigint: limb index outside canonical value");
       fi
       return self.limbs.get(index);
     }
@@ -220,7 +220,7 @@ define module bigint_math as
       }
       if carry != 0; do
         if out.size >= 1024; do
-          rt fail("bigint: addition exceeds bounded limb policy");
+          throw! new Error("bigint: addition exceeds bounded limb policy");
         fi
         out.add(carry);
       fi
@@ -288,7 +288,7 @@ define module bigint_math as
     }
 
     if borrow != 0; do
-      rt fail("bigint: internal subtraction borrow escaped magnitude");
+      raise! new Error("bigint: internal subtraction borrow escaped magnitude");
     fi
     let int used = trimmed_used(&out);
     if used == 0; do
@@ -309,12 +309,12 @@ define module bigint_math as
 
     // Schoolbook multiplication is explicitly bounded to cap CPU work.
     if left.limb_count() > 256 || right.limb_count() > 256; do
-      rt fail("bigint: multiplication exceeds bounded operation policy");
+      throw! new Error("bigint: multiplication exceeds bounded operation policy");
     fi
 
     let int capacity = left.limb_count() + right.limb_count();
     if capacity > 1024; do
-      rt fail("bigint: multiplication exceeds bounded limb policy");
+      throw! new Error("bigint: multiplication exceeds bounded limb policy");
     fi
 
     let List<int> out = new List<int>();
@@ -355,13 +355,12 @@ define module bigint_math as
         return ((value.limb_count() - 1) * 16) + bit + 1;
       fi
     }
-    rt fail("bigint: canonical nonzero high limb has no set bit");
-    return 0;
+    raise! new Error("bigint: canonical nonzero high limb has no set bit");
   }
 
   fnc bit_at(&BigIntValue value, int bit_index): int {
     if bit_index < 0; do
-      rt fail("bigint: negative bit index");
+      throw! new Error("bigint: negative bit index");
     fi
     val int limb_index = bit_index >>> 4;
     if limb_index >= value.limb_count(); do
@@ -389,7 +388,7 @@ define module bigint_math as
     }
     if carry != 0; do
       if out.size >= 1024; do
-        rt fail("bigint: shift exceeds bounded limb policy");
+        throw! new Error("bigint: shift exceeds bounded limb policy");
       fi
       out.add(carry);
     fi
@@ -404,13 +403,13 @@ define module bigint_math as
     &BigIntValue divisor
   ): BigIntDivRem {
     if divisor.signum() == 0; do
-      rt fail("bigint: division by zero");
+      throw! new Error("bigint: division by zero");
     fi
     if dividend.signum() == 0; do
       return new BigIntDivRem(zero(), zero());
     fi
     if dividend.limb_count() > 128 || divisor.limb_count() > 128; do
-      rt fail("bigint: division exceeds bounded 128-limb operation policy");
+      throw! new Error("bigint: division exceeds bounded 128-limb operation policy");
     fi
 
     val BigIntValue dividend_magnitude = abs(&dividend);
