@@ -68,6 +68,7 @@ jobs:
             dotnet publish "$host/Host.csproj" -c Release -r linux-x64 -o "$host/out"
             rc=0; "$host/out/Host" || rc=$?
             if [ "$lane" = edit ]; then test "$rc" = 43; else test "$rc" = 42; fi
-            echo "INCREMENTAL_NET_NATIVEAOT|$cache|$lane|$rc"
+            echo "INCREMENTAL_NET_NATIVEAOT_CACHE|$cache|$lane|$rc"
+            if [ "$cache" = persistent ]; then echo "INCREMENTAL_NET_NATIVEAOT|$lane|$rc"; fi
           done
           done
