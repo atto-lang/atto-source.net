@@ -10,7 +10,7 @@ import class BigIntValue, BigIntDivRem from './bigint';
 define module decimal_math as
 
   // One string-to-mode mapping; the enum makes arithmetic dispatch exhaustive.
-  define enum RoundingMode {
+  enum RoundingMode {
     HalfEven, HalfUp, HalfDown, Up, Down, Ceiling, Floor, Unnecessary, Invalid
   }
 
@@ -28,7 +28,7 @@ define module decimal_math as
     end;
   }
 
-  pub define class DecimalContext as
+  pub class DecimalContext as
     pub val int precision;
     pub val String rounding;
     pub val int max_scale;
@@ -52,7 +52,7 @@ define module decimal_math as
     }
   end
 
-  pub define class DecimalValue as
+  pub class DecimalValue as
     pub val BigIntValue coefficient;
     pub val int scale;
 
