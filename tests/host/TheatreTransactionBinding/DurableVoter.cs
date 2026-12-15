@@ -83,7 +83,43 @@ internal static partial class DurableVoter
             Persist(new(b,b,v));return Sign(2,new(id,b,0,v,[]));
         }
     }
+
+    // Fixed-roster fixture verifier, not a production Raft certificate.
+    private sealed record EffectProof(byte Id,byte[] Sig);
+    private static byte[] EffectMessage(byte resource,ulong epoch,long delta,byte decision,byte signer)=>[
+        ..Encoding.ASCII.GetBytes("atto-committed-effect-fixture-v1\0"),..Domain,
+        ..Convert.FromHexString("ff4859c23330a3cca4d8ad50591d85d308569547a148a030bbb3edc19355ee5d"),
+        ..Fill(16,resource),..U64(epoch),..U64(unchecked((ulong)delta)),decision,signer];
+    private static byte[] EffectSign(byte id,byte[] message){
+        nint k=EVP_PKEY_new_raw_private_key_ex(0,"ED25519",0,Fill(32,id),32),c=0;
+        try{Need(k!=0);c=EVP_MD_CTX_new();Need(c!=0&&EVP_DigestSignInit(c,0,0,0,k)==1);
+            byte[] s=new byte[64];nuint n=64;Need(EVP_DigestSign(c,s,ref n,message,(nuint)message.Length)==1&&n==64);return s;
+        }finally{if(c!=0)EVP_MD_CTX_free(c);if(k!=0)EVP_PKEY_free(k);}
+    }
+    private static bool EffectVerify(byte resource,ulong epoch,long delta,EffectProof[] proof){
+        if(resource<1||resource>3||epoch!=1||delta!=(resource==1?-7:resource==2?7:0)||proof.Length<3||proof.Length>5)return false;
+        var seen=new HashSet<byte>();
+        foreach(var p in proof){
+            if(p.Id<1||p.Id>5||p.Sig.Length!=64||!seen.Add(p.Id))return false;
+            nint k=EVP_PKEY_new_raw_public_key_ex(0,"ED25519",0,Keys[p.Id-1],32),c=0;
+            try{if(k==0)return false;c=EVP_MD_CTX_new();byte[] m=EffectMessage(resource,epoch,delta,1,p.Id);
+                if(c==0||EVP_DigestVerifyInit(c,0,0,0,k)!=1||EVP_DigestVerify(c,p.Sig,64,m,(nuint)m.Length)!=1)return false;
+            }finally{if(c!=0)EVP_MD_CTX_free(c);if(k!=0)EVP_PKEY_free(k);}
+        }return true;
+    }
+    private static void EffectProofTest(){
+        EffectProof[] all=Enumerable.Range(1,5).Select(i=>new EffectProof((byte)i,EffectSign((byte)i,EffectMessage(1,1,-7,1,(byte)i)))).ToArray();
+        Need(all[0].Sig.SequenceEqual(Convert.FromHexString("68006438130ef21b608ea4d859988705f497e47520a09e9ba811063d490cfb1f90d1bb2e39d4d6b40416b3d47504fe008bdff254a89b021f5effafd5c2481006")));
+        for(int mask=0;mask<32;mask++){var p=all.Where((_,i)=>(mask&(1<<i))!=0).ToArray();Need(EffectVerify(1,1,-7,p)==(p.Length>=3));}
+        var proof=all[..3];Need(!EffectVerify(2,1,7,proof)&&!EffectVerify(1,2,-7,proof)&&!EffectVerify(1,1,-8,proof));
+        proof[1]=proof[0];Need(!EffectVerify(1,1,-7,proof));
+        for(int bit=0;bit<512;bit++){byte[] s=(byte[])all[1].Sig.Clone();s[bit/8]^=(byte)(1<<(bit%8));proof[1]=new EffectProof(2,s);Need(!EffectVerify(1,1,-7,proof));}
+        proof[1]=all[1];Need(EffectVerify(1,1,-7,proof));
+        Console.WriteLine("NET_COMMITTED_EFFECT_PROOF_PASS subsets=32 bitflips=512 golden=1 guest_atto=0");
+    }
+
     internal static void Run(){
+        EffectProofTest();
         string root=Path.Combine(Path.GetTempPath(),"atto-voters-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(root);
         try{
             Voter V(int i)=>new(Path.Combine(root,"v"+i),(byte)i);
