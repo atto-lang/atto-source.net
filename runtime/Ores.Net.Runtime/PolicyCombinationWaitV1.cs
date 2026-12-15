@@ -15,8 +15,41 @@ public sealed class PolicyCombinationWaitV1 : IDisposable
         internal readonly List<Channel.Subscription> Subs;
         internal int Dirty = 1;
         internal DeadlineToken? Deadline;
+        private readonly object _wakeGate = new();
+        private TaskCompletionSource? _wake;
+        private bool _retired;
         internal Round(SelectContinuationFence.Ticket ticket, int capacity)
         { Ticket = ticket; Subs = new(capacity); }
+
+        // One lazily allocated advisory wait receipt per clean interval, not
+        // one task per channel arm. Producer callbacks never execute owner code.
+        internal Task Readiness()
+        {
+            lock (_wakeGate)
+            {
+                if (_retired || Dirty != 0) return Task.CompletedTask;
+                return (_wake ??= new(TaskCreationOptions.RunContinuationsAsynchronously)).Task;
+            }
+        }
+        internal void ResetDirty()
+        {
+            lock (_wakeGate) Volatile.Write(ref Dirty, 0);
+        }
+        internal void Signal(bool retire = false)
+        {
+            TaskCompletionSource? wake;
+            lock (_wakeGate)
+            {
+                if (_retired) return;
+                _retired = retire;
+                Volatile.Write(ref Dirty, 1);
+                wake = _wake;
+                _wake = null;
+            }
+            // Old round receipts remain independently owned and cannot wake
+            // a new round through this instance. No continuation runs inline.
+            wake?.TrySetResult();
+        }
     }
 
     public sealed class DeadlineToken
@@ -59,8 +92,22 @@ public sealed class PolicyCombinationWaitV1 : IDisposable
         r.Ticket.Close();
         foreach (var sub in r.Subs) sub.Close();
         r.Subs.Clear();
+        r.Signal(retire: true);
     }
     public bool Waiting => Volatile.Read(ref _round) is not null;
+
+    /// Advisory readiness only: the existing owner must revalidate and Pump.
+    /// A completed task conveys neither commit authority nor a result. STOP
+    /// remains an independent scheduler wake; a retired round's receipt is
+    /// completed to let observers release it. No actor-lane affinity change.
+    public Task Readiness
+    {
+        get
+        {
+            var r = Volatile.Read(ref _round);
+            return r is null ? Task.CompletedTask : r.Readiness();
+        }
+    }
     public bool Dirty
     {
         get
@@ -91,7 +138,7 @@ public sealed class PolicyCombinationWaitV1 : IDisposable
             r = new Round(ticket, _channels.Length);
             Volatile.Write(ref _round, r);
             foreach (var c in _channels)
-                r.Subs.Add(c.SubscribeReadable(_ => { Interlocked.Exchange(ref r.Dirty, 1); }));
+                r.Subs.Add(c.SubscribeReadable(_ => r.Signal()));
         }
         catch
         {
@@ -113,7 +160,7 @@ public sealed class PolicyCombinationWaitV1 : IDisposable
         if (!ReferenceEquals(Interlocked.CompareExchange(ref r.Deadline, null, token), token))
             return false;
         if (_fence.Closed || _fence.Generation != _generation) return false;
-        Interlocked.Exchange(ref r.Dirty, 1);
+        r.Signal();
         return ReferenceEquals(Volatile.Read(ref _round), r);
     }
 
@@ -135,7 +182,7 @@ public sealed class PolicyCombinationWaitV1 : IDisposable
             Volatile.Write(ref r.Deadline, null);
             // Clear dirty BEFORE inspecting queues, so a concurrent producer's
             // subsequent signal survives the probe and ticket re-registration.
-            Interlocked.Exchange(ref r.Dirty, 0);
+            r.ResetDirty();
             var outcome = _probe.TryReadClaimed(now, _fence, lease);
             if (outcome.Status != Probe.Kind.Miss)
             {
