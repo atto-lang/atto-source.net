@@ -9,7 +9,7 @@ public sealed record FiniteOntologyResult(
     FiniteOntologyStatus Status, IReadOnlyList<string> Facts, int Work);
 
 /// <summary>Bounded positive closure for ATTO-ONTOLOGY-FINITE/1 byte snapshots.</summary>
-public static class FiniteOntologyInference
+public static partial class FiniteOntologyInference
 {
     private const string Header = "ATTO-ONTOLOGY-FINITE/1\n";
     private const int MaxBytes = 65536;
@@ -19,7 +19,8 @@ public static class FiniteOntologyInference
     private const int MaxBody = 8;
     private static readonly StringComparer Ordinal = StringComparer.Ordinal;
 
-    private sealed record Rule(string[] Head, string[][] Body);
+    private sealed record Rule(string Id, string[] Head, string[][] Body,
+        KeyValuePair<string, string>[] Variables);
 
     private sealed class Rejection(FiniteOntologyStatus status) : Exception
     {
@@ -36,7 +37,7 @@ public static class FiniteOntologyInference
         {
             // Latin-1 copies bytes without replacement; validate the copy before parsing.
             string text = Encoding.Latin1.GetString(input);
-            var (relations, facts, rules) = Decode(text);
+            var (_, relations, facts, rules) = Decode(text);
             return Close(relations, facts, rules, maxFacts, maxWork);
         }
         catch (Rejection failure)
@@ -74,7 +75,8 @@ public static class FiniteOntologyInference
         && value.AsSpan(2).IndexOfAnyExcept(
             "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_") < 0;
 
-    private static (SortedDictionary<string, string[]> Relations, List<string[]> Facts, List<Rule> Rules)
+    private static (Dictionary<string, string> Constants, SortedDictionary<string, string[]> Relations,
+        List<string[]> Facts, List<Rule> Rules)
         Decode(string text)
     {
         Require(text.StartsWith(Header, StringComparison.Ordinal) && text[^1] == '\n');
@@ -123,11 +125,11 @@ public static class FiniteOntologyInference
                     var variables = new Dictionary<string, string>(Ordinal);
                     foreach (var atom in body) CheckAtom(atom, constants, relations, variables, true);
                     CheckAtom(head, constants, relations, variables, false);
-                    rules.Add(new Rule(head, body));
+                    rules.Add(new Rule(fields[1], head, body, variables.OrderBy(v => v.Key, Ordinal).ToArray()));
                     break;
             }
         }
-        return (relations, facts, rules);
+        return (constants, relations, facts, rules);
     }
 
     private static void CheckAtom(string[] atom, Dictionary<string, string> constants,
