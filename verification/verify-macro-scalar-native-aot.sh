@@ -35,7 +35,7 @@ declare -a negative=(macro-overflow-reject.atto macro-public-reject.atto macro-w
     macro-runtime-const-reject.atto macro-unresolved-reject.atto
     macro-template-twice-name-reject.atto macro-template-twice-composite-reject.atto
     macro-template-twice-overflow-reject.atto
-    macro-unused-template-mismatch-reject.atto macro-unary-overflow-reject.atto)
+    macro-unused-template-mismatch-reject.atto macro-reserved-unsafe-name-reject.atto macro-unary-overflow-reject.atto)
 
 tmp="$(mktemp -d)"
 trap 'rm -rf -- "$tmp"' EXIT
@@ -100,7 +100,10 @@ for name in "${negative[@]}"; do
       needle=NET_MACRO_CONST_OVERFLOW ;;
     macro-public-reject.atto|macro-wrong-kind-reject.atto|macro-unresolved-reject.atto|macro-template-twice-name-reject.atto|macro-template-twice-composite-reject.atto|macro-unused-template-mismatch-reject.atto)
       needle=NET_MACRO_EXPANDER_REQUIRED ;;
-    macro-runtime-const-reject.atto) needle="Expected integer" ;;
+    # Const<int> now parses checked expressions; dynamic names are rejected by
+    # scalar identifier admission, not by the old integer-token-only parser.
+    macro-runtime-const-reject.atto) needle="Unknown or unsupported scalar identifier" ;;
+    macro-reserved-unsafe-name-reject.atto) needle="unsafe boundary requires checked effects, native grants and Native AOT lowering" ;;
     *) exit 2 ;;
   esac
   for command in check compile emit-csharp emit-fsharp; do
@@ -145,8 +148,8 @@ for name in "${negative[@]}"; do
   done
 done
 
-if [[ $positive_passes -ne 7 || $negative_passes -ne 40 ]]; then
-  echo "MACRO_AOT_INCOMPLETE expected_positives=7 actual=$positive_passes expected_rejections=40 actual=$negative_passes" >&2
+if [[ $positive_passes -ne 7 || $negative_passes -ne 44 ]]; then
+  echo "MACRO_AOT_INCOMPLETE expected_positives=7 actual=$positive_passes expected_rejections=44 actual=$negative_passes" >&2
   exit 1
 fi
 if ! git diff --quiet -- . || ! git diff --cached --quiet -- .; then

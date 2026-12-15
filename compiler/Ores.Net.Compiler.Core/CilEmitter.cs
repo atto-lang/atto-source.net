@@ -3,6 +3,7 @@ using System.Reflection.Metadata;
 using System.Reflection.Metadata.Ecma335;
 using System.Reflection.PortableExecutable;
 using System.Security.Cryptography;
+using Ores.Net.Runtime;
 
 namespace Ores.Net.Compiler;
 
@@ -39,19 +40,158 @@ public static class CilEmitter
     public static void EmitLibrary(VerifiedIrFunction program, string outputFile)
         => EmitVerifiedLibrary(program, outputFile, "Run");
 
+    // Explicit unsigned ABI; never publish a u64 program through the signed Run entry.
+    public static void EmitUnsignedLibrary(VerifiedIrFunction program, string outputFile)
+        => EmitVerifiedLibrary(program, outputFile, "RunU64", unsignedResult: true);
+
     // Distinct static ABI for the closed, experimental Task<int> root profile.
     // The matching native host supplies the statically linked Task/Future entry
     // shim; the compiled producer is ordinary verified i64 CIL, not interpreted.
     public static void EmitTaskI64Library(VerifiedTaskI64Program program, string outputFile)
     {
         ArgumentNullException.ThrowIfNull(program);
-        EmitVerifiedLibrary(program.Producer, outputFile, "RunTaskI64Producer");
+        if (program.Handoffs.Count == 0)
+            EmitVerifiedLibrary(program.Producer, outputFile, "RunTaskI64Producer");
+        else
+            EmitVerifiedLibrary(program.Producer, outputFile,
+                program.TimerHandoffs == 0 ? "RunTaskI64Step" : "RunTimedTaskI64Step",
+                scheduling: program);
+    }
+
+    public static void EmitChannelTaskI64Library(VerifiedChannelTaskI64Program plan, string outputFile)
+    {
+        ArgumentNullException.ThrowIfNull(plan);
+        EmitPairedTaskI64(plan.Receiver, plan.Sender, "RunChannelTaskI64Step",
+            outputFile, plan.Capacity);
+    }
+
+    public static void EmitAsyncIteratorI64Library(VerifiedAsyncIteratorI64Program plan, string outputFile)
+    {
+        ArgumentNullException.ThrowIfNull(plan);
+        EmitPairedTaskI64(plan.Consumer, plan.Producer, "RunAsyncIteratorI64Step",
+            outputFile, capacity: null);
+    }
+
+    public static void EmitUdpTaskI64Library(VerifiedUdpTaskI64Program plan, string outputFile)
+    {
+        ArgumentNullException.ThrowIfNull(plan);
+        EmitPairedTaskI64(plan.Reader, plan.Child, "RunUdpTaskI64Step", outputFile, capacity: null);
+    }
+
+    public static void EmitCriticalTaskI64Library(VerifiedCriticalTaskI64Program plan, string outputFile)
+    {
+        ArgumentNullException.ThrowIfNull(plan);
+        EmitPairedTaskI64(plan.Root, plan.Child, "RunCriticalTaskI64Step", outputFile, capacity: null);
+    }
+
+    private static void EmitPairedTaskI64(IReadOnlyList<TaskI64FrameStep> consumer,
+        IReadOnlyList<TaskI64FrameStep> producer, string entry, string outputFile, int? capacity)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(outputFile);
+        EmitLibraryCore(outputFile, (metadata, bodies) =>
+        {
+            var code = new BlobBuilder();
+            var il = new InstructionEncoder(code, new ControlFlowBuilder());
+            int stack = 3;
+            MemberReferenceHandle absent = default;
+            UserStringHandle absentMessage = default;
+            if (consumer.Any(step => step.Return is not null))
+            {
+                var exception = metadata.AddTypeReference(MetadataTokens.AssemblyReferenceHandle(1),
+                    metadata.GetOrAddString("System"), metadata.GetOrAddString("InvalidOperationException"));
+                var signature = new BlobBuilder();
+                new BlobEncoder(signature).MethodSignature(isInstanceMethod: true).Parameters(1,
+                    ret => ret.Void(), parameters => parameters.AddParameter().Type().String());
+                absent = metadata.AddMemberReference(exception, metadata.GetOrAddString(".ctor"),
+                    metadata.GetOrAddBlob(signature));
+                absentMessage = metadata.GetOrAddUserString("Cannot unwrap an exhausted async iterator");
+            }
+
+            il.LoadArgument(2);
+            il.LoadConstantI8(0);
+            il.OpCode(ILOpCode.Stind_i8);
+            if (capacity is { } channelCapacity)
+            {
+                var first = il.DefineLabel();
+                il.LoadArgument(0);
+                il.LoadConstantI4(-1);
+                il.Branch(ILOpCode.Bne_un, first);
+                il.LoadConstantI4(channelCapacity);
+                il.OpCode(ILOpCode.Ret);
+                il.MarkLabel(first);
+            }
+
+            void Store(Expression value, int slot)
+            {
+                il.LoadArgument(1);
+                il.LoadConstantI4(slot);
+                stack = Math.Max(stack, Write(value, il, frameSlots: true, absent, absentMessage) + 2);
+                il.OpCode(ILOpCode.Stelem_i8);
+            }
+
+            void EmitFrame(IReadOnlyList<TaskI64FrameStep> steps, int pcBase)
+            {
+                for (int index = 0; index < steps.Count; index++)
+                {
+                    var step = steps[index];
+                    var next = il.DefineLabel();
+                    il.LoadArgument(0);
+                    il.LoadConstantI4(pcBase + index);
+                    il.Branch(ILOpCode.Bne_un, next);
+                    if (step.GuardStores is { } stores)
+                        foreach (var store in stores) Store(store.Value, store.Slot);
+                    if (step.Value is { } value) Store(value, step.Slot);
+                    if (step.Select is { } select)
+                    {
+                        if (select.Read is { } read) Store(read, RootTaskI64.SelectReadSlot);
+                        if (select.Write is { } write) Store(write, RootTaskI64.SelectWriteSlot);
+                        if (select.Default is { } fallback) Store(fallback, RootTaskI64.SelectDefaultSlot);
+                    }
+                    if (step.Return is { } answer)
+                    {
+                        if (answer.Otherwise is null) Store(answer.Then, 0);
+                        else
+                        {
+                            var otherwise = il.DefineLabel();
+                            var ready = il.DefineLabel();
+                            foreach (var check in answer.Checks)
+                            {
+                                LoadFrameSlot(il, check.Slot);
+                                il.Branch(check.Done ? ILOpCode.Brfalse : ILOpCode.Brtrue, otherwise);
+                            }
+                            Store(answer.Then, 0);
+                            il.Branch(ILOpCode.Br, ready);
+                            il.MarkLabel(otherwise);
+                            Store(answer.Otherwise, 0);
+                            il.MarkLabel(ready);
+                        }
+                    }
+                    if (step.Operand != 0)
+                    {
+                        il.LoadArgument(2);
+                        il.LoadConstantI8(unchecked((long)step.Operand));
+                        il.OpCode(ILOpCode.Stind_i8);
+                    }
+                    il.LoadConstantI4(step.Kind);
+                    il.OpCode(ILOpCode.Ret);
+                    il.MarkLabel(next);
+                }
+            }
+
+            EmitFrame(consumer, 0);
+            EmitFrame(producer, RootTaskI64.ChannelSenderPcBase);
+            il.LoadConstantI4(-1);
+            il.OpCode(ILOpCode.Ret);
+            return (bodies.AddMethodBody(il, maxStack: stack), code, null);
+        }, entry, taskStep: true, timedTaskStep: true, channelTaskStep: true);
     }
 
     private static void EmitVerifiedLibrary(VerifiedIrFunction program, string outputFile,
-        string entryName)
+        string entryName, bool unsignedResult = false, VerifiedTaskI64Program? scheduling = null)
     {
         ArgumentNullException.ThrowIfNull(program);
+        if (program.ResultType != (unsignedResult ? IrValueType.U64 : IrValueType.I64))
+            throw new FormatException("Verified scalar ABI signedness mismatch");
         ArgumentException.ThrowIfNullOrWhiteSpace(outputFile);
         const int maxLocalSlots = 16_384;
         if (program.Instructions.Count > maxLocalSlots)
@@ -63,13 +203,23 @@ public static class CilEmitter
             var localsBlob = new BlobBuilder();
             var locals = new BlobEncoder(localsBlob).LocalVariableSignature(count);
             for (int i = 0; i < count; i++)
-                locals.AddVariable().Type().Int64();
+            {
+                if (unsignedResult) locals.AddVariable().Type().UInt64();
+                else locals.AddVariable().Type().Int64();
+            }
             var localSignature = metadata.AddStandaloneSignature(
                 metadata.GetOrAddBlob(localsBlob));
 
             var methodCode = new BlobBuilder();
-            var il = new InstructionEncoder(methodCode);
-            int maxStack = WriteVerifiedIr(program, il, metadata);
+            var il = new InstructionEncoder(methodCode,
+                scheduling is null ? null : new ControlFlowBuilder());
+            int maxStack;
+            if (scheduling is null)
+            {
+                maxStack = WriteVerifiedIr(program, il, metadata);
+                il.OpCode(ILOpCode.Ret);
+            }
+            else maxStack = WriteTaskStep(scheduling, il, metadata);
             int bodyOffset = bodies.AddMethodBody(il, maxStack: maxStack,
                 localVariablesSignature: localSignature,
                 attributes: MethodBodyAttributes.InitLocals);
@@ -77,7 +227,71 @@ public static class CilEmitter
         }, entryName, hostCallIdentity: string.Join(";", program.Instructions
             .Where(op => op.Opcode is IrOpcode.DotnetMathAbsI64 or IrOpcode.DotnetMathMaxI64 or
                 IrOpcode.StrictRem or IrOpcode.StrictMod or IrOpcode.StrictPow)
-            .Select(op => op.Opcode.ToString()).Distinct().Order(StringComparer.Ordinal)));
+            .Select(op => op.Opcode.ToString()).Distinct().Order(StringComparer.Ordinal)),
+            unsignedResult: unsignedResult, taskStep: scheduling is not null,
+            timedTaskStep: scheduling is { TimerHandoffs: > 0 });
+    }
+
+    private static int WriteTaskStep(VerifiedTaskI64Program plan, InstructionEncoder il,
+        MetadataBuilder metadata)
+    {
+        int stepCount = plan.Handoffs.Count;
+        if (stepCount is < 1 or > RootTaskI64.MaxSuspensionSteps ||
+            plan.ValueStep < 0 || plan.ValueStep > stepCount)
+            throw new FormatException("Invalid verified Task-i64 activation plan");
+
+        var invalid = il.DefineLabel();
+        var afterValue = il.DefineLabel();
+        var terminal = il.DefineLabel();
+
+        if (plan.TimerHandoffs != 0)
+        {
+            il.LoadArgument(2);
+            il.LoadConstantI8(0);
+            il.OpCode(ILOpCode.Stind_i8);
+        }
+
+        // The unsigned comparison rejects a negative PC as well.
+        il.LoadArgument(0);
+        il.LoadConstantI4(stepCount);
+        il.Branch(ILOpCode.Bgt_un, invalid);
+        il.LoadArgument(0);
+        il.LoadConstantI4(plan.ValueStep);
+        il.Branch(ILOpCode.Bne_un, afterValue);
+
+        // The borrowed address exists only during this call. Only its scalar
+        // value survives a scheduler handoff.
+        il.LoadArgument(1);
+        int stack = WriteVerifiedIr(plan.Producer, il, metadata) + 1;
+        il.OpCode(ILOpCode.Stind_i8);
+        il.MarkLabel(afterValue);
+
+        il.LoadArgument(0);
+        il.LoadConstantI4(stepCount);
+        il.Branch(ILOpCode.Beq, terminal);
+        for (int pc = 0; pc < stepCount; pc++)
+        {
+            if (plan.Handoffs[pc] is not ulong delay) continue;
+            var next = il.DefineLabel();
+            il.LoadArgument(0);
+            il.LoadConstantI4(pc);
+            il.Branch(ILOpCode.Bne_un, next);
+            il.LoadArgument(2);
+            il.LoadConstantI8(unchecked((long)delay));
+            il.OpCode(ILOpCode.Stind_i8);
+            il.LoadConstantI4(RootTaskI64.StepSleep);
+            il.OpCode(ILOpCode.Ret);
+            il.MarkLabel(next);
+        }
+        il.LoadConstantI4(RootTaskI64.StepCooperate);
+        il.OpCode(ILOpCode.Ret);
+        il.MarkLabel(terminal);
+        il.LoadConstantI4(RootTaskI64.StepComplete);
+        il.OpCode(ILOpCode.Ret);
+        il.MarkLabel(invalid);
+        il.LoadConstantI4(-1);
+        il.OpCode(ILOpCode.Ret);
+        return Math.Max(2, stack);
     }
 
     // Experimental CFG entry point. Only a verified function is accepted;
@@ -89,6 +303,11 @@ public static class CilEmitter
     // reach the multi-method emitter; no Reflection.Emit or runtime code load.
     public static void EmitLibrary(VerifiedCfgModule module, string outputFile) =>
         CfgCilEmitter.EmitLibrary(module, outputFile);
+
+    /// <summary>Build actual verified deterministic CIL in memory, with the
+    /// same independent module linkage verification as file emission.</summary>
+    public static byte[] BuildLibrary(VerifiedCfgModule module) =>
+        CfgCilEmitter.BuildLibrary(module);
 
     private static int WriteVerifiedIr(VerifiedIrFunction program, InstructionEncoder il,
         MetadataBuilder metadata)
@@ -171,6 +390,27 @@ public static class CilEmitter
                 case IrOpcode.ConstantI64:
                     il.LoadConstantI8(operation.Constant!.Value);
                     break;
+                case IrOpcode.ConstantU64:
+                    // ldc.i8 carries an exact 64-bit bit pattern; the local and return
+                    // signatures, verifier and operation determine unsigned semantics.
+                    il.LoadConstantI8(unchecked((long)operation.UnsignedConstant!.Value));
+                    break;
+                case IrOpcode.CheckedAddU64:
+                case IrOpcode.CheckedSubtractU64:
+                case IrOpcode.CheckedMultiplyU64:
+                case IrOpcode.CheckedDivideU64:
+                    il.LoadLocal(operation.Left!.Value);
+                    il.LoadLocal(operation.Right!.Value);
+                    il.OpCode(operation.Opcode switch
+                    {
+                        IrOpcode.CheckedAddU64 => ILOpCode.Add_ovf_un,
+                        IrOpcode.CheckedSubtractU64 => ILOpCode.Sub_ovf_un,
+                        IrOpcode.CheckedMultiplyU64 => ILOpCode.Mul_ovf_un,
+                        IrOpcode.CheckedDivideU64 => ILOpCode.Div_un,
+                        _ => throw new FormatException("Unsupported unsigned IR opcode")
+                    });
+                    maxStack = 2;
+                    break;
                 case IrOpcode.SignedRemainderLiteral:
                     throw new FormatException("Removed Oreslang operator '%' cannot reach CIL emission");
                 case IrOpcode.DotnetMathAbsI64:
@@ -221,7 +461,6 @@ public static class CilEmitter
             il.StoreLocal(operation.ResultId);
         }
         il.LoadLocal(program.ReturnId);
-        il.OpCode(ILOpCode.Ret);
         return maxStack;
     }
 
@@ -229,7 +468,8 @@ public static class CilEmitter
         Func<MetadataBuilder, MethodBodyStreamEncoder,
             (int BodyOffset, BlobBuilder Code, BlobBuilder? Locals)> buildBody,
         string entryName = "Run",
-        string hostCallIdentity = "")
+        string hostCallIdentity = "", bool unsignedResult = false, bool taskStep = false,
+        bool timedTaskStep = false, bool channelTaskStep = false)
     {
         var ilStream = new BlobBuilder();
         var bodyStream = new MethodBodyStreamEncoder(ilStream);
@@ -257,6 +497,8 @@ public static class CilEmitter
         // Preserve established scalar IDs, but domain-separate the Task ABI:
         // identical producer IL with a different entry symbol is not the same
         // module and must not reuse a scalar module identity in build caches.
+        if (unsignedResult)
+            contentHash.AppendData(System.Text.Encoding.UTF8.GetBytes("atto-u64-abi-v1"));
         if (entryName != "Run")
             contentHash.AppendData(System.Text.Encoding.UTF8.GetBytes("ores-task-abi-v1\0" + entryName));
         // MemberRef tokens are not sufficient to distinguish similarly shaped
@@ -288,9 +530,22 @@ public static class CilEmitter
 
         var signature = new BlobBuilder();
         new BlobEncoder(signature).MethodSignature().Parameters(
-            0,
-            returnType => returnType.Type().Int64(),
-            parameters => { });
+            timedTaskStep ? 3 : taskStep ? 2 : 0,
+            returnType =>
+            {
+                if (taskStep) returnType.Type().Int32();
+                else if (unsignedResult) returnType.Type().UInt64();
+                else returnType.Type().Int64();
+            },
+            parameters =>
+            {
+                if (!taskStep) return;
+                parameters.AddParameter().Type().Int32();
+                if (channelTaskStep) parameters.AddParameter().Type().SZArray().Int64();
+                else parameters.AddParameter().Type(isByRef: true).Int64();
+                if (timedTaskStep)
+                    parameters.AddParameter().Type(isByRef: true).UInt64();
+            });
 
         // Method and type tables are ordered deliberately: <Module> owns zero
         // methods, and the public static OresProgram owns method row #1.
@@ -302,6 +557,13 @@ public static class CilEmitter
             bodyOffset,
             MetadataTokens.ParameterHandle(1));
 
+        if (taskStep)
+        {
+            metadata.AddParameter(ParameterAttributes.None, metadata.GetOrAddString("pc"), 1);
+            metadata.AddParameter(ParameterAttributes.None, metadata.GetOrAddString(channelTaskStep ? "slots" : "slot"), 2);
+            if (timedTaskStep)
+                metadata.AddParameter(ParameterAttributes.Out, metadata.GetOrAddString(channelTaskStep ? "operand" : "nanoseconds"), 3);
+        }
         metadata.AddTypeDefinition(
             default, default, metadata.GetOrAddString("<Module>"),
             default, MetadataTokens.FieldDefinitionHandle(1), run);
@@ -325,31 +587,19 @@ public static class CilEmitter
         var peBytes = new BlobBuilder();
         pe.Serialize(peBytes);
 
-        var fullPath = Path.GetFullPath(outputFile);
-        Directory.CreateDirectory(Path.GetDirectoryName(fullPath)!);
-        var temporary = fullPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
-        try
-        {
-            File.WriteAllBytes(temporary, peBytes.ToArray());
-            File.Move(temporary, fullPath, overwrite: true);
-        }
-        finally
-        {
-            if (File.Exists(temporary)) File.Delete(temporary);
-        }
+        CilArtifactPublisher.Publish(outputFile, peBytes.ToArray());
     }
 
     // Experimental multi-method Native AOT assembly. MethodDef handles are
     // reserved before body emission so statically resolved calls target only
     // verified methods in this exact module, never reflection/dynamic code.
-    internal static void EmitLibraryModuleCore(string outputFile,
+    internal static byte[] BuildLibraryModuleCore(
         VerifiedCfgModule module,
         Func<VerifiedCfgFunction, MetadataBuilder, MethodBodyStreamEncoder,
-            IReadOnlyDictionary<string, MethodDefinitionHandle>,
+            IReadOnlyDictionary<string, MethodDefinitionHandle>, CfgGuestResultEmitter?,
             (int BodyOffset, BlobBuilder Code, BlobBuilder? Locals)> buildBody)
     {
         ArgumentNullException.ThrowIfNull(module);
-        ArgumentException.ThrowIfNullOrWhiteSpace(outputFile);
         var methods = new[] { module.Main }.Concat(module.Helpers).ToArray();
         if (methods.Length is < 1 or > 65 || methods[0].Name != "main" ||
             methods[0].ResultType != IrValueType.I64 ||
@@ -373,6 +623,12 @@ public static class CilEmitter
         var ilStream = new BlobBuilder();
         var bodyStream = new MethodBodyStreamEncoder(ilStream);
         var metadata = new MetadataBuilder();
+        var runtime = metadata.AddAssemblyReference(
+            metadata.GetOrAddString("System.Runtime"),
+            new Version(10, 0, 0, 0), default,
+            metadata.GetOrAddBlob(new byte[] { 0xB0, 0x3F, 0x5F, 0x7F, 0x11, 0xD5, 0x0A, 0x3A }),
+            default, default);
+        var guest = methods.Any(CfgGuestResultEmitter.Uses) ? new CfgGuestResultEmitter(metadata, runtime) : null;
         var bodies = new List<(int Offset, BlobBuilder? Locals)>();
         long instructions = 0;
         foreach (var method in methods)
@@ -380,7 +636,7 @@ public static class CilEmitter
             instructions += method.Blocks.Sum(b => b.Parameters.Count + b.Instructions.Count);
             if (instructions > 100_000)
                 throw new FormatException("CFG module total instruction budget exceeded");
-            var (offset, _, locals) = buildBody(method, metadata, bodyStream, handles);
+            var (offset, _, locals) = buildBody(method, metadata, bodyStream, handles, guest);
             bodies.Add((offset, locals));
         }
         if (ilStream.Count > 8 * 1024 * 1024)
@@ -397,6 +653,9 @@ public static class CilEmitter
                     if (method.ResultType == IrValueType.I64) returnType.Type().Int64();
                     else if (method.ResultType == IrValueType.Bool) returnType.Type().Boolean();
                     else if (method.ResultType == IrValueType.Void) returnType.Void();
+                    else if (method.ResultType == IrValueType.OptionI64)
+                        returnType.Type().Type(CfgCilEmitter.OptionResultType, isValueType: true);
+                    else if (guest is not null) guest.Encode(returnType.Type(), method.ResultType);
                     else throw new FormatException("Unsupported CIL method result");
                 },
                 parameters =>
@@ -406,6 +665,7 @@ public static class CilEmitter
                         var encoded = parameters.AddParameter().Type();
                         if (parameter == IrValueType.I64) encoded.Int64();
                         else if (parameter == IrValueType.Bool) encoded.Boolean();
+                        else if (guest is not null) guest.Encode(encoded, parameter);
                         else throw new FormatException("Unsupported CIL method parameter");
                     }
                 });
@@ -421,18 +681,24 @@ public static class CilEmitter
         // The MVID must also change when a method is renamed but its body
         // and signature stay byte-for-byte identical.
         foreach (var method in methods)
+        {
             hash.AppendData(System.Text.Encoding.UTF8.GetBytes(method.Name + "\0"));
+            foreach (var op in method.Blocks.SelectMany(block => block.Instructions))
+            {
+                if (op.TextOperand is not string literal) continue;
+                byte[] literalBytes = System.Text.Encoding.UTF8.GetBytes(literal);
+                var length = new BlobBuilder();
+                length.WriteInt32(literalBytes.Length);
+                hash.AppendData(length.ToArray());
+                hash.AppendData(literalBytes);
+            }
+        }
         var mvid = new Guid(hash.GetHashAndReset().AsSpan(0, 16));
         metadata.AddModule(0, metadata.GetOrAddString("OresGenerated.dll"),
             metadata.GetOrAddGuid(mvid), default, default);
         metadata.AddAssembly(metadata.GetOrAddString("OresGenerated"),
             new Version(1, 0, 0, 0), default, default, default,
             System.Reflection.AssemblyHashAlgorithm.None);
-        var runtime = metadata.AddAssemblyReference(
-            metadata.GetOrAddString("System.Runtime"),
-            new Version(10, 0, 0, 0), default,
-            metadata.GetOrAddBlob(new byte[] { 0xB0, 0x3F, 0x5F, 0x7F, 0x11, 0xD5, 0x0A, 0x3A }),
-            default, default);
         var systemObject = metadata.AddTypeReference(runtime,
             metadata.GetOrAddString("System"), metadata.GetOrAddString("Object"));
 
@@ -470,6 +736,8 @@ public static class CilEmitter
             metadata.GetOrAddString("Oreslang.Generated"),
             metadata.GetOrAddString("OresProgram"), systemObject,
             MetadataTokens.FieldDefinitionHandle(1), run);
+        if (methods.Any(CfgCilEmitter.UsesOptionResult))
+            CfgCilEmitter.DefineOptionResult(metadata, runtime, methods.Length);
         var pe = new ManagedPEBuilder(
             new PEHeaderBuilder(imageCharacteristics:
                 Characteristics.ExecutableImage | Characteristics.Dll),
@@ -478,16 +746,13 @@ public static class CilEmitter
             deterministicIdProvider: DeterministicImageId);
         var bytes = new BlobBuilder();
         pe.Serialize(bytes);
+        return bytes.ToArray();
+    }
 
-        string full = Path.GetFullPath(outputFile);
-        Directory.CreateDirectory(Path.GetDirectoryName(full)!);
-        string temporary = full + "." + Guid.NewGuid().ToString("N") + ".tmp";
-        try
-        {
-            File.WriteAllBytes(temporary, bytes.ToArray());
-            File.Move(temporary, full, overwrite: true);
-        }
-        finally { if (File.Exists(temporary)) File.Delete(temporary); }
+    internal static void PublishLibraryBytes(string outputFile,byte[] bytes)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(outputFile);
+        CilArtifactPublisher.Publish(outputFile, bytes);
     }
 
     // This second gate cross-checks actual module member signatures after
@@ -528,7 +793,7 @@ public static class CilEmitter
 
             foreach (var op in caller.Blocks.SelectMany(b => b.Instructions))
             {
-                if (op.Opcode != CfgOpcode.Call) continue;
+                if (op.Opcode is not (CfgOpcode.Call or CfgOpcode.TrapCall)) continue;
                 if (op.Target is null || op.Arguments is null ||
                     !positions.TryGetValue(op.Target, out int targetIndex) ||
                     !handles.ContainsKey(op.Target) ||
@@ -561,12 +826,20 @@ public static class CilEmitter
         return BlobContentId.FromHash(hash.GetHashAndReset());
     }
 
-    private readonly record struct Pending(Expression Node, bool EmitOperator);
+    private readonly record struct Pending(Expression Node, bool EmitOperator, bool Discard = false);
 
     // A flat expression such as a+b+c+... may create thousands of AST nodes,
     // even with shallow source nesting. Traversal MUST NOT recurse on the CLR
     // call stack. Emit exact postorder CIL and track its evaluation stack.
-    private static int Write(Expression root, InstructionEncoder il)
+    private static void LoadFrameSlot(InstructionEncoder il, int slot)
+    {
+        il.LoadArgument(1);
+        il.LoadConstantI4(slot);
+        il.OpCode(ILOpCode.Ldelem_i8);
+    }
+
+    private static int Write(Expression root, InstructionEncoder il, bool frameSlots = false,
+        MemberReferenceHandle exhaustedIterator = default, UserStringHandle exhaustedMessage = default)
     {
         var pending = new Stack<Pending>();
         pending.Push(new Pending(root, false));
@@ -577,7 +850,14 @@ public static class CilEmitter
         while (pending.Count > 0)
         {
             var work = pending.Pop();
-            if (work.EmitOperator)
+            if (work.Discard)
+            {
+                if (evaluationDepth < 1)
+                    throw new FormatException("Invalid CIL discard stack");
+                il.OpCode(ILOpCode.Pop);
+                evaluationDepth--;
+            }
+            else if (work.EmitOperator)
             {
                 if (evaluationDepth < 2)
                     throw new FormatException("Invalid CIL operator stack");
@@ -605,6 +885,28 @@ public static class CilEmitter
                         il.LoadConstantI8(literal.Value);
                         evaluationDepth++;
                         break;
+                    case ScalarPatternSlot frame when frameSlots &&
+                        frame.Id is > 0 and <= RootTaskI64.MaxSuspensionSteps:
+                        LoadFrameSlot(il, frame.Id);
+                        maximum = Math.Max(maximum, evaluationDepth + 2);
+                        evaluationDepth++;
+                        break;
+                    case IteratorValueSlot frame when !exhaustedIterator.IsNil &&
+                        frame.Id is > 0 and < RootTaskI64.MaxSuspensionSteps:
+                    {
+                        var present = il.DefineLabel();
+                        LoadFrameSlot(il, frame.Id + 1);
+                        il.Branch(ILOpCode.Brfalse, present);
+                        il.LoadString(exhaustedMessage);
+                        il.OpCode(ILOpCode.Newobj);
+                        il.Token(exhaustedIterator);
+                        il.OpCode(ILOpCode.Throw);
+                        il.MarkLabel(present);
+                        LoadFrameSlot(il, frame.Id);
+                        maximum = Math.Max(maximum, evaluationDepth + 2);
+                        evaluationDepth++;
+                        break;
+                    }
                     case Unary { Operator: '+' } unary:
                         pending.Push(new Pending(unary.Value, false));
                         break;
@@ -613,6 +915,21 @@ public static class CilEmitter
                         evaluationDepth++;
                         pending.Push(new Pending(unary, true));
                         pending.Push(new Pending(unary.Value, false));
+                        break;
+                    case EntryScalarProjection projection:
+                        // key: first, second, pop; value: first, pop, second.
+                        // Both are evaluated once, left-to-right.
+                        if (projection.SelectKey)
+                        {
+                            pending.Push(new Pending(projection, false, true));
+                            pending.Push(new Pending(projection.Second, false));
+                        }
+                        else
+                        {
+                            pending.Push(new Pending(projection.Second, false));
+                            pending.Push(new Pending(projection, false, true));
+                        }
+                        pending.Push(new Pending(projection.First, false));
                         break;
                     case NamedBitXor bitXor:
                         pending.Push(new Pending(bitXor, true));

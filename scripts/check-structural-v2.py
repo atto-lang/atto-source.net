@@ -115,9 +115,10 @@ def self_test(root):
             continue
         raise Failure("tampering escaped v2 gate: " + str(index))
     malformed = ('{"id":"x","id":"x"}', 'NaN', '[]', '{"x":Infinity}',
-                 'null', 'true', '42', '"object"', '[{}]',
+                 'null', 'true', '42', '"object"', '"manifest"', '[{}]',
                  '{"a":{"x":1,"x":2}}', '{"x":-Infinity}', '{',
-                 '{"a":1,}', 'false', '1.5', '""', '[1,2]', '{"x":[NaN]}')
+                 '{"a":1,}', 'false', '0', '1.5', '""', '[1,2]', '{"x":[NaN]}')
+    require(decode(manifest.decode("utf-8")) == data, "valid manifest round-trip failed")
     for raw in malformed:
         try:
             decode(raw)

@@ -111,8 +111,9 @@ public sealed class SelectableI64Future
             var waiter = _waiters[index];
             waiter.Id = id;
             waiter.Active = true;
-            waiter.Notify = notify;
             immediate = _status != FutureStatus.Pending;
+            // Terminal advisory tickets need authority, not callback storage.
+            waiter.Notify = immediate ? null : notify;
         }
 
         if (immediate)
@@ -182,6 +183,10 @@ public sealed class SelectableI64Future
                 count++;
             }
 
+            // Allocate the entire snapshot first. Only after successful
+            // snapshot creation retire the one-shot callback storage. The
+            // immutable terminal receipt remains independently committable.
+            foreach (var waiter in _waiters) waiter.Notify = null;
             _status = status;
             _value = value;
             _error = error;

@@ -30,6 +30,51 @@ public static class ActorCooperationMeterTests
             Require(meter.Completed == 0 && meter.Phase == 0, "dispatch reset");
         }
 
+        // Enumerate every initial phase and every shorter-than-poll dispatch length.
+        // Independent task-total and dispatch-local counters must not be conflated.
+        long cases = 0, transitions = 0;
+        foreach (int interval in new[] {128, 512})
+        {
+            for (int initial = 0; initial < interval; initial++)
+            for (int partition = 1; partition < interval; partition++)
+            {
+                var meter = new ActorCooperationMeter(interval);
+                ulong total = 0, local = 0;
+                int calls = 0;
+                Action<ulong, bool> checkpoint = (amount, overdue) =>
+                {
+                    calls++;
+                    Require(amount == local && overdue == (local >= 512), "partition callback");
+                };
+                void Tick()
+                {
+                    total++; local++;
+                    bool expected = total % (ulong)interval == 0;
+                    int before = calls;
+                    Require(meter.CommitBatch(1, checkpoint) == expected, "partition poll");
+                    Require(calls == before + (expected ? 1 : 0), "partition callback count");
+                    Require(meter.Completed == local && (ulong)meter.Phase == total % (ulong)interval, "partition counters");
+                }
+                for (int i = 0; i < initial; i++) Tick();
+                for (int turn = 0; turn < 3; turn++)
+                {
+                    meter.BeginDispatch(); local = 0;
+                    Require(meter.Completed == 0 && (ulong)meter.Phase == total % (ulong)interval, "phase survives reset");
+                    for (int i = 0; i < partition; i++) { Tick(); transitions++; }
+                }
+                // One weighted charge across a carried boundary.
+                meter.BeginDispatch(); local = (ulong)interval;
+                total += local;
+                int prior = calls;
+                Require(meter.CommitBatch(interval, checkpoint), "full interval weighted poll");
+                Require(calls == prior + 1 && meter.Completed == local && (ulong)meter.Phase == total % (ulong)interval, "weighted partition");
+                transitions++;
+                cases++;
+            }
+        }
+        Require(cases == 277888 && transitions == 204332416, "partition coverage");
+        Console.WriteLine($"NET_ACTOR_PARTITION_PASS cases={cases} transitions={transitions}");
+
         var actorA = new ActorCooperationMeter();
         var actorB = new ActorCooperationMeter();
         int countA = 0, countB = 0;

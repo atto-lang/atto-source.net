@@ -7,6 +7,7 @@ on:
       - 'compiler/**'
       - 'host/**'
       - 'scripts/publish-linux.sh'
+      - 'scripts/test_vrtl_lifecycle_native.sh'
   workflow_dispatch:
 permissions:
   contents: read
@@ -27,6 +28,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git write-tree)" = "$(git rev-parse 'HEAD^{tree}')"
           test "$(git hash-object --no-filters contracts/atto-parity-v1/add.atto)" = "015f8b0f79aafa796a148d2adeff1574e8d6c491"
           test "$(git hash-object --no-filters contracts/atto-parity-v1/reject-unknown.atto)" = "1c3ff45f58168c3f992c3666b7e216112b5fd64c"
           test -z "$(git status --porcelain=v1 --untracked-files=all)"
@@ -90,6 +92,43 @@ jobs:
           jq -e '.observedOutput == "42" and .compiledGuestExecutions == 1 and
             .negativeCompilerRejections == 1 and .crossBackendParityCertified == false' \
             artifacts/atto-scalar/evidence/receipt.json
+      - name: Compile and execute shared virtual-device admission guest
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git hash-object --no-filters contracts/atto-parity-v1/vrtl_admission.atto)" = "87cbbdcabc55fb25ffda29c54519769fd7f0a339"
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          cp contracts/atto-parity-v1/vrtl_admission.atto "$work/main.atto"
+          printf '\npub fnc main(): int { return vrtl_fixture(); }\n' >> "$work/main.atto"
+          bash scripts/publish-linux.sh "$work/main.atto" artifacts/vrtl-admission
+          test -x artifacts/vrtl-admission/linux-x64/oreslang-app
+          test "$(timeout 10 artifacts/vrtl-admission/linux-x64/oreslang-app)" = "42"
+          echo "VRTL_GUEST_EXECUTED backend=net result=42"
+      - name: Execute byte-identical scoped settlement guest through full Native AOT
+        shell: bash
+        run: |
+          set -euo pipefail
+          source=contracts/atto-parity-v1/scoped-settlement-truth-table.atto
+          test "$(git hash-object --no-filters "$source")" = "b0cac57dfd9792659b47748e7d73803f661a2dfb"
+          bash scripts/publish-linux.sh "$source" artifacts/scoped-settlement
+          app=artifacts/scoped-settlement/linux-x64/oreslang-app
+          test -x "$app"
+          timeout 10 "$app" > artifacts/scoped-settlement/stdout.txt 2> artifacts/scoped-settlement/stderr.txt
+          printf '42\n' > artifacts/scoped-settlement/expected.txt
+          cmp artifacts/scoped-settlement/expected.txt artifacts/scoped-settlement/stdout.txt
+          test ! -s artifacts/scoped-settlement/stderr.txt
+          echo "ATTO_SCOPED_SETTLEMENT_NATIVE_AOT_PASS cases=32"
+      - name: Execute exact lifecycle and independent reference matrix
+        shell: bash
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git write-tree)" = "$(git rev-parse 'HEAD^{tree}')"
+          git rev-parse HEAD HEAD^{tree}
+          bash scripts/test_vrtl_lifecycle_native.sh
       - name: Retain actual guest receipt and compiler diagnostic
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1

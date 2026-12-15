@@ -10,6 +10,7 @@ embedded in `Ores.Net.Compiler.Core` and imported with
 | `core/num` | int/bool slice: all functions except `checked_add`/`checked_sub` |
 | `core/cmp` | complete |
 | `core/mem` | `is_power_of_two`, `log2_floor` (no `align_up`/`align_down`/`is_aligned` yet) |
+| `alloc/capacity_plan`, `std/stream_watermarks` | Checked scalar allocation and stream policy helpers |
 | `core/option`, `core/result`, `alloc/arena`, `alloc/vec`, `std/io`, `std/path` | not implemented: fail closed with "not implemented by the .NET backend" |
 
 The module linker currently lowers the checked int/bool function ABI only;

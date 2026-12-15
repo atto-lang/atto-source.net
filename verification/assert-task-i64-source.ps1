@@ -11,7 +11,8 @@ $null = New-Item -ItemType Directory -Force -Path $root
 $records = @()
 foreach ($case in @(
     @{Name = 'value'; File = 'task-i64-42.ores'; Exit = 0; Value = '42'},
-    @{Name = 'overflow'; File = 'task-i64-overflow.ores'; Exit = 70; Value = ''}
+    @{Name = 'overflow'; File = 'task-i64-overflow.ores'; Exit = 70; Value = ''},
+    @{Name = 'timed'; File = 'task-i64-timer.atto'; Exit = 0; Value = '42'; Timed = $true}
 )) {
     $caseRoot = Join-Path $root $case.Name
     $null = New-Item -ItemType Directory -Force -Path $caseRoot
@@ -20,7 +21,8 @@ foreach ($case in @(
     & $Compiler compile-task-i64 $source --out $cil
     if ($LASTEXITCODE -ne 0 -or !(Test-Path $cil)) { throw 'Native compiler did not emit Task-i64 producer CIL' }
     $native = Join-Path $caseRoot 'native'
-    dotnet publish (Join-Path $repoRoot 'host/Ores.Net.TaskI64NativeHost') -c Release -r $Rid -t:Rebuild -p:PublishAot=true --self-contained true "-p:GeneratedAssembly=$cil" -o $native
+    $timedFlag = if ($case.Timed) { 'true' } else { 'false' }
+    dotnet publish (Join-Path $repoRoot 'host/Ores.Net.TaskI64NativeHost') -c Release -r $Rid -t:Rebuild -p:PublishAot=true --self-contained true "-p:GeneratedAssembly=$cil" "-p:TimedTaskI64=$timedFlag" -o $native
     if ($LASTEXITCODE -ne 0) { throw 'Task-i64 source NativeAOT link failed' }
     $name = if ($Rid -eq 'win-x64') { 'oreslang-task-i64.exe' } else { 'oreslang-task-i64' }
     $binary = Join-Path $native $name
@@ -29,10 +31,14 @@ foreach ($case in @(
     $exit = $LASTEXITCODE
     $errorTrace = Get-Content $stderr -Raw
     if ($exit -ne $case.Exit) { throw "Wrong Task-i64 native exit: expected $($case.Exit), got $exit" }
-    if ($case.Name -eq 'value') {
+    if ($case.Exit -eq 0) {
         if ($stdout.Count -ne 1 -or $stdout[0] -cne $case.Value -or
             $errorTrace -cnotmatch 'TASK_I64_RECEIPT; producers=1; observer_distinct=True; producer_body_retired=True') {
             throw 'Missing Task-i64 value or actual one-producer/observer/body-retirement witness'
+        }
+        if ($case.Timed -and ($errorTrace -cnotmatch 'TASK_I64_TIMER_HANDOFFS=2' -or
+            $errorTrace -cnotmatch 'TASK_I64_COOPERATE_HANDOFFS=1')) {
+            throw 'Timed Task-i64 guest did not complete both waits and its cooperative turn'
         }
     } elseif ($stdout.Count -ne 0 -or $errorTrace -cnotmatch 'Task-i64 producer FAILED: OverflowException') {
         throw 'Checked producer overflow was lost or reclassified'
@@ -78,5 +84,5 @@ for ($i = 0; $i -lt $negatives.Count; $i++) {
     compile_negative_cases = $negatives.Count
     full_interop_verified = $false
 } | ConvertTo-Json -Depth 8 | Set-Content (Join-Path $root 'receipt.json')
-Write-Output 'NET_ROOT_TASK_I64_SOURCE_EXECUTED; value=42; producers=1; typed_failure=overflow; negative_cases=8; full_interop_verified=false'
+Write-Output 'NET_ROOT_TASK_I64_SOURCE_EXECUTED; value=42; producers=1; timer_handoffs=2; typed_failure=overflow; negative_cases=8; full_interop_verified=false'
 $global:LASTEXITCODE = 0

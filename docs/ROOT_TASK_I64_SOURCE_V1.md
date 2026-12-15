@@ -15,9 +15,9 @@ pub fnc main(): int {
 
 `let` also binds the single view. Payload is signed i64, copyable by construction.
 The producer uses checked, capture-free scalar addition, subtraction and multiplication (4096 verified
-operations maximum). Strings, other generics, captures/borrows, effects, loops,
-producer await, actors, nested tasks, extra statements and mismatched awaited
-bindings fail before emission. General names do not grant runtime capability.
+operations maximum). Strings, other generics, captures, borrows, loops, nested
+await, and actor operations fail admission. The scheduled form below admits
+explicit cooperation and one retained scalar.
 
 `oresnet check-task-i64` validates the closed program and existing verified SSA.
 `oresnet compile-task-i64 ... --out OresGenerated.dll` emits the producer as
@@ -39,12 +39,11 @@ fail only through checked arithmetic, not throw/raise/panic syntax.
 One shared pump drains a fixed-capacity 64-entry root queue, handing its carrier
 back to the pool after at most eight producer turns when more work remains. Capacity
 includes executing producers; no executor or OS thread is created per Task.
-No ExecutionContext/actor authority flows into its callback. Each admitted source
-producer is finite and non-suspending; cooperation is at producer return. This
-is a soft-RT root milestone, not a general resumable scheduler, actor-affine
-continuation model, hard-RT executor, generation fence or arena reclaim proof.
-PhysicalDone certifies producer body return/closure release, not all arbitrary
-external notification drains or actor/FFI quiescence.
+No actor authority flows into its callback. Each admitted producer is finite.
+A cooperating step returns before the pump puts its owner at the tail of that
+same queue. The active slot remains charged until the final step returns or
+fails. PhysicalDone certifies that the producer returned and the runtime
+released its closure and scalar frame.
 
 Verification script: `verification/assert-task-i64-source.ps1` links and runs
 source result 42 and checked overflow through a real NativeAOT compiler and
@@ -54,3 +53,36 @@ Runtime tests separately exercise preclaim owner cancellation, observer-only
 cancellation while a producer is live, and cancellation-named fault identity.
 Execution evidence is recorded in the PR; no native pass is inferred from this
 document or an old #186 receipt. Keep draft until exact-head execution.
+
+## Current-main canonical syntax forward-port
+
+The explicit root profile additionally accepts `pub susp fnc main(): int` (or `suspends`), a runtime `val` or `let Future<int>`, and `task<int> { return ...; }` (also `^`). The canonical form requires suspension permission; `async` is not a compatibility alias. Preserve the legacy Future.from_task path for existing guests. The ordinary compiler remains closed to this scheduled profile. The dedicated dual-lane workflow verifies canonical and long-marker forms, legacy compatibility, checked overflow, exact producer retirement, and no-artifact denials. This is not a general TaskFuture or actor scheduler implementation.
+
+
+## Scheduled producer with `rt cooperate`
+
+Within the canonical `task<int>` form, the compiler admits up to 16 explicit
+handoffs. One immutable integer local may live across a handoff and supply
+the returned value. The compiled method evaluates checked arithmetic at its
+source position and writes the scalar to a runtime-owned slot. Its slot
+address exists only for the current native call.
+
+```atto
+pub suspends fnc main(): int {
+  val TaskFuture<int> answer = task<int> {
+    rt cooperate;
+    val int result = 6 * 7;
+    rt cooperate;
+    return result;
+  };
+  return await answer;
+}
+```
+
+`compile-task-i64` emits `RunTaskI64Step(int pc, ref long slot) -> int` for
+this form. Publish `Ores.Net.TaskI64NativeHost.csproj` with
+`-p:ScheduledTaskI64=true` and the generated assembly path. The scheduled
+host reports the observed handoff count alongside the existing result and
+retirement receipt. The Linux closed-root gate builds both ABI variants and
+checks their distinct receipts. The ordinary scalar compiler still rejects
+scheduled task source.

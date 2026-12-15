@@ -6,6 +6,7 @@
     <InvariantGlobalization>true</InvariantGlobalization>
   </PropertyGroup>
   <ItemGroup>
+    <ProjectReference Include="../../../runtime/Ores.Net.Runtime/Ores.Net.Runtime.csproj" />
     <Reference Include="OresGenerated">
       <HintPath>../generated/OresGenerated.dll</HintPath>
       <Private>true</Private>

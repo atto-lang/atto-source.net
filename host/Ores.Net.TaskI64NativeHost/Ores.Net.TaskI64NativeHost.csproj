@@ -6,6 +6,12 @@
     <SelfContained>true</SelfContained>
     <InvariantGlobalization>true</InvariantGlobalization>
     <IsAotCompatible>true</IsAotCompatible>
+    <DefineConstants Condition="'$(UdpTaskI64)' == 'true'">$(DefineConstants);UDP_TASK_I64</DefineConstants>
+    <DefineConstants Condition="'$(ScheduledTaskI64)' == 'true'">$(DefineConstants);SCHEDULED_TASK_I64</DefineConstants>
+    <DefineConstants Condition="'$(TimedTaskI64)' == 'true'">$(DefineConstants);TIMED_TASK_I64</DefineConstants>
+    <DefineConstants Condition="'$(AsyncIteratorI64)' == 'true'">$(DefineConstants);ASYNC_ITERATOR_I64</DefineConstants>
+    <DefineConstants Condition="'$(ChannelTaskI64)' == 'true'">$(DefineConstants);CHANNEL_TASK_I64</DefineConstants>
+    <DefineConstants Condition="'$(CriticalTaskI64)' == 'true'">$(DefineConstants);CRITICAL_TASK_I64</DefineConstants>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../../runtime/Ores.Net.Runtime/Ores.Net.Runtime.csproj" />

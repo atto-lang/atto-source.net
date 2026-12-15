@@ -8,6 +8,7 @@ using Ores.Net.Compiler;
 internal static class DisjointFieldPlaceAdmissionTests
 {
     private const string NominalDiagnostic = "NET_NOMINAL_METHODS_UNSUPPORTED";
+    private const string OwnershipDiagnostic = "OWNERSHIP_BANG_BACKEND_UNSUPPORTED: 'borrow!'";
 
     private static void RejectNominal(
         Action parse, string frontend, string fixture, int classOffset)
@@ -21,6 +22,19 @@ internal static class DisjointFieldPlaceAdmissionTests
         }
         throw new Exception("Expected nominal denial at exact class offset " +
             classOffset + " in " + frontend + " for " + fixture);
+    }
+
+    private static void RejectStructuredOwnership(Action parse, string fixture, int loanOffset)
+    {
+        try { parse(); }
+        catch (FormatException ex) when (
+            ex.Message.StartsWith(OwnershipDiagnostic, StringComparison.Ordinal) &&
+            ex.Message.EndsWith("at offset " + loanOffset, StringComparison.Ordinal))
+        {
+            return;
+        }
+        throw new Exception("Expected structured ownership denial at exact borrow offset " +
+            loanOffset + " for " + fixture);
     }
 
     private static string GitBlobSha(byte[] bytes)
@@ -39,23 +53,42 @@ internal static class DisjointFieldPlaceAdmissionTests
             OresStructuredParser.Parse(accepted).Body.Count != 1)
             throw new Exception("Valid scalar control incorrectly denied");
 
-        // A later ownership token must not obscure the earlier nominal
-        // boundary. Ordinary scalar ownership prefixes still fail closed.
-        foreach (string verb in new[] { "copy!", "take!", "borrow!", "share!" })
+        // The structured lexer rejects ownership before the later nominal
+        // capability pass. Independently prove that a nominal declaration
+        // without ownership syntax still reaches the exact nominal gate.
+        const string nominalOnly =
+            "define class Person as\n  pub let int age = 30;\nend\nfnc main():int{return 42;}";
+        RejectNominal(() => { _ = OresParser.Parse(nominalOnly); },
+            "scalar", "nominal-only-control", 7);
+        RejectNominal(() => { _ = OresStructuredParser.Parse(nominalOnly); },
+            "structured", "nominal-only-control", 7);
+
+        // Forward-port the donor's mixed/scalar diagnostic controls, but
+        // retain the current frontend's checked scalar copy profile. Comments
+        // are not tokens; the offset must identify the actual denied operation.
+        foreach (string verb in new[] { "take!", "move!", "borrow!", "share!" })
         {
             string mixed = "/* borrow! ignored */ define class C as end " +
                 "pub fnc main(): int { return " + verb + "value; }";
-            RejectNominal(() => { _ = OresStructuredParser.Parse(mixed); },
-                "structured", verb, mixed.IndexOf("class C", StringComparison.Ordinal));
             string scalar = "pub fnc main(): int { return " + verb + "value; }";
-            bool rejected = false;
-            try { _ = OresStructuredParser.Parse(scalar); }
-            catch (FormatException ex) when (ex.Message.StartsWith(
-                "OWNERSHIP_BANG_BACKEND_UNSUPPORTED:", StringComparison.Ordinal) &&
-                ex.Message.EndsWith("at offset " + scalar.IndexOf(verb, StringComparison.Ordinal),
-                    StringComparison.Ordinal)) { rejected = true; }
-            if (!rejected) throw new Exception("Missing exact scalar ownership denial: " + verb);
+            foreach (string source in new[] { mixed, scalar })
+            {
+                int offset = source.LastIndexOf(verb, StringComparison.Ordinal);
+                bool rejected = false;
+                try { _ = OresStructuredParser.Parse(source); }
+                catch (FormatException ex) when (
+                    ex.Message.StartsWith("OWNERSHIP_BANG_BACKEND_UNSUPPORTED: '" +
+                        verb + "'", StringComparison.Ordinal) &&
+                    ex.Message.EndsWith("at offset " + offset, StringComparison.Ordinal))
+                { rejected = true; }
+                if (!rejected) throw new Exception("Missing exact structured ownership denial: " + verb);
+            }
         }
+        const string copyMixed = "/* copy! ignored */ define class C as end " +
+            "pub fnc main(): int { return copy!value; }";
+        RejectNominal(() => { _ = OresStructuredParser.Parse(copyMixed); },
+            "structured", "checked-scalar-copy-with-nominal",
+            copyMixed.IndexOf("class C", StringComparison.Ordinal));
 
         var fixtures = new (string Kind, string Filename, string BlobSha)[] {
             ("pass", "two-disjoint-writers.atto", "b22a031b37d9722b8a7d20b48e81136ec4552099"),
@@ -78,8 +111,15 @@ internal static class DisjointFieldPlaceAdmissionTests
             int classOffset = declarationOffset + "define ".Length;
             RejectNominal(() => { _ = OresParser.Parse(source); },
                 "scalar", fixtureName, classOffset);
-            RejectNominal(() => { _ = OresStructuredParser.Parse(source); },
-                "structured", fixtureName, classOffset);
+            // Each SHA-pinned Rust fixture contains an actual borrow! token
+            // after the class declaration. In the structured lane the earlier
+            // lexical ownership gate must reject that exact token; neither
+            // an arbitrary parser error nor nominal acceptance counts.
+            int loanOffset = source.IndexOf("borrow!", classOffset, StringComparison.Ordinal);
+            if (loanOffset < 0)
+                throw new Exception("Rust ownership token missing: " + fixtureName);
+            RejectStructuredOwnership(() => { _ = OresStructuredParser.Parse(source); },
+                fixtureName, loanOffset);
         }
         Console.WriteLine("ATTO_NET_DISJOINT_FIELD_LOAN_ADMISSION_DENIED blobs=4 frontends=2; GUEST=NOT_EXECUTED");
     }

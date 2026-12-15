@@ -658,6 +658,72 @@ internal static class Program
         _cases++;
     }
 
+    private static void WeightedAdmissionSurvivesCarrierMigration()
+    {
+        using var tenant = new TenantVm(maximumActors: 1, maximumNativeBytes: 64,
+            maximumTotalLogicalFuel: 514);
+        using var actor = tenant.CreateActor(arenaBytes: 64, logicalFuel: 515);
+        var turn = actor.BeginTurn();
+        var frame = actor.PushFrame(turn, 8);
+        actor.SealScalarSchema(turn, frame, [ActorScalarKind.I64], 1);
+        actor.WriteI64(turn, frame, 0, 42);
+        // A legacy observation is included in the same dispatch work counter.
+        Check(!actor.ChargeOperation(turn, 127).PollDue, "first 127 units");
+        Check(actor.AdmitOperation(turn, 1) == GuestAdmission.Poll, "retained phase");
+        for (int i = 0; i < 3; i++)
+            Check(actor.AdmitOperation(turn, 128) == GuestAdmission.Poll, "exact 512 units");
+        var before = actor.MeterSnapshot(turn);
+        Check(before.RemainingFuel == 3 && tenant.RemainingLogicalFuel == 2,
+            "both ledgers debited exactly once");
+        for (int i = 0; i < 32; i++)
+            Check(actor.AdmitOperation(turn, 1) == GuestAdmission.DispatchFull,
+                "dispatch denial cannot execute or debit");
+        Check(actor.MeterSnapshot(turn).Equals(before) && tenant.RemainingLogicalFuel == 2,
+            "full dispatch is failure atomic");
+        Exception? wrongCarrier = null;
+        var foreign = new Thread(() => {
+            try { actor.AdmitOperation(turn, 1); }
+            catch (Exception ex) { wrongCarrier = ex; }
+        });
+        foreign.Start();
+        Check(foreign.Join(10_000) && wrongCarrier is InvalidOperationException,
+            "foreign carrier cannot charge even a full dispatch");
+        Check(actor.MeterSnapshot(turn).Equals(before), "foreign attempt is neutral");
+        actor.EndTurn(turn);
+
+        Exception? failure = null;
+        var migrated = new Thread(() => {
+            try {
+                var next = actor.BeginTurn();
+                Check(actor.ReadI64(next, frame, 0) == 42, "retained actor-owned frame");
+                bool stale = false;
+                try { actor.AdmitOperation(turn, 1); }
+                catch (InvalidOperationException) { stale = true; }
+                Check(stale, "stale authority denied after migration");
+                Check(actor.MeterSnapshot(next).Equals(before), "only dispatch counter resets");
+                Check(actor.AdmitOperation(next, 2) == GuestAdmission.Continue,
+                    "exact remaining tenant allowance");
+                Check(tenant.RemainingLogicalFuel == 0 &&
+                    actor.MeterSnapshot(next).RemainingFuel == 1, "lifetime fuel conserved");
+                bool exhausted = false;
+                try { actor.AdmitOperation(next, 1); }
+                catch (ActorResourceExhaustedException) { exhausted = true; }
+                Check(exhausted, "tenant exhausted despite remaining actor fuel");
+                bool terminal = false;
+                try { actor.EndTurn(next); }
+                catch (ActorResourceExhaustedException) { terminal = true; }
+                Check(terminal, "caught exhaustion cannot pass dispatcher");
+            } catch (Exception ex) { failure = ex; }
+        });
+        migrated.Start();
+        Check(migrated.Join(10_000), "migrated carrier finished");
+        if (failure is not null) throw new Exception("weighted admission migration", failure);
+        Check(tenant.NativeReservedBytes == 0 && tenant.LiveActorCount == 0 &&
+            tenant.RemainingLogicalFuel == 0, "physical retirement never refunds fuel");
+        _cases++;
+        Console.WriteLine("NET_ARENA_WEIGHTED_ADMISSION_MIGRATION_PASS");
+    }
+
     private static int Main()
     {
         try
@@ -677,6 +743,7 @@ internal static class Program
             TinyArenaCapsManagedFrameMetadata();
             TenantFuelSurvivesActorReincarnation();
             ActorAndTenantFuelDenialsAreFailureAtomic();
+            WeightedAdmissionSurvivesCarrierMigration();
             Console.WriteLine($"ATTO_NET_ACTOR_ARENA_COOPERATION_PASS cases={_cases}");
             return 0;
         }
