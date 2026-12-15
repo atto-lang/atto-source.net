@@ -58,22 +58,30 @@ public sealed class PolicyCombinationWaitV1 : IDisposable
         internal DeadlineToken(long tick) { Tick = tick; }
     }
 
-    private readonly int _owner = Environment.CurrentManagedThreadId;
+    private readonly int _owner;
     private readonly Channel[] _channels;
     private readonly Probe _probe;
     private readonly SelectContinuationFence _fence;
     private readonly ulong _generation;
     private Round? _round;
-    private bool _closed, _busy;
+    private bool _closed;
+    private int _busy;
     private long _last = -1;
 
     public PolicyCombinationWaitV1(Channel[] channels, int quorum, ReadyPolicyStateV1.Config config,
         int capacity, SelectContinuationFence fence)
+        : this(channels, quorum, config, capacity, fence, false) { }
+
+    // Trusted scheduler adapter only. A serialized host may migrate between
+    // physical carriers, but must still own logical turn/STOP authority.
+    internal PolicyCombinationWaitV1(Channel[] channels, int quorum, ReadyPolicyStateV1.Config config,
+        int capacity, SelectContinuationFence fence, bool serializedCarrierMigration)
     {
+        _owner = serializedCarrierMigration ? 0 : Environment.CurrentManagedThreadId;
         ArgumentNullException.ThrowIfNull(channels);
         ArgumentNullException.ThrowIfNull(fence);
         _channels = (Channel[])channels.Clone();
-        _probe = new Probe(_channels, quorum, config, capacity);
+        _probe = new Probe(_channels, quorum, config, capacity, serializedCarrierMigration);
         _fence = fence;
         _generation = fence.Generation;
         if (fence.Closed) throw new InvalidOperationException("closed fence");
@@ -81,9 +89,9 @@ public sealed class PolicyCombinationWaitV1 : IDisposable
     private bool Live => !_closed && !_fence.Closed && _fence.Generation == _generation;
     private void Enter()
     {
-        if (Environment.CurrentManagedThreadId != _owner || _busy)
+        if ((_owner != 0 && Environment.CurrentManagedThreadId != _owner) ||
+            Interlocked.CompareExchange(ref _busy, 1, 0) != 0)
             throw new InvalidOperationException("combination owner reentry or wrong thread");
-        _busy = true;
     }
     private void Retire(Round r)
     {
@@ -146,7 +154,7 @@ public sealed class PolicyCombinationWaitV1 : IDisposable
             else ticket?.Close();
             throw;
         }
-        finally { _busy = false; }
+        finally { Volatile.Write(ref _busy, 0); }
     }
 
     // Safe on a producer thread. A stale token can at most touch its old round.
@@ -211,18 +219,18 @@ public sealed class PolicyCombinationWaitV1 : IDisposable
             if (r is not null && ReferenceEquals(_round,r)) Retire(r);
             throw;
         }
-        finally { lease?.Dispose(); _busy = false; }
+        finally { lease?.Dispose(); Volatile.Write(ref _busy, 0); }
     }
     public bool Cancel()
     {
         Enter();
         try { if (_round is null) return false; Retire(_round); return true; }
-        finally { _busy = false; }
+        finally { Volatile.Write(ref _busy, 0); }
     }
     public void Dispose()
     {
         Enter();
         try { _closed = true; if (_round is not null) Retire(_round); }
-        finally { _busy = false; }
+        finally { Volatile.Write(ref _busy, 0); }
     }
 }
