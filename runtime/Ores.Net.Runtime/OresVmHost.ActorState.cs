@@ -225,6 +225,23 @@ public sealed partial class OresVmHost
             lock (_host._gate) { _live = false; }
         }
 
+        // Trusted generated-host bridge only, not a guest capability. The
+        // exact live scope and physical carrier authenticate the logical turn.
+        internal SelectContinuationFence GetSelectionFence()
+        {
+            lock (_host._gate)
+            {
+                CheckLive();
+                var state = _host.Check(_isolate);
+                CheckTurn(state, _actor, _turn);
+                CheckRunningTurn(_actor, _turn);
+                CheckScheduledCarrierThread(_turn);
+                if (_turn.CancellationRequested || !_turn.ManagedContinuation)
+                    throw new InvalidOperationException("selection owner unavailable");
+                return _turn.SelectionFence ??= new SelectContinuationFence(_turn.Generation, maxTickets: 1);
+            }
+        }
+
         public long AddInt64(int index, long delta)
         {
             lock (_host._gate) {
