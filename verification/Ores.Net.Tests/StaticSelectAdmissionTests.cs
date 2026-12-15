@@ -81,13 +81,20 @@ internal static class StaticSelectAdmissionTests
             RejectDiagnostic(() => OresParser.Parse(source), "E_SELECT_RETIRED", source);
             RejectDiagnostic(() => OresStructuredParser.Parse(source), "E_SELECT_RETIRED", source);
         }
-        Require(!StaticSelectAdmission.FollowedByRetiredSelect("select(3)", 0),
-            "ordinary contextual select call is not a retired static form");
-        Require(!StaticSelectAdmission.FollowedByRetiredSelect("selective<int>", 0),
-            "identifier prefix is not a retired select");
-        Require(!StaticSelectAdmission.FollowedByRetiredSelect("-selective<int>", 0),
-            "hyphenated identifier prefix is not a retired select");
-        Console.WriteLine("NET_RETIRED_SELECT_DIAGNOSTIC_PASS 12 lexical denials and 3 lookahead controls");
+        // Exercise the public parser boundary without exposing internal helpers.
+        foreach (string source in new[] { "nb selective<int>", "nb-selective<int>", "nb select(3)" })
+        {
+            foreach (Action parse in new Action[] { () => OresParser.Parse(source), () => OresStructuredParser.Parse(source) })
+            {
+                try { parse(); }
+                catch (FormatException e)
+                {
+                    Require(!e.Message.Contains("E_SELECT_RETIRED", StringComparison.Ordinal),
+                        "false retired select diagnostic: " + source);
+                }
+            }
+        }
+        Console.WriteLine("NET_RETIRED_SELECT_DIAGNOSTIC_PASS 12 lexical denials and 6 lookahead controls");
         // Typed static select must fail with the select-specific diagnostic in
         // both compiler entry points, even when trivia separates the tokens. It is
         // never silently downgraded to scalar arithmetic or a CPU execution region.
