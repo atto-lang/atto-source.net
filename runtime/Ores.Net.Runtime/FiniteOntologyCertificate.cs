@@ -112,9 +112,13 @@ public static partial class FiniteOntologyInference
             foreach (string fact in known)
             {
                 Charge();
-                result.Add("F|" + fact.Replace(',', '|'));
+                result.Add(fact);
             }
+            // Comma precedes every admitted identifier character in ASCII.
+            // Sorting keys gives tuple order, unlike sorting serialized F records.
             result.Sort(Ordinal);
+            for (int i = 0; i < result.Count; i++)
+                result[i] = "F|" + result[i].Replace(',', '|');
             return new(FiniteOntologyStatus.Complete, result.AsReadOnly(), work);
         }
         catch (Rejection failure)
