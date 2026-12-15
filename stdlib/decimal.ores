@@ -1,7 +1,7 @@
 import module bigint_math from './bigint';
 import class BigIntValue, BigIntDivRem from './bigint';
 
-// Pure-Oreslang exact decimal reference foundation.
+// Pure-AttoLang exact decimal reference foundation.
 //
 // The reserved primitive `decimal` remains compiler-rejected until every
 // backend has a distinct exact base-10 representation. DecimalValue is the
