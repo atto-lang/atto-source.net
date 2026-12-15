@@ -265,7 +265,7 @@ public static partial class OresStructuredParser
                 if (token.Text is ";" or "{" or "}") inOrdinaryReturn = false;
                 if (token.Text is "return" or "^") inOrdinaryReturn = true;
                 else if (inOrdinaryReturn && token.Text == "?") return true;
-                if (token.Text is "/" or "Option" or "Some" or "None" or "Result" or "trap" or "trap!" or "throw" or "throw!" or
+                if (token.Text is "/" or "Array" or "Option" or "Some" or "None" or "Result" or "trap" or "trap!" or "throw" or "throw!" or
                     "panic" or "panic!" or "raise" or "raise!" or "match" or "if" or "ifnot" or "unless" or "while" ||
                     (previous == "sync" && token.Text == "task") ||
                     (beforePrevious == "fnc" && token.Text == "<") ||
@@ -1312,6 +1312,8 @@ public static partial class OresStructuredParser
             {
                 index = PortableUnicodeIdentifier.End(source, index);
                 string word = source[offset..index];
+                if (word == "rt")
+                    ContextualTaskBoundary.RejectRemovedRtFail(source, index, offset);
                 // Check complete keyword suffix before any effect token is consumed.
                 if ((word is "trap" or "throw" or "raise" or "panic" or "copy" or "take" or "move" or
                     "borrow" or "share" or "pin" or "drop" or "pipe" or "rpipe" or "stop" or "expand") &&
