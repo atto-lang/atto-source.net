@@ -63,6 +63,33 @@ internal static class DisjointFieldPlaceAdmissionTests
         RejectNominal(() => { _ = OresStructuredParser.Parse(nominalOnly); },
             "structured", "nominal-only-control", 7);
 
+        // Forward-port the donor's mixed/scalar diagnostic controls, but
+        // retain the current frontend's checked scalar copy profile. Comments
+        // are not tokens; the offset must identify the actual denied operation.
+        foreach (string verb in new[] { "take!", "move!", "borrow!", "share!" })
+        {
+            string mixed = "/* borrow! ignored */ define class C as end " +
+                "pub fnc main(): int { return " + verb + " value; }";
+            string scalar = "pub fnc main(): int { return " + verb + " value; }";
+            foreach (string source in new[] { mixed, scalar })
+            {
+                int offset = source.LastIndexOf(verb, StringComparison.Ordinal);
+                bool rejected = false;
+                try { _ = OresStructuredParser.Parse(source); }
+                catch (FormatException ex) when (
+                    ex.Message.StartsWith("OWNERSHIP_BANG_BACKEND_UNSUPPORTED: '" +
+                        verb + "'", StringComparison.Ordinal) &&
+                    ex.Message.EndsWith("at offset " + offset, StringComparison.Ordinal))
+                { rejected = true; }
+                if (!rejected) throw new Exception("Missing exact structured ownership denial: " + verb);
+            }
+        }
+        const string copyMixed = "/* copy! ignored */ define class C as end " +
+            "pub fnc main(): int { return copy! value; }";
+        RejectNominal(() => { _ = OresStructuredParser.Parse(copyMixed); },
+            "structured", "checked-scalar-copy-with-nominal",
+            copyMixed.IndexOf("class C", StringComparison.Ordinal));
+
         var fixtures = new (string Kind, string Filename, string BlobSha)[] {
             ("pass", "two-disjoint-writers.atto", "b22a031b37d9722b8a7d20b48e81136ec4552099"),
             ("pass", "int-write-through.atto", "24a84848cb97bf3e72d5fe329e4b74b4b5826fa9"),
