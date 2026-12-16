@@ -69,7 +69,7 @@ internal static class Program {
         Policy p=new(){Interval=10,Threshold=2,RetryBase=3,RetryCap=8,MaxPages=128,MaxBytes=Unit};
         Check(Native.OpenDynamic(path,p,0,pool,Unit,out nint d)==0&&d!=0);return new Driver(d);
     }
-    private static void Dynamic(){
+    private static async Task Dynamic(){
         if(!OperatingSystem.IsLinux())throw new PlatformNotSupportedException();
         string root=Path.Combine(Path.GetTempPath(),"atto-net-dynamic-"+Guid.NewGuid().ToString("N"));
         const UnixFileMode mode=UnixFileMode.UserRead|UnixFileMode.UserWrite|UnixFileMode.UserExecute;
@@ -93,10 +93,10 @@ internal static class Program {
                 Check(r==3);State(y,2,1);Usage(pool,2*Unit);
             }
             Usage(pool,0);
-            Console.WriteLine("dynamic shared snapshot budget: .NET host witness passed");
+            await Console.Out.WriteLineAsync("dynamic shared snapshot budget: .NET host witness passed");
         }finally{Directory.Delete(root,true);}
     }
-    private static void Main(){
+    private static async Task Main(){
         string dir=Path.Combine(Path.GetTempPath(),"atto-net-schedule-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(dir);
         string path=Path.Combine(dir,"db");
         try{
@@ -110,8 +110,8 @@ internal static class Program {
                 Check(Put(d,1,"a")==1);Check(Put(d,2,"b")==0);State(d,1,0);
                 Check(Native.Tick(d,2,1,128)==3);State(d,1,1);
             }
-            Console.WriteLine("scheduled SQLite C ABI: .NET host witness passed");
-            Dynamic();
+            await Console.Out.WriteLineAsync("scheduled SQLite C ABI: .NET host witness passed");
+            await Dynamic();
         }finally{Directory.Delete(dir,true);}
     }
 }

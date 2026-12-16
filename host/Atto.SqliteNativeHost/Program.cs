@@ -71,7 +71,7 @@ static class Program
             Equal(host.Put(id,Digest,"k",expected,[payload],2,2),0,status,v,seq);
         }
     }
-    public static void Main()
+    public static async Task Main()
     {
         string dir=Path.Combine(Path.GetTempPath(),"atto-dotnet-sqlite-"+Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(dir);
@@ -80,7 +80,7 @@ static class Program
             RaceFence(Path.Combine(dir,"fence.db"));
             int before=assertions;
             for(int i=0;i<256;i++) Trace(Path.Combine(dir,$"trace-{i}.db"),i);
-            Console.WriteLine($"PASS .NET native SQLite mutation: 256 traces, {assertions-before} transitions, {assertions} total assertions");
+            await Console.Out.WriteLineAsync($"PASS .NET native SQLite mutation: 256 traces, {assertions-before} transitions, {assertions} total assertions");
         }
         finally { Directory.Delete(dir,true); }
     }
