@@ -11,6 +11,10 @@ jobs:
   linux-option-i64:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        lane: [structured, production]
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -44,16 +48,16 @@ jobs:
           compiler=compiler/Ores.Net.Compiler/Ores.Net.Compiler.csproj
           for source in contracts/option-i64/v1/option-{some42,none42,is-none42,equality42}.atto; do
             dotnet run --no-build --project "$compiler" -c Release -- check-structured "$source"
-            if dotnet run --no-build --project "$compiler" -c Release -- check "$source"; then
-              echo 'Shipping scalar compiler accepted experimental Option<int>' >&2
-              exit 1
-            fi
+            dotnet run --no-build --project "$compiler" -c Release -- check "$source"
           done
-          for source in contracts/option-i64/v1/reject-{nested-option,unsafe-unwrap}.atto; do
-            if dotnet run --no-build --project "$compiler" -c Release -- check-structured "$source"; then
-              echo "Option negative source unexpectedly accepted: $source" >&2
-              exit 1
-            fi
+          # Historical pinned filename, now a checked Some.unwrap positive.
+          for mode in check check-structured; do
+            dotnet run --no-build --project "$compiler" -c Release -- "$mode" contracts/option-i64/v1/reject-unsafe-unwrap.atto
+            status=0
+            dotnet run --no-build --project "$compiler" -c Release -- "$mode" contracts/option-i64/v1/reject-nested-option.atto > option-check.stdout 2> option-check.stderr || status=$?
+            test "$status" -eq 1
+            test ! -s option-check.stdout
+            grep -E '^oresnet: E_OPTION_I64_ONLY:' option-check.stderr
           done
       - name: Build actual Native AOT compiler and guest executables
         shell: bash
@@ -61,32 +65,47 @@ jobs:
           set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y clang zlib1g-dev binutils file
-          bash scripts/publish-linux.sh contracts/option-i64/v1/option-some42.atto artifacts/option-i64-some --structured
+          lane_args=()
+          mode=compile
+          if [[ '${{ matrix.lane }}' == structured ]]; then lane_args=(--structured); mode=compile-structured; fi
+          bash scripts/publish-linux.sh contracts/option-i64/v1/option-some42.atto artifacts/option-i64-some "${lane_args[@]}"
           binary=artifacts/option-i64-some/linux-x64/oreslang-app
           bash verification/assert-linux-native-release.sh "$binary"
           guest_stdout=$("$binary")
           test "$guest_stdout" = 42
-          bash scripts/publish-linux.sh contracts/option-i64/v1/option-none42.atto artifacts/option-i64-none --structured
+          bash scripts/publish-linux.sh contracts/option-i64/v1/option-none42.atto artifacts/option-i64-none "${lane_args[@]}"
           binary=artifacts/option-i64-none/linux-x64/oreslang-app
           bash verification/assert-linux-native-release.sh "$binary"
           guest_stdout=$("$binary")
           test "$guest_stdout" = 42
-          bash scripts/publish-linux.sh contracts/option-i64/v1/option-is-none42.atto artifacts/option-i64-is-none --structured
+          bash scripts/publish-linux.sh contracts/option-i64/v1/option-is-none42.atto artifacts/option-i64-is-none "${lane_args[@]}"
           binary=artifacts/option-i64-is-none/linux-x64/oreslang-app
           bash verification/assert-linux-native-release.sh "$binary"
           guest_stdout=$("$binary")
           test "$guest_stdout" = 42
-          bash scripts/publish-linux.sh contracts/option-i64/v1/option-equality42.atto artifacts/option-i64-equality --structured
+          bash scripts/publish-linux.sh contracts/option-i64/v1/option-equality42.atto artifacts/option-i64-equality "${lane_args[@]}"
           binary=artifacts/option-i64-equality/linux-x64/oreslang-app
           bash verification/assert-linux-native-release.sh "$binary"
           guest_stdout=$("$binary")
           test "$guest_stdout" = 42
+          # Preserve the pinned historical bytes; checked unwrap now succeeds.
+          bash scripts/publish-linux.sh contracts/option-i64/v1/reject-unsafe-unwrap.atto artifacts/option-i64-checked-unwrap "${lane_args[@]}"
+          binary=artifacts/option-i64-checked-unwrap/linux-x64/oreslang-app
+          bash verification/assert-linux-native-release.sh "$binary"
+          guest_stdout=$("$binary")
+          test "$guest_stdout" = 42
+          # Dynamic Some and None plus nominal caught errors: existing shared corpus.
+          bash scripts/publish-linux.sh tests/fixtures/guest-result-cil/checked-unwrap-errors.atto artifacts/option-i64-unwrap-errors "${lane_args[@]}"
+          binary=artifacts/option-i64-unwrap-errors/linux-x64/oreslang-app
+          bash verification/assert-linux-native-release.sh "$binary"
+          guest_stdout=$("$binary")
+          test "$guest_stdout" = 42
           compiler=artifacts/compiler/linux-x64/oresnet
-          for source in contracts/option-i64/v1/reject-{nested-option,unsafe-unwrap}.atto; do
+          for source in contracts/option-i64/v1/reject-nested-option.atto; do
             rejected=artifacts/option-i64-negative/OresGenerated.dll
             mkdir -p "$(dirname "$rejected")"
             rm -f -- "$rejected"
-            if "$compiler" compile-structured "$source" --out "$rejected" > option-negative.stdout 2> option-negative.stderr; then
+            if "$compiler" "$mode" "$source" --out "$rejected" > option-negative.stdout 2> option-negative.stderr; then
               echo "Native compiler accepted forbidden Option source: $source" >&2
               exit 1
             else
@@ -95,14 +114,18 @@ jobs:
             test "$compile_exit" -eq 1
             test ! -e "$rejected"
             test ! -s option-negative.stdout
-            grep -E '^oresnet: .+' option-negative.stderr
+            grep -E '^oresnet: E_OPTION_I64_ONLY:' option-negative.stderr
             if grep -F 'Generated assembly must be named' option-negative.stderr; then exit 1; fi
           done
-          sha256sum artifacts/compiler/linux-x64/oresnet artifacts/option-i64-{some,none,is-none,equality}/linux-x64/oreslang-app
+          sha256sum artifacts/compiler/linux-x64/oresnet artifacts/option-i64-{some,none,is-none,equality,checked-unwrap,unwrap-errors}/linux-x64/oreslang-app
           echo "NET_OPTION_I64_LINUX_NATIVE_AOT_GUEST_42|head=$(git rev-parse HEAD)|Some=42|None=42|IsNone=42|Equality=42"
   windows-option-i64:
     runs-on: windows-2022
     timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        lane: [structured, production]
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -149,7 +172,7 @@ jobs:
           foreach ($variant in @('some42','none42','is-none42','equality42')) {
             $source = "contracts/option-i64/v1/option-$variant.atto"
             $destination = "artifacts/option-i64-$variant"
-            ./scripts/publish-windows.ps1 -Source $source -Rid win-x64 -Output $destination -Structured
+            ./scripts/publish-windows.ps1 -Source $source -Rid win-x64 -Output $destination -Structured:('${{ matrix.lane }}' -ceq 'structured')
             if ($LASTEXITCODE -ne 0) { throw "Native AOT publish failed for $variant" }
             $binary = Join-Path $destination 'win-x64/oreslang-app.exe'
             ./verification/assert-native-release.ps1 -Binary $binary -Rid win-x64
@@ -159,8 +182,21 @@ jobs:
             }
             (Get-FileHash $binary -Algorithm SHA256).Hash
           }
+          foreach ($case in @(
+            @{source='contracts/option-i64/v1/reject-unsafe-unwrap.atto'; name='checked-unwrap'},
+            @{source='tests/fixtures/guest-result-cil/checked-unwrap-errors.atto'; name='unwrap-errors'}
+          )) {
+            $destination = "artifacts/option-i64-$($case.name)"
+            ./scripts/publish-windows.ps1 -Source $case.source -Rid win-x64 -Output $destination -Structured:('${{ matrix.lane }}' -ceq 'structured')
+            if ($LASTEXITCODE -ne 0) { throw "Native checked unwrap publication failed: $($case.name)" }
+            $binary = Join-Path $destination 'win-x64/oreslang-app.exe'
+            ./verification/assert-native-release.ps1 -Binary $binary -Rid win-x64
+            $actual = & $binary
+            if ($LASTEXITCODE -ne 0 -or ($actual -join "`n").Trim() -cne '42') { throw "Native checked unwrap regression: $($case.name)" }
+            (Get-FileHash $binary -Algorithm SHA256).Hash
+          }
           $compiler = 'artifacts/compiler/win-x64/oresnet.exe'
-          foreach ($negative in @('reject-nested-option','reject-unsafe-unwrap')) {
+          foreach ($negative in @('reject-nested-option')) {
             $source = "contracts/option-i64/v1/$negative.atto"
             $deniedDir = "artifacts/rejected-option/$negative"
             New-Item -ItemType Directory -Path $deniedDir -Force | Out-Null
@@ -168,15 +204,16 @@ jobs:
             $stderrPath = Join-Path $deniedDir 'rejection.stderr.log'
             $stdoutPath = Join-Path $deniedDir 'rejection.stdout.log'
             Remove-Item -LiteralPath $denied, $stderrPath, $stdoutPath -Force -ErrorAction SilentlyContinue
+            $mode = if ('${{ matrix.lane }}' -ceq 'structured') { 'compile-structured' } else { 'compile' }
             $process = Start-Process -FilePath (Resolve-Path -LiteralPath $compiler).Path `
-              -ArgumentList @('compile-structured', $source, '--out', $denied) `
+              -ArgumentList @($mode, $source, '--out', $denied) `
               -NoNewWindow -Wait -PassThru `
               -RedirectStandardError $stderrPath -RedirectStandardOutput $stdoutPath
             $diagnostic = Get-Content -LiteralPath $stderrPath -Raw
             $unexpectedStdout = Get-Content -LiteralPath $stdoutPath -Raw
             if ($process.ExitCode -ne 1 -or (Test-Path -LiteralPath $denied) -or
                 -not [string]::IsNullOrEmpty($unexpectedStdout) -or
-                $diagnostic -notmatch '(?m)^oresnet: .+' -or
+                $diagnostic -notmatch '(?m)^oresnet: E_OPTION_I64_ONLY:' -or
                 $diagnostic -match 'Generated assembly must be named') {
               throw "Native AOT compiler failed controlled Option denial: $negative; exit=$($process.ExitCode)"
             }
