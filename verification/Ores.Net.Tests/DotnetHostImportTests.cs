@@ -10,6 +10,7 @@ internal static class DotnetHostImportTests
         StructuredCfgMinMax();
         StructuredSourceMinMax();
         StructuredSourceAbs();
+        StructuredOverflowRegions();
         const string source =
             "import dotnet \"System.Math\" as HostMath; " +
             "pub fnc main() -> int { return HostMath.Abs(-42); }";
@@ -381,6 +382,75 @@ internal static class DotnetHostImportTests
                 Check(calls.Select(m => m.Name).SequenceEqual(new[] { "Abs", "Abs", "Min", "Max" }),
                     "foreign calls preserve left-to-right order");
         }
+    }
+
+    private static void StructuredOverflowRegions()
+    {
+        const string prefix = "import dotnet \"System.Math\" as Math; ";
+        const string handler = " } catch(err){if err is type ArithmeticOverflowError{return 73;}else{return 99;}fi} finally{} }";
+        var grant = DotnetHostImportPolicy.MathI64V0;
+        var guests = new[] {
+            (prefix + "pub fnc main():int{try{return Math.Abs(-42);" + handler, 42L),
+            (prefix + "pub fnc main():int{try{return Math.Abs(-9223372036854775808);" + handler, 73L),
+            (prefix + "fnc inner(int x):int{return Math.Abs(x);} fnc outer(int x):int{return inner(x);} pub fnc main():int{try{return outer(-9223372036854775808);" + handler, 73L),
+            ("fnc add(int x):int{return x+1;} pub fnc main():int{try{return add(9223372036854775807);" + handler, 73L),
+        };
+        foreach (var (source, expected) in guests)
+        {
+            var module = OresStructuredCfgLowering.LowerModule(source, grant);
+            var bytes = CilEmitter.BuildLibrary(module);
+            Check(bytes.AsSpan().SequenceEqual(CilEmitter.BuildLibrary(module)), "overflow region deterministic CIL");
+            using var stream = new MemoryStream(bytes);
+            using var assembly = AssemblyDefinition.ReadAssembly(stream);
+            var run = assembly.MainModule.Types.Single(t => t.FullName == "Oreslang.Generated.OresProgram")
+                .Methods.Single(m => m.Name == "Run");
+            var clause = run.Body.ExceptionHandlers.Single();
+            Check(clause.HandlerType == ExceptionHandlerType.Catch &&
+                clause.CatchType.FullName == "System.OverflowException" &&
+                clause.HandlerStart.OpCode == OpCodes.Pop &&
+                run.Body.Instructions.Count(i => i.OpCode == OpCodes.Leave || i.OpCode == OpCodes.Leave_S) == 2,
+                "typed catch and two leave transfers");
+            var runtime = System.Reflection.Assembly.Load(bytes);
+            var result = runtime.GetType("Oreslang.Generated.OresProgram", throwOnError: true)!
+                .GetMethod("Run")!.Invoke(null, null);
+            Check(result is long value && value == expected, "executed guest overflow result");
+        }
+
+        // A typed overflow catch must not consume a different CLR exception.
+        var differentError = OresStructuredCfgLowering.LowerModule(
+            prefix + "fnc divide(int x,int y):int{return Math.Abs(x)/y;} pub fnc main():int{try{return divide(-42,0);" + handler, grant);
+        var differentAssembly = System.Reflection.Assembly.Load(CilEmitter.BuildLibrary(differentError));
+        bool dividedByZero = false;
+        try
+        {
+            _ = differentAssembly.GetType("Oreslang.Generated.OresProgram", throwOnError: true)!
+                .GetMethod("Run")!.Invoke(null, null);
+        }
+        catch (System.Reflection.TargetInvocationException ex) when (ex.InnerException is DivideByZeroException)
+        {
+            dividedByZero = true;
+        }
+        Check(dividedByZero, "overflow catch must propagate divide-by-zero");
+
+        // The exception edge must not pretend all protected instructions ran.
+        CfgFunction Make(bool ordinaryHandlerEdge, bool escapingProtectedValue) => new("main", IrValueType.I64, "entry",
+            new[] {
+                new CfgBlock("entry", Array.Empty<CfgParameter>(), Array.Empty<CfgInstruction>(),
+                    new CfgJump(ordinaryHandlerEdge ? "handler" : "body", Array.Empty<int>())),
+                new CfgBlock("body", Array.Empty<CfgParameter>(), new[] {
+                    new CfgInstruction(0, CfgOpcode.ConstantI64, IrValueType.I64, I64Constant: long.MinValue),
+                    new CfgInstruction(1, CfgOpcode.DotnetMathAbsI64, IrValueType.I64, Left: 0)
+                }, new CfgJump("join", new[] { 1 }), OverflowTarget: "handler"),
+                new CfgBlock("handler", Array.Empty<CfgParameter>(), new[] {
+                    new CfgInstruction(2, CfgOpcode.ConstantI64, IrValueType.I64, I64Constant: 73)
+                }, new CfgJump("join", new[] { 2 })),
+                new CfgBlock("join", new[] { new CfgParameter(3, IrValueType.I64) },
+                    Array.Empty<CfgInstruction>(), new CfgReturn(escapingProtectedValue ? 1 : 3))
+            });
+        _ = OresCfgVerifier.Verify(Make(false, false), hostPolicy: grant);
+        Reject(() => OresCfgVerifier.Verify(Make(false, false)), "overflow region cannot bypass foreign grant");
+        Reject(() => OresCfgVerifier.Verify(Make(true, false), hostPolicy: grant), "ordinary branch into catch");
+        Reject(() => OresCfgVerifier.Verify(Make(false, true), hostPolicy: grant), "protected SSA use after catch");
     }
 
     private static void Check(bool ok, string description)

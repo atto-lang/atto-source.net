@@ -1597,13 +1597,12 @@ public static partial class OresStructuredParser
                         tokens[i + 1].Text != "." || tokens[i + 2].Text is not ("Min" or "Max" or "Abs") ||
                         tokens[i + 3].Text != "(" || i > 0 && tokens[i - 1].Text == "."))
                         throw new FormatException($"Invalid .NET host alias use at offset {tokens[i].Offset}");
-                // Until guest handler refinement is qualified, never admit a
-                // source containing a fallible foreign Abs and a catch/trap.
-                // Includes indirect calls through helpers in the same file.
+                // Bounded terminal overflow catches now have explicit CIL regions.
+                // Foreign Abs with general trap remains denied until independently qualified.
                 bool usesAbs = false;
                 for (int i = index; i + 2 < tokens.Count; i++)
                     usesAbs |= tokens[i].Text == alias && tokens[i + 1].Text == "." && tokens[i + 2].Text == "Abs";
-                if (usesAbs && tokens.Any(t => t.Text is "try" or "catch" or "trap" or "trap!"))
+                if (usesAbs && tokens.Any(t => t.Text is "trap" or "trap!"))
                     throw Error("Structured foreign overflow handlers are not yet qualified");
             }
             // Preserve existing standalone scalar denotations unless the file
