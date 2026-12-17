@@ -16,7 +16,7 @@ public sealed class DotnetHostImportPolicy
     public static DotnetHostImportPolicy DenyAll { get; } = new(false);
 
     /// <summary>
-    /// Permits only System.Math.Abs(Int64) and System.Math.Max(Int64, Int64).
+    /// Permits only System.Math.Abs(Int64), Max(Int64, Int64), and Min(Int64, Int64).
     /// This is a pure scalar host adapter, not arbitrary CLR interop.
     /// </summary>
     public static DotnetHostImportPolicy MathI64V0 { get; } = new(true);

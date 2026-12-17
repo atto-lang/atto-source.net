@@ -25,6 +25,7 @@ public sealed record NamedIntegerPow(Expression Left, Expression Right) : Expres
 // Closed-world CLR intrinsic: exact System.Math.Abs(Int64), no dynamic binding.
 public sealed record DotnetMathAbsI64(Expression Value) : Expression;
 public sealed record DotnetMathMaxI64(Expression Left, Expression Right) : Expression;
+public sealed record DotnetMathMinI64(Expression Left, Expression Right) : Expression;
 
 // Shared by the scalar and structured frontends so unsupported mutable sharing
 // cannot be diagnosed differently before native CIL lowering exists.
@@ -1620,8 +1621,17 @@ public static partial class OresParser
                     Expect(")");
                     return new DotnetMathMaxI64(left, right);
                 }
+                if (Take("Min"))
+                {
+                    Expect("(");
+                    var left = ParseXor(depth + 1);
+                    Expect(",");
+                    var right = ParseXor(depth + 1);
+                    Expect(")");
+                    return new DotnetMathMinI64(left, right);
+                }
                 throw new FormatException(
-                    $"DOTNET_INTEROP_UNSUPPORTED: only Math.Abs(i64) and Math.Max(i64,i64) are allowlisted at offset {Current.Offset}");
+                    $"DOTNET_INTEROP_UNSUPPORTED: only Math.Abs(i64), Math.Max(i64,i64) and Math.Min(i64,i64) are allowlisted at offset {Current.Offset}");
             }
             // The scalar subset admits only this one typed Integer intrinsic.
             // Parser-owned name resolution rejects arbitrary Integer.* calls.

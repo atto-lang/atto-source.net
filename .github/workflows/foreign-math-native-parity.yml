@@ -32,9 +32,9 @@ jobs:
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           work="$(mktemp -d)"
           trap 'rm -rf -- "$work"' EXIT
-          expressions=('Math.Max(Math.Abs(-42), 10)' 'Math.Max(Math.Abs(-7), 19)' 'Math.Max(Math.Abs(0), -1)')
-          expected=(42 19 0)
-          for i in 0 1 2; do
+          expressions=('Math.Max(Math.Abs(-42), 10)' 'Math.Max(Math.Abs(-7), 19)' 'Math.Max(Math.Abs(0), -1)' 'Math.Max(Math.Min(42, 70), Math.Abs(-9))' 'Math.Min(-9223372036854775808, 9223372036854775807)')
+          expected=(42 19 0 42 -9223372036854775808)
+          for i in 0 1 2 3 4; do
             printf 'import dotnet "System.Math" as Math;\npub fnc main() -> int { return %s; }\n' "${expressions[$i]}" > "$work/case.atto"
             out="artifacts/foreign-math-case-$i"
             test ! -e "$out"
@@ -47,4 +47,4 @@ jobs:
             test ! -s "$work/stderr"
             sha256sum "$work/case.atto" "$app"
           done
-          echo 'FOREIGN_MATH_NATIVE_PARITY_PASS positive=3'
+          echo 'FOREIGN_MATH_NATIVE_PARITY_PASS positive=5'

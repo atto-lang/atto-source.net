@@ -1,0 +1,14 @@
+signed-min-lower-bound
+unsat
+signed-max-upper-bound
+unsat
+pair-preservation
+unsat
+commutativity
+unsat
+widened-sum-preservation
+unsat
+mutant-unsigned-min
+sat
+mutant-swapped-member
+sat

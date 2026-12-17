@@ -44,7 +44,9 @@ public enum IrOpcode
     CheckedAddU64,
     CheckedSubtractU64,
     CheckedMultiplyU64,
-    CheckedDivideU64
+    CheckedDivideU64,
+    // Append to preserve existing opcode identities.
+    DotnetMathMinI64
 }
 
 /// <summary>
@@ -142,7 +144,7 @@ public static class OresIrVerifier
                     verified[instruction.Left.Value].Type != IrValueType.I64)
                     throw new FormatException("Malformed typed CLR Abs(i64) instruction");
             }
-            else if (instruction.Opcode == IrOpcode.DotnetMathMaxI64)
+            else if (instruction.Opcode is IrOpcode.DotnetMathMaxI64 or IrOpcode.DotnetMathMinI64)
             {
                 policy.RequireMathI64();
                 if (instruction.Constant.HasValue || !instruction.Left.HasValue ||
@@ -151,7 +153,7 @@ public static class OresIrVerifier
                     instruction.Right.Value < 0 || instruction.Right.Value >= i ||
                     verified[instruction.Left.Value].Type != IrValueType.I64 ||
                     verified[instruction.Right.Value].Type != IrValueType.I64)
-                    throw new FormatException("Malformed typed CLR Max(i64,i64) instruction");
+                    throw new FormatException("Malformed typed CLR Min/Max(i64,i64) instruction");
             }
             else
             {
@@ -354,13 +356,14 @@ public static class OresIrLowering
                         results.Push(projection.SelectKey ? left : right);
                         break;
                     }
+                    case DotnetMathMinI64:
                     case DotnetMathMaxI64:
                     {
                         if (results.Count < 2)
-                            throw new FormatException("CLR Max intrinsic operand underflow");
+                            throw new FormatException("CLR Min/Max intrinsic operand underflow");
                         int right = results.Pop();
                         int left = results.Pop();
-                        results.Push(EmitBinary(IrOpcode.DotnetMathMaxI64, left, right));
+                        results.Push(EmitBinary(node is DotnetMathMinI64 ? IrOpcode.DotnetMathMinI64 : IrOpcode.DotnetMathMaxI64, left, right));
                         break;
                     }
                     case NamedBitXor:
@@ -440,6 +443,11 @@ public static class OresIrLowering
                         pending.Push(new Pending(node, true));
                         pending.Push(new Pending(projection.Second, false));
                         pending.Push(new Pending(projection.First, false));
+                        break;
+                    case DotnetMathMinI64 hostMin:
+                        pending.Push(new Pending(node, true));
+                        pending.Push(new Pending(hostMin.Right, false));
+                        pending.Push(new Pending(hostMin.Left, false));
                         break;
                     case DotnetMathMaxI64 hostMax:
                         pending.Push(new Pending(node, true));
