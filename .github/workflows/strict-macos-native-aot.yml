@@ -48,7 +48,11 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          dotnet run --project verification/Ores.Net.Tests/Ores.Net.Tests.csproj -c Release
+          # macOS runner TMPDIR can exceed the sockaddr_un path budget for
+          # CoreFxPipe_ plus our full random pipe names. Keep the test isolated.
+          pipe_tmp="$(mktemp -d /tmp/atto-net.XXXXXX)"
+          trap 'rm -rf -- "$pipe_tmp"' EXIT
+          TMPDIR="$pipe_tmp" dotnet run --project verification/Ores.Net.Tests/Ores.Net.Tests.csproj -c Release
       - name: Publish and execute two distinct native AttoLang guest programs
         shell: bash
         run: |

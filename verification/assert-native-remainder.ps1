@@ -77,11 +77,15 @@ foreach ($mode in @('compile', 'emit-csharp', 'emit-fsharp')) {
         '7^3^1', '7^^(1+2)', '7^^3^^1', '7^ ^3',
         '-9223372036854775808^^-1'
     )) {
-        $inputFile = Join-Path $rejectDir "input-$negativeIndex.ores"
+        $negativeDir = Join-Path $rejectDir "case-$negativeIndex"
+        New-Item -ItemType Directory -Path $negativeDir | Out-Null
+        $inputFile = Join-Path $negativeDir 'input.ores'
         [IO.File]::WriteAllText($inputFile, "fnc main():int{return $expression;}", [Text.UTF8Encoding]::new($false))
         $extension = switch ($mode) { 'compile' { 'dll' } 'emit-csharp' { 'cs' } 'emit-fsharp' { 'fs' } }
-        $outputFile = Join-Path $rejectDir "OresGenerated-$negativeIndex.$extension"
-        $errorFile = Join-Path $rejectDir "rejection-$negativeIndex.stderr"
+        # Use the valid compiler output basename so output validation cannot
+        # masquerade as rejection of the source expression.
+        $outputFile = Join-Path $negativeDir "OresGenerated.$extension"
+        $errorFile = Join-Path $negativeDir 'rejection.stderr'
         & $compiler $mode $inputFile --out $outputFile 2> $errorFile
         $code = $LASTEXITCODE
         if ($code -ne 1 -or (Test-Path $outputFile)) {
