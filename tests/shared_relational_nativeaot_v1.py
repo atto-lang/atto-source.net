@@ -11,9 +11,13 @@ PINS = {
     "stdlib/core/query_truth.atto": "f9259c61f9197140144c6b56bd97613ff06ae1af",
     "conformance/relational/query_truth.atto": "5c740cb9201571ee90139c2a7967cb8ff58208f0",
     "stdlib/core/query_range.atto": "fc7ba6d56993570295563d22d3ba428ed8447146",
-    "conformance/relational/query_range.atto": "ce2d82cb1bf6a278bcf83b364215f7705983bb43"
+    "conformance/relational/query_range.atto": "ce2d82cb1bf6a278bcf83b364215f7705983bb43",
+    "stdlib/core/query_key.atto": "9598b3416812fba835632dc1bc9f01e4437d48c1",
+    "conformance/relational/query_key.atto": "d46d09c9c6a0a74b3e83282f3c385edf9b11973c",
+    "stdlib/core/query_index.atto": "b56cb7b9ec0e2119945c73fcecbcff352635cc52",
+    "conformance/relational/query_index.atto": "d3afbd24266f7511578893dbc9382b6e7b61b6f7"
 }
-CASES = [["query_bounds","query"],["query_truth","truth"],["query_range","ranges"]]
+CASES = [["query_bounds","query"],["query_truth","truth"],["query_range","ranges"],["query_key","keys"],["query_index","index"]]
 
 def load(path):
     data = (ROOT / path).read_bytes()
@@ -62,7 +66,7 @@ def main():
             result = subprocess.run([str(compiler), "compile-structured", str(bad), "--out", str(target)], capture_output=True, timeout=60)
             if result.returncode <= 0 or target.exists() or not result.stderr.strip():
                 raise RuntimeError("negative source did not reject with diagnostic/no artifact")
-        print("RELATIONAL_NET_NATIVE_PASS positive=3 negative=2")
+        print("RELATIONAL_NET_NATIVE_PASS positive=5 negative=2")
 
 if __name__ == "__main__":
     main()
