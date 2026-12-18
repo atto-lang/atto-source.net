@@ -1,5 +1,13 @@
 # Exact GitHub Actions run evidence contract v1 — five Oreslang source backends and three Rx variants
 
+## Strict runner ID typing
+
+The source-free regression suite now has 97 tests per round. Non-success
+classification accepts only null or an actual integer zero as an unallocated
+runner ID. Boolean and floating-point zero values are malformed and return
+ordinary rejection, never `NOT_EXECUTED`. Positive integer IDs indicate runner
+allocation. This classification does not certify backend execution or parity.
+
 This repository carries **the same** `scripts/verify_ci_run.py` and
 `scripts/test_verify_ci_run.py` as `oreslang-source.java`, `.llvm`, `.net`,
 `.wasm`, and `.forge`. The helper is read-only: it never publishes Git objects,
@@ -10,8 +18,9 @@ checks out private source, starts workflows, or changes repository policy.
 The verifier checks that a **real GitHub Actions run** corresponds to a
 specific immutable commit and its actual Git tree **and approved workflow file path**, in one of eight exact
 private repositories (five compiler backends plus three Rx prototypes) with pinned numeric repository IDs. It independently
-fetches the repository, commit, run and *all* Actions jobs through GitHub's
-read-only API. It rejects nonprivate/mismatched/archived identities, wrong
+fetches the repository, commit, run and *all* Actions jobs for the independently
+pinned run attempt through GitHub's read-only attempt-specific jobs API. It
+never substitutes the latest-attempt shortcut for a historical attempt. It rejects nonprivate/mismatched/archived identities, wrong
 commit/tree, foreign run/head repository, wrong run SHA, foreign/missing workflow path, uncompleted/failed
 runs, missing/failed/skipped jobs, zero-step jobs, missing or stale run-attempt IDs, missing expected jobs or
 expected executable steps, ambiguous duplicate job names, missing/zero/noninteger
@@ -23,6 +32,17 @@ teardown are **invalid proof requirements**, even when some unrelated command
 succeeded in the same job. A required step must belong to a named **required
 job**; an unrelated job cannot satisfy it. With multiple named jobs, explicit per-job step bindings are mandatory: a
 passing step in job A may not stand in for the required test step in job B.
+
+A successful verifier result is emitted as
+`oreslang-parity-execution-evidence-v1` with claim tier `RUNNER_EXECUTED`.
+The result includes the immutable run/attempt/workflow/source identity plus each
+verified job's numeric job/runner identity and the actually executed
+non-housekeeping step names and timestamps. Step categories default to
+`indeterminate`; downstream parity tooling must not promote them to host-test,
+compiler-build, or compiled-guest execution tiers without separate evidence.
+The source verifier does not enumerate run artifacts, so it emits
+`artifacts_verified: false` and an empty artifact list. An empty list must not
+be interpreted as verified absence of artifacts.
 
 This is a **run execution and Git provenance check**, not proof that all
 expected tests executed, or a guest-runtime feature-parity certification.
@@ -78,8 +98,12 @@ trusted local environment or a **reviewed** source-scoped CI workflow with a
 read-only token. The GitHub Actions token must have adequate `actions: read`
 and `contents: read` access; no cross-organization checkout is needed.
 Success produces a machine-readable statement
-`GITHUB_RUN_EXECUTION_VERIFIED_NOT_GUEST_PARITY_CERTIFIED`. Failure returns
-nonzero and a `CI_RUN_EVIDENCE_REJECTED` explanation without printing tokens.
+`GITHUB_RUN_EXECUTION_VERIFIED_NOT_GUEST_PARITY_CERTIFIED`. A completed run
+whose authenticated job metadata shows **no allocated runner and no executed
+step records** returns exit status 2 with
+`CI_RUN_EVIDENCE_NOT_EXECUTED`; this is an infrastructure/execution-state
+classification, never a passing test claim. Other failures return exit status 1
+with a `CI_RUN_EVIDENCE_REJECTED` explanation without printing tokens.
 
 ## Security and release boundaries
 
@@ -112,7 +136,7 @@ workflow YAML Git blob (as this verifier requires), source HEAD and tree.
 The verifier denies duplicate step names within a job, because two steps
 with the same display name cannot unambiguously satisfy a named proof step.
 All required jobs and steps must be explicit sequences; malformed caller
-inputs deny verification. These guards are checked by the current source-free
+inputs deny verification. These guards are checked by all 94 independently defined source-free
 regression cases, three times in the CI workflow. The
 regressions are not native Oreslang compiler or runtime conformance tests.
 
@@ -185,8 +209,8 @@ private test-carrier execution and exact guest snapshot evidence must
 be attested separately under the source-export policy; a successful
 carrier run cannot certify a different source repository's commit.
 
-The initial source-free regression suite defined 73 unittest methods; the current workflow
-requires at least 82 per round in three rounds when Actions runners are available. Passing
+The source-free regression suite defines 94 unittest methods, and the workflow
+requires at least 94 per round in three rounds when Actions runners are available. Passing
 these tests alone does not establish that any backend-native tests ran.
 
 ## Short-lived Actions evidence artifact
@@ -223,13 +247,13 @@ https://github.com/scintilla-run-test/gleam-runner-conformance/actions/runs/3898
 This does not authorize private compiler/actor source export and does not
 attest native guest-language compilation or execution.
 
-## Independently pinned run attempt (82-case regression gate)
+## Independently pinned run attempt (94-case regression gate)
 
 The verifier requires `--run-attempt N` from independently approved release
 evidence, and compares it with GitHub's run attempt and every job's attempt.
 The existing final reread also checks that the same attempt remains current.
 A dynamically chosen latest attempt cannot silently replace reviewed evidence.
-The workflow requires at least 82 source-free unittest methods for three rounds.
+The workflow requires at least 73 source-free unittest methods for three rounds.
 
 Example additional CLI argument: `--run-attempt 2` (replace 2 with the
 independently recorded value for that run; never infer it from the run being
@@ -268,7 +292,7 @@ archival from being certified using stale preflight metadata. It also
 rejects a boolean masquerading as a numeric workflow ID on the final run
 read (Python would otherwise consider `True == 1`).
 
-The shared regression inventory has at least **82 distinct unittest methods**,
+The shared regression inventory has at least **73 distinct unittest methods**,
 including mutation tests that change repository metadata between the initial
 and final read and spoof the final workflow ID. Run this entire suite on the
 exact checked-out PR tree with no skips before accepting any contract proof.
@@ -282,7 +306,7 @@ candidate-controlled Python import paths. This prevents local `json.py` or
 `pathlib.py` and environment `PYTHONPATH` from shadowing standard-library
 imports during metadata reporting. Two new static regressions check both
 inline Python heredocs in the checked-in workflow, raising the source-free
-contract to **82 tests per round** (three rounds, no skips). This does not
+contract to **73 tests per round** (three rounds, no skips). This does not
 prove guest runtime execution, workflow-file integrity, or source-export
 permission; independent protected-main approval and native execution remain required.
 
@@ -345,3 +369,33 @@ The verifier rejects whitespace-only job names even when their steps have
 valid execution records. The additional adversarial regression mutates
 the required job to whitespace-only while leaving a real build step intact.
 Source-free CI now requires **86** tests per round, not native guest execution.
+
+## 91-case source-free provenance gate — October 17, 2026 UTC
+
+All five source backends use identical source-free provenance Git blobs:
+
+- `scripts/verify_ci_run.py`: `339b0e7b17266513a34ea991c8a0a98a38286a75`
+- `scripts/test_verify_ci_run.py`: `f90bbd0623aa94e1cf8022a7c41c9e5dc864fa3e`
+- `.github/workflows/ci-run-evidence-contract.yml`: `089e60d28472d40ac97205e465ceb5930416a288`
+
+The workflow checks a clean, exact PR-head checkout and runs at least 91
+Python security regressions in three complete rounds, with no failures, skips,
+unexpected successes or expected failures. Tests cover strict GitHub API JSON
+parsing, repository/run/step identity and timing, redirect credential
+exfiltration denial, and spoofed runner/job/step display names.
+
+An independent, source-free private-carrier
+[run 39000067741](https://github.com/scintilla-run-test/gleam-runner-conformance/actions/runs/39000067741)
+ran **91 × 3 = 273 tests successfully** and uploaded
+[artifact 12088488424](https://github.com/scintilla-run-test/gleam-runner-conformance/actions/runs/39000067741/artifacts/12088488424).
+The artifact has ZIP SHA-256
+`fb2b613e21e471a15ff1c8c5ee9c6b7754cd43654f28737be20042919cd3f2f9`,
+records `expected_total=273`, and binds the tested carrier commit/tree and
+these exact script/workflow blob hashes.
+
+This **only** verifies source-free CI security rules. It does not certify any
+Oreslang guest compiler, actor runtime, native/AOT backend, or candidate source
+repository Git tree. Never treat the carrier result as approval to export
+private compiler/runtime source. Native CI and independent security review
+remain required before releasing or merging a backend.
+
