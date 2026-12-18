@@ -8,8 +8,22 @@ public static partial class OresParser
     public static VerifiedCfgModule? TryLowerVerifiedRefinementModule(string source)
     {
         ArgumentNullException.ThrowIfNull(source);
-        if (source.Length > 1_048_576 || !HasVerifiedRefinementPrefix(source)) return null;
-        var tokens = Tokenize(source);
+        if (source.Length > 1_048_576) return null;
+        List<Token> tokens;
+        if (HasVerifiedRefinementPrefix(source))
+            tokens = Tokenize(source);
+        else
+        {
+            if (!HasMeasurementMainPrefix(source)) return null;
+            tokens = Tokenize(source);
+            if (!RequestsMeasurePrelude(tokens)) return null;
+            // Preserve source offsets in user tokens. Catalog declarations have
+            // their own bounded compile-time token budget and never execute.
+            var declarations = Tokenize(MeasureSource.Value);
+            declarations.RemoveAt(declarations.Count - 1);
+            declarations.AddRange(tokens);
+            tokens = declarations;
+        }
         RejectUnsupportedInvertedClasses(tokens);
         var reader = new Reader(tokens, DotnetHostImportPolicy.DenyAll, source, null);
         var prelude = reader.ParseVerifiedPrelude();
@@ -124,7 +138,8 @@ public static partial class OresParser
 
             public void Require(RefinedQuantity actual, string category, string operation)
             {
-                if (Unit.IsScalar && !actual.Unit.IsScalar)
+                // A binding compares its declared type; a scalar return is an erasure boundary.
+                if (category != "E_REFINEMENT_BINDING" && Unit.IsScalar && !actual.Unit.IsScalar)
                     throw new FormatException($"E_UNIT_ERASURE: {operation} requires dimensionless scale one");
                 Unit.RequireCompatible(actual.Unit);
                 if (!Range.Includes(actual.Range))
@@ -380,17 +395,17 @@ public static partial class OresParser
                 if (closer == "end" && Current.Text is ("begin" or "::" or "{"))
                     throw new FormatException("E_SYNTAX: combined verified callable body openers");
                 var body = new List<StructuredStmt>();
-                while (Take("val"))
+                while (!StrictI64 && Take("val"))
                 {
                     if (body.Count >= 128) throw new FormatException("E_REFINEMENT_LIMIT: too many immutable bindings");
                     int at = Current.Offset;
                     RefinedQuantity? type = null;
                     string local;
-                    if (StrictI64 && _index + 1 < tokens.Count && tokens[_index + 1].Text == "=")
+                    if (_index + 1 < tokens.Count && tokens[_index + 1].Text == "=")
                     {
                         local = ReadVerifiedName();
                     }
-                    else if (tokens[_index + 1].Text == ":")
+                    else if (_index + 1 < tokens.Count && tokens[_index + 1].Text == ":")
                     {
                         local = ReadVerifiedName();
                         Expect(":");
@@ -412,10 +427,9 @@ public static partial class OresParser
                     verifiedUpperBounds.Add(local, value.UpperBounds);
                     body.Add(new StructuredLet(at, local, IrValueType.I64, value.Expression, StructuredBindingKind.Val));
                 }
-                if (StrictI64)
-                {
+                if (StrictI64) {
                     body.AddRange(ParseStrictReturns(declared, guaranteed, name, upperParameters, parameters, required, 0));
-                    if (!StrictAlwaysReturns(body)) throw new FormatException("E_VERIFY_UNSUPPORTED: strict function must return on all paths");
+                    if(!StrictAlwaysReturns(body))throw new FormatException("E_VERIFY_UNSUPPORTED: strict function must return on all paths");
                 }
                 else
                 {
