@@ -873,6 +873,12 @@ public static partial class OresParser
             // Recognize the contiguous operator as one token, but never
             // attempt a scalar-only approximation of named-call lowering.
             if (_i + 1 < text.Length &&
+                ((ch == '|' && text[_i + 1] == '|') || (ch == '=' && text[_i + 1] == '>')))
+            {
+                _i += 2;
+                return new Token(text[start.._i], start);
+            }
+            if (_i + 1 < text.Length &&
                 ((ch == '|' && text[_i + 1] == '>') ||
                  (ch == '<' && text[_i + 1] == '|')))
             {
@@ -944,6 +950,10 @@ public static partial class OresParser
         private int _nextPatternSlot;
         private int _patternCount;
         private Dictionary<int,int>? _parenEnds;
+        // Nonzero while a closed-nullary body is being parsed: the `as <int>`
+        // postfix cast is consumed by ParseClosedNullary itself, so the shared
+        // scalar cast loops must stand down inside the body.
+        private int _closedNullaryCastGuard;
         private bool PatternAhead()
         {
             if (Current.Text != "(") return false;
@@ -1592,7 +1602,7 @@ public static partial class OresParser
                 left = new Binary(op, left, ParseMul(depth + 1));
             }
             int casts = 0;
-            while (Take("as"))
+            while (_closedNullaryCastGuard == 0 && Take("as"))
             {
                 CheckDepth(depth + ++casts);
                 left = ApplyScalarCastOrUnit(left, ReadQuantityName(), unitOnly: false, legacyUnit: true);
@@ -1628,6 +1638,58 @@ public static partial class OresParser
             return left;
         }
 
+        // Immediate closed arithmetic only: the result type is checked, not
+        // a cast. No names, calls, captures, macro expansion or closure objects.
+        private Expression ParseClosedNullary(int depth)
+        {
+            CheckDepth(depth);
+            try
+            {
+                Expect("||");
+                bool annotated = false;
+                if (Take("("))
+                {
+                    annotated = true;
+                    if (!Take(":")) Expect("=>");
+                    Expect("int");
+                    Expect(")");
+                }
+                else if (Take(":") || Take("=>")) { annotated = true; Expect("int"); }
+                Expect("->");
+                bool braced = Take("{");
+                if (braced) Expect("return");
+                int nesting = 0;
+                for (int j = _index; j < tokens.Count; j++)
+                {
+                    string t = tokens[j].Text;
+                    if (nesting == 0 && (t == (braced ? ";" : ")") || (!braced && t == "as"))) break;
+                    if (t == "(") nesting++;
+                    else if (t == ")") nesting--;
+                    else if (t is not ("+" or "-" or "*") &&
+                             (t.Length == 0 || t[0] is < '0' or > '9'))
+                        throw new FormatException("closed body requires literal i64 arithmetic");
+                    if (nesting < 0) throw new FormatException("unbalanced closed body");
+                }
+                _closedNullaryCastGuard++;
+                var body = ParseAdd(depth + 1);
+                _closedNullaryCastGuard--;
+                if (braced) { Expect(";"); Expect("}"); }
+                if (Take("as"))
+                {
+                    if (annotated) throw new FormatException("duplicate lambda result annotation");
+                    Expect("<"); Expect("int"); Expect(">");
+                }
+                Expect(")");
+                Expect("(");
+                Expect(")");
+                return body;
+            }
+            catch (FormatException ex)
+            {
+                throw new FormatException("NET_CLOSED_NULLARY: " + ex.Message, ex);
+            }
+        }
+
         private Expression ApplyScalarCastOrUnit(Expression value, string target, bool unitOnly, bool legacyUnit)
         {
             if (unitOnly || (legacyUnit && _units.ContainsKey(target)))
@@ -1650,7 +1712,7 @@ public static partial class OresParser
         private Expression ParseIdentityCast(int depth)
         {
             var value = ParseUnary(depth);
-            while (Current.Text == "as")
+            while (_closedNullaryCastGuard == 0 && Current.Text == "as")
             {
                 int at = Current.Offset;
                 if (unsignedScalar || _patternScope is not null)
@@ -1931,6 +1993,8 @@ public static partial class OresParser
             }
             if (Take("("))
             {
+                if (Current.Text == "||")
+                    return ParseClosedNullary(depth + 1);
                 var inner = ParseXor(depth + 1);
                 Expect(")");
                 return inner;

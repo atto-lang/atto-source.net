@@ -201,6 +201,7 @@ if (args.Length == 1 && args[0] == "--unsigned-ir")
     return;
 }
 
+SuiteLedger.Run("ReturnFirstBeginParityTests.Run", () => ReturnFirstBeginParityTests.Run());
 SuiteLedger.Run("UnsignedIrCilTests.Run", () => UnsignedIrCilTests.Run());
 SuiteLedger.Run("ScalarIdentityCastBootstrapTests.Run", () => ScalarIdentityCastBootstrapTests.Run());
 SuiteLedger.Run("PinnedScalarCilArtifactSelfTest.Run", () => PinnedScalarCilArtifactSelfTest.Run());
@@ -1185,7 +1186,7 @@ foreach (var operation in new[] { "copy", "share", "take", "borrow", "mut borrow
 try
 {
     _ = OresParser.Parse("fnc main():int{return rt borrow mut value;}");
-    throw new Exception("Legacy rt borrow mut spelling was admitted");
+    throw new Exception("Legacy rt borrow mut spelling bypassed unsupported ownership gate");
 }
 catch (FormatException ex) when
     (ex.Message.Contains("'rt mut borrow' requires typed actor-arena lowering",

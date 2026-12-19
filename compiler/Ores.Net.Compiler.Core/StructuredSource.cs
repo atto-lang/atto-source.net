@@ -1428,7 +1428,7 @@ public static partial class OresStructuredParser
                      source[index + 1] == '=') index += 2;
             else if (index + 1 < source.Length &&
                 (((ch == '<' || ch == '>') && source[index + 1] == '=') ||
-                 source.Substring(index, 2) is "->" or "::" or ":=" or "&&" or "||"))
+                 source.Substring(index, 2) is "->" or "=>" or "::" or ":=" or "&&" or "||"))
                 index += 2;
             // Functional value application is a checked expression operator,
             // never an actor graph or a general closure capability.
@@ -4474,6 +4474,57 @@ public static partial class OresStructuredParser
             }
             return left;
         }
+        // The only admitted anonymous call is an immediate zero-argument
+        // invocation of literal checked i64 arithmetic, with no closure ABI.
+        private StructuredExpr ClosedNullary(int depth)
+        {
+            Budget(depth);
+            try
+            {
+                Expect("||");
+                bool annotated = false;
+                if (Take("("))
+                {
+                    annotated = true;
+                    if (!Take(":")) Expect("=>");
+                    Expect("int");
+                    Expect(")");
+                }
+                else if (Take(":") || Take("=>")) { annotated = true; Expect("int"); }
+                Expect("->");
+                bool braced = Take("{");
+                if (braced) Expect("return");
+                int nesting = 0;
+                for (int j = index; j < tokens.Count; j++)
+                {
+                    string t = tokens[j].Text;
+                    if (nesting == 0 && (t == (braced ? ";" : ")") || (!braced && t == "as"))) break;
+                    if (t == "(") nesting++;
+                    else if (t == ")") nesting--;
+                    else if (t is not ("+" or "-" or "*") &&
+                             (t.Length == 0 || t[0] is < '0' or > '9'))
+                        throw Error("closed body requires literal i64 arithmetic");
+                    if (nesting < 0) throw Error("unbalanced closed body");
+                }
+                var body = Add(depth + 1);
+                Require(body, IrValueType.I64, "closed nullary result requires int");
+                if (braced) { Expect(";"); Expect("}"); }
+                if (Take("as"))
+                {
+                    if (annotated) throw new FormatException("duplicate lambda result annotation");
+                    Expect("<"); Expect("int"); Expect(">");
+                }
+                Expect(")");
+                Expect("(");
+                Expect(")");
+                return body;
+            }
+            catch (FormatException ex)
+            {
+                throw new FormatException("NET_CLOSED_NULLARY: " + ex.Message, ex);
+            }
+        }
+
         private StructuredExpr Unary(int depth)
         {
             Budget(depth);
@@ -4599,6 +4650,8 @@ public static partial class OresStructuredParser
             }
             if (Take("("))
             {
+                if (Current.Text == "||")
+                    return ClosedNullary(depth + 1);
                 var inner = Expr(depth + 1);
                 Expect(")");
                 return TaggedPostfix(inner, depth);

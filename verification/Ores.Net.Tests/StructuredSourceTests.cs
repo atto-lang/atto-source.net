@@ -1390,7 +1390,7 @@ pub async routine main(): void {
         {
             _ = OresStructuredParser.Parse(
                 "fnc main():int{return rt borrow mut value;}");
-            throw new Exception("Structured source admitted legacy rt borrow mut");
+            throw new Exception("Structured source legacy rt borrow mut bypassed the unsupported ownership gate");
         }
         catch (FormatException ex)
         {
