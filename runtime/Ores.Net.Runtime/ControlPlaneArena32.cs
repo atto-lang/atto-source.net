@@ -1,5 +1,6 @@
 using System;
 using System.Buffers.Binary;
+using System.Security.Cryptography;
 using System.Runtime.InteropServices;
 using System.Threading;
 
@@ -9,15 +10,20 @@ namespace Ores.Net.Runtime;
 /// Bounded native-memory CONTROL-plane prototype; independent of ActorArena.
 /// Its payload and slot metadata are unmanaged. Four-byte ControlRef32 words
 /// inhabit payload fields; host-only 64-bit witnesses bind an issuing domain.
-/// No language object-graph compiler or scheduler integration is claimed.
+/// ActorRuntime may opt in to a native root summary for actor counts and
+/// completed messages; managed scheduling queues/contexts and compiled
+/// Atto guest object-graph lowering are NOT implemented by this class.
 /// </summary>
-public sealed unsafe class ControlPlaneArena32 : IDisposable
+internal sealed unsafe class ControlPlaneArena32 : IDisposable
 {
     // The low 20 bits are slot + 1; the high 12 bits are generation.
     // This control-plane ABI is distinct from actor generation16_slot16 and
     // from LLVM's unsigned offset8_plus_one actor reference representation.
     public const string Abi = "control_generation12_slot20_v1";
     public const int RecordBytes = 32;
+    // sizeof(Slot) == 12; allocate metadata rounded up for aligned_alloc's 8-byte granularity.
+    private const int SlotBytes = 12;
+    private const int NativeAlignment = 8;
     public const int SlotBits = 20;
     public const int GenerationBits = 12;
     private const uint SlotMask = (1u << SlotBits) - 1;
@@ -34,6 +40,7 @@ public sealed unsafe class ControlPlaneArena32 : IDisposable
     private static long s_nextIssuer;
     private readonly object _gate = new();
     private readonly int _capacity;
+    private readonly int _alignedSlotBytes;
     private readonly uint _issuer;
     private byte* _records;
     private Slot* _slots;
@@ -41,24 +48,65 @@ public sealed unsafe class ControlPlaneArena32 : IDisposable
     private uint _freeHead;
     private bool _closed;
 
+    public static long RequiredNativeBytes(int capacity)
+    {
+        if (capacity <= 0 || capacity > SlotMask)
+            throw new ArgumentOutOfRangeException(nameof(capacity));
+        long records = checked((long)capacity * RecordBytes);
+        long slots = checked((long)capacity * SlotBytes);
+        long paddedSlots = checked((slots + NativeAlignment - 1) & ~(long)(NativeAlignment - 1));
+        return checked(records + paddedSlots);
+    }
+
+    // All backing is unmanaged; this reports actual reserved bytes, including alignment.
+    public long ReservedBytes
+    {
+        get
+        {
+            lock (_gate)
+                return _closed ? 0 : RequiredNativeBytes(_capacity);
+        }
+    }
+
+    /// <summary>
+    /// Reserve at most uint.MaxValue monotone issuer IDs. A synthetic counter
+    /// permits boundary tests without changing the process-global sequence.
+    /// Exhaustion is permanent and never increments toward a future wrap.
+    /// </summary>
+    internal static uint ClaimIssuer(ref long sequence)
+    {
+        while (true)
+        {
+            long seen = Volatile.Read(ref sequence);
+            if (seen < 0 || seen >= uint.MaxValue)
+                throw new InvalidOperationException("control issuer IDs exhausted: no wrap or reuse");
+            long next = seen + 1;
+            if (Interlocked.CompareExchange(ref sequence, next, seen) == seen)
+                return checked((uint)next);
+        }
+    }
+
     public ControlPlaneArena32(int capacity)
     {
         if (capacity <= 0 || capacity > SlotMask)
             throw new ArgumentOutOfRangeException(nameof(capacity), "invalid bounded control Ref32 quota");
-        long issuer = Interlocked.Increment(ref s_nextIssuer);
-        if (issuer <= 0 || issuer > uint.MaxValue)
-            throw new InvalidOperationException("control issuer IDs exhausted: no wrap or reuse");
-        _issuer = checked((uint)issuer);
+        _issuer = ClaimIssuer(ref s_nextIssuer);
         _capacity = capacity;
+        if (sizeof(Slot) != SlotBytes)
+            throw new InvalidOperationException("control slot ABI layout drift");
         // Native allocations are paired with explicit Dispose, not the CLR GC.
-        _records = (byte*)NativeMemory.AlignedAlloc(checked((nuint)(capacity * RecordBytes)), 8);
+        _records = (byte*)NativeMemory.AlignedAlloc(checked((nuint)((long)capacity * RecordBytes)), NativeAlignment);
         if (_records == null) throw new OutOfMemoryException("control records");
         try
         {
-            _slots = (Slot*)NativeMemory.AlignedAlloc(checked((nuint)(capacity * sizeof(Slot))), 8);
+            long metadata = checked((long)capacity * SlotBytes);
+            long paddedMetadata = checked((metadata + NativeAlignment - 1) & ~(long)(NativeAlignment - 1));
+            _alignedSlotBytes = checked((int)paddedMetadata);
+            _slots = (Slot*)NativeMemory.AlignedAlloc(checked((nuint)paddedMetadata), NativeAlignment);
             if (_slots == null) throw new OutOfMemoryException("control metadata");
             new Span<byte>(_records, checked(capacity * RecordBytes)).Clear();
-            new Span<byte>((byte*)_slots, checked(capacity * sizeof(Slot))).Clear();
+            // Include allocator alignment padding in the initial scrub.
+            new Span<byte>((byte*)_slots, _alignedSlotBytes).Clear();
             for (int i = 0; i < capacity; i++) _slots[i].Generation = 1;
         }
         catch
@@ -123,7 +171,7 @@ public sealed unsafe class ControlPlaneArena32 : IDisposable
         lock (_gate)
         {
             int slot = Validate(handle);
-            new Span<byte>(_records + slot * RecordBytes, RecordBytes).Clear();
+            CryptographicOperations.ZeroMemory(new Span<byte>(_records + slot * RecordBytes, RecordBytes));
             _slots[slot].Live = 0;
             if (_slots[slot].Generation == MaxGeneration)
                 _slots[slot].Generation = 0; // retire instead of wrapping to an old identity
@@ -147,6 +195,24 @@ public sealed unsafe class ControlPlaneArena32 : IDisposable
         }
     }
 
+    // Concurrent actor carrier completions can publish out of order.
+    // A monotone native i64 summary prevents an older completion from
+    // overwriting a newer count; the caller owns the atomic increment.
+    public void WriteMaxI64(ulong handle, int field, long value)
+    {
+        lock (_gate)
+        {
+            int slot = Validate(handle);
+            if (field != 8 || value < 0)
+                throw new ArgumentOutOfRangeException(nameof(field),
+                    "monotone control completion count requires field 8 and nonnegative value");
+            var bytes = new Span<byte>(_records + slot * RecordBytes + field, 8);
+            long current = BinaryPrimitives.ReadInt64LittleEndian(bytes);
+            if (value > current)
+                BinaryPrimitives.WriteInt64LittleEndian(bytes, value);
+        }
+    }
+
     public long ReadI64(ulong handle, int field)
     {
         lock (_gate)
@@ -155,6 +221,34 @@ public sealed unsafe class ControlPlaneArena32 : IDisposable
             if (field != 0 && field != 8)
                 throw new ArgumentOutOfRangeException(nameof(field), "typed i64 fields are 0 and 8");
             return BinaryPrimitives.ReadInt64LittleEndian(new ReadOnlySpan<byte>(_records + slot * RecordBytes + field, 8));
+        }
+    }
+
+    /// <summary>
+    /// Coherent native little-endian 128-bit scalar. The two limbs are
+    /// written/read under one arena gate, independent of machine register
+    /// width. Typed compiler lowering must not mix I64 and I128 field access.
+    /// The out parameters are caller-owned stack/value storage, not a CLR array.
+    /// </summary>
+    public void WriteI128(ulong handle, long low, long high)
+    {
+        lock (_gate)
+        {
+            int slot = Validate(handle);
+            var bytes = new Span<byte>(_records + slot * RecordBytes, 16);
+            BinaryPrimitives.WriteInt64LittleEndian(bytes.Slice(0, 8), low);
+            BinaryPrimitives.WriteInt64LittleEndian(bytes.Slice(8, 8), high);
+        }
+    }
+
+    public void ReadI128(ulong handle, out long low, out long high)
+    {
+        lock (_gate)
+        {
+            int slot = Validate(handle);
+            var bytes = new ReadOnlySpan<byte>(_records + slot * RecordBytes, 16);
+            low = BinaryPrimitives.ReadInt64LittleEndian(bytes.Slice(0, 8));
+            high = BinaryPrimitives.ReadInt64LittleEndian(bytes.Slice(8, 8));
         }
     }
 
@@ -189,8 +283,9 @@ public sealed unsafe class ControlPlaneArena32 : IDisposable
         {
             if (_closed) return;
             _closed = true;
-            new Span<byte>(_records, checked(_capacity * RecordBytes)).Clear();
-            new Span<byte>((byte*)_slots, checked(_capacity * sizeof(Slot))).Clear();
+            CryptographicOperations.ZeroMemory(new Span<byte>(_records, checked(_capacity * RecordBytes)));
+            // Scrub the entire native allocation, including padded bytes.
+            CryptographicOperations.ZeroMemory(new Span<byte>((byte*)_slots, _alignedSlotBytes));
             NativeMemory.AlignedFree(_records);
             NativeMemory.AlignedFree(_slots);
             _records = null;
