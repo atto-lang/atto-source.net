@@ -3,6 +3,14 @@ using Mono.Cecil.Cil;
 using Ores.Net.Compiler;
 using Ores.Net.Runtime;
 
+// Focused host qualification; does not replace the full suite or guest gates.
+if (args is ["--finite-ontology-host-v1"])
+{
+    FiniteOntologyTests.Run();
+    Console.WriteLine("NET_FINITE_ONTOLOGY_FOCUSED_HOST_PASS");
+    return;
+}
+
 if (args.Length == 2 && args[0] == "--electrical-dimensions-cil")
 {
     ElectricalDimensionsCilTests.Run(args[1]);
@@ -955,6 +963,7 @@ SuiteLedger.Run("AsyncInteropFailClosedTests.Run", () => AsyncInteropFailClosedT
 SuiteLedger.Run("EtsPgFailClosedTests.Run", () => EtsPgFailClosedTests.Run());
 await HostTaskObservationTests.Run();
 await AsyncSourceSliceTests.Run();
+FiniteOntologyTests.Run();
 SuiteLedger.Run("TaskI64SourceTests.Run", () => TaskI64SourceTests.Run());
 await RootTaskI64Tests.Run();
 
