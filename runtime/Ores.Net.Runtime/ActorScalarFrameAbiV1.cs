@@ -165,9 +165,15 @@ public static class ActorScalarFrameAbiV1
 
         // Never trust aliases to caller-owned mutable arrays as an edge's
         // verified source, target or scalar-kind authority.
-        int[] sources = (int[])sourceSlots.Clone();
-        int[] targets = (int[])destinationSlots.Clone();
-        byte[] kinds = (byte[])scalarKinds.Clone();
+        // Arity was bounded above; snapshot onto the physical stack, not
+        // managed arrays. Maximum scratch is 2,304 bytes for these snapshots
+        // plus 2,304 bytes for staging/duplicate checks below. None escapes.
+        Span<int> sources = stackalloc int[sourceSlots.Length];
+        Span<int> targets = stackalloc int[destinationSlots.Length];
+        Span<byte> kinds = stackalloc byte[scalarKinds.Length];
+        sourceSlots.AsSpan().CopyTo(sources);
+        destinationSlots.AsSpan().CopyTo(targets);
+        scalarKinds.AsSpan().CopyTo(kinds);
 
         // Even a zero-argument CFG edge authenticates its live frame.
         _ = ReadProgramCounter(context, frame);

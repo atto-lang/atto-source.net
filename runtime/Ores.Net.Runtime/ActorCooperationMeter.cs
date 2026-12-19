@@ -34,7 +34,7 @@ public sealed class ActorCooperationMeter
             throw new InvalidOperationException("Reentrant or concurrent cooperation dispatch reset");
         try
         {
-            _phase = 0;
+            // The poll phase is logical-actor state, not physical-turn state.
             _completed = 0;
         }
         finally { Volatile.Write(ref _mutating, 0); }

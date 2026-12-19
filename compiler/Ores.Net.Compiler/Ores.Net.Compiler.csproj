@@ -15,4 +15,11 @@
     <ProjectReference Include="../../runtime/Ores.Net.Runtime/Ores.Net.Runtime.csproj" />
   </ItemGroup>
   <Import Project="../../build/StrictNativeAot.targets" />
+  <!-- Opt-in Linux native publish alias; preserve assembly and legacy executable. -->
+  <Target Name="PublishAttoNetAlias" AfterTargets="Publish" Condition="'$(AttoPublishCliAlias)' == 'true'">
+    <Error Condition="'$(RuntimeIdentifier)' != 'linux-x64'" Text="Atto CLI alias currently supports linux-x64 only." />
+    <Error Condition="'$(PublishAot)' != 'true' Or '$(SelfContained)' != 'true'" Text="Atto CLI alias requires strict native AOT publish." />
+    <Error Condition="!Exists('$(PublishDir)oresnet')" Text="Expected historical native compiler output." />
+    <Copy SourceFiles="$(PublishDir)oresnet" DestinationFiles="$(PublishDir)attoc-net" />
+  </Target>
 </Project>

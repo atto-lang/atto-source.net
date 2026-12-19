@@ -125,13 +125,16 @@ public sealed class ActorTypedReplySlots<T> : IDisposable where T : unmanaged
                 _freeHead = _next[_freeHead]; // permanent retirement, no ABA wrap
             if (_freeHead < 0) throw new InvalidOperationException("reply slots exhausted");
             int index = _freeHead;
+            // Calculate before mutating the free list or slot; never wrap.
+            uint generation = checked(_generation[index] + 1u);
             _freeHead = _next[index];
             ref var slot = ref _slots[index];
             slot = new Slot {
                 Caller = caller, Callee = callee, Active = true, Mode = mode
             };
             ++_pending;
-            return new ReplyLease(_weakSelf, caller, callee, index, ++_generation[index], mode);
+            _generation[index] = generation;
+            return new ReplyLease(_weakSelf, caller, callee, index, generation, mode);
         }
     }
 

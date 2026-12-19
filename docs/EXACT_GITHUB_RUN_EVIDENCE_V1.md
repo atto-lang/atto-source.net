@@ -63,7 +63,9 @@ python3 scripts/test_verify_ci_run.py
 # Example: exact-head source run; replace placeholders with GitHub-confirmed values.
 GH_TOKEN="$READ_ONLY_GITHUB_TOKEN" python3 scripts/verify_ci_run.py \
   --backend llvm --commit "$EXACT_RUN_HEAD_SHA" --tree "$EXACT_RUN_HEAD_TREE" \
-  --run-id "$RUN_ID" --workflow-path ".github/workflows/ci.yml" \
+  --run-id "$RUN_ID" --run-attempt "$INDEPENDENTLY_PINNED_RUN_ATTEMPT" \
+  --event pull_request --workflow-path ".github/workflows/ci.yml" \
+  --workflow-run-path "$INDEPENDENTLY_PINNED_EXACT_RUN_PATH" \
   --workflow-id "$INDEPENDENTLY_PINNED_NUMERIC_WORKFLOW_ID" \
   --workflow-blob-sha "$INDEPENDENTLY_PINNED_WORKFLOW_GIT_BLOB_SHA" \
   --require-job 'test' --require-step 'Run CTest'
@@ -318,6 +320,55 @@ additional source-free regressions reject overlapping intervals and accept
 adjacent intervals. This is an API evidence consistency check, not an
 independent proof of the commands' effects or any guest runtime semantics.
 
+## Explicit workflow-run SHA versus actual checkout SHA (2026-10-16)
+
+The source-free Actions job deliberately checks out `github.event.pull_request.head.sha`
+and compares it to `git rev-parse HEAD`. For a `pull_request` event,
+`github.sha` may instead be the GitHub-generated **merge commit**. A
+successful run's API `head_sha` therefore must **not** be silently treated
+as the checked-out PR source SHA. These two values are different proof scopes.
+
+The minimal JSON evidence now records `workflow_trigger_sha` from
+`github.sha`, `workflow_trigger_event` from `github.event_name`, and
+`trigger_sha_matches_reported_checkout` (which can only be true after a
+successful checkout identity step). These are **diagnostic fields** from the
+candidate workflow, not a cryptographic GitHub attestation; the report still
+sets `verified_execution_claim: false` and explicitly excludes native
+compiler/guest parity. Independently inspect run/head/job metadata, the source
+commit and Git tree, and executed steps before any promotion.
+
+Two source-free regressions assert the workflow's SHA fields and execute its
+actual isolated Python report writer for three synthetic conditions: a
+different PR-trigger/checkout SHA, a matching SHA, and a failed source-identity
+check despite matching bytes. Any removed assertion or accidental true result
+must fail tests. The checked-in regression inventory is at least **75** tests
+per iteration (three iterations). It does not grant private-source transfer
+permission or prove real Actions capacity.
+
+## Strict final workflow repository ID types
+
+Both `repository.id` and `head_repository.id` on the **final** workflow-run
+reread must be true JSON integers, not floating-point numbers that compare
+equal to a reviewed numeric ID in Python. Two adversarial tests change each
+ID to an equivalent float only on the final API response. The shared
+source-free gate requires at least **82** unittest methods across each
+of three no-skip rounds. This is metadata verification, not Oreslang runtime
+certification or authorization to export private source.
+
+## Strict JSON transport and 82-case gate (2026-10-16)
+
+The authenticated GitHub evidence API must fail closed on duplicate JSON keys, nested key collisions, nonstandard NaN/Infinity, overlarge/nonfinite numerical tokens, malformed JSON, invalid top-level types and responses above 4 MiB. Five additional source-free negative and positive tests protect this boundary. The **current** minimum is 82 tests per round, three complete rounds with no skips/expected failures/unexpected successes; older 73/75/77 counts above describe prior milestones, not the current gate.
+
+Canonical verifier/test/workflow Git blobs: `1d7b03db64a8576b5c4271b6f7571df503dffd81`, `45ada59ac6001254897edf9f8cd3b75ef4f58acc`, `c62d13b3c3e9d666d90f752bcf96cbe07588a648`. [Private source-free carrier run 38997728835](https://github.com/scintilla-run-test/gleam-runner-conformance/actions/runs/38997728835) executed 82×3 = 246 tests successfully, evidence artifact 12087892537. No compiler/runtime private source exported; **native five-backend guest parity and source-head CI remain uncertified**.
+
+The earlier passing source-free carrier run `38997306268` did execute 82/82 in three rounds but its initial artifact incorrectly stated `expected_total=231` (a stale 77-case total). The later exact-blob [run 38997728835](https://github.com/scintilla-run-test/gleam-runner-conformance/actions/runs/38997728835) corrects this by recording round counts and deriving `expected_total=246`; artifact `12087892537` was downloaded and its ZIP SHA-256 independently matched GitHub's published digest `377f9566dc24c4e014723032d7cba3579b0ec6bc55329711ada87c42e3bed80d`. Source-free only; still **not** source-org or native/guest runtime certification.
+
+## Whitespace-only workflow job names
+
+The verifier rejects whitespace-only job names even when their steps have
+valid execution records. The additional adversarial regression mutates
+the required job to whitespace-only while leaving a real build step intact.
+Source-free CI now requires **86** tests per round, not native guest execution.
 
 ## 91-case source-free provenance gate — October 17, 2026 UTC
 

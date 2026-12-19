@@ -84,22 +84,26 @@ internal static class ActorDispatchAffinitySelfTest
         {
             int runs = 0;
             int ranOn = -1;
+            long stealsAtEntry = -1;
             using var ran = new ManualResetEventSlim();
             Require(domains.TryDispatch(ActorKind.Private, () =>
             {
                 Interlocked.Increment(ref runs);
                 ranOn = ActorDispatchDomains.CurrentLane;
+                stealsAtEntry = domains.Steals;
                 ran.Set();
             }, 0, out int placed), "turn admitted");
             Require(placed == 0, "the turn is queued on its busy home lane");
             Require(ran.Wait(TimeSpan.FromSeconds(5)), "turn stranded behind a blocked lane");
             Require(ranOn == 1, "the idle lane takes it after the grace");
+            Require(stealsAtEntry == 1, "one steal counted before stolen callback entry");
             Require(domains.Steals == 1, "one steal counted");
             release.Set();
             Require(SpinWait.SpinUntil(() => domains.QueuedTurns == 0, TimeSpan.FromSeconds(5)),
                 "queued accounting returns to zero");
             Thread.Sleep(50);
             Require(Volatile.Read(ref runs) == 1, "the home lane must not run it again");
+            Require(domains.Steals == 1, "losing home claim cannot count another steal");
         }
         finally
         {

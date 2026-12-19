@@ -41,6 +41,28 @@ internal static class NativeTraceContinuationV1SelfTest
             "00-0123456789abcdef0123456789abcdef-0123456789abcdef-03",
             "W3C format roundtrip");
 
+        // Every UTF-16 code unit in each field, compared with an independent
+        // ASCII alphabet oracle. No normalization or Unicode case folding.
+        const string alphabet = "0123456789abcdef";
+        const string baseline = "00-0123456789abcdef0123456789abcdef-0123456789abcdef-00";
+        char[] vector = baseline.ToCharArray();
+        foreach (int position in new[] { 3, 34, 36, 51, 53, 54 })
+        {
+            for (int code = 0; code <= char.MaxValue; code++)
+            {
+                vector[position] = (char)code;
+                bool expected = alphabet.IndexOf((char)code) >= 0;
+                bool actual = NativeTraceParentV1.TryParse(new string(vector), out var parsedValue);
+                if (actual != expected || (actual && parsedValue.ToString() != new string(vector)))
+                    throw new Exception($"Traceparent character parity: position={position}, code={code}");
+            }
+            vector[position] = baseline[position];
+        }
+        Require(true, "393,216 field character comparisons");
+        Require(NativeTraceParentV1.TryParse(
+            "00-00000000000000000000000000000001-0000000000000001-00", out _),
+            "minimal nonzero identities and zero flags admitted");
+
         // A malformed incoming traceparent is an untrusted, frequent case.
         // Verify the entire negative parser path stays on the managed-heap
         // allocation-free path after warmup, not merely the disabled tracer.
@@ -66,7 +88,7 @@ internal static class NativeTraceContinuationV1SelfTest
         long rejectedBytes = GC.GetAllocatedBytesForCurrentThread() - rejectedBefore;
         Require(rejectedAll, "all malformed W3C headers rejected");
         Require(rejectedBytes == 0,
-            "70,000 rejected W3C headers must allocate zero CLR bytes on this carrier");
+            $"70,000 rejected W3C headers must allocate zero CLR bytes on this carrier; observed {rejectedBytes}");
 
         var off = new NativeTraceContinuationV1();
         var offOwner = off.MintOwner(1);

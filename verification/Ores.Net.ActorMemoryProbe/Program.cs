@@ -256,6 +256,7 @@ var guardedActor = typedRuntime.Spawn(ActorKind.Private, (ctx, message) =>
             ActorScalarFrameAbiV1.ReadI64(ctx, edgeFrame, 1) == 41,
         "malformed native edge caused partial scalar frame mutation");
     ActorScalarFrameAbiV1.Pop(ctx, edgeFrame);
+    ScalarEdgeStackScratchChecks.Run(ctx);
 });
 typedRuntime.Send(guardedActor, new byte[] { 1 });
 Require(SpinWait.SpinUntil(() => typedRuntime.CompletedMessages == 1,

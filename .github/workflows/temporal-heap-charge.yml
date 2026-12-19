@@ -1,0 +1,19 @@
+name: Temporal heap payload charge (HOST_ONLY)
+on:
+  pull_request:
+    paths:
+      - 'runtime/Ores.Net.Runtime/ActorSlab*Heap.cs'
+      - 'verification/TemporalHeapChargeProbe/**'
+      - '.github/workflows/temporal-heap-charge.yml'
+permissions:
+  contents: read
+jobs:
+  charge:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - run: dotnet run --project verification/TemporalHeapChargeProbe -c Release

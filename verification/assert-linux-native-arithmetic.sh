@@ -56,8 +56,8 @@ for name in division-by-zero division-overflow; do
     cat -- "$diagnostic" >&2
     exit 1
   fi
-  if ! grep -Fqi 'float result lowering' "$diagnostic"; then
-    echo "Missing float-lowering denial for $source_file" >&2
+  if ! grep -Fq 'Checked integer division requires typed guest error lowering; unsupported in the i64 source subset' "$diagnostic"; then
+    echo "Missing checked-division typed-error-lowering denial for $source_file" >&2
     cat -- "$diagnostic" >&2
     exit 1
   fi
