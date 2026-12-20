@@ -77,6 +77,7 @@ public static class OresSourceModuleCompiler
             ["core/byte_budget"] = ("core", "Atto.Lib.Core.ByteBudget", "862f0393fab9df148f376cc84ed27e10cf68082a8899e2ba67e600d561e3b31a"),
             ["alloc/capacity_plan"] = ("alloc", "Atto.Lib.Alloc.CapacityPlan", "1091afb10d0438ff19cbdde38c1a643543f45fe6dec275819063a12f09a2e428"),
             ["std/stream_watermarks"] = ("std", "Atto.Lib.Std.StreamWatermarks", "e68572c4e9af518416894bcdae6cad20bed7f9d464793f84be795e8901f60eae"),
+            ["std/fs_text_policy"] = ("std", "Atto.Lib.Std.FsTextPolicy", "39dbd1caaec38c72c0a6e32f163d4ae22d38b1372f072c962af512551aacfc8d"),
             ["core/utf8_width_v1"] = ("core", "Atto.Lib.Core.Utf8WidthV1", "77e2b3fc4dc2ef41b261d63dddc92a8ebb8c309f8faca691d6dc78e26deabdbd"),
             ["alloc/budget_growth_v2"] = ("alloc", "Atto.Lib.Alloc.BudgetGrowthV2", "bfcdc8e8a3facab39f4812f9806095c6b468ee21f5ef759e7abf6418c9ef86cc"),
             ["std/html_text_width_v1"] = ("std", "Atto.Lib.Std.HtmlTextWidthV1", "86c8419a6d9c9f96fb2939acb8a7e5a92adf0cc1ed59b31d082384778cab34e0"),

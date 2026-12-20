@@ -26,6 +26,13 @@
       "source_sha256": "3114bd9b4d15ec8088d1a1b8d4f1411e65e4aa7a4766cf624529c6e3feb58e2e",
       "module_wrap": true,
       "output_sha256": "862f0393fab9df148f376cc84ed27e10cf68082a8899e2ba67e600d561e3b31a"
+    },
+    {
+      "source": "stdlib/std/fs_text_policy.atto",
+      "output": "stdlib/std/fs_text_policy.atto",
+      "source_sha256": "bb30c6f46eafc256e7401ea1b2a5b40b41cb33381051ae8702a69d573ea56057",
+      "module_wrap": true,
+      "output_sha256": "39dbd1caaec38c72c0a6e32f163d4ae22d38b1372f072c962af512551aacfc8d"
     }
   ]
 }
