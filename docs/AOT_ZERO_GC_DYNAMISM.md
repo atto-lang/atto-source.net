@@ -1,10 +1,15 @@
 # NET — controlled dynamism for AOT and zero guest-GC
 
+Every supported Atto deployment requires **full guest AOT**, including development, tests and debugging. OresVM hosts compiled code and owns scheduling, isolation and lifecycle. It must never interpret Atto source, AST, IR or bytecode. Every reachable path must work with JIT disabled. Reject unsupported programs before executable output.
+
+Only optional optimization of existing AOT code and authorized instrumentation of side effects (such as logging and tracing) may use JIT. Never use it for initial compilation, missing targets or recovery. Sealed builds disable JIT entirely. Preserve application effects and cleanup when probes are disabled, refused or removed. Qualify zero guest tracing GC and process zero GC independently.
+
+
 **Design directive / TARGET; not a passing backend receipt.** Companion to [organization policy PR #38](https://github.com/ores-truffle-oreslang/.github/pull/38) and [canonical language-spec PR #18](https://github.com/ores-truffle-oreslang/attolang-language-spec.md/pull/18). Also follow [AGENTS.md](../AGENTS.md).
 
 ## Required design constraints
 
-- **Execution mode:** interpreter/JIT, hybrid, host-only AOT, sealed full guest AOT, or governed precompiled-module AOT with versioned ABI and generation fences. Sealed mode rejects runtime source/code compilation, unbounded runtime class/method creation, unrestricted reflection, monkey-patching, unknown proxy targets and silent interpreter/JIT fallback **before executable IR**.
+- Require a full guest AOT baseline. Select sealed execution or governed loading of precompiled modules with versioned ABI, authenticated manifest, capability checks and generation fences. Host-only AOT cannot qualify. Reject runtime source compilation, eval, unknown proxy targets, unbounded reflection and class injection before executable IR.
 - **Compile-time mechanisms:** retain inheritance, virtual dispatch, generic/typeclass specialization, hygienic macros and statically compiled closures, async frames and actors through a finite closed-world reachability registry. Proxies are typed build-time forwarders/interceptors for known classes or finite interfaces; do not expose private members or misclassify static methods as instance methods.
 - **Memory safety:** every allocation and closure/frame/actor state has checked `rt take`/`rt copy`/`rt borrow`/`rt share` ownership, explicit drop and bounded quota/OOM. Strong cycles require safe weak/region strategies; long-lived actors need reclamation *before* termination. No borrowed references, raw pointers, hidden host capabilities or function/closure objects through channels/pub-sub. Cleanup and revocation across `await`, cancellation, restart and I/O must be generation-fenced and exactly once.
 - **Language rules unchanged:** no implicit conversions, no operator overloading, no `%`/`^`/`^^` operator reintroduction, no automatic nested `Future`/`Option` flattening, no guest-to-host logic relocation just to pass source tests. Keep canonical `.atto`; legacy `.ores` is migration-only.
