@@ -42,7 +42,7 @@ byte[] signature = ReadBoundedFile(Path.Combine(args[0], "guest.manifest.sig"), 
 byte[] artifact = ReadBoundedFile(Path.Combine(args[0], "guest.cwasm"), 16 * 1024 * 1024);
 string publicKeyPem = Encoding.UTF8.GetString(ReadBoundedFile(args[1], 8192));
 
-VerifyManifest(manifest, signature, artifact, publicKeyPem);
+string guestAbi = VerifyManifest(manifest, signature, artifact, publicKeyPem);
 
 // Negative admission: all must reject before deserialization.
 byte[] tamperedArtifact = (byte[])artifact.Clone();
@@ -76,7 +76,7 @@ using (var localSigner = RSA.Create(3072))
         byte[] proof = localSigner.SignData(content, HashAlgorithmName.SHA256, RSASignaturePadding.Pss);
         ExpectRefused(() => VerifyManifest(content, proof, artifact, localPem), reason);
     }
-    DenySigned(signedJson.Replace("\"guest_abi\": \"atto-tenantvm-v1\"",
+    DenySigned(signedJson.Replace("\"guest_abi\": \"" + guestAbi + "\"",
         "\"guest_abi\": \"unapproved-guest-abi\"", StringComparison.Ordinal),
         "signed but incompatible guest ABI");
     DenySigned(signedJson.Replace("\"schema_version\": 2,",
@@ -85,6 +85,12 @@ using (var localSigner = RSA.Create(3072))
     DenySigned(signedJson.Replace("\"fuel_per_turn\": 100000",
         "\"fuel_per_turn\": 2000000", StringComparison.Ordinal),
         "signed but over-budget fuel");
+    if (guestAbi == "atto-scalar-v1")
+    {
+        DenySigned(signedJson.Replace("\"exports\": [\"main\", \"panic_code\"]",
+            "\"exports\": [\"main\"]", StringComparison.Ordinal),
+            "signed scalar manifest missing panic_code export");
+    }
     DenySigned(signedJson.Replace("\"imports\": []",
         "\"imports\": [\"host.io_read\"]", StringComparison.Ordinal),
         "signed import without granted capability");
@@ -110,11 +116,29 @@ using var module = Module.Deserialize(engine, "guest-abi-v1-guest", artifact);
 if (module.Imports.Count != 0)
     throw new SecurityException("Signed native artifact requested host imports");
 var exportNames = module.Exports.Select(e => e.Name).OrderBy(n => n, StringComparer.Ordinal).ToArray();
-if (!exportNames.SequenceEqual(new[] { "atto_init", "atto_stop", "atto_turn", "memory" },
-        StringComparer.Ordinal))
-    throw new SecurityException("Signed artifact exports do not match the ABI v1 set");
+string[] expectedExports = guestAbi == "atto-scalar-v1"
+    ? new[] { "main", "panic_code" }
+    : new[] { "atto_init", "atto_stop", "atto_turn", "memory" };
+if (!exportNames.SequenceEqual(expectedExports, StringComparer.Ordinal))
+    throw new SecurityException($"Signed artifact exports do not match the {guestAbi} set");
 
 using var linker = new Linker(engine); // NO WASI, FFI or host-defined imports.
+if (guestAbi == "atto-scalar-v1")
+{
+    // Genuine attoc scalar guest: i64 main() with a panic_code global.
+    using var store = new Store(engine);
+    store.Fuel = 100_000;
+    var tenant = linker.Instantiate(store, module);
+    var main = tenant.GetFunction<long>("main") ?? throw new SecurityException("Missing main export");
+    long result = main();
+    var panicCode = tenant.GetGlobals().FirstOrDefault(g => g.Item1 == "panic_code").Item2
+        ?? throw new SecurityException("Missing panic_code global");
+    Require(panicCode.GetValue() is int code && code == 0, "scalar guest completed without a checked trap");
+    Console.WriteLine($"NET_WASMTIME_V2_SCALAR_MAIN={result}");
+    Console.WriteLine("NET_WASMTIME_V2_RUNNER_PASS");
+    return 0;
+}
+
 using var storeA = new Store(engine);
 using var storeB = new Store(engine);
 storeA.Fuel = 100_000;
@@ -176,7 +200,7 @@ static byte[] ReadBoundedFile(string path, int maxLength)
     return output.ToArray();
 }
 
-static void VerifyManifest(byte[] manifestBytes, byte[] signature, byte[] artifact, string trustedPublicKeyPem)
+static string VerifyManifest(byte[] manifestBytes, byte[] signature, byte[] artifact, string trustedPublicKeyPem)
 {
     if (manifestBytes.Length is < 1 or > 8192 || signature.Length is < 1 or > 1024 ||
         artifact.Length is < 1 or > 16 * 1024 * 1024)
@@ -212,6 +236,7 @@ static void VerifyManifest(byte[] manifestBytes, byte[] signature, byte[] artifa
     }
     using (doc)
     {
+        string abi = "";
         try
         {
             var root = doc.RootElement;
@@ -239,7 +264,7 @@ static void VerifyManifest(byte[] manifestBytes, byte[] signature, byte[] artifa
                 root.GetProperty("target_rid").GetString() != RuntimeInformation.RuntimeIdentifier ||
                 root.GetProperty("engine_profile").GetString() !=
                     "fuel-stack262144-mem64off-reftypesoff-multimemoryoff-threadsoff" ||
-                root.GetProperty("guest_abi").GetString() != "atto-tenantvm-v1" ||
+                root.GetProperty("guest_abi").GetString() is not ("atto-tenantvm-v1" or "atto-scalar-v1") ||
                 root.GetProperty("artifact_size").GetInt32() != artifact.Length)
                 throw new SecurityException("AOT guest ABI/runtime/RID/profile mismatch");
 
@@ -272,8 +297,14 @@ static void VerifyManifest(byte[] manifestBytes, byte[] signature, byte[] artifa
                 throw new SecurityException("source_identity compiler does not match guest_kind");
 
             var exports = StringSet(root.GetProperty("exports"));
-            if (!exports.SetEquals(new[] { "memory", "atto_init", "atto_turn", "atto_stop" }))
-                throw new SecurityException("exports must be exactly the ABI v1 set");
+            abi = root.GetProperty("guest_abi").GetString()!;
+            string[] expectedExports = abi == "atto-scalar-v1"
+                ? new[] { "main", "panic_code" }
+                : new[] { "memory", "atto_init", "atto_turn", "atto_stop" };
+            if (!exports.SetEquals(expectedExports))
+                throw new SecurityException($"exports must be exactly the {abi} set");
+            if (abi == "atto-scalar-v1" && kind != "atto-compiled")
+                throw new SecurityException("atto-scalar-v1 guests must be atto-compiled");
             var capabilities = StringSet(root.GetProperty("capabilities"));
             if (!capabilities.IsSubsetOf(new[] { "host.mailbox", "host.clock", "host.io" }))
                 throw new SecurityException("unknown capability requested");
@@ -314,6 +345,7 @@ static void VerifyManifest(byte[] manifestBytes, byte[] signature, byte[] artifa
         {
             throw new SecurityException("Malformed signed AOT policy metadata", ex);
         }
+        return abi;
     }
 }
 

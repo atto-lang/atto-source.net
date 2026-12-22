@@ -22,7 +22,7 @@ if (Environment.GetEnvironmentVariable("ORES_WASMTIME_SYNTHETIC_CI_ONLY") != "1"
 }
 
 string? sourcePath = null, wasmPath = null, outDir = null, kind = null,
-    compilerHead = null, attoSourceHead = null, compiler = null;
+    compilerHead = null, attoSourceHead = null, compiler = null, abi = null;
 for (int i = 0; i < args.Length; i++)
 {
     switch (args[i])
@@ -34,17 +34,24 @@ for (int i = 0; i < args.Length; i++)
         case "--compiler-head": compilerHead = args[++i]; break;
         case "--atto-source-head": attoSourceHead = args[++i]; break;
         case "--compiler": compiler = args[++i]; break;
+        case "--abi": abi = args[++i]; break;
         default:
-            Console.Error.WriteLine("Usage: oresnet-wasmtime-v2-builder --source <file.atto> --wasm <file.wasm> --out <dir> --kind atto-fixture|atto-compiled --compiler-head <40-hex> --atto-source-head <40-hex> --compiler <atto-source.rs|atto-fixture>");
+            Console.Error.WriteLine("Usage: oresnet-wasmtime-v2-builder --source <file.atto> --wasm <file.wasm> --out <dir> --kind atto-fixture|atto-compiled --abi atto-tenantvm-v1|atto-scalar-v1 --compiler-head <40-hex> --atto-source-head <40-hex> --compiler <atto-source.rs|atto-fixture>");
             return 64;
     }
 }
 if (sourcePath is null || wasmPath is null || outDir is null || kind is null ||
-    compilerHead is null || attoSourceHead is null || compiler is null)
+    compilerHead is null || attoSourceHead is null || compiler is null || abi is null)
 {
-    Console.Error.WriteLine("Usage: oresnet-wasmtime-v2-builder --source <file.atto> --wasm <file.wasm> --out <dir> --kind atto-fixture|atto-compiled --compiler-head <40-hex> --atto-source-head <40-hex> --compiler <atto-source.rs|atto-fixture>");
+    Console.Error.WriteLine("Usage: oresnet-wasmtime-v2-builder --source <file.atto> --wasm <file.wasm> --out <dir> --kind atto-fixture|atto-compiled --abi atto-tenantvm-v1|atto-scalar-v1 --compiler-head <40-hex> --atto-source-head <40-hex> --compiler <atto-source.rs|atto-fixture>");
     return 64;
 }
+if (abi is not ("atto-tenantvm-v1" or "atto-scalar-v1"))
+    throw new ArgumentException("unknown guest ABI");
+if (abi == "atto-scalar-v1" && kind != "atto-compiled")
+    throw new ArgumentException("atto-scalar-v1 guests must be atto-compiled by attoc");
+if (abi == "atto-tenantvm-v1" && kind != "atto-fixture")
+    throw new ArgumentException("atto-tenantvm-v1 guests are the hand-written fixture profile");
 var hex40 = new Regex("^[0-9a-f]{40}$");
 if (!hex40.IsMatch(compilerHead) || !hex40.IsMatch(attoSourceHead))
     throw new ArgumentException("compiler-head and atto-source-head must be 40 lowercase hex");
@@ -75,9 +82,11 @@ using var module = Module.FromBytes(engine, "guest-abi-v1-guest", wasm);
 if (module.Imports.Count != 0)
     throw new SecurityException("guest ABI v1.0 guests must have no host imports");
 var exports = module.Exports.Select(e => e.Name).OrderBy(n => n, StringComparer.Ordinal).ToArray();
-if (!exports.SequenceEqual(new[] { "atto_init", "atto_stop", "atto_turn", "memory" },
-        StringComparer.Ordinal))
-    throw new SecurityException("guest exports must be exactly memory/atto_init/atto_turn/atto_stop");
+string[] expectedExports = abi == "atto-scalar-v1"
+    ? new[] { "main", "panic_code" }
+    : new[] { "atto_init", "atto_stop", "atto_turn", "memory" };
+if (!exports.SequenceEqual(expectedExports, StringComparer.Ordinal))
+    throw new SecurityException($"guest exports must be exactly {string.Join("/", expectedExports)} for {abi}");
 
 // COMPILATION HAPPENS HERE, never in the NativeAOT runtime program.
 byte[] nativeArtifact = module.Serialize();
@@ -92,7 +101,7 @@ string manifest =
     "  \"wasmtime_version\": \"50.0.1\",\n" +
     "  \"target_rid\": \"" + RuntimeInformation.RuntimeIdentifier + "\",\n" +
     "  \"engine_profile\": \"fuel-stack262144-mem64off-reftypesoff-multimemoryoff-threadsoff\",\n" +
-    "  \"guest_abi\": \"atto-tenantvm-v1\",\n" +
+    "  \"guest_abi\": \"" + abi + "\",\n" +
     "  \"source_sha256\": \"" + Hex(SHA256.HashData(sourceBytes)) + "\",\n" +
     "  \"artifact_sha256\": \"" + Hex(SHA256.HashData(nativeArtifact)) + "\",\n" +
     "  \"artifact_size\": " + nativeArtifact.Length + ",\n" +
@@ -101,7 +110,7 @@ string manifest =
     "    \"compiler_head\": \"" + compilerHead + "\",\n" +
     "    \"compiler\": \"" + compiler + "\"\n" +
     "  },\n" +
-    "  \"exports\": [\"memory\", \"atto_init\", \"atto_turn\", \"atto_stop\"],\n" +
+    "  \"exports\": [" + string.Join(", ", expectedExports.Select(e => "\"" + e + "\"")) + "],\n" +
     "  \"imports\": [],\n" +
     "  \"capabilities\": [],\n" +
     "  \"budgets\": {\n" +

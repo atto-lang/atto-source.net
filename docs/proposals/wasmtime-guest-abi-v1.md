@@ -1,11 +1,16 @@
 # Draft: Wasmtime guest ABI v1 and capability manifest
 
 Status: design proposal; the v2 admission path is implemented for
-`atto-fixture` guests only (see `verification/Ores.Net.WasmtimeV2Builder`
-and `verification/Ores.Net.WasmtimeV2Runner`, exercised end-to-end by
+`atto-fixture` guests and for `atto-compiled` guests as `atto-scalar-v1`
+(i64 `main` + `panic_code` global, the shape `attoc` actually emits; see
+`verification/Ores.Net.WasmtimeV2Builder` and
+`verification/Ores.Net.WasmtimeV2Runner`, exercised end-to-end by
 `.github/workflows/wasmtime-v2-guest-abi.yml`). `atto-compiled` guests
-remain unimplemented: `atto-source.rs` does not build on current main, so
-no attoc-compiled guest exists to admit yet. Tracks #1249; complements #188,
+are built from the pinned last verified-good `atto-source.rs` commit
+`e87fe6dfc9b0faa4c4d320fffa226afd9925431c` — current `main` does not
+compile (138 errors in `check.rs`/`parser.rs`/`wasm.rs`/`import_link.rs`,
+a genuine AST/check/parser reconciliation, not a missing `mod`
+declaration). Tracks #1249; complements #188,
 #1251 (trust profiles), #1252 (multi-actor WASM TenantVM), #1253 (C# host
 FFI), #1254 (fail-closed `WasmtimeSandbox` admission) and the reconciled
 synthetic probe/builder/runner. This document defines what a real compiled
