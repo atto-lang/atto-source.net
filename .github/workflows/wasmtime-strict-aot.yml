@@ -26,11 +26,11 @@ jobs:
         shell: bash
         env:
           SOURCE_REPO: ${{ github.repository }}
-          PR_HEAD_REPO_ID: ${{ github.event.pull_request.head.repo.id || '1419704375' }}
+          PR_HEAD_REPO_ID: ${{ github.event.pull_request.head.repo.id || '1448702222' }}
         run: |
           set -euo pipefail
-          test "$SOURCE_REPO" = 'ores-truffle-oreslang/oreslang-source.net'
-          test "$PR_HEAD_REPO_ID" = '1419704375'
+          test "$SOURCE_REPO" = 'atto-lang/atto-source.net'
+          test "$PR_HEAD_REPO_ID" = '1448702222'
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
