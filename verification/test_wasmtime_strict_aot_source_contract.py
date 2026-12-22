@@ -312,8 +312,8 @@ class StrictFullAotSourceContract(unittest.TestCase):
         for workflow in ("wasmtime-strict-aot.yml", "wasmtime-nativeaot-probe.yml"):
             with self.subTest(workflow=workflow):
                 source = read(".github/workflows/" + workflow)
-                self.assertIn("1419704375", source)
-                self.assertIn("test \"$PR_HEAD_REPO_ID\" = '1419704375'", source)
+                self.assertIn("1448702222", source)
+                self.assertIn("test \"$PR_HEAD_REPO_ID\" = '1448702222'", source)
                 self.assertIn("persist-credentials: false", source)
                 self.assertIn("git rev-parse HEAD", source)
                 self.assertIn("11bd71901bbe5b1630ceea73d27597364c9af683", source)
