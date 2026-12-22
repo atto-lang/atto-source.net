@@ -21,6 +21,8 @@ Status: design proposal, not implemented or approved syntax. Tracks #1249; compl
 ## Qualification gates
 
 - Versioned ABI round-trip tests per profile (create/send/stop/cancel, exactly-once completion); typed SDK over the same ABI; cross-profile messaging tests (shared -> isolated, tenant -> host); bounded mailbox enforcement; cancellation races.
+- #188's `WasmtimeTenantAdmissionTests` (fail-closed admission; refused modes consume no tenant IDs or host quota) is extended, not replaced: the trust-profile configuration surface must preserve those invariants for every mode.
+- The C ABI boundary (host .NET <-> OresVM) is orthogonal to #188's Wasmtime Store boundary (OresVM <-> untrusted guest); the ABI never exposes Wasmtime types, so guest-engine changes stay inside the runtime.
 
 ## Acceptance
 
