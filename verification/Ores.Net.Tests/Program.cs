@@ -208,6 +208,7 @@ SuiteLedger.Run("PinnedScalarCilArtifactSelfTest.Run", () => PinnedScalarCilArti
 SuiteLedger.Run("CilArtifactPublicationSelfTest.Run", () => CilArtifactPublicationSelfTest.Run());
 SuiteLedger.Run("AttachedStructTargetTests.Run", () => AttachedStructTargetTests.Run());
 SuiteLedger.Run("DisjointFieldPlaceAdmissionTests.Run", () => DisjointFieldPlaceAdmissionTests.Run()); // reject-only; never guest parity
+SuiteLedger.Run("WasmtimeTenantAdmissionTests.Run", () => WasmtimeTenantAdmissionTests.Run()); // fail-closed untrusted guest admission (no Wasmtime execution claimed)
 SuiteLedger.Run("ReadonlyShapeProjectionV1Tests.Run", () => ReadonlyShapeProjectionV1Tests.Run());
 SuiteLedger.Run("NativeSourceIdentityV1SelfTest.Run", () => NativeSourceIdentityV1SelfTest.Run());
 SuiteLedger.Run("ActorTypedReplySlotsSelfTest.Run", () => ActorTypedReplySlotsSelfTest.Run()); // NativeAOT-safe host ledger, NOT guest request() lowering

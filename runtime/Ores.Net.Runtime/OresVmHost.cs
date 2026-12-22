@@ -10,11 +10,13 @@ public sealed partial class OresVmHost
     public enum Phase { Created, Running, Quiescing, Stopped }
 
     // A NativeAOT host-owned dictionary is NOT a separate tenant CLR heap.
-    // Untrusted tenants get a NativeVmIsolate: validated Wasm on the shared
-    // native TenantVm core, in this same process (tenant isolation v2). It
-    // refuses admission until that core is wired in; it never falls back to
+    // Untrusted guests must use validated Wasm in a Wasmtime-owned tenant
+    // Store (WasmtimeSandbox). The legacy NativeVmIsolate value is retained
+    // for API compatibility but is NOT a route for untrusted tenants. Both
+    // modes refuse admission until the actual Wasmtime guest engine, quotas
+    // and teardown are wired and tested; neither ever falls back to
     // TrustedInProcess.
-    public enum IsolationMode { TrustedInProcess, NativeVmIsolate }
+    public enum IsolationMode { TrustedInProcess, NativeVmIsolate, WasmtimeSandbox }
 
     public sealed class IsolateHandle
     {
@@ -234,6 +236,12 @@ public sealed partial class OresVmHost
             throw new ArgumentOutOfRangeException(nameof(maxQueuedMailRecords));
         if (maxActorWorkers is < 1 or > ActorDispatcherOptions.MaxWorkersPerDomain)
             throw new ArgumentOutOfRangeException(nameof(maxActorWorkers));
+        // The host MUST never silently downgrade untrusted Wasm to an ordinary
+        // CLR object graph or to the old native TenantVM spike. Native AOT of
+        // this host does not by itself sandbox guest code.
+        if (isolation == IsolationMode.WasmtimeSandbox)
+            throw new InvalidOperationException(
+                "Wasmtime tenant sandbox not wired into this Native AOT host; untrusted guest admission denied");
         if (isolation != IsolationMode.TrustedInProcess)
             throw new InvalidOperationException("native TenantVm isolate not wired into this host yet");
         // Dot-only IDs are future path/namespace control components, not
