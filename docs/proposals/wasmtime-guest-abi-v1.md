@@ -1,6 +1,11 @@
 # Draft: Wasmtime guest ABI v1 and capability manifest
 
-Status: design proposal, not implemented. Tracks #1249; complements #188,
+Status: design proposal; the v2 admission path is implemented for
+`atto-fixture` guests only (see `verification/Ores.Net.WasmtimeV2Builder`
+and `verification/Ores.Net.WasmtimeV2Runner`, exercised end-to-end by
+`.github/workflows/wasmtime-v2-guest-abi.yml`). `atto-compiled` guests
+remain unimplemented: `atto-source.rs` does not build on current main, so
+no attoc-compiled guest exists to admit yet. Tracks #1249; complements #188,
 #1251 (trust profiles), #1252 (multi-actor WASM TenantVM), #1253 (C# host
 FFI), #1254 (fail-closed `WasmtimeSandbox` admission) and the reconciled
 synthetic probe/builder/runner. This document defines what a real compiled
