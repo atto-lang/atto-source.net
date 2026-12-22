@@ -1,6 +1,30 @@
-# Multi-actor TenantVM integration (proposal)
-Tracks #1249. #188 is the existing Wasmtime integration candidate; legacy #563/#565 contain strict AOT and bounded artifact admission work to reconcile, not reimplement.
-One tenant VM per tenant, distinct Store/instance and linear memory; multiple actors each own bounded arenas and logical stacks inside it. WASM protects tenants from one another and host, not actors within a linear memory; verified guest ownership and checked offsets protect actor boundaries. Mutually distrustful arbitrary code requires separate tenants. No host or cross-tenant shared memory; broker copies/serializes messages and validates capabilities, lengths and generation.
-OresVM controls tenant lifecycle, budgets and bounded tenant dispatch pool per #1249. Exclusive Store entry initially serializes turns within a tenant; different tenants may run concurrently. No lock across suspension; stackless continuation resumes with generation/lease validation. Parallel within-tenant execution requires separate design and qualification. Trap policy distinguishes recoverable actor failures from store corruption; fail closed and retire tenant when safety uncertain.
-Only authenticated compatible build-time compiled artifacts; no runtime compilation or interpreter fallback. Preserve #188 production DENY, compiler-free runtime gate, Windows CET hold, bounded reads and independent review.
-Qualification: real compiled .atto guest with at least two actors per tenant and two tenants; negative cross-actor offset and cross-tenant access, bounded quotas, trap/neighbor progress, cancellation, teardown and full reclamation. Synthetic WAT is not guest parity. Status NOT_EXECUTED.
+# Draft: multi-actor WASM TenantVM
+
+Status: design proposal, not implemented or approved syntax. Tracks #1249; complements #188, #153, #166, #173 and #201. Umbrella: `trust-profiles.md` (#1251); host contract: `dotnet-host-ffi.md` (#1253).
+
+## Shape
+
+- One WASM TenantVM hosts multiple actors; multiple TenantVMs (one Wasmtime Store each, per #188) live in one .NET process. WASM is the tenant boundary, not the actor boundary.
+- Actors inside a TenantVM are isolated by Atto verified ownership and checked memory access (offsets, generations, bounds), not by WASM: one linear memory per tenant, checked access between actor regions.
+- Guests are precompiled WASM artifacts; no runtime compilation fallback in production.
+
+## Execution model
+
+- Actors in one TenantVM execute cooperatively one at a time (one active turn per actor; the tenant executes one turn at a time inside its Store).
+- Different TenantVMs may execute concurrently, scheduled by ores-scheduler under OresVM with hierarchical budgets — no thread or scheduler per TenantVM.
+- Stackless continuations and zero-GC guest execution apply: guest state lives in tenant linear memory, not in host or WASM engine stacks across suspension.
+
+## Host boundary
+
+- Each TenantVM is a Wasmtime Store with its own memory, imports and traps; a trap or OOM is contained to the tenant (exactly-once terminal completion; resources dropped once).
+- Tenant creation/admission reuses #188's fail-closed `IsolationMode` path: `WasmtimeSandbox` denied in the shipping runtime until qualification gates pass.
+- Tenant destruction reclaims its arena exactly once and does not invalidate other tenants' resources.
+
+## Qualification gates
+
+- At least one real multi-actor compiled .atto guest per TenantVM; cross-actor pointer rejection inside the tenant; no cross-tenant memory access; trap containment; bounded mailbox/heap/continuation allocations; cancellation leaves no retained locks.
+- Multi-TenantVM instantiation and concurrent execution under ores-scheduler budgets in one process.
+
+## Acceptance
+
+- One process hosts multiple WASM TenantVMs, each with multiple actors, under one OresVM/ores-scheduler root; tenant and actor invariants from #1251 hold; no runtime WASM compilation in production.
