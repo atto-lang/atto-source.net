@@ -1,0 +1,64 @@
+# P0-2 qualification gap map (2026-12-23)
+
+## Status
+**Inventory, not yet gated.** Maps the qualification gates carried by #188
+(`feat/wasmtime-tenantvm-policy-20261118`, tip `9aabe1fa`) and adopted into
+#1251/#1252/#1253 against the evidence that exists on the #188 branch **today**,
+by direct file read. Every verdict below cites the file that proves it. This is
+the input to P0-2 step 2 (the first compiled `.atto` guest fixture) and step 3
+(the concrete artifact-provenance mechanism).
+
+Verdicts: **covered** = evidenced on the #188 branch; **partial** = evidenced
+but at the wrong artifact level; **missing** = no evidence yet; **blocked** =
+waiting on something outside this repo.
+
+## Gate-by-gate verdicts
+
+| # | Gate (source) | Evidence on #188 branch | Verdict |
+| --- | --- | --- | --- |
+| 1 | Compiled `.atto` guests | `verification/Ores.Net.WasmtimeProbe/Program.cs` guests are synthetic hard-coded WAT ("NOT compiled AttoLang"); `DurableCommandProbe` self-test emits `guest_atto=0`. No `.atto` → `.wasm` compiler exists inside atto-source.net; the external route is `attoc` in `atto-cli` (not on PATH, no prebuilt binary found). | **missing** — highest-leverage gap; see "Compiled-guest resolution path" below. |
+| 2 | Production OresVM integration | `verification/Ores.Net.WasmtimeProbe/TenantStoreRegistry.cs` keeps its own Store registry; `OresVmHost` (`sealed partial class`, logical tenant separation only) is still bypassed by the probe. #188's body admits this. | **missing** — the probe proves tenant mechanics but never through the root runtime. |
+| 3 | Fail-closed malformed Wasm / forged handles | `WasmtimeProbe/Program.cs`: digest verification, import/empty/oversized-module rejection; forged foreign-host handle rejected; destroyed-generation handle reuse refused; reincarnated tenant rejects stale handle. `TrustedProbeModuleAdmission.Load` rejects **all** imports — structurally stronger than zero-WASI: no WASI can be linked in at all. | **covered** (probe level). |
+| 4 | Artifact provenance verification | `WasmtimeAotRunner/TrustedAotArtifact.cs`: 16 MiB artifact / 4096-byte manifest limits; exact field set (`schema_version`, `guest_kind`, `wasmtime_version`, `target_rid`, `engine_profile`, `guest_abi`, `source_sha256`, `artifact_sha256`, `artifact_size`); RSA trust anchor from a trusted harness (never tenant-supplied); pinned engine profile `fuel-stack262144-mem64off-reftypesoff-multimemoryoff-threadsoff`. | **covered** at probe level; the *signing-key location / trust-anchor home* is still unspecified for production — that is P0-2 step 3. |
+| 5 | Neighbor-progress evidence | `WasmtimeProbe/Program.cs`: neighbor B survives A's bounds trap (`incB(1) == 43`) and A's fuel-exhaustion trap (`incB(1) == 44`). | **covered** (probe level). |
+| 6 | Fuel / epoch quotas | `WasmtimeProbe`: `.WithFuelConsumption(true)`, fuel-exhaustion trap exercised. `DurableCommandProbe/DurableCommandInboxV1SelfTest.cs`: `GrantEpoch`, `STALE_EPOCH`, `STALE_WRITE` denials. | **covered** (probe level). |
+| 7 | Zero-WASI default | `TrustedProbeModuleAdmission.cs` denies every import (`module.Imports.Count == 0`); `WasmtimeAotRunner/Program.cs` links with "NO WASI, FFI or host-defined imports". | **covered** — stronger than required. |
+| 8 | Two-compiled-guests acceptance | `Ores.Net.CounterMainV2Guest/Program.cs` is a candidate second guest but is a **C#** NativeAOT guest (`RuntimeFeature.IsDynamicCodeSupported == false`), not `.atto`; the primary guest is synthetic WAT. | **partial** — waits on gate 1. |
+| 9 | Independent security review | No review artifact found on the branch or in PR discussion. | **missing**. |
+| 10 | Windows x64 CET (wasmtime-dotnet #374) | Probe exits 78 on all Windows; emits `WASMTIME_NATIVEAOT_WINDOWS_TRAP_UNVERIFIED`. Carried as DQ-3 in the decision log. | **blocked** upstream. |
+| 11 | Real published-NativeAOT-binary release gate | `verification/test_wasmtime_strict_aot_source_contract.py` is offline structural-only; it states what it does NOT certify (compilation, a native binary, untrusted guest execution, a security sandbox) and pins `VERSION = "50.0.1"` as synthetic-only, not promotable. Wasmtime 50.0.1 is outside the shipping host. | **missing**. |
+| 12 | Admission-refusal semantics (IsolationMode mapping) | `Ores.Net.Tests/WasmtimeTenantAdmissionTests.cs`: `WasmtimeSandbox` (gated route), `NativeVmIsolate` (legacy compat), `(IsolationMode)255` all refused with "not wired"; refused admission consumes no tenant IDs or host quota. This is the live evidence for the non-one-to-one mapping recorded in #1251 and DQ-1. | **covered**. |
+
+## Compiled-guest resolution path (gate 1)
+
+Three candidates, in order of leverage:
+
+1. **`attoc` in `atto-cli`** (crates `oreslang-cli`, binary `attoc`). The
+   external `.atto` → `.wasm` route already used for artifact validation and the
+   `WasmCompiler` component mapping. `cargo`/`rustc` are available locally;
+   `attoc` has no prebuilt binary yet. This is the only route that compiles
+   actual `.atto` sources.
+2. `atto-runtime.wasm/aot-host/precompile/` — precompilation tooling; a
+   directory checkout, not a compiler for `.atto`.
+3. `atto-wasm/scripts/compile-ores.mjs` — Node-scripted compilation; would add a
+   Node dependency to a Rust-first toolchain policy.
+
+Candidate 3 is disfavored by the fleet Rust-not-Python/Node tooling policy
+(see `~/codes/AGENTS.md`); candidate 2 is tooling around an artifact, not a
+front end. **Working decision: gate 1 resolves through `attoc`**, either
+invoked at build time or wrapped by a build-stage Wasmtime AOT step reusing
+`verification/wasmtime-c-api/` tooling (`build_compiler_free_50_0_2.sh`,
+`run_source_local_strict_aot.sh`, `probe_store_abi.c`).
+
+## Consequences for the runway
+
+- P0-2 step 2 (compiled `.atto` guest fixture) starts by building `attoc` and
+  compiling a minimal actors+messaging guest to both WASM and native AOT; that
+  fixture simultaneously seeds gates 1, 8 and 11 and the cross-compiler
+  conformance seed.
+- P0-2 step 3 (provenance mechanism) is narrower than originally framed: the
+  manifest/field-set/RSA-anchor shape is already fixed by `TrustedAotArtifact.cs`;
+  what remains is where the signing key and trust anchor live in production
+  (host config vs sops env) and how the anchor is verified without tenant input.
+- Gates 2, 9, 11 stay open until the guest fixture and a production
+  `OresVmHost` wiring pass exist; gate 10 stays blocked on wasmtime-dotnet #374.

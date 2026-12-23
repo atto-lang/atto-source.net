@@ -43,6 +43,7 @@ Umbrella TenantVM architecture proposal. `tenant-multi-actor.md` (#1252) details
 - The three profiles in this proposal are the canonical trust vocabulary; `IsolationMode` remains the runtime configuration surface, and every mode whose qualification gates are unmet fails closed.
 - Platform blocker carried from #188: Windows x64 CET shadow-stack conflict (wasmtime-dotnet #374, open) can fail-fast the whole host on a hardware-signaled trap, violating neighbor survival; the probe exits 78 on all Windows until upstream fix or reviewed mitigation (DQ-3 in `docs/decisions/20261222-trust-profile-open-questions.md`). Do not disable CET for production.
 - Open questions live in the decision log `docs/decisions/20261222-trust-profile-open-questions.md` (DQ-1 `NativeVmIsolate` migration, DQ-2 borrow-checker design, DQ-3 Windows CET), not inline in this proposal.
+- Qualification status of the adopted #188 gates is inventoried in `docs/decisions/20261223-p0-2-qualification-gap-map.md`: provenance, forged/stale handles, neighbor progress, fuel/epoch quotas and zero-WASI are covered at probe level; compiled `.atto` guests, production `OresVmHost` integration, independent security review and a real published-binary gate are still open.
 
 ## Scheduling
 
