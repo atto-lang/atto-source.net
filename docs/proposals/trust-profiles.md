@@ -22,6 +22,8 @@ Umbrella TenantVM architecture proposal. `tenant-multi-actor.md` (#1252) details
 - Guest correctness must not depend on the CLR garbage collector: zero-GC guest execution and stackless continuations hold across all profiles. Measure native allocations and CLR GC pressure separately in qualification.
 - Reclamation rules: no heap reclamation under a live borrow or live callback; STOP revokes admission, drains physical users, drops resources exactly once, and reclaims the arena only when no lease is live.
 
+The mechanism record — how each invariant maps to `runtime/Atto.Net.ActorRuntime/` and what remains as qualification evidence — is in `docs/decisions/20261224-per-actor-heaps.md` (P0-3).
+
 ## Lifecycle invariants
 
 - At most one active execution turn per actor.
