@@ -16,6 +16,8 @@ Umbrella TenantVM architecture proposal. `tenant-multi-actor.md` (#1252) details
 - TenantVM: untrusted guest runs validated WASM inside a distinct Wasmtime Store (#188). WASM isolates the tenant from host and other tenants; Atto verified ownership and checked offsets isolate actors within the tenant.
 - Profiles differ in trust and boundary enforcement, not in the actor model, heap ownership or scheduler.
 
+The isolated-boundary semantics record — why copy/serialization-only needs no new mechanism (pointers never escape an arena; authority never serializes; mailboxes fence stale tickets) and what DQ-1 may and may not change — is in `docs/decisions/20261224-isolated-boundaries.md` (P0-3).
+
 ## Per-actor heaps
 
 - Every actor owns an unmanaged bounded heap, a logical stack and continuation frames, in every profile.

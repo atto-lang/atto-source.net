@@ -78,5 +78,8 @@ contract (invariants 1–5) does not.
   applies identically under both branches (no dependency).
 - `docs/proposals/trust-profiles.md` (#1251) — the reconciled
   `IsolationMode` mapping this table extends.
+- `docs/decisions/20261224-isolated-boundaries.md` — the borrow-refusal
+  policy this doc will express; boundary semantics it configures are already
+  decided and route-agnostic.
 - #188 — `OresVmHost.cs` `IsolationMode`, `CreateIsolate`,
   `CreateTrustedTenantVm`, `WasmtimeTenantAdmissionTests`.
