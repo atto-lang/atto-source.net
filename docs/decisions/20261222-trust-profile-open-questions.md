@@ -19,3 +19,4 @@
 - #188 `feat/wasmtime-tenantvm-policy-20261118` — `IsolationMode`, `docs/WASMTIME_TENANTVM_DECISION_20261118.md`, `docs/VM_ISOLATE_CONTRACT.md`.
 - #1249 — conformance target (root + tenant-vm, AOT-only, actor heaps, thread topology).
 - `docs/decisions/20261223-p0-2-qualification-gap-map.md` — gate-by-gate inventory of #188's qualification scaffolding (P0-2); DQ-1's live evidence is gate 12 there.
+- `docs/decisions/20261224-artifact-provenance-mechanism.md` — decided provenance mechanism (P0-2 step 3); independent of DQ-1/DQ-2/DQ-3, applies to both the trusted-CIL and WASM routes.

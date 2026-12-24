@@ -21,7 +21,7 @@ waiting on something outside this repo.
 | 1 | Compiled `.atto` guests | `verification/Ores.Net.WasmtimeProbe/Program.cs` guests are synthetic hard-coded WAT ("NOT compiled AttoLang"); `DurableCommandProbe` self-test emits `guest_atto=0`. No `.atto` → `.wasm` compiler exists inside atto-source.net; the external route is `attoc` in `atto-cli` (not on PATH, no prebuilt binary found). | **missing** — highest-leverage gap; see "Compiled-guest resolution path" below. |
 | 2 | Production OresVM integration | `verification/Ores.Net.WasmtimeProbe/TenantStoreRegistry.cs` keeps its own Store registry; `OresVmHost` (`sealed partial class`, logical tenant separation only) is still bypassed by the probe. #188's body admits this. | **missing** — the probe proves tenant mechanics but never through the root runtime. |
 | 3 | Fail-closed malformed Wasm / forged handles | `WasmtimeProbe/Program.cs`: digest verification, import/empty/oversized-module rejection; forged foreign-host handle rejected; destroyed-generation handle reuse refused; reincarnated tenant rejects stale handle. `TrustedProbeModuleAdmission.Load` rejects **all** imports — structurally stronger than zero-WASI: no WASI can be linked in at all. | **covered** (probe level). |
-| 4 | Artifact provenance verification | `WasmtimeAotRunner/TrustedAotArtifact.cs`: 16 MiB artifact / 4096-byte manifest limits; exact field set (`schema_version`, `guest_kind`, `wasmtime_version`, `target_rid`, `engine_profile`, `guest_abi`, `source_sha256`, `artifact_sha256`, `artifact_size`); RSA trust anchor from a trusted harness (never tenant-supplied); pinned engine profile `fuel-stack262144-mem64off-reftypesoff-multimemoryoff-threadsoff`. | **covered** at probe level; the *signing-key location / trust-anchor home* is still unspecified for production — that is P0-2 step 3. |
+| 4 | Artifact provenance verification | `WasmtimeAotRunner/TrustedAotArtifact.cs`: 16 MiB artifact / 4096-byte manifest limits; exact field set (`schema_version`, `guest_kind`, `wasmtime_version`, `target_rid`, `engine_profile`, `guest_abi`, `source_sha256`, `artifact_sha256`, `artifact_size`); RSA trust anchor from a trusted harness (never tenant-supplied); pinned engine profile `fuel-stack262144-mem64off-reftypesoff-multimemoryoff-threadsoff`. | **covered** at probe level; the *signing-key location / trust-anchor home* was specified 2026-12-24 in `docs/decisions/20261224-artifact-provenance-mechanism.md` (host-config anchor set, sops-env private key, two-layer chain). |
 | 5 | Neighbor-progress evidence | `WasmtimeProbe/Program.cs`: neighbor B survives A's bounds trap (`incB(1) == 43`) and A's fuel-exhaustion trap (`incB(1) == 44`). | **covered** (probe level). |
 | 6 | Fuel / epoch quotas | `WasmtimeProbe`: `.WithFuelConsumption(true)`, fuel-exhaustion trap exercised. `DurableCommandProbe/DurableCommandInboxV1SelfTest.cs`: `GrantEpoch`, `STALE_EPOCH`, `STALE_WRITE` denials. | **covered** (probe level). |
 | 7 | Zero-WASI default | `TrustedProbeModuleAdmission.cs` denies every import (`module.Imports.Count == 0`); `WasmtimeAotRunner/Program.cs` links with "NO WASI, FFI or host-defined imports". | **covered** — stronger than required. |
@@ -84,10 +84,14 @@ apply when the fixture is adopted into the qualification corpus.
 - P0-2 step 2 (compiled `.atto` guest fixture) **landed**: see the fixture
   record above. It seeds gates 1 and 8 and the cross-compiler conformance
   seed; gate 11 still waits on the published-NativeAOT release path.
-- P0-2 step 3 (provenance mechanism) is narrower than originally framed: the
-  manifest/field-set/RSA-anchor shape is already fixed by `TrustedAotArtifact.cs`;
-  what remains is where the signing key and trust anchor live in production
-  (host config vs sops env) and how the anchor is verified without tenant input.
+- P0-2 step 3 (provenance mechanism) is **decided**: see
+  `docs/decisions/20261224-artifact-provenance-mechanism.md`. The
+  manifest/field-set/RSA-anchor shape stays as fixed by `TrustedAotArtifact.cs`;
+  the decision adds the two-layer provenance chain (lockfile-verified
+  `source_sha256` at build time; RSA-signed canonical manifest at admission),
+  anchor location (host-config anchor set, sops-env private signing key) and
+  the tenant-never-authorizes verification order. Gate 2's production
+  wiring implements that order verbatim.
 - Gates 2, 9, 11 stay open: gate 2 waits on a production `OresVmHost` wiring
   pass, gate 9 on an independent security review, gate 11 on the
   published-NativeAOT release path (the fixture supplies the compiled guests,
