@@ -6,7 +6,9 @@
 #1251/#1252/#1253 against the evidence that exists on the #188 branch **today**,
 by direct file read. Every verdict below cites the file that proves it. This is
 the input to P0-2 step 2 (the first compiled `.atto` guest fixture) and step 3
-(the concrete artifact-provenance mechanism).
+(the concrete artifact-provenance mechanism). P0-2 step 2 landed the same day
+as `verification/tenantvm-compiled-guest-v1/` on this branch — see the fixture
+record below; step 3 remains open.
 
 Verdicts: **covered** = evidenced on the #188 branch; **partial** = evidenced
 but at the wrong artifact level; **missing** = no evidence yet; **blocked** =
@@ -50,15 +52,44 @@ invoked at build time or wrapped by a build-stage Wasmtime AOT step reusing
 `verification/wasmtime-c-api/` tooling (`build_compiler_free_50_0_2.sh`,
 `run_source_local_strict_aot.sh`, `probe_store_abi.c`).
 
+## Step 2 fixture record (2026-12-23, this branch)
+
+P0-2 step 2 landed as `verification/tenantvm-compiled-guest-v1/`: two real
+`.atto` guests compiled to WASM with `attoc` (`atto-source.rs` @ `2aeddf745`,
+deterministic on recompile), plus the dual-backend seed source compiled by
+`oresnet emit-csharp`. Exact commands, SHA-256 digests, module surfaces, and
+execution evidence are recorded in the fixture's `README.md`.
+
+- **Gate 1 resolves**: `attoc` (candidate 1 above) compiles actual `.atto`
+  sources — the seed (`main()` → `42`, zero imports) and the tally guest
+  (recursion + stdio, stdout `"5\n"`, exactly two host imports).
+- **Gate 8 resolves**: the seed and tally guest are two distinct compiled
+  guests; the C# `CounterMainV2Guest` remains the second-guest candidate at
+  the C# layer.
+- **Conformance seed proven**: `pub fnc main():int{ return 6 * 7; }` compiles
+  under both backends from the same source text and returns `42` on both
+  (WASM `main()`; native `OresProgram.Run()` via `checked(6L * 7L)`).
+- **Provenance hook recorded**: `attoc --trusted-lock-sha256 DIGEST` pins
+  every source file against a trusted lockfile (`E_LOCK` / `E_LOCK_HASH`) —
+  the concrete input to step 3.
+- Gates 2, 9, 11 stay open (production `OresVmHost` wiring, independent
+  security review, published-NativeAOT gate); gate 10 stays blocked on
+  wasmtime-dotnet #374 (CET).
+
+The verdict table above remains the #188-branch inventory; these resolutions
+apply when the fixture is adopted into the qualification corpus.
+
 ## Consequences for the runway
 
-- P0-2 step 2 (compiled `.atto` guest fixture) starts by building `attoc` and
-  compiling a minimal actors+messaging guest to both WASM and native AOT; that
-  fixture simultaneously seeds gates 1, 8 and 11 and the cross-compiler
-  conformance seed.
+- P0-2 step 2 (compiled `.atto` guest fixture) **landed**: see the fixture
+  record above. It seeds gates 1 and 8 and the cross-compiler conformance
+  seed; gate 11 still waits on the published-NativeAOT release path.
 - P0-2 step 3 (provenance mechanism) is narrower than originally framed: the
   manifest/field-set/RSA-anchor shape is already fixed by `TrustedAotArtifact.cs`;
   what remains is where the signing key and trust anchor live in production
   (host config vs sops env) and how the anchor is verified without tenant input.
-- Gates 2, 9, 11 stay open until the guest fixture and a production
-  `OresVmHost` wiring pass exist; gate 10 stays blocked on wasmtime-dotnet #374.
+- Gates 2, 9, 11 stay open: gate 2 waits on a production `OresVmHost` wiring
+  pass, gate 9 on an independent security review, gate 11 on the
+  published-NativeAOT release path (the fixture supplies the compiled guests,
+  not those gates' remaining evidence); gate 10 stays blocked on
+  wasmtime-dotnet #374.
