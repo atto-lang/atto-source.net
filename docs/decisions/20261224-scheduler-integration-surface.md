@@ -72,7 +72,7 @@ No new runtime code.
    (`MaxQueueCapacityPerDomain`), `StealGraceMicroseconds`, cancellation
    propagation through `CancellationToken stop` on the pump, and
    `CancellationRequested` discard of suspended receives are the three
-   pressure valves; the next P0-3 item (cancellation/backpressure/quotas)
+   pressure valves; `docs/decisions/20261224-cancellation-backpressure-quotas.md`
    records their quota-side pairing without re-opening this surface.
 
 ## What integration must NOT do
@@ -112,3 +112,6 @@ invariant iff it shows, per profile:
   scheduling-side instance of the same rule.
 - `docs/proposals/trust-profiles.md` (#1251) — the "one root runtime"
   invariant and the #1249 topology reference.
+- `docs/decisions/20261224-cancellation-backpressure-quotas.md` — the
+  quota-side pairing clause 4 promises; records admission-time quota
+  binding and the retire-on-stop cancellation rule.
