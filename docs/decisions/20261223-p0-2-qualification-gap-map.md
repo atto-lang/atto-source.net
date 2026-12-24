@@ -19,7 +19,7 @@ waiting on something outside this repo.
 | # | Gate (source) | Evidence on #188 branch | Verdict |
 | --- | --- | --- | --- |
 | 1 | Compiled `.atto` guests | `verification/Ores.Net.WasmtimeProbe/Program.cs` guests are synthetic hard-coded WAT ("NOT compiled AttoLang"); `DurableCommandProbe` self-test emits `guest_atto=0`. No `.atto` → `.wasm` compiler exists inside atto-source.net; the external route is `attoc` in `atto-cli` (not on PATH, no prebuilt binary found). | **missing** — highest-leverage gap; see "Compiled-guest resolution path" below. |
-| 2 | Production OresVM integration | `verification/Ores.Net.WasmtimeProbe/TenantStoreRegistry.cs` keeps its own Store registry; `OresVmHost` (`sealed partial class`, logical tenant separation only) is still bypassed by the probe. #188's body admits this. | **missing** — the probe proves tenant mechanics but never through the root runtime. |
+| 2 | Production OresVM integration | `verification/Ores.Net.WasmtimeProbe/TenantStoreRegistry.cs` keeps its own Store registry; `OresVmHost` (`sealed partial class`, logical tenant separation only) is still bypassed by the probe. #188's body admits this. | **missing** — the probe proves tenant mechanics but never through the root runtime. The wiring contract and the PR acceptance target that closes this gate are fixed in `docs/decisions/20261224-wasmtime-wiring-surface.md` (2026-12-24). |
 | 3 | Fail-closed malformed Wasm / forged handles | `WasmtimeProbe/Program.cs`: digest verification, import/empty/oversized-module rejection; forged foreign-host handle rejected; destroyed-generation handle reuse refused; reincarnated tenant rejects stale handle. `TrustedProbeModuleAdmission.Load` rejects **all** imports — structurally stronger than zero-WASI: no WASI can be linked in at all. | **covered** (probe level). |
 | 4 | Artifact provenance verification | `WasmtimeAotRunner/TrustedAotArtifact.cs`: 16 MiB artifact / 4096-byte manifest limits; exact field set (`schema_version`, `guest_kind`, `wasmtime_version`, `target_rid`, `engine_profile`, `guest_abi`, `source_sha256`, `artifact_sha256`, `artifact_size`); RSA trust anchor from a trusted harness (never tenant-supplied); pinned engine profile `fuel-stack262144-mem64off-reftypesoff-multimemoryoff-threadsoff`. | **covered** at probe level; the *signing-key location / trust-anchor home* was specified 2026-12-24 in `docs/decisions/20261224-artifact-provenance-mechanism.md` (host-config anchor set, sops-env private key, two-layer chain). |
 | 5 | Neighbor-progress evidence | `WasmtimeProbe/Program.cs`: neighbor B survives A's bounds trap (`incB(1) == 43`) and A's fuel-exhaustion trap (`incB(1) == 44`). | **covered** (probe level). |
@@ -93,7 +93,9 @@ apply when the fixture is adopted into the qualification corpus.
   the tenant-never-authorizes verification order. Gate 2's production
   wiring implements that order verbatim.
 - Gates 2, 9, 11 stay open: gate 2 waits on a production `OresVmHost` wiring
-  pass, gate 9 on an independent security review, gate 11 on the
+  pass (contract decided 2026-12-24 in `docs/decisions/20261224-wasmtime-wiring-surface.md`;
+  gate 2 closes iff that record's acceptance target is met), gate 9 on an
+  independent security review, gate 11 on the
   published-NativeAOT release path (the fixture supplies the compiled guests,
   not those gates' remaining evidence); gate 10 stays blocked on
   wasmtime-dotnet #374.
