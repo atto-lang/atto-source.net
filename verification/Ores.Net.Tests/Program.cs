@@ -909,6 +909,7 @@ SuiteLedger.Run("ActorGeneratedCounterTests.Run", () => ActorGeneratedCounterTes
 SuiteLedger.Run("VmActorStateCellsTests.Run", () => VmActorStateCellsTests.Run()); // compiled but never executed before 2026-11-20
 SuiteLedger.Run("VmMailRecordBudgetTests.Run", () => VmMailRecordBudgetTests.Run());
 SuiteLedger.Run("VmActorHeapModelTests.Run", () => VmActorHeapModelTests.Run()); // atto-spec ch. 27 actor heap model for OresVmHost actors
+SuiteLedger.Run("AttoActorStateUpgradeV1Tests.Run", () => AttoActorStateUpgradeV1Tests.Run()); // atto-spec ch. 27 3.3-3.4 actor state adopt/migrate (CBC21 HU-M)
 SuiteLedger.Run("ShiftOperatorTests.Run", () => ShiftOperatorTests.Run()); // atto-spec bitwise-and-stream-operators-v1 shifts on the real CLR
 SuiteLedger.Run("DeclaredActorCounterV2Tests.Run", () => DeclaredActorCounterV2Tests.Run());
 SuiteLedger.Run("CounterMainV2Tests.Run", () => CounterMainV2Tests.Run());
