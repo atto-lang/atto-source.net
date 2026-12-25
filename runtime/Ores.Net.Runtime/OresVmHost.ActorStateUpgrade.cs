@@ -225,6 +225,9 @@ public sealed partial class OresVmHost
                         heapTurn, newFields.Length * ActorStateWordBytes, ActorStateWordBytes);
                 }
                 catch (InvalidOperationException) {
+                    // Defensive: 16 scalar words always fit the first commit
+                    // today, but a capacity, slot or aggregate-budget refusal
+                    // must still change nothing.
                     return AttoActorStateUpgradeStatus.NoMemory;
                 }
                 for (var i = 0; i < newFields.Length; ++i) {

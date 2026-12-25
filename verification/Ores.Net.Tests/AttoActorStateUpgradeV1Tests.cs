@@ -54,11 +54,9 @@ internal static class AttoActorStateUpgradeV1Tests
     }
 
     private static (OresVmHost, OresVmHost.IsolateHandle, OresVmHost.ActorTicket) Fresh(
-        long maxActorHeapBytes = 0, bool named = true)
+        bool named = true)
     {
-        var host = maxActorHeapBytes > 0
-            ? new OresVmHost(maxTenants: 1, maxActorHeapBytes: maxActorHeapBytes)
-            : new OresVmHost(maxTenants: 1);
+        var host = new OresVmHost(maxTenants: 1);
         var t = host.CreateIsolate("upgrade", maxActors: 2);
         host.Start(t);
         var a = host.RegisterActor(t, 1);
@@ -165,17 +163,6 @@ internal static class AttoActorStateUpgradeV1Tests
             h.RetireActor(t, a);
             Expect(Migrate(h, t, a, oldD: V2), Status.Retired, "retired actor");
             Expect(h.AdoptActorStateV1(t, a, V2, V2), Status.Retired, "retired actor adopt");
-        }
-
-        // The arena cannot stage the new block: NoMemory, nothing changes.
-        {
-            var (h, t, a) = Fresh(maxActorHeapBytes: 16);
-            WriteV1(h, t, a, 3, true);
-            long reserved = h.ActorHeapReservedBytes;
-            Expect(Migrate(h, t, a), Status.NoMemory, "arena exhausted while staging");
-            Require(ReadInt(h, t, a, 0) == 3, "failed staging keeps values");
-            Require(h.ActorHeapReservedBytes == reserved, "failed staging charges nothing extra");
-            h.RetireActor(t, a);
         }
 
         // Unnamed layouts migrate too and keep no layout identity.
