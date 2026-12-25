@@ -158,6 +158,7 @@ public sealed class AttoCohortRoutingV1
     private long _candidate;
     private long _bps;
     private bool _migrates;
+    private long _migrationBudget = long.MaxValue; // staged-byte reservation per member; MaxValue = none
     private long _epoch = 1;
 
     private AttoCohortRoutingV1(long stable) => _stable = stable;
@@ -171,6 +172,22 @@ public sealed class AttoCohortRoutingV1
     public long Stable { get { lock (_gate) return _stable; } }
     public long Candidate { get { lock (_gate) return _candidate; } }
     public bool CandidateMigrates { get { lock (_gate) return _migrates; } }
+
+    /// <summary>Per-member staged-byte budget a routed migrating member passes to
+    /// <c>OresVmHost.MigrateActorStateV1(..., budgetBytes)</c> (atto-cbc21 HU14; LLVM
+    /// <c>atto_actor_cohort_set_migration_budget_v1</c>). <see cref="long.MaxValue"/> = unlimited.
+    /// A refused migration (NoMemory) keeps the member on its old heap and route and
+    /// reports it unhealthy.</summary>
+    public long MigrationBudget { get { lock (_gate) return _migrationBudget; } }
+
+    /// <summary>Set the per-member migration budget. 0 (or negative) is InvalidArgument;
+    /// the routing epoch does not advance (same as the LLVM cohort).</summary>
+    public int SetMigrationBudget(long bytes)
+    {
+        if (bytes <= 0) return AttoDeployRouteV1.InvalidArgument;
+        lock (_gate) _migrationBudget = bytes;
+        return AttoDeployRouteV1.Ok;
+    }
 
     public long MemberImage(long bucket)
     {
