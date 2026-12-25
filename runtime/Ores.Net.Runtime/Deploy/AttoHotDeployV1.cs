@@ -19,6 +19,8 @@ public static class AttoDeployRouteV1
     public const int BadMember = 6;
     public const int InvalidArgument = 7;
     public const int ResourceLimit = 8;
+    /// <summary>Schema-changing candidate has no reverse migrator (v1): promote-all or abort-before-routing.</summary>
+    public const int RollbackUnavailable = 9;
 
     public const int Buckets = 10_000;
 
@@ -155,6 +157,7 @@ public sealed class AttoCohortRoutingV1
     private long _stable;
     private long _candidate;
     private long _bps;
+    private bool _migrates;
     private long _epoch = 1;
 
     private AttoCohortRoutingV1(long stable) => _stable = stable;
@@ -167,6 +170,7 @@ public sealed class AttoCohortRoutingV1
     public long TrafficBps { get { lock (_gate) return _bps; } }
     public long Stable { get { lock (_gate) return _stable; } }
     public long Candidate { get { lock (_gate) return _candidate; } }
+    public bool CandidateMigrates { get { lock (_gate) return _migrates; } }
 
     public long MemberImage(long bucket)
     {
@@ -183,6 +187,21 @@ public sealed class AttoCohortRoutingV1
             if (_candidate != 0) return AttoDeployRouteV1.Busy;
             if (image < 1 || image == _stable || !compatible) return AttoDeployRouteV1.Incompatible;
             _candidate = image;
+            _migrates = false;
+            return AttoDeployRouteV1.Ok;
+        }
+    }
+
+    /// <summary>Stage a candidate whose state schema differs; <paramref name="derivable"/> is the caller's
+    /// verified derived-migration result. Promote-all or abort-before-routing (status 9).</summary>
+    public int StageMigrating(long image, bool compatible, bool derivable)
+    {
+        lock (_gate)
+        {
+            if (_candidate != 0) return AttoDeployRouteV1.Busy;
+            if (image < 1 || image == _stable || !compatible || !derivable) return AttoDeployRouteV1.Incompatible;
+            _candidate = image;
+            _migrates = true;
             return AttoDeployRouteV1.Ok;
         }
     }
@@ -196,6 +215,8 @@ public sealed class AttoCohortRoutingV1
             if (bps > 0 && _candidate == 0) return AttoDeployRouteV1.NoCandidate;
             long next = AttoDeployRouteV1.GenerationNext(_epoch);
             if (next < 0) return AttoDeployRouteV1.ResourceLimit;
+            if (_migrates && ((bps != 0 && bps != AttoDeployRouteV1.Buckets) || bps < _bps))
+                return AttoDeployRouteV1.RollbackUnavailable;
             _bps = bps;
             _epoch = next;
             return AttoDeployRouteV1.Ok;
@@ -213,6 +234,7 @@ public sealed class AttoCohortRoutingV1
             if (next < 0) return AttoDeployRouteV1.ResourceLimit;
             _stable = _candidate;
             _candidate = 0;
+            _migrates = false;
             _bps = 0;
             _epoch = next;
             return AttoDeployRouteV1.Ok;
@@ -229,6 +251,7 @@ public sealed class AttoCohortRoutingV1
             long next = AttoDeployRouteV1.GenerationNext(_epoch);
             if (next < 0) return AttoDeployRouteV1.ResourceLimit;
             _candidate = 0;
+            _migrates = false;
             _epoch = next;
             return AttoDeployRouteV1.Ok;
         }
