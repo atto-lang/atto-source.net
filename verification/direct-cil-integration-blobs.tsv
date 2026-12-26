@@ -31,7 +31,7 @@ d1d4d75ec344e3bdd77814f01085afb9872b5214	fixtures/match-return-forms-v1/negative
 a6a400c1b1d2268c9ba50df110f85ff05d29d9dc	fixtures/match-return-forms-v1/negative/stdio-missing-return.atto
 737acdbaa7ebdbbbbec0bb01396c30176c2a18e1	fixtures/match-return-forms-v1/negative/stdio-nonint.atto
 9217cf9ee701928aaca47733a7cfbc4552e91582	fixtures/match-return-forms-v1/negative/stdio-too-many-arguments.atto
-297eebeac5eb35e49da5a50cc504e2b0ac9e5b5d	fixtures/match-return-forms-v1/negative/stdio-unknown-member.atto
+007d5d739c602f9864290563a85f2c0c299d656e	fixtures/match-return-forms-v1/negative/stdio-unknown-member.atto
 11192dd065aa1192687a185809077bc28515477b	fixtures/match-return-forms-v1/negative/unguarded-after-default.atto
 e49fd45f9bca8618ee1fbe6aaae914c80cd1e34f	fixtures/match-return-forms-v1/negative/unsupported-adt-is-pattern.atto
 0b2addfef29cd76d60d90bf081f4d326ea2d70df	fixtures/match-return-forms-v1/pass/match-guard-block-caret.atto
