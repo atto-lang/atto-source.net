@@ -67,7 +67,8 @@ public static class ManagedSourceEmitter
                     : number.ToString(CultureInfo.InvariantCulture) + "L";
             }
             else if (op.Opcode is IrOpcode.CheckedAdd or IrOpcode.CheckedSubtract or
-                     IrOpcode.CheckedMultiply or IrOpcode.CheckedDivide &&
+                     IrOpcode.CheckedMultiply or IrOpcode.CheckedDivide or
+                     IrOpcode.BitXor &&
                      op.Constant is null &&
                      op.Left is int left && op.Right is int right &&
                      left >= 0 && left < i && right >= 0 && right < i)
@@ -78,6 +79,7 @@ public static class ManagedSourceEmitter
                     IrOpcode.CheckedSubtract => "-",
                     IrOpcode.CheckedMultiply => "*",
                     IrOpcode.CheckedDivide => "/",
+                    IrOpcode.BitXor => cs ? "^" : "^^^",
                     _ => throw new FormatException("Unsupported verified IR opcode")
                 };
                 expr = $"v{left} {sign} v{right}";
