@@ -259,11 +259,14 @@ public static class OresSourceModuleCompiler
                 throw new FormatException("unsupported compiler-owned AttoLang library namespace");
             if (importer is CoreIdentity or CoreNumeric or CoreMath or CoreHash or CoreCell or CoreSlice or CoreIter || IsBundled(importer))
                 throw new FormatException("compiler-owned Core module cannot import ambient source files");
-            if (!(specifier.StartsWith("./", StringComparison.Ordinal) || specifier.StartsWith("../", StringComparison.Ordinal)) ||
+            bool fromRoot = specifier.StartsWith('+');
+            if (!(fromRoot || specifier.StartsWith("./", StringComparison.Ordinal) || specifier.StartsWith("../", StringComparison.Ordinal)) ||
                 specifier.Length > 4096 || specifier.EndsWith('/') || specifier.Contains("//", StringComparison.Ordinal) ||
                 specifier.Any(c => char.IsControl(c) || c is '\\' or ':'))
-                throw new FormatException("Module imports require explicit local ./ or ../ source paths");
-            string path = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(importer)!, specifier));
+                throw new FormatException("Module imports require an explicit ./, ../ or project-root + source path");
+            string path = fromRoot
+                ? ProjectRootPath(importer, specifier)
+                : Path.GetFullPath(Path.Combine(Path.GetDirectoryName(importer)!, specifier));
             if (Path.GetExtension(path).Length == 0)
             {
                 // .atto is canonical, .ores is legacy-compatible. Do not let
@@ -285,6 +288,30 @@ public static class OresSourceModuleCompiler
             return AdmitPath(path);
         }
 
+        // "+src/x" is canonical; "+/src/x" is the older spelling of the same path.
+        string ProjectRootPath(string importer, string specifier)
+        {
+            string suffix = specifier[(specifier.StartsWith("+/", StringComparison.Ordinal) ? 2 : 1)..];
+            if (suffix.Split('/').Any(part => part is "" or "." or ".."))
+                throw new FormatException("Project-root import has an empty, dot or parent component");
+            string root = roots[RootIndex(importer)];
+            string[] manifests = new[] { ".atto.pkg.toml", ".ores.pkg.toml" }
+                .Select(name => Path.Combine(root, name))
+                .Where(ProjectRootSourceResolver.MarkerExistsNoFollow).ToArray();
+            if (manifests.Length != 1)
+                throw new FormatException("Project-root imports require exactly one package manifest in the source root");
+            RejectReparse(manifests[0]);
+            if (new FileInfo(manifests[0]).Length > 65_536)
+                throw new FormatException("project manifest exceeds 64 KiB");
+            // A relocated root is not implemented here. Refuse it instead of
+            // resolving the import against the wrong folder.
+            if (File.ReadLines(manifests[0]).Any(line =>
+                    line.TrimStart().TrimStart('[').TrimStart().TrimStart('"', '\'')
+                        .StartsWith("project", StringComparison.Ordinal)))
+                throw new FormatException("[project] settings are not supported for project-root imports");
+            return Path.GetFullPath(Path.Combine(root, suffix));
+        }
+
         string AdmitPath(string path)
         {
             string extension = Path.GetExtension(path);
@@ -295,6 +322,7 @@ public static class OresSourceModuleCompiler
             string cursor = roots[owner];
             foreach (string component in Path.GetRelativePath(cursor, path).Split(Path.DirectorySeparatorChar))
             {
+                ProjectRootSourceResolver.RequireExactSpelling(cursor, component);
                 cursor = Path.Combine(cursor, component);
                 RejectReparse(cursor);
                 if (Directory.Exists(cursor) &&

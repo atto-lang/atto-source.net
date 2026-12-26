@@ -8,6 +8,22 @@ namespace Ores.Net.Compiler;
 /// </summary>
 public static class ProjectRootSourceResolver
 {
+    /// <summary>Every manifest name that starts a package.</summary>
+    internal static readonly string[] PackageMarkers =
+        [".atto.pkg.toml", ".ores.pkg.toml", ".oreslangc.cfg.toml"];
+
+    /// <summary>
+    /// Case-insensitive filesystems open "Lib.atto" for "lib.atto", and the same
+    /// source would then fail on Linux. Require the exact directory entry.
+    /// </summary>
+    internal static void RequireExactSpelling(string directory, string component)
+    {
+        if (!MarkerExistsNoFollow(Path.Combine(directory, component))) return;
+        foreach (string entry in Directory.EnumerateFileSystemEntries(directory))
+            if (string.Equals(Path.GetFileName(entry), component, StringComparison.Ordinal)) return;
+        throw new FormatException($"source import spelling differs in case from '{component}' on disk");
+    }
+
     public static string Resolve(string packageDirectory, string specifier)
     {
         ArgumentNullException.ThrowIfNull(packageDirectory);
@@ -45,7 +61,7 @@ public static class ProjectRootSourceResolver
                 CheckNotReparsePoint(selectedRoot);
                 // Independently nested packages along an intermediate root
                 // component must not inherit the parent package's +/ identity.
-                foreach (var name in new[] { ".ores.pkg.toml", ".oreslangc.cfg.toml" })
+                foreach (var name in PackageMarkers)
                     if (MarkerExistsNoFollow(Path.Combine(selectedRoot, name)))
                         throw new FormatException("project.root crosses nested project manifest");
             }
@@ -150,7 +166,7 @@ public static class ProjectRootSourceResolver
             current = Path.Combine(current, components[i]);
             if (i < components.Length - 1)
             {
-                foreach (var marker in new[] { ".ores.pkg.toml", ".oreslangc.cfg.toml" })
+                foreach (var marker in PackageMarkers)
                 {
                     string candidateMarker = Path.Combine(current, marker);
                     if (MarkerExistsNoFollow(candidateMarker))

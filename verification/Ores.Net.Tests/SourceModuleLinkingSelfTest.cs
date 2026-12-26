@@ -4,6 +4,49 @@ using Ores.Net.Compiler;
 
 internal static class SourceModuleLinkingSelfTest
 {
+    // The same import must resolve, or fail, identically on every platform.
+    private static void PortableImportPaths(string parent)
+    {
+        string root = Path.Combine(parent, "portable");
+        const string library = "pub fnc twice(int n):int { return n * 2; }";
+        void Put(string name, string text)
+        {
+            string path = Path.Combine(root, name);
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.WriteAllText(path, text);
+        }
+        SourceModuleCompilation Link(string source)
+        {
+            Put("src/main.atto", "import fnc twice from \"" + source +
+                "\"; pub fnc main():int { return twice(21); }");
+            return OresSourceModuleCompiler.Compile(Path.Combine(root, "src/main.atto"), new[] { root });
+        }
+        long Run(string source)
+        {
+            string dll = Path.Combine(root, "portable.dll");
+            CilEmitter.EmitLibrary(Link(source).Module, dll);
+            using var image = AssemblyDefinition.ReadAssembly(dll);
+            return CfgCilTestInterpreter.Evaluate(image.MainModule.Types
+                .Single(t => t.Name == "OresProgram").Methods.Single(m => m.Name == "Run"));
+        }
+        Put("src/lib.atto", library);
+        Put("src/deep/lib.atto", library);
+        Put("shared/lib.atto", library);
+        Reject(() => Link("+shared/lib.atto"), "project-root import without a manifest");
+        Put(".atto.pkg.toml", "[package]\nname = \"app\"\nversion = \"1.0.0\"\n");
+        foreach (string source in new[] { "./lib.atto", "./lib", "./deep/lib.atto", "../shared/lib.atto",
+                     "+shared/lib.atto", "+/shared/lib.atto", "+src/lib" })
+            Require(Run(source) == 42, "portable import runs: " + source);
+        foreach (string source in new[] { "./Lib.atto", "./Lib", "./Deep/lib.atto", "+Shared/lib.atto",
+                     "+shared/../src/lib.atto", "+./shared/lib.atto", "+shared//lib.atto", "+", "+/" })
+            Reject(() => Link(source), "nonportable import rejected: " + source);
+        Put(".ores.pkg.toml", "schema_version = \"1\"\n");
+        Reject(() => Link("+shared/lib.atto"), "ambiguous package manifests");
+        File.Delete(Path.Combine(root, ".ores.pkg.toml"));
+        Put(".atto.pkg.toml", "[package]\nname = \"app\"\nversion = \"1.0.0\"\n[project]\nroot = \"src\"\n");
+        Reject(() => Link("+shared/lib.atto"), "relocated project root is not silently ignored");
+    }
+
     [ModuleInitializer]
     internal static void Run()
     {
@@ -49,6 +92,8 @@ internal static class SourceModuleLinkingSelfTest
                 Path.Combine(root, "core-sic-negative.atto"), new[] { root }),
                 "unknown/traversal compiler-owned core paths must fail closed: " + badPath);
         }
+
+            PortableImportPaths(root);
 
             Write("main.ores", "import module left from \"./left\"; import module right from \"./right\"; pub fnc main():int { return left.value(10) + right.value(11); }");
             Write("left.ores", "import fnc twice from \"./base\"; define module left as pub fnc value(int n) -> int { return twice(n); } end");
