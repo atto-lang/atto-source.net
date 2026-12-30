@@ -584,9 +584,13 @@ public sealed class ActorRuntime : IDisposable
             var quota = _options.SpawnQuota;
             // Stack capacity is a separate policy dimension within persistent storage.
             // NativeBudgetBytes still limits physical allocation independently.
+            // Native mailboxes reserve a full slab, even if the queue byte cap is smaller.
+            // Account for the larger capacity across all runtimes sharing this tenant gate.
+            ulong mailboxCharge = Math.Max((ulong)_options.MailboxBytes,
+                (ulong)_options.NativeMailboxSlotBytes * (ulong)_options.MailboxMessages);
             var permit = quota?.Reserve(new ActorSpawnQuotaGate.Charge(
                 (ulong)_options.ActorPersistentBytes + (ulong)_options.ActorScratchBytes,
-                (ulong)stackBytes, (ulong)_options.MailboxBytes, (ulong)_options.MailboxMessages)) ?? default;
+                (ulong)stackBytes, mailboxCharge, (ulong)_options.MailboxMessages)) ?? default;
             ActorSpawnQuotaGate.InitLease? init = null;
             ActorArena? arena = null;
             ActorMailbox? mailbox = null;

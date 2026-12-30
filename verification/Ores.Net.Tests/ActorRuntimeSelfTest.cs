@@ -6,6 +6,8 @@ internal static class ActorRuntimeSelfTest
     public static void Run()
     {
         SpawnQuotaTracksPhysicalOwnership();
+        NativeMailboxSlabUsesTenantQuota();
+        SharedTenantAdmissionIsAtomic();
         DemandBackedActorRuntimeReusesQuotaAfterStop();
         ThreeKindsUseAssignedDomainsAndActorArenas();
         DispatcherNeverExecutesActorWorkInlineOnProducer();
@@ -43,6 +45,74 @@ internal static class ActorRuntimeSelfTest
         Console.WriteLine("ACTOR_IO_HOST_INTEGRATION_PASS");
         Console.WriteLine(
             "PASS .NET integrated actor runtime mailbox, arena, domains, stop and fault isolation");
+    }
+
+    private static void NativeMailboxSlabUsesTenantQuota()
+    {
+        // 256 slots of 16 bytes consume 4096 native bytes despite the
+        // 1024-byte logical queue. The runtime's own budget can hold the slab.
+        var small = new ActorSpawnQuotaGate(new(4608, 1024, 1024, 256), 1, 1);
+        using var denied = new ActorRuntime(Options(quota: small, nativeSlotBytes: 16, mailboxBytes: 1024));
+        try
+        {
+            denied.Spawn(ActorKind.Private, (_, _) => { });
+            throw new Exception("native slab bypassed tenant limit");
+        }
+        catch (InvalidOperationException e) when (e.Message == "E_SPAWN_QUOTA") { }
+        Require(denied.LiveActors == 0 && denied.NativeReservedBytes == 0 &&
+            small.Usage == default, "native slab denial is atomic");
+
+        var exact = new ActorSpawnQuotaGate.Charge(4608, 1024, 4096, 256);
+        var gate = new ActorSpawnQuotaGate(exact, 1, 1);
+        using var partial = new ActorRuntime(Options(quota: gate, nativeBytes: 4096,
+            nativeSlotBytes: 16, mailboxBytes: 1024));
+        try
+        {
+            partial.Spawn(ActorKind.Private, (_, _) => { });
+            throw new Exception("arena should fail after slab reservation");
+        }
+        catch (InvalidOperationException e) when (e.Message.Contains("budget")) { }
+        Require(partial.LiveActors == 0 && partial.NativeReservedBytes == 0 &&
+            gate.Usage == default, "partial construction releases native slab and tenant charge");
+        using var accepted = new ActorRuntime(Options(quota: gate, nativeSlotBytes: 16, mailboxBytes: 1024));
+        var actor = accepted.Spawn(ActorKind.Private, (_, _) => { });
+        var done = accepted.ObserveTermination(actor);
+        Require(gate.Usage == exact, "exact native slab charged");
+        accepted.Stop(actor);
+        Require(done.Wait(5000) && accepted.NativeReservedBytes == 0 &&
+            gate.Usage == default, "native slab refunded after stop");
+        Console.WriteLine("ACTOR_NATIVE_SLAB_QUOTA_PASS");
+    }
+
+    private static void SharedTenantAdmissionIsAtomic()
+    {
+        var limit = new ActorSpawnQuotaGate.Charge(4608, 1024, 1024 * 1024, 256);
+        var gate = new ActorSpawnQuotaGate(limit, 2, 1);
+        using var first = new ActorRuntime(Options(quota: gate));
+        using var second = new ActorRuntime(Options(quota: gate));
+        using var start = new Barrier(2);
+        ActorRef? Race(ActorRuntime runtime)
+        {
+            if (!start.SignalAndWait(TimeSpan.FromSeconds(10))) throw new TimeoutException();
+            try { return runtime.Spawn(ActorKind.Private, (_, _) => { }); }
+            catch (InvalidOperationException e) when (e.Message == "E_SPAWN_QUOTA") { return null; }
+        }
+        for (int i = 0; i < 32; ++i)
+        {
+            var other = Task.Run(() => Race(second));
+            var left = Race(first);
+            var right = other.GetAwaiter().GetResult();
+            Require((left is null) != (right is null) && gate.Usage == limit &&
+                first.LiveActors + second.LiveActors == 1, "one tenant reservation winner");
+            var owner = left is null ? second : first;
+            var actor = left ?? right ?? throw new Exception("missing winner");
+            var done = owner.ObserveTermination(actor);
+            owner.Stop(actor);
+            Require(done.Wait(5000) && gate.Usage == default &&
+                first.NativeReservedBytes == 0 && second.NativeReservedBytes == 0,
+                "tenant reservation reusable after contested stop");
+        }
+        Console.WriteLine("ACTOR_CONCURRENT_TENANT_QUOTA_PASS");
     }
 
     private static void SpawnQuotaTracksPhysicalOwnership()
@@ -974,14 +1044,14 @@ internal static class ActorRuntimeSelfTest
     private static ActorRuntimeOptions Options(
         int ioBytes = 64 * 1024 * 1024, int ioRecords = 65_536,
         ActorSpawnQuotaGate? quota = null, long nativeBytes = 1024 * 1024,
-        int nativeSlotBytes = 0) => new()
+        int nativeSlotBytes = 0, int mailboxBytes = 1024 * 1024) => new()
     {
         MaxIoQueuedBytes = ioBytes,
         MaxIoQueuedRecords = ioRecords,
         MaxActors = 32,
         MessagesPerDispatch = 16,
         MailboxMessages = 256,
-        MailboxBytes = 1024 * 1024,
+        MailboxBytes = mailboxBytes,
         ActorPersistentBytes = 4096,
         ActorScratchBytes = 512,
         ActorMaxAllocations = 64,
