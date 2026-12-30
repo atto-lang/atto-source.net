@@ -10,6 +10,29 @@ namespace Ores.Net.Compiler;
 /// </summary>
 internal static class ContextualTaskBoundary
 {
+    // Generated subset of atto-common-source DiagnosticCodes.cs
+    private const string E_BANG_KEYWORD_WHITESPACE = "E_BANG_KEYWORD_WHITESPACE";
+    private const string E_REMOVED_RT_FAIL = "E_REMOVED_RT_FAIL";
+
+    internal static void CheckBangSeparator(string source, string word, int index, int offset)
+    {
+        if (index >= source.Length || source[index] != '!' ||
+            word is not ("trap" or "throw" or "raise" or "panic" or "copy" or "take" or
+                "move" or "borrow" or "share" or "pin" or "drop" or "pipe" or "rpipe" or
+                "stop" or "expand"))
+            return;
+        var suffix = source.AsSpan(index);
+        if (suffix.StartsWith("!=", StringComparison.Ordinal) ||
+            (suffix.StartsWith("!eq", StringComparison.Ordinal) &&
+                PortableUnicodeIdentifier.PartWidth(source, index + 3) == 0))
+            return;
+        bool extended = (word == "copy" && suffix.StartsWith("!!", StringComparison.Ordinal)) ||
+                        (word == "trap" && suffix.StartsWith("!?", StringComparison.Ordinal));
+        int after = index + (extended ? 2 : 1);
+        if (after >= source.Length || source[after] is not (' ' or '\t' or '\r' or '\n' or '\v' or '\f'))
+            throw new FormatException($"{E_BANG_KEYWORD_WHITESPACE}: whitespace required after bang keyword at offset {offset}");
+    }
+
     internal static bool OpensBlock(string source, int index)
     {
         int next = SkipTrivia(source, index);
@@ -21,7 +44,7 @@ internal static class ContextualTaskBoundary
         int next = SkipTrivia(source, index);
         if (source.AsSpan(next).StartsWith("fail", StringComparison.Ordinal) &&
             PortableUnicodeIdentifier.PartWidth(source, next + 4) == 0)
-            throw new FormatException($"E_REMOVED_RT_FAIL: use typed throw! or raise! at offset {offset}");
+            throw new FormatException($"{E_REMOVED_RT_FAIL}: use typed throw! or raise! at offset {offset}");
     }
 
     private static int SkipTrivia(string source, int index)
