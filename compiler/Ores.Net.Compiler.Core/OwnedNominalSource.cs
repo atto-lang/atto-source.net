@@ -122,7 +122,23 @@ public static partial class OresStructuredParser
         private enum CallLabelKind { None, Ordinal, Declaration }
         private sealed record Field(string Name, NominalType Type, bool Public, bool Rebind, bool Writable, string? Default,
             bool FreshNominalDefault = false);
-        private sealed record Parameter(string Name, NominalType Type, ParameterMode Mode, string? NamedLifetime = null);
+        // `Transfer` marks a `mut` or `rebind` formal: the call may pass ownership
+        // with take!. `At` is the formal's name token.
+        private sealed record Parameter(string Name, NominalType Type, ParameterMode Mode, string? NamedLifetime = null,
+            bool Transfer = false, bool Rebind = false, bool Writable = true, int At = -1)
+        {
+            // An owned argument moves into a formal that accepts ownership,
+            // also when its body only borrows.
+            internal Parameter For(string argument) =>
+                Transfer && argument is ("take!" or "new") ? this with { Mode = ParameterMode.Take } : this;
+
+            // An implementation accepts every loan and every transfer that its
+            // interface accepts.
+            internal bool Implements(Parameter required) => Type == required.Type &&
+                (required.Mode == ParameterMode.Take
+                    ? Mode == ParameterMode.Take || Transfer
+                    : Mode == required.Mode && (Transfer || !required.Transfer));
+        }
         private sealed record Method(string Name, string Unit, string? Owner, bool Public, bool MutableReceiver, bool Routine,
             NominalType Result, IReadOnlyList<Parameter> Parameters, int BodyStart, int BodyEnd,
             bool Constructor = false, bool Static = false, bool ExpressionBody = false,
@@ -609,6 +625,15 @@ public static partial class OresStructuredParser
             {
                 do
                 {
+                    // `rebind` is a type name when only a formal name follows it.
+                    bool rebind = Current.Text == "rebind" && index + 2 < tokens.Count &&
+                        tokens[index + 2].Text is not ("," or ")");
+                    if (rebind)
+                    {
+                        index++;
+                        if (Current.Text is "take!" or "borrow!" or "share!" or "copy!")
+                            throw Error("SIGNATURE", "an ownership operator belongs at the call, not in a rebind formal");
+                    }
                     bool take = Take("take!");
                     bool borrow = !take && Take("borrow!");
                     bool mutable = Take("mut");
@@ -618,13 +643,20 @@ public static partial class OresStructuredParser
                         throw Error("BORROW", "mutable loan requires an exclusively owned mutable referent");
                     if (type.Copy && (take || borrow))
                         throw Error("BORROW", "scalar formals take value copies");
+                    int parameterAt = index;
                     string parameterName = Name();
                     if (instance && parameterName == receiverName ||
                         parameters.Any(parameter => parameter.Name == parameterName))
                         throw Error("DUPLICATE", "parameter " + parameterName);
+                    bool transfer = !type.Copy && !take && !borrow && (mutable || rebind);
+                    // Without a body nothing shows whether `rebind` keeps the
+                    // value. An exclusive loan cannot cross a suspension.
+                    bool keeps = take || transfer && (signatureOnly && rebind || suspend && mutable ||
+                        keptParameters.Contains((currentScope.Unit.Identity, parameterAt)));
                     parameters.Add(new Parameter(parameterName, type,
-                        type.Copy ? ParameterMode.Value : take ? ParameterMode.Take :
-                            mutable ? ParameterMode.MutBorrow : ParameterMode.Borrow));
+                        type.Copy ? ParameterMode.Value : keeps ? ParameterMode.Take :
+                            mutable ? ParameterMode.MutBorrow : ParameterMode.Borrow,
+                        Transfer: transfer, Rebind: rebind, Writable: take || mutable, At: parameterAt));
                 } while (Take(","));
                 Expect(")");
             }
@@ -898,8 +930,8 @@ public static partial class OresStructuredParser
                                 candidate.Result == required.Result &&
                                 (candidate.MutableReceiver == required.MutableReceiver ||
                                     receiverTrial is not null && candidate.ImplicitReceiver) &&
-                                candidate.Parameters.Select(parameter => (parameter.Type, parameter.Mode))
-                                    .SequenceEqual(required.Parameters.Select(parameter => (parameter.Type, parameter.Mode)))))
+                                candidate.Parameters.Count == required.Parameters.Count &&
+                                candidate.Parameters.Zip(required.Parameters).All(pair => pair.First.Implements(pair.Second))))
                             throw Error("TYPE", "missing conforming interface method " + required.Name);
                     }
                 }
@@ -990,7 +1022,7 @@ public static partial class OresStructuredParser
 
         internal string Emit(bool allowLibrary = false)
         {
-            if (receiverTrial is null) InferWritingReceivers(allowLibrary);
+            if (receiverTrial is null) InferFromBodies(allowLibrary);
             Prepare(allowLibrary);
             Line(0, "// Generated from checked Atto nominal ownership and types.");
             Line(0, "#nullable enable");
@@ -1356,8 +1388,8 @@ public static partial class OresStructuredParser
                 foreach (Field field in classes[declaration.Owner!].Fields)
                     if (field.Default is not null) initializedFields.Add(field.Name);
             foreach (Parameter parameter in declaration.Parameters)
-                Bind(parameter.Name, parameter.Type, parameter.Mode == ParameterMode.Take, false,
-                    parameter.Mode is ParameterMode.Take or ParameterMode.MutBorrow && !parameter.Type.Shared,
+                Bind(parameter.Name, parameter.Type, parameter.Mode == ParameterMode.Take, parameter.Rebind && parameter.Type.Copy,
+                    parameter.Mode is (ParameterMode.Take or ParameterMode.MutBorrow) && parameter.Writable && !parameter.Type.Shared,
                     reportParameter: true);
             bool localActor = declaration.ActorKey is { } key && localActors.ContainsKey(key);
             Binding? hookMail = declaration.ActorHook || declaration.ActorHelper
@@ -2983,7 +3015,8 @@ public static partial class OresStructuredParser
             if (stageArguments is not null)
             {
                 if (target.Result.Void || target.Owner is not null || parking || inStateGuard || HasActiveLocalLoans || callLoans.Count != 0 ||
-                    target.Parameters.Any(parameter => parameter.Mode is ParameterMode.Borrow or ParameterMode.MutBorrow))
+                    scopedLoan || target.Parameters.Any(parameter => !parameter.Transfer &&
+                        parameter.Mode is (ParameterMode.Borrow or ParameterMode.MutBorrow)))
                     throw Error("EFFECT", "stage suspended function requires transferred or copied arguments and a typed result");
                 string context = CurrentActorMail().Code;
                 if (stageArguments.Count == 0) code = $"{context}.StartOperation(() => {code})";
@@ -3097,10 +3130,14 @@ public static partial class OresStructuredParser
                         }
                         else if (sawNamed)
                             throw Error("CALL", "positional argument cannot follow a named argument");
-                        Parameter parameter = formal[slot];
+                        Parameter parameter = formal[slot].For(Current.Text);
+                        if (parameter != formal[slot])
+                            borrowObserver?.Unavailable("transfer into a formal that only borrows");
                         if (supplied[slot]) throw Error("CALL", "duplicate argument " + parameter.Name);
                         supplied[slot] = true;
                         Value value = Expression(expected: parameter.Type, argumentMode: parameter.Mode);
+                        if (parameter.Transfer && parameter.Mode == ParameterMode.Take && value.Mode != Access.Owned)
+                            throw Error("OWNERSHIP", $"the body keeps parameter {parameter.Name}, so a loan is not enough; pass it with take!");
                         value = CheckArgument(value, parameter.Type, parameter.Mode);
                         bool terminalTransfer = parameter.Mode == ParameterMode.TerminalExchange && value.Mode == Access.Owned;
                         if (!terminalTransfer && parameter.Mode is ParameterMode.Borrow or ParameterMode.MutBorrow or ParameterMode.TerminalExchange)
@@ -3172,7 +3209,7 @@ public static partial class OresStructuredParser
             if (mode == ParameterMode.Borrow && type.Owned)
             {
                 if (value.ExplicitOwnershipTransfer)
-                    throw Error("BORROW", "ownership transfer cannot initialize a readonly loan formal");
+                    throw Error("BORROW", "ownership transfer cannot initialize a readonly loan formal; declare it mut or rebind");
                 if (value.Binding is null && !IsProvenBorrowTemporary(value))
                     throw Error("BORROW", "E_BORROW_AMBIGUOUS: borrowed argument requires a proven live place or independently owned temporary");
             }

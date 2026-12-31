@@ -48,6 +48,12 @@ if (args is ["--temporal-rank-mut"])
     return;
 }
 
+if (args is ["--owned-nominal-call-site-ownership"])
+{
+    OwnedNominalCallSiteOwnershipTests.Run();
+    Console.WriteLine("NET_OWNED_NOMINAL_CALL_SITE_OWNERSHIP_PASS");
+    return;
+}
 if (args is ["--owned-nominal-receivers"])
 {
     OwnedNominalReceiverTests.Run();
@@ -1795,6 +1801,7 @@ SuiteLedger.Run("OwnedNominalSuspendingLoanTests.Run", () => OwnedNominalSuspend
 SuiteLedger.Run("OwnedNominalControlMoveTests.Run", () => OwnedNominalControlMoveTests.Run());
 SuiteLedger.Run("OwnedNominalLocalAuthorityTests.Run", () => OwnedNominalLocalAuthorityTests.Run());
 SuiteLedger.Run("OwnedNominalReceiverTests.Run", () => OwnedNominalReceiverTests.Run());
+SuiteLedger.Run("OwnedNominalCallSiteOwnershipTests.Run", () => OwnedNominalCallSiteOwnershipTests.Run());
 SuiteLedger.Run("OwnedNominalLifetimeTests.Run", () => OwnedNominalLifetimeTests.Run());
 SuiteLedger.Run("OwnedNominalBorrowReportTests.Run", () => OwnedNominalBorrowReportTests.Run());
 SuiteLedger.Run("OwnedNominalTcpSourceTests.Run", () => OwnedNominalTcpSourceTests.Run());
