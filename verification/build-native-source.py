@@ -58,6 +58,7 @@ def main():
     <StripSymbols>true</StripSymbols>
   </PropertyGroup>
   <ItemGroup>
+    <RuntimeHostConfigurationOption Include="System.Threading.ThreadPool.UnfairSemaphoreSpinLimit" Value="0" />
     <ProjectReference Include="{escape(str(runtime))}" />
   </ItemGroup>
 </Project>

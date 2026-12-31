@@ -45,24 +45,46 @@ public sealed class HostContinuationScheduler : TaskScheduler, IDisposable
                 return;
             }
             ++_pending;
-            if (_submit(() => Execute(task))) return;
-            --_pending;
-            throw new InvalidOperationException("Host continuation scheduler closed");
         }
+        // The pending count keeps Dispose out, so submission needs no lock:
+        // holding it here would block every carrier finishing a continuation.
+        bool submitted = false;
+        try
+        {
+            submitted = _submit(() => Execute(task));
+        }
+        finally
+        {
+            if (!submitted) ReleaseUnsubmitted();
+        }
+        if (!submitted) throw new InvalidOperationException("Host continuation scheduler closed");
+    }
+
+    // Continuations may already be waiting for the place a failed submission
+    // held. Nothing else is bound to run them, so finish them on this thread.
+    private void ReleaseUnsubmitted()
+    {
+        Task? next;
+        lock (_gate)
+            if (!_overflow.TryDequeue(out next)) --_pending;
+        if (next is not null) Execute(next);
     }
 
     private void Execute(Task task)
     {
-        Task? orphan = null;
+        Task? next;
+        // Hand this reserved place to the oldest waiting continuation. The
+        // place stays counted, so Dispose cannot run before it is submitted.
         lock (_gate)
+            if (!_overflow.TryDequeue(out next)) --_pending;
+        if (next is not null)
         {
-            // Hand this reserved place to the oldest waiting continuation.
-            if (!_overflow.TryDequeue(out Task? next)) --_pending;
-            else if (!_submit(() => Execute(next))) orphan = next;
+            Task waiting = next;
+            if (_submit(() => Execute(waiting))) next = null;
         }
         TryExecuteTask(task);
         // The carrier pool closed: finish accepted work on this carrier.
-        if (orphan is not null) Execute(orphan);
+        if (next is not null) Execute(next);
     }
 
     protected override bool TryExecuteTaskInline(Task task, bool taskWasPreviouslyQueued) => false;
