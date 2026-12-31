@@ -10,7 +10,7 @@ public static partial class OresStructuredParser
         private Dictionary<string, int>? returnedReadLastMention;
 
         private Method ReadReturnedFieldLoan(string name, NominalType referent, IReadOnlyList<Parameter> parameters,
-            string? owner, bool isPublic, bool mutableReceiver, bool routine, bool constructor, bool staticMethod,
+            string? owner, bool isPublic, string receiverName, bool mutableReceiver, bool routine, bool constructor, bool staticMethod,
             bool suspend, string? actorKey, bool signatureOnly)
         {
             bool receiverOrigin = owner is not null && !mutableReceiver && parameters.Count == 0;
@@ -20,7 +20,7 @@ public static partial class OresStructuredParser
                 actorKey is not null || signatureOnly || name == "main")
                 throw Error("LIFETIME", "returned field Borrow requires one readonly source in a synchronous function or method");
 
-            string origin = receiverOrigin ? "self" : parameters[0].Name;
+            string origin = receiverOrigin ? receiverName : parameters[0].Name;
             Expect("{");
             int start = index;
             Expect("return");
@@ -35,7 +35,8 @@ public static partial class OresStructuredParser
             int end = index;
             Expect("}");
             return new Method(name, currentScope.Unit.Identity, owner, isPublic, false, false,
-                referent, parameters, start, end, FieldLoan: new ReturnedFieldLoan(origin, field));
+                referent, parameters, start, end, FieldLoan: new ReturnedFieldLoan(origin, field),
+                ReceiverName: receiverName);
         }
 
         private void ValidateReturnedFieldLoan(Method declaration)
