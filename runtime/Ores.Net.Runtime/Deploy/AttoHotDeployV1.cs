@@ -21,6 +21,8 @@ public static class AttoDeployRouteV1
     public const int ResourceLimit = 8;
     /// <summary>Schema-changing candidate has no reverse migrator (v1): promote-all or abort-before-routing.</summary>
     public const int RollbackUnavailable = 9;
+    /// <summary>The member may not take new work: stopped, or on a fenced or failed candidate.</summary>
+    public const int NoEligibleRoute = 10;
 
     public const int Buckets = 10_000;
 

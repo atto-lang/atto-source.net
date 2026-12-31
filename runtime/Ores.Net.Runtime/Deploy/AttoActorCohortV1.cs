@@ -13,6 +13,53 @@ public sealed record AttoCohortMemberV1(ulong Key, int Bucket, OresVmHost.ActorT
 /// <summary>Outcome of a restart; <see cref="Replacement"/> is null unless the status is Ok.</summary>
 public sealed record AttoCohortRestartV1(int Status, OresVmHost.ActorTicket? Replacement, long Image);
 
+/// <summary>How to roll a candidate out automatically.</summary>
+/// <param name="StepsBps">Traffic steps, strictly increasing, 1 to 16 of them, the last 10000.</param>
+/// <param name="MinSamples">Turns the candidate must finish in a step before the next one, at least 1.</param>
+/// <param name="MaxTicks">Ticks a step may take before it counts as failed, at least 1.</param>
+/// <param name="MaxFailures">Failures tolerated over the whole rollout.</param>
+/// <param name="Healthy">Asked about members that have finished a turn on the candidate; false, or an
+/// exception, is a failure. Runs on the caller of TickCanary or TryEnqueue, without locks. Null to judge
+/// by faults and refused switches only.</param>
+public sealed record AttoCanaryPolicyV1(IReadOnlyList<int> StepsBps, long MinSamples, long MaxTicks,
+    long MaxFailures, Func<AttoCohortMemberV1, bool>? Healthy = null)
+{
+    public const int MaxSteps = 16;
+
+    /// <summary>Copied, so a later change by the caller cannot alter a running rollout.</summary>
+    public IReadOnlyList<int> StepsBps { get; } = StepsBps.ToArray();
+
+    internal bool Valid()
+    {
+        if (StepsBps.Count is < 1 or > MaxSteps || MinSamples < 1 || MaxTicks < 1 || MaxFailures < 0
+            || StepsBps[^1] != AttoDeployRouteV1.Buckets) return false;
+        var previous = 0;
+        foreach (var bps in StepsBps) {
+            if (!AttoCanaryControlV1.StepValid(previous, bps)) return false;
+            previous = bps;
+        }
+        return true;
+    }
+}
+
+public enum AttoCanaryPhaseV1
+{
+    Idle, Running,
+    /// <summary>Routed back to stable; some actor still runs the candidate. Keep ticking.</summary>
+    RollingBack,
+    Promoted, RolledBack,
+    /// <summary>A schema-changing candidate failed and cannot go back. It is fenced; an operator must decide.</summary>
+    Halted
+}
+
+/// <param name="Status">Result of the call that returned this report.</param>
+/// <param name="OnCandidate">Members routed to the candidate.</param>
+/// <param name="Samples">Turns the candidate finished in this step.</param>
+/// <param name="Failures">Candidate failures over the whole rollout.</param>
+/// <param name="Fenced">TryEnqueue refuses new messages for candidate members.</param>
+public sealed record AttoCanaryReportV1(int Status, AttoCanaryPhaseV1 Phase, int Step, long CandidateBps,
+    int OnCandidate, long Samples, long Failures, bool Fenced, long RoutingEpoch);
+
 /// <summary>
 /// Same-process canary cohort for hosted source actors: the .NET counterpart
 /// of LLVM's and Java's AttoActorCohortV1. It joins existing parts and adds no
@@ -37,8 +84,17 @@ public sealed record AttoCohortRestartV1(int Status, OresVmHost.ActorTicket? Rep
 /// instead, as on LLVM and Java: its state and queued mail are gone, and only
 /// RestartMember, on the image routed now, serves the key again.</para>
 ///
+/// <para><b>Automatic canary.</b> <see cref="StartCanary"/> hands routing to a
+/// controller that raises traffic step by step, promotes after the last step,
+/// and rolls back on failures or a missed deadline (shared contract
+/// stdlib/core/canary_control.atto). It has no thread and no clock: it acts
+/// only inside <see cref="TickCanary"/>, which the host's control loop calls
+/// with its own time. Until it ends, SetTraffic, Promote and Abort return
+/// Busy. <see cref="TryEnqueue"/> never admits a message to a candidate the
+/// controller has given up on.</para>
+///
 /// <para>All of a member's dispatches must go through the cohort. Not
-/// provided: health evaluation, automatic rollback, durable state, or
+/// provided: durable state (a rollout does not survive the process), or
 /// unloading code. Ledgers are per cohort.</para>
 /// </summary>
 public sealed class AttoActorCohortV1
@@ -69,6 +125,21 @@ public sealed class AttoActorCohortV1
         public string LastFailure = "";
         /// <summary>Image whose switch was refused: not retried on every dispatch.</summary>
         public long RefusedImage;
+        /// <summary>Turns finished on the candidate of the current automatic rollout.</summary>
+        public long CanaryTurns;
+        /// <summary>Its failure is counted, or is not the candidate's.</summary>
+        public bool FaultCounted;
+    }
+
+    /// <summary>One automatic rollout. Guarded by the gate.</summary>
+    private sealed class Canary(AttoCanaryPolicyV1 policy, long image, long now)
+    {
+        public readonly AttoCanaryPolicyV1 Policy = policy;
+        public readonly long Image = image;
+        public AttoCanaryPhaseV1 Phase = AttoCanaryPhaseV1.Running;
+        public int Step;
+        public long StepStart = now, LastTick = now, Samples, Failures;
+        public bool Fenced, Ticking;
     }
 
     private readonly object _gate = new();
@@ -80,6 +151,8 @@ public sealed class AttoActorCohortV1
     private readonly Dictionary<long, Image> _images = new();
     private readonly Dictionary<ulong, Slot> _members = new();
     private long _nextImageId = 1;
+    /// <summary>The latest automatic rollout of the current candidate, or null.</summary>
+    private volatile Canary? _canary;
 
     public AttoActorCohortV1(OresVmHost host, OresVmHost.ActorScheduler scheduler,
         OresVmHost.IsolateHandle isolate, ulong salt, ActorCodeGenerationV1 stable)
@@ -177,7 +250,10 @@ public sealed class AttoActorCohortV1
             var status = migrates
                 ? _routing.StageMigrating(image.Id, true, true)
                 : _routing.Stage(image.Id, true);
-            if (status == AttoDeployRouteV1.Ok) image.Ledger.AddReference();
+            if (status == AttoDeployRouteV1.Ok) {
+                image.Ledger.AddReference();
+                _canary = null; // a new candidate has no history and no fence
+            }
             return status;
         }
     }
@@ -205,29 +281,35 @@ public sealed class AttoActorCohortV1
     /// <summary>Route <paramref name="bps"/> basis points of keys to the candidate, by compare-and-swap.</summary>
     public int SetTraffic(long bps, long expectedEpoch)
     {
-        lock (_gate) return _routing.SetTraffic(bps, expectedEpoch);
+        lock (_gate) return CanaryOwnsRouting ? AttoDeployRouteV1.Busy : _routing.SetTraffic(bps, expectedEpoch);
     }
 
     /// <summary>Make a fully rolled-out candidate stable. The old stable image stays until unleased.</summary>
     public int Promote(long expectedEpoch)
     {
-        lock (_gate) {
-            var previous = _images[_routing.Stable];
-            var status = _routing.Promote(expectedEpoch);
-            if (status == AttoDeployRouteV1.Ok) previous.Ledger.DropReference();
-            return status;
-        }
+        lock (_gate) return CanaryOwnsRouting ? AttoDeployRouteV1.Busy : PromoteLocked(expectedEpoch);
+    }
+
+    private int PromoteLocked(long expectedEpoch)
+    {
+        var previous = _images[_routing.Stable];
+        var status = _routing.Promote(expectedEpoch);
+        if (status == AttoDeployRouteV1.Ok) previous.Ledger.DropReference();
+        return status;
     }
 
     /// <summary>Drop a candidate that has no traffic. Its image stays until unleased.</summary>
     public int Abort(long expectedEpoch)
     {
-        lock (_gate) {
-            _images.TryGetValue(_routing.Candidate, out var candidate);
-            var status = _routing.Abort(expectedEpoch);
-            if (status == AttoDeployRouteV1.Ok) candidate!.Ledger.DropReference();
-            return status;
-        }
+        lock (_gate) return CanaryOwnsRouting ? AttoDeployRouteV1.Busy : AbortLocked(expectedEpoch);
+    }
+
+    private int AbortLocked(long expectedEpoch)
+    {
+        _images.TryGetValue(_routing.Candidate, out var candidate);
+        var status = _routing.Abort(expectedEpoch);
+        if (status == AttoDeployRouteV1.Ok) candidate!.Ledger.DropReference();
+        return status;
     }
 
     /// <summary>Admit one message for this key's actor.</summary>
@@ -252,8 +334,13 @@ public sealed class AttoActorCohortV1
         lock (slot.Turn) {
             if (slot.Faulted || slot.Retired) throw new InvalidOperationException("cohort member faulted; restart it");
             Adopt(slot, retryRefused: false);
-            try { return slot.Route.DispatchNext(); }
+            try {
+                var reply = slot.Route.DispatchNext();
+                if (_canary is not null) CountTurn(slot);
+                return reply;
+            }
             catch when (slot.Faulted) {
+                lock (_gate) if (RunsCanary(slot)) Fault(slot);
                 TryRetire(slot);
                 throw;
             }
@@ -301,6 +388,7 @@ public sealed class AttoActorCohortV1
                 target.Ledger.ReleaseLease();
                 slot.LastFailure = $"{result.Status}: {result.Detail}";
                 slot.RefusedImage = result.Status == Status.Busy ? 0 : target.Id;
+                if (slot.RefusedImage != 0 && slot.RefusedImage == _canary?.Image) Fault(slot);
                 return false;
             }
             slot.Installed!.Ledger.ReleaseLease();
@@ -344,6 +432,8 @@ public sealed class AttoActorCohortV1
             if (!slot.Faulted || !TryRetire(slot)) return new(AttoDeployRouteV1.Busy, null, 0);
             lock (_gate) {
                 if (!ReferenceEquals(_members[key], slot)) return new(AttoDeployRouteV1.BadMember, null, 0);
+                // Losing a candidate member is a failure, whatever the reason.
+                if (_routing.MemberImage(slot.Bucket) == _canary?.Image) Fault(slot);
                 var fresh = Spawn(key, slot.Bucket, newActorId);
                 return new(AttoDeployRouteV1.Ok, fresh.Actor, fresh.Installed!.Id);
             }
@@ -372,12 +462,244 @@ public sealed class AttoActorCohortV1
 
     public AttoCohortMemberV1 Member(ulong key)
     {
+        lock (_gate) return View(Find(key));
+    }
+
+    // ---- automatic canary controller ----------------------------------------
+
+    /// <summary>Under the gate.</summary>
+    private bool CanaryOwnsRouting =>
+        _canary is { Phase: AttoCanaryPhaseV1.Running or AttoCanaryPhaseV1.RollingBack };
+
+    /// <summary>Under the gate. The image that ran the turn is what counts, not the one routed.</summary>
+    private bool RunsCanary(Slot slot) => _canary is not null && !slot.Retired && slot.Installed?.Id == _canary.Image;
+
+    /// <summary>Under the gate.</summary>
+    private bool OnCanary(Slot slot) => _canary is not null && _routing.Stable != _canary.Image
+        && (_routing.MemberImage(slot.Bucket) == _canary.Image || RunsCanary(slot));
+
+    private void CountTurn(Slot slot)
+    {
         lock (_gate) {
-            var slot = Find(key);
-            var routed = _routing.MemberImage(slot.Bucket);
-            return new(key, slot.Bucket, slot.Actor, routed, slot.Installed?.Id ?? 0,
-                _routing.Candidate != 0 && routed == _routing.Candidate, slot.Faulted, slot.LastFailure);
+            if (_canary is not { Phase: AttoCanaryPhaseV1.Running } || !RunsCanary(slot)) return;
+            slot.CanaryTurns++;
+            _canary.Samples++;
         }
+    }
+
+    /// <summary>Under the gate. Counts one failure per incarnation, and fences at once when that is too many.</summary>
+    private void Fault(Slot slot)
+    {
+        if (_canary is not { Phase: AttoCanaryPhaseV1.Running } canary || slot.FaultCounted) return;
+        slot.FaultCounted = true;
+        if (++canary.Failures > canary.Policy.MaxFailures) canary.Fenced = true;
+    }
+
+    /// <summary>Under the gate. A member already dead when traffic reaches it did not fail on the candidate.</summary>
+    private void ExcuseTheDead(long previousBps)
+    {
+        foreach (var slot in _members.Values)
+            if ((slot.Faulted || slot.Retired) && !AttoDeployRouteV1.RoutesToCandidate(slot.Bucket, previousBps))
+                slot.FaultCounted = true;
+    }
+
+    /// <summary>Under the gate.</summary>
+    private AttoCanaryReportV1 Report(int status) => _canary is not { } canary
+        ? new(status, AttoCanaryPhaseV1.Idle, 0, _routing.TrafficBps, 0, 0, 0, false, _routing.RoutingEpoch)
+        : new(status, canary.Phase, canary.Step, _routing.TrafficBps,
+            _routing.Candidate == canary.Image
+                ? _members.Values.Count(slot => _routing.MemberImage(slot.Bucket) == canary.Image) : 0,
+            canary.Samples, canary.Failures, canary.Fenced, _routing.RoutingEpoch);
+
+    /// <summary>
+    /// Roll the staged candidate out automatically, beginning with the first
+    /// step's traffic. <paramref name="now"/> is in the host's ticks, any
+    /// unit, never decreasing. Busy while a rollout runs, or while any member
+    /// is routed to or still runs the candidate.
+    /// </summary>
+    public AttoCanaryReportV1 StartCanary(AttoCanaryPolicyV1 policy, long now, long expectedEpoch)
+    {
+        ArgumentNullException.ThrowIfNull(policy);
+        lock (_gate) {
+            if (now < 0 || !policy.Valid()) return Report(AttoDeployRouteV1.InvalidArgument);
+            if (CanaryOwnsRouting) return Report(AttoDeployRouteV1.Busy);
+            if (expectedEpoch != _routing.RoutingEpoch) return Report(AttoDeployRouteV1.StaleEpoch);
+            var image = _routing.Candidate;
+            if (image == 0) return Report(AttoDeployRouteV1.NoCandidate);
+            if (_routing.TrafficBps != 0 || _images[image].Ledger.LeaseCount != 0) return Report(AttoDeployRouteV1.Busy);
+            var status = _routing.SetTraffic(policy.StepsBps[0], expectedEpoch);
+            if (status != AttoDeployRouteV1.Ok) return Report(status);
+            _canary = new Canary(policy, image, now);
+            foreach (var slot in _members.Values) {
+                slot.CanaryTurns = 0;
+                slot.FaultCounted = false;
+                slot.RefusedImage = 0;
+            }
+            ExcuseTheDead(0);
+            return Report(AttoDeployRouteV1.Ok);
+        }
+    }
+
+    /// <summary>
+    /// Move idle members to their routed image, then take at most one
+    /// decision: hold, next step, promote, or roll back. Call it regularly
+    /// from the host's control loop. It never waits for a running turn.
+    /// InvalidArgument if time went backwards, Busy if another tick is in
+    /// progress.
+    /// </summary>
+    public AttoCanaryReportV1 TickCanary(long now)
+    {
+        Canary canary;
+        Slot[] slots;
+        lock (_gate) {
+            if (_canary is null) return Report(AttoDeployRouteV1.NoCandidate);
+            canary = _canary;
+            if (now < canary.LastTick) return Report(AttoDeployRouteV1.InvalidArgument);
+            if (!CanaryOwnsRouting) return Report(AttoDeployRouteV1.Ok);
+            if (canary.Ticking) return Report(AttoDeployRouteV1.Busy);
+            canary.LastTick = now;
+            canary.Ticking = true;
+            slots = _members.Values.ToArray();
+        }
+        try {
+            AdoptIdle(slots, canary);
+            var sick = canary.Policy.Healthy is null ? [] : slots.Where(slot => !Judge(slot, canary)).ToList();
+            lock (_gate) {
+                if (!ReferenceEquals(_canary, canary) || !CanaryOwnsRouting)
+                    return Report(AttoDeployRouteV1.Ok); // cancelled meanwhile
+                foreach (var slot in sick) Fault(slot);
+                return Report(canary.Phase == AttoCanaryPhaseV1.Running ? Decide(canary, now) : FinishRollback(canary));
+            }
+        }
+        finally {
+            lock (_gate) canary.Ticking = false;
+        }
+    }
+
+    /// <summary>
+    /// Without the gate. A member in a turn adopts at its next dispatch or tick.
+    /// Only a rollback retries refused switches by itself.
+    /// </summary>
+    private void AdoptIdle(Slot[] slots, Canary canary)
+    {
+        foreach (var slot in slots) {
+            if (!Monitor.TryEnter(slot.Turn)) continue;
+            try {
+                if (!slot.Faulted && !slot.Retired)
+                    Adopt(slot, retryRefused: canary.Phase == AttoCanaryPhaseV1.RollingBack);
+            }
+            finally { Monitor.Exit(slot.Turn); }
+        }
+    }
+
+    /// <summary>Without the gate. True unless the host's health check fails a member it can judge.</summary>
+    private bool Judge(Slot slot, Canary canary)
+    {
+        AttoCohortMemberV1 member;
+        lock (_gate) {
+            if (canary.Policy.Healthy is null || canary.Phase != AttoCanaryPhaseV1.Running || slot.CanaryTurns == 0
+                || slot.FaultCounted || !RunsCanary(slot)) return true;
+            member = View(slot);
+        }
+        try { return canary.Policy.Healthy(member); }
+        catch (Exception) { return false; } // no answer is not health
+    }
+
+    /// <summary>Under the gate; the rollout is running.</summary>
+    private int Decide(Canary canary, long now)
+    {
+        var routed = _members.Values.Where(slot => _routing.MemberImage(slot.Bucket) == canary.Image).ToList();
+        // A schema change is final once promoted, so every live member must have migrated first.
+        var unadopted = _routing.CandidateMigrates
+            && routed.Any(slot => !slot.Faulted && !slot.Retired && !RunsCanary(slot));
+        switch (AttoCanaryControlV1.Decide(routed.Count, canary.Failures, canary.Policy.MaxFailures,
+            unadopted ? 0 : canary.Samples, canary.Policy.MinSamples, now - canary.StepStart, canary.Policy.MaxTicks)) {
+            case AttoCanaryControlV1.Hold: return AttoDeployRouteV1.Ok;
+            case AttoCanaryControlV1.Rollback: return RollBack(canary);
+        }
+        if (canary.Step + 1 == canary.Policy.StepsBps.Count) {
+            var promoted = PromoteLocked(_routing.RoutingEpoch);
+            if (promoted == AttoDeployRouteV1.Ok) canary.Phase = AttoCanaryPhaseV1.Promoted;
+            return promoted;
+        }
+        var previous = _routing.TrafficBps;
+        var status = _routing.SetTraffic(canary.Policy.StepsBps[canary.Step + 1], _routing.RoutingEpoch);
+        if (status == AttoDeployRouteV1.Ok) {
+            ExcuseTheDead(previous);
+            canary.Step++;
+            canary.StepStart = now;
+            canary.Samples = 0;
+        }
+        return status;
+    }
+
+    /// <summary>Under the gate.</summary>
+    private int RollBack(Canary canary)
+    {
+        canary.Fenced = true; // before any routing change
+        if (_routing.CandidateMigrates) {
+            canary.Phase = AttoCanaryPhaseV1.Halted;
+            return AttoDeployRouteV1.RollbackUnavailable;
+        }
+        canary.Phase = AttoCanaryPhaseV1.RollingBack;
+        return FinishRollback(canary);
+    }
+
+    /// <summary>Under the gate.</summary>
+    private int FinishRollback(Canary canary)
+    {
+        if (_routing.TrafficBps != 0) {
+            var status = _routing.SetTraffic(0, _routing.RoutingEpoch);
+            if (status != AttoDeployRouteV1.Ok) return status;
+        }
+        if (_members.Values.Any(slot => !slot.Faulted && RunsCanary(slot))) return AttoDeployRouteV1.Ok;
+        var aborted = AbortLocked(_routing.RoutingEpoch);
+        if (aborted == AttoDeployRouteV1.Ok) canary.Phase = AttoCanaryPhaseV1.RolledBack;
+        return aborted;
+    }
+
+    /// <summary>
+    /// Roll back now. NoCandidate if no rollout is running. Keep ticking until
+    /// the phase is RolledBack.
+    /// </summary>
+    public AttoCanaryReportV1 CancelCanary()
+    {
+        lock (_gate)
+            return CanaryOwnsRouting ? Report(RollBack(_canary!)) : Report(AttoDeployRouteV1.NoCandidate);
+    }
+
+    /// <summary>
+    /// Admit one message for this key's actor if its image may take new work.
+    /// NoEligibleRoute when the actor is gone, or is on a candidate that is
+    /// fenced or has failed in this actor; the message is then not sent
+    /// anywhere. A message admitted before a fence is not recalled. Throws, as
+    /// Enqueue does, when the host's mail quota is used up.
+    /// </summary>
+    public int TryEnqueue(ulong key)
+    {
+        Slot? slot;
+        Canary? judge;
+        lock (_gate) {
+            if (!_members.TryGetValue(key, out slot)) return AttoDeployRouteV1.BadMember;
+            var on = OnCanary(slot);
+            if (!AttoCanaryControlV1.Admits(on, on && _canary!.Fenced, slot.Faulted || slot.Retired, slot.FaultCounted))
+                return AttoDeployRouteV1.NoEligibleRoute;
+            judge = on ? _canary : null;
+        }
+        if (judge is not null && !Judge(slot, judge)) {
+            lock (_gate) if (ReferenceEquals(_canary, judge)) Fault(slot);
+            return AttoDeployRouteV1.NoEligibleRoute;
+        }
+        _scheduler.Enqueue(_isolate, slot.Actor);
+        return AttoDeployRouteV1.Ok;
+    }
+
+    /// <summary>Under the gate.</summary>
+    private AttoCohortMemberV1 View(Slot slot)
+    {
+        var routed = _routing.MemberImage(slot.Bucket);
+        return new(slot.Key, slot.Bucket, slot.Actor, routed, slot.Installed?.Id ?? 0,
+            _routing.Candidate != 0 && routed == _routing.Candidate, slot.Faulted, slot.LastFailure);
     }
 
     private Slot Find(ulong key) => _members.TryGetValue(key, out var slot)

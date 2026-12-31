@@ -10,8 +10,8 @@ Never interpret unsupported syntax as the older scalar subset.
 Within a class or actor these declarations have **identical** identity:
 
 ```ores
-receive(self, Mail m): void { ... }
-receive(Mail m): void { ... }
+receive(self, ActorMail<Message> m): void { ... }
+receive(ActorMail<Message> m): void { ... }
 ```
 
 They are not two overloads. Declaring both must produce a duplicate method

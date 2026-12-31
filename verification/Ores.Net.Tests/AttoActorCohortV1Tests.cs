@@ -8,11 +8,11 @@ using Kind = Ores.Net.Runtime.OresVmHost.ActorStateScalarKind;
 /// Java's AttoActorCohortGuestTest and LLVM's atto_actor_hot_deploy_v1_test.c.
 /// Every routing decision is checked by what the running code computes.
 /// The generations are hand-written handlers, not compiled .atto guests, and
-/// rollback is called by the test: no automatic health controller is claimed.
+/// rollback is called by the test; AttoActorCanaryV1Tests covers the controller.
 /// </summary>
 internal static class AttoActorCohortV1Tests
 {
-    private const ulong Salt = 0xA770DE9107UL;
+    internal const ulong Salt = 0xA770DE9107UL;
     private const int N = 200;
     private const string Protocol = "atto.actor.protocol.v1|Counter|on_message()->int";
     private const string Control = "atto.actor.control.v1|parent=runtime-root|child=Counter"
@@ -20,34 +20,34 @@ internal static class AttoActorCohortV1Tests
     private const string State = "atto.actor.state.v1|Counter|0:count:int:mut|";
     private static readonly HashSet<string> NoInit = new();
 
-    private static void Require(bool condition, string label)
+    internal static void Require(bool condition, string label)
     {
         if (!condition) throw new Exception("actor cohort v1: " + label);
     }
 
-    private static void Equal<T>(T expected, T actual, string label)
+    internal static void Equal<T>(T expected, T actual, string label)
         => Require(EqualityComparer<T>.Default.Equals(expected, actual), $"{label}: expected {expected}, got {actual}");
 
-    private static ActorCodeGenerationV1 Code(string id, Func<OresVmHost.ActorDispatchScope, long> receive) => new(
+    internal static ActorCodeGenerationV1 Code(string id, Func<OresVmHost.ActorDispatchScope, long> receive) => new(
         id, State, "Counter|1:I", Protocol, Control, receive,
         new OresVmHost.ActorStateField[] { new(Kind.Int64) }, NoInit);
 
-    private static readonly ActorCodeGenerationV1 V1 = Code("v1", scope => scope.AddInt64(0, 1));
-    private static readonly ActorCodeGenerationV1 V2Doubles = Code("v2", scope => scope.AddInt64(0, 2));
+    internal static readonly ActorCodeGenerationV1 V1 = Code("v1", scope => scope.AddInt64(0, 1));
+    internal static readonly ActorCodeGenerationV1 V2Doubles = Code("v2", scope => scope.AddInt64(0, 2));
     /// <summary>Unhealthy: records the write, then reports it negated.</summary>
-    private static readonly ActorCodeGenerationV1 V3Unhealthy = Code("v3", scope => -scope.AddInt64(0, 1));
-    private static readonly ActorCodeGenerationV1 VCrashing = Code("crash", scope => {
+    internal static readonly ActorCodeGenerationV1 V3Unhealthy = Code("v3", scope => -scope.AddInt64(0, 1));
+    internal static readonly ActorCodeGenerationV1 VCrashing = Code("crash", scope => {
         scope.AddInt64(0, 1);
         throw new DivideByZeroException("canary handler fault");
     });
-    private static readonly ActorCodeGenerationV1 V4NewField = V1 with {
+    internal static readonly ActorCodeGenerationV1 V4NewField = V1 with {
         ImageId = "v4", StateDescriptor = State + "1:bonus:int:mut|", LayoutIdentity = "Counter|2:II",
         Dispatch = scope => scope.AddInt64(0, 1) + scope.ReadInt64(1),
         Fields = new OresVmHost.ActorStateField[] { new(Kind.Int64), new(Kind.Int64, Int64Default: 1000) },
         ConstantInitialized = new HashSet<string> { "bonus" }
     };
 
-    private static AttoActorCohortV1 Open(ActorCodeGenerationV1 stable)
+    internal static AttoActorCohortV1 Open(ActorCodeGenerationV1 stable)
     {
         var host = new OresVmHost(maxTenants: 1);
         var isolate = host.CreateIsolate("cohort", maxActors: 256);
@@ -57,7 +57,7 @@ internal static class AttoActorCohortV1Tests
 
     private static ulong[] Keys(int count) => Enumerable.Range(0, count).Select(i => (ulong)i * 7919 + 11).ToArray();
 
-    private static long Send(AttoActorCohortV1 cohort, ulong key)
+    internal static long Send(AttoActorCohortV1 cohort, ulong key)
     {
         cohort.Enqueue(key);
         return cohort.Dispatch(key);
@@ -206,7 +206,7 @@ internal static class AttoActorCohortV1Tests
         Equal(2L, Send(cohort, sibling), "sibling still serving");
     }
 
-    private static void ExpectFault(AttoActorCohortV1 cohort, ulong key)
+    internal static void ExpectFault(AttoActorCohortV1 cohort, ulong key)
     {
         cohort.Enqueue(key);
         try { cohort.Dispatch(key); }
