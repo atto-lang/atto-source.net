@@ -392,7 +392,7 @@ public static partial class OresStructuredParser
                     if (!owner.Methods.TryGetValue(selected, out List<Method>? methods) ||
                         methods.SingleOrDefault(candidate => !candidate.Static && !candidate.MutableReceiver &&
                             candidate.Parameters.Count == 1 && candidate.Parameters[0].Type == HttpExchange &&
-                            candidate.Parameters[0].Mode == ParameterMode.Take && candidate.Result.Void) is not { } callback)
+                            (candidate.Parameters[0].Mode == ParameterMode.Take || candidate.Parameters[0].Transfer) && candidate.Result.Void) is not { } callback)
                         throw Error("HTTP", "serve callback must consume one HttpExchange and return void");
                     Expect(",");
                     Value lanes = Expression(expected: Int);
