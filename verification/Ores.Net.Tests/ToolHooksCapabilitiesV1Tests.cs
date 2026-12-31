@@ -16,7 +16,9 @@ internal static class ToolHooksCapabilitiesV1Tests
         Require(root.GetProperty("contract").GetString() == "atto.tool-hooks.v1", "contract");
         var tools = root.GetProperty("tools");
         Require(tools.GetProperty("index").GetProperty("level").GetString() == "L1", "index level");
-        foreach (var tool in new[] { "coverage", "profiler", "debugger", "tracer" })
+        Require(tools.GetProperty("coverage").GetProperty("level").GetString() == "L1" &&
+            tools.GetProperty("coverage").GetProperty("modes")[0].GetString() == "aot", "coverage level");
+        foreach (var tool in new[] { "profiler", "debugger", "tracer" })
             Require(tools.GetProperty(tool).GetProperty("level").GetString() == "L0" &&
                 tools.GetProperty(tool).GetProperty("modes").GetArrayLength() == 0, tool + " emits no probes");
         var hooks = root.GetProperty("hooks");
@@ -33,6 +35,7 @@ internal static class ToolHooksCapabilitiesV1Tests
         foreach (var (hook, kind) in new[] { ("fn.enter", "function"), ("call", "call") })
             Require(kinds.Contains(kind) && hooks.GetProperty(hook).GetProperty("index").GetString() == "partial", hook);
         foreach (var (hook, kind) in new[] { ("stmt", "site"), ("branch.arm", "guard") })
-            Require(!kinds.Contains(kind) && hooks.GetProperty(hook).GetString() == "unsupported", hook);
+            Require(!kinds.Contains(kind) && !hooks.GetProperty(hook).TryGetProperty("index", out _) &&
+                hooks.GetProperty(hook).GetProperty("coverage").GetString() == "supported", hook);
     }
 }

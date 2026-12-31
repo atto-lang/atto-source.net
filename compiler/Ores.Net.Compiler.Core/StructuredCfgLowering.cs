@@ -37,7 +37,7 @@ public static partial class OresStructuredCfgLowering
             ? LowerModule(OresStructuredParser.ParseProduction(source, allowDeferredStdout))
             : null;
 
-    internal static VerifiedCfgModule LowerModule(StructuredProgram program)
+    internal static VerifiedCfgModule LowerModule(StructuredProgram program, CoveragePlanV1? coverage = null)
     {
         var helperSignatures = new Dictionary<string, CfgCallSignature>(StringComparer.Ordinal);
         var methods = new List<VerifiedCfgFunction>();
@@ -68,7 +68,7 @@ public static partial class OresStructuredCfgLowering
 
         void AddHelper(StructuredFunction helper)
         {
-            var verified = new Builder(emitCalls: true, OutlineTrap)
+            var verified = new Builder(emitCalls: true, OutlineTrap, coverage)
                 .LowerHelper(helper, declarations, helperSignatures);
             if (methods.Count >= 64)
                 throw new FormatException("Structured helper and trap method budget exceeded");
@@ -86,7 +86,7 @@ public static partial class OresStructuredCfgLowering
             // earlier, already verified signatures.
             AddHelper(helper);
         }
-        var main = new Builder(emitCalls: true, OutlineTrap).Lower(program, helperSignatures);
+        var main = new Builder(emitCalls: true, OutlineTrap, coverage).Lower(program, helperSignatures);
         return new VerifiedCfgModule(main, methods.AsReadOnly(), program.Protocols, program.ProtocolActors);
     }
 
@@ -110,7 +110,8 @@ public static partial class OresStructuredCfgLowering
     }
 
     private sealed partial class Builder(bool emitCalls = false,
-        Func<StructuredExpr, IReadOnlyList<StructuredParameter>, string>? outlineTrap = null)
+        Func<StructuredExpr, IReadOnlyList<StructuredParameter>, string>? outlineTrap = null,
+        CoveragePlanV1? coverage = null)
     {
         private readonly List<Block> blocks = new();
         private IReadOnlyDictionary<string, StructuredFunction> functions =
@@ -142,6 +143,7 @@ public static partial class OresStructuredCfgLowering
                     : new Binding(parameter.Type, Argument(parameter.Type));
                 parameters.Add(parameter.Name, value);
             }
+            if (coverage is not null) Count(entry, coverage.Entry(helper.Name));
             // Parameter values are defined once by ldarg in the entry block.
             // Branch, loop and local scope semantics reuse the verified main
             // builder, but always retain a distinct MethodDef/SSA namespace.
@@ -166,6 +168,12 @@ public static partial class OresStructuredCfgLowering
             // one shared typed return block. Keep the existing hard caps.
             bool shareLiteralReturns = program.Body.Count(IsLiteralReturnGuard)
                 >= OresCfgVerifier.MaxBlocks / 2;
+            if (coverage is not null)
+            {
+                if (shareLiteralReturns)
+                    throw CoveragePlanV1.Unsupported("a main that shares one return block between many guards");
+                Count(entry, coverage.Entry(program.Name));
+            }
             if (EmitStatements(program.Body, entry, environment,
                     shareLiteralReturns: shareLiteralReturns) is not null)
                 throw new FormatException("Structured CFG has an unterminated return path");
@@ -173,6 +181,10 @@ public static partial class OresStructuredCfgLowering
                 IrValueType.I64, entry.Name, blocks.Select(b => b.Freeze()).ToArray()),
                 signatures);
         }
+
+        // With unless, counts only when that condition is false.
+        private void Count(Block block, int site, int? unless = null) =>
+            Emit(block, CfgOpcode.CoverageHit, IrValueType.Bool, left: unless, value: site);
 
         private int NextValue()
         {
@@ -733,6 +745,7 @@ public static partial class OresStructuredCfgLowering
             {
                 if (current is null)
                     throw new FormatException("Unreachable structured CFG statement");
+                if (coverage?.Statement(stmt) is int site) Count(current, site);
                 switch (stmt)
                 {
                     case StructuredLocalTypeDecl localType:
@@ -963,8 +976,11 @@ public static partial class OresStructuredCfgLowering
         {
             Block conditionBlock = origin;
             int condition = Expression(statement.Condition, ref conditionBlock, variables);
+            if (coverage is not null && statement.Else is null)
+                Count(conditionBlock, coverage.Else(statement), unless: condition);
             var names = Names(variables);
             var thenBlock = NewBlock();
+            if (coverage is not null) Count(thenBlock, coverage.Then(statement));
             var thenEnvironment = new Dictionary<string, Binding>(
                 variables, StringComparer.Ordinal);
             Block? thenEnd = EmitStatements(statement.Then, thenBlock, thenEnvironment, localExit);
@@ -976,6 +992,7 @@ public static partial class OresStructuredCfgLowering
             if (statement.Else is not null)
             {
                 elseBlock = NewBlock();
+                if (coverage is not null) Count(elseBlock, coverage.Else(statement));
                 elseEnd = EmitStatements(statement.Else, elseBlock, elseEnvironment, localExit);
             }
 

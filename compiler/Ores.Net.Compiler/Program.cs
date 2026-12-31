@@ -71,6 +71,33 @@ if (args.Length > 0 && args[0] == "--instrument-capabilities")
     return 0;
 }
 
+// Ahead-of-time coverage: counters in the CIL and an atto-coverage v1 map.
+if (args.Length > 0 && args[0] == "compile-coverage-v1")
+{
+    try
+    {
+        if (args.Length != 7 || args[3] != "--map" || args[5] != "--out" || Path.GetExtension(args[1]) != ".atto" ||
+            Path.GetFileName(args[6]) != "OresGenerated.dll")
+            throw new ArgumentException("usage: oresnet compile-coverage-v1 SOURCE.atto LOGICAL_UNIT --map MAP.json --out path/OresGenerated.dll");
+        // A failed or repeated build must not leave a map beside another build's guest.
+        if (Path.Exists(args[4]) || Path.Exists(args[6]))
+            throw new ArgumentException("compile-coverage-v1 does not overwrite its map or its output");
+        string self = Path.Combine(AppContext.BaseDirectory, "Ores.Net.Compiler.Core.dll");
+        if (!File.Exists(self)) self = Environment.ProcessPath ?? throw new IOException("the compiler cannot find its own binary");
+        string compiler = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(self))).ToLowerInvariant();
+        var (assembly, map) = CoverageCilV1.Compile(ReadBoundedSource(args[1], rejectBom: true), args[2], compiler);
+        Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(args[6]))!);
+        using (var output = new FileStream(args[6], FileMode.CreateNew)) output.Write(assembly);
+        using (var output = new FileStream(args[4], FileMode.CreateNew)) output.Write(new UTF8Encoding(false).GetBytes(map));
+        return 0;
+    }
+    catch (Exception ex) when (ex is FormatException or IOException or UnauthorizedAccessException or ArgumentException)
+    {
+        Console.Error.WriteLine("oresnet: " + ex.Message);
+        return 1;
+    }
+}
+
 // Canonical compiler-checked declaration projection; no guest execution.
 if (args.Length > 0 && args[0] == "--index-cfg-v1")
 {

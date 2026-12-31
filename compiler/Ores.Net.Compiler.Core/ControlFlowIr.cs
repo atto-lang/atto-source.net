@@ -80,7 +80,10 @@ public enum CfgOpcode
     // Checked signed-i32 range boundary with an i64 SSA representation.
     CheckedI32,
     // Left is the value; Arguments supplies the inclusive signed bounds.
-    CheckRefinement
+    CheckRefinement,
+    // Coverage counter (I64Constant is the site). With Left, counts only when Left is false.
+    // Emitted only by compile-coverage-v1.
+    CoverageHit
 }
 
 public readonly record struct CfgParameter(int Id, IrValueType Type);
@@ -595,6 +598,14 @@ public static class OresCfgVerifier
                         if (op.TextOperand is null || op.TextOperand.Length > 256 ||
                             op.TextOperand.Any(ch => ch < ' ' || ch > '~'))
                             throw new FormatException("Invalid deferred stdout literal");
+                        break;
+                    case CfgOpcode.CoverageHit:
+                        RequireType(op.Type, IrValueType.Bool);
+                        if (op.I64Constant is not (>= 0 and < CoverageCilV1.MaxSites) || op.Right is not null ||
+                            op.BoolConstant is not null || op.Target is not null || op.Arguments is not null ||
+                            op.TextOperand is not null)
+                            throw new FormatException("Malformed CFG coverage counter");
+                        if (op.Left is int unless) Use(i, opIndex, unless, IrValueType.Bool);
                         break;
                     case CfgOpcode.InlineCooperate:
                         RequireType(op.Type, IrValueType.Bool);

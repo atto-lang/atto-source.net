@@ -75,6 +75,22 @@ internal static class CfgCilEmitter
             metadata.GetOrAddString(".ctor"), metadata.GetOrAddBlob(signature));
     }
 
+    private static MemberReferenceHandle AddCoverageHit(MetadataBuilder metadata, string name, bool conditional)
+    {
+        var runtime = metadata.AddAssemblyReference(metadata.GetOrAddString("Ores.Net.Runtime"),
+            new Version(1, 0, 0, 0), default, default, default, default);
+        var owner = metadata.AddTypeReference(runtime, metadata.GetOrAddString("Ores.Net.Runtime"),
+            metadata.GetOrAddString("CoverageCountersV1"));
+        var signature = new BlobBuilder();
+        new BlobEncoder(signature).MethodSignature().Parameters(conditional ? 2 : 1, result => result.Void(),
+            parameters =>
+            {
+                if (conditional) parameters.AddParameter().Type().Boolean();
+                parameters.AddParameter().Type().Int32();
+            });
+        return metadata.AddMemberReference(owner, metadata.GetOrAddString(name), metadata.GetOrAddBlob(signature));
+    }
+
     internal static byte[] BuildLibrary(VerifiedCfgModule module)
     {
         ArgumentNullException.ThrowIfNull(module);
@@ -158,6 +174,8 @@ internal static class CfgCilEmitter
             var labels = new Dictionary<string, LabelHandle>(StringComparer.Ordinal);
             MemberReferenceHandle cooperate = default;
             MemberReferenceHandle deferredStdout = default;
+            MemberReferenceHandle coverageHit = default;
+            MemberReferenceHandle coverageHitUnless = default;
             foreach (var block in blocks)
                 labels.Add(block.Name, il.DefineLabel());
             var protectedBlock = blocks.SingleOrDefault(b => b.OverflowTarget is not null);
@@ -246,6 +264,16 @@ internal static class CfgCilEmitter
                             il.LoadString(metadata.GetOrAddUserString(op.TextOperand!));
                             il.Call(deferredStdout);
                             break;
+                        case CfgOpcode.CoverageHit:
+                            if (op.Left is int unless)
+                            {
+                                if (coverageHitUnless.IsNil) coverageHitUnless = AddCoverageHit(metadata, "HitUnless", conditional: true);
+                                il.LoadLocal(unless);
+                            }
+                            else if (coverageHit.IsNil) coverageHit = AddCoverageHit(metadata, "Hit", conditional: false);
+                            il.LoadConstantI4(checked((int)op.I64Constant!.Value));
+                            il.Call(op.Left is null ? coverageHit : coverageHitUnless);
+                            continue;
                         case CfgOpcode.InlineCooperate:
                             if (cooperate.IsNil)
                             {
