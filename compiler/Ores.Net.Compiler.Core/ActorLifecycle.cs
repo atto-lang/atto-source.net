@@ -39,7 +39,10 @@ public static partial class OresParser
         var tokens = Tokenize(source, allowSupervisorClause: true);
         bool serial = tokens.Count > 1 && tokens[1].Text == "serial";
         int i = serial ? 2 : 1;
-        bool counter = tokens.Count > i + 3 && tokens[i + 3].Text == "state" &&
+        // A serial actor handles one message at a time, so its plain fields need
+        // no guard. An ordinary actor's are refused by the general frontend.
+        bool direct = serial && tokens.Count > i + 3 && tokens[i + 3].Text == "let";
+        bool counter = tokens.Count > i + 3 && (direct || tokens[i + 3].Text == "state") &&
             tokens.Any(token => token.Text == "ActorMail");
         if (tokens.Count < i + 7 || tokens[0].Text != "define" ||
             tokens[i].Text != "actor" || tokens[i + 2].Text != "as" ||
@@ -74,7 +77,21 @@ public static partial class OresParser
         }
 
         long initial = 0, delta = 0;
-        if (counter)
+        if (counter && direct)
+        {
+            Expect("let", "int");
+            string field = Binding();
+            Expect("=");
+            initial = Nonnegative();
+            Expect(";", "receive", "(", "ActorMail", "<", "int", ">");
+            string mail = Binding();
+            Expect(")", ":", "void", "{", "self", ".", field);
+            if (r.TakeLifecycle("+")) r.ExpectAdjacent("=");
+            else Expect("=", "self", ".", field, "+");
+            Expect(mail, ".", "value", ";",
+                "self", ".", "send", "(", "self", ".", field, ")", ";", "return", ";", "}", "end");
+        }
+        else if (counter)
         {
             if (!serial) throw new FormatException("E_SERIAL_REQUIRED");
             Expect("state", "{", "let", "int");
