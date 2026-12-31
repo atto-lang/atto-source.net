@@ -37,14 +37,23 @@ public sealed class HostContinuationScheduler : TaskScheduler, IDisposable
             if (_pending >= _reservation)
                 throw new InvalidOperationException("Host continuation reservation exhausted");
             ++_pending;
-            if (_submit(() =>
-                {
-                    lock (_gate) --_pending;
-                    TryExecuteTask(task);
-                })) return;
-            --_pending;
-            throw new InvalidOperationException("Host continuation scheduler closed");
         }
+        // The pending count keeps Dispose out, so submission needs no lock:
+        // holding it here would block every carrier finishing a continuation.
+        bool submitted = false;
+        try
+        {
+            submitted = _submit(() =>
+            {
+                lock (_gate) --_pending;
+                TryExecuteTask(task);
+            });
+        }
+        finally
+        {
+            if (!submitted) lock (_gate) --_pending;
+        }
+        if (!submitted) throw new InvalidOperationException("Host continuation scheduler closed");
     }
 
     protected override bool TryExecuteTaskInline(Task task, bool taskWasPreviouslyQueued) => false;
