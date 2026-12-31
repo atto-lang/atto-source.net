@@ -31,6 +31,7 @@ public sealed class HostContinuationScheduler : TaskScheduler, IDisposable
 
     protected override void QueueTask(Task task)
     {
+        string cause = WakeCauseProbe.HostKey(_reservation, task);
         lock (_gate)
         {
             if (_disposed) throw new ObjectDisposedException(nameof(HostContinuationScheduler));
@@ -41,7 +42,7 @@ public sealed class HostContinuationScheduler : TaskScheduler, IDisposable
                 {
                     lock (_gate) --_pending;
                     TryExecuteTask(task);
-                })) return;
+                })) { WakeCauseProbe.HostAccepted(cause); return; }
             --_pending;
             throw new InvalidOperationException("Host continuation scheduler closed");
         }

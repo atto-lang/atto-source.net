@@ -102,6 +102,14 @@ internal sealed class SourceSchedulerReceipt(SafeFileHandle descriptor) : IDispo
             json.WriteNumber("reactor_watches_and_timers", watches);
             json.WriteNumber("actor_timer_watches_and_timers", actorTimerPending);
             json.WriteEndObject();
+            json.WriteStartObject("wake_cause_probe");
+            json.WriteStartObject("host_accepted");
+            foreach (var pair in WakeCauseProbe.HostCounts().OrderByDescending(pair => pair.Value)) json.WriteNumber(pair.Key, pair.Value);
+            json.WriteEndObject();
+            json.WriteStartObject("actor_delivered");
+            foreach (var pair in WakeCauseProbe.ActorCounts().OrderByDescending(pair => pair.Value)) json.WriteNumber(pair.Key, pair.Value);
+            json.WriteEndObject();
+            json.WriteEndObject();
             json.WriteEndObject();
         }
         await RandomAccess.WriteAsync(descriptor, memory.ToArray(), fileOffset: 0).ConfigureAwait(false);
