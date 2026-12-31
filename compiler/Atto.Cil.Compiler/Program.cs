@@ -129,7 +129,12 @@ internal sealed record ArmLet(string Name, Expression Init, Expression Body) : E
 internal sealed record BooleanNot(Expression Value) : Expression;
 internal sealed record Sequence(List<Expression> Items) : Expression;
 internal sealed record Arg(string Name) : Expression;
-internal sealed record Binary(string Op, Expression Left, Expression Right) : Expression;
+internal sealed record Binary(string Op, Expression Left, Expression Right) : Expression
+{
+    // Integer.div_trunc is its own operator: a float-returning helper turns an
+    // outer "/" into binary64 division, and the named form must never do that.
+    internal const string DivTrunc = "div_trunc";
+}
 internal sealed record Call(string Name, List<Expression> Args, bool Intrinsic = false, bool RecordApply = false) : Expression;
 // Only a direct call operand can carry this label; it is never a value expression.
 internal sealed record NamedActual(string Name, Expression Value) : Expression;
@@ -766,6 +771,12 @@ internal sealed partial class Parser
                 if (!long.TryParse(raw, NumberStyles.None, CultureInfo.InvariantCulture, out long value))
                     throw new CompilerError("E_LITERAL", "64-bit signed literal overflow");
                 left = new Literal(value);
+            }
+            else if (Eat("Integer"))
+            {
+                Require("."); Require(Binary.DivTrunc); Require("(");
+                var dividend = Expr(0, depth + 1); Require(",");
+                left = new Binary(Binary.DivTrunc, dividend, Expr(0, depth + 1)); Require(")");
             }
             else
             {
@@ -1876,7 +1887,7 @@ internal sealed partial class Parser
         depth <= 32 && (e switch
         {
             Literal => true,
-            Binary b when b.Op is "+" or "-" or "*" or "/" =>
+            Binary b when b.Op is "+" or "-" or "*" or "/" or Binary.DivTrunc =>
                 ClosedLoopValue(b.Left, depth + 1) && ClosedLoopValue(b.Right, depth + 1),
             _ => false
         });
@@ -1974,6 +1985,12 @@ internal sealed partial class Parser
         }
         else if (Peek is "true" or "false")
             throw new CompilerError("E_TYPE", "boolean literal outside direct scalar CIL profile");
+        else if (Eat("Integer"))
+        {
+            Require("."); Require(Binary.DivTrunc); Require("(");
+            var dividend = ParseExpr(0, depth + 1); Require(",");
+            left = new Binary(Binary.DivTrunc, dividend, ParseExpr(0, depth + 1)); Require(")");
+        }
         else
         {
             var name = Name();
@@ -2493,7 +2510,7 @@ internal sealed class CIL(List<Function> functions, bool allowStdio)
                     if (lhs != CheckedType.Int || rhs != CheckedType.Int)
                         throw new CompilerError("E_TYPE",
                             "integer operator requires two signed int64 operands");
-                    if (b.Op == "/" && !(positive != null && b.Right is Arg divisor &&
+                    if (b.Op is "/" or Binary.DivTrunc && !(positive != null && b.Right is Arg divisor &&
                         divisor.Name == positive && !bound.Contains(divisor.Name)))
                         CheckIntegerDivision(b);
                     return b.Op is ">" or ">=" or "<" or "<=" or "eq" or "==" or "neq" or "!=" ? CheckedType.Bool : CheckedType.Int;
@@ -2541,7 +2558,7 @@ internal sealed class CIL(List<Function> functions, bool allowStdio)
                         {
                             Literal => true,
                             Arg a => loopState.Contains(a.Name),
-                            Binary b when b.Op is "+" or "-" or "*" or "/" or ">" or ">=" or "eq" or "==" =>
+                            Binary b when b.Op is "+" or "-" or "*" or "/" or Binary.DivTrunc or ">" or ">=" or "eq" or "==" =>
                                 Scoped(b.Left, d + 1) && Scoped(b.Right, d + 1),
                             _ => false
                         });
@@ -3126,7 +3143,7 @@ internal sealed class CIL(List<Function> functions, bool allowStdio)
                     il.MarkLabel(logicalJoin);
                     return;
                 }
-                if (b.Op == "/" && !(positive != null && b.Right is Arg divisor &&
+                if (b.Op is "/" or Binary.DivTrunc && !(positive != null && b.Right is Arg divisor &&
                     divisor.Name == positive && !bindings.ContainsKey(divisor.Name)))
                     CheckIntegerDivision(b);
                 Generate(b.Left, f, il, bindings, matchDepth, callDepth);
@@ -3143,7 +3160,7 @@ internal sealed class CIL(List<Function> functions, bool allowStdio)
                     "+" => ILOpCode.Add_ovf,
                     "-" => ILOpCode.Sub_ovf,
                     "*" => ILOpCode.Mul_ovf,
-                    "/" => ILOpCode.Div,
+                    "/" or Binary.DivTrunc => ILOpCode.Div,
                     ">" => ILOpCode.Cgt,
                     "<" => ILOpCode.Clt,
                     "eq" or "==" => ILOpCode.Ceq,

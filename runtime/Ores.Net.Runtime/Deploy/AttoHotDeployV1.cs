@@ -23,6 +23,12 @@ public static class AttoDeployRouteV1
     public const int RollbackUnavailable = 9;
     /// <summary>The member may not take new work: stopped, or on a fenced or failed candidate.</summary>
     public const int NoEligibleRoute = 10;
+    /// <summary>The operation ID already belongs to a different request.</summary>
+    public const int OperationConflict = 11;
+    /// <summary>The operation ID was used up and its receipt is gone; it will not run.</summary>
+    public const int ReceiptExpired = 12;
+    /// <summary>No record of the operation here, e.g. its ID predates a restart. Inspect before resending.</summary>
+    public const int OutcomeUnknown = 13;
 
     public const int Buckets = 10_000;
 

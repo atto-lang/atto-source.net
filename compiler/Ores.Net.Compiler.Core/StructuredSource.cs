@@ -269,7 +269,7 @@ public static partial class OresStructuredParser
                     "panic" or "panic!" or "raise" or "raise!" or "match" or "if" or "ifnot" or "unless" or "while" ||
                     (previous == "sync" && token.Text == "task") ||
                     (beforePrevious == "fnc" && token.Text == "<") ||
-                    (beforePrevious == "Integer" && previous == "." && token.Text is "rem" or "mod"))
+                    (beforePrevious == "Integer" && previous == "." && token.Text is "rem" or "mod" or "div_trunc"))
                     return true;
                 beforePrevious = previous;
                 previous = token.Text;
@@ -4655,12 +4655,13 @@ public static partial class OresStructuredParser
                 return TaggedPostfix(new StructuredGuestError(offset, message), depth);
             }
             if (Current.Text == "Integer" && index + 2 < tokens.Count &&
-                tokens[index + 1].Text == "." && tokens[index + 2].Text is "rem" or "mod" or "bitXor")
+                tokens[index + 1].Text == "." && tokens[index + 2].Text is "rem" or "mod" or "div_trunc" or "bitXor")
             {
                 var operation = tokens[index + 2].Text switch
                 {
                     "rem" => StructuredOperator.Remainder,
                     "mod" => StructuredOperator.Modulo,
+                    "div_trunc" => StructuredOperator.Divide,
                     _ => StructuredOperator.BitXor
                 };
                 index += 3;

@@ -57,6 +57,11 @@ for case in \
   checked-i64-division-overflow:E_I64_DIVISION_OVERFLOW \
   checked-i64-division-unproven:E_I64_DIVISION_UNVERIFIED \
   checked-i64-division-min-unproven:E_I64_DIVISION_UNVERIFIED \
+  integer-div-trunc-zero:E_I64_DIVISION_BY_ZERO \
+  integer-div-trunc-overflow:E_I64_DIVISION_OVERFLOW \
+  integer-div-trunc-unproven:E_I64_DIVISION_UNVERIFIED \
+  integer-div-trunc-float-return:E_RETURN_TYPE \
+  integer-div-trunc-arity:E_PARSE \
   signed-min-underflow:E_LITERAL \
   float-result-in-int-return:E_RETURN_TYPE \
   float-result-as-int-arg:E_RETURN_TYPE \
@@ -76,7 +81,7 @@ for case in \
   }
   test ! -e artifacts/Rejected.dll || { echo "NEGATIVE_ARTIFACT_LEAK case=$name"; exit 1; }
 done
-echo "ATTO_DIRECT_CIL_NEGATIVE_PASS checks=20"
+echo "ATTO_DIRECT_CIL_NEGATIVE_PASS checks=25"
 
 # Ownership-qualified channel sends are not implemented by this direct-CIL
 # scalar compiler. Exercise actual compiler rejection and absence of an
@@ -115,13 +120,13 @@ test -x /tmp/atto-cil-nativeaot/Atto.Cil.Guest.Host
 expect_42 NATIVEAOT_GUEST /tmp/atto-cil-nativeaot/Atto.Cil.Guest.Host
 
 # Additional genuine CIL guest executions; neither calculation is in C#.
-for fixture in fixtures/cil/precedence.atto fixtures/cil/forward-call.atto fixtures/cil/signed-min-boundary.atto fixtures/cil/checked-i64-division.atto; do
+for fixture in fixtures/cil/precedence.atto fixtures/cil/forward-call.atto fixtures/cil/signed-min-boundary.atto fixtures/cil/checked-i64-division.atto fixtures/cil/integer-div-trunc.atto; do
   rm -f "$guest"
   dotnet run --no-build -c Release --project "$compiler" -- "$fixture" "$guest"
   dotnet build "$host" -c Release
   expect_42 EXTRA_CORECLR_GUEST dotnet run --no-build -c Release --project "$host"
   case "$fixture" in
-    fixtures/cil/signed-min-boundary.atto|fixtures/cil/checked-i64-division.atto)
+    fixtures/cil/signed-min-boundary.atto|fixtures/cil/checked-i64-division.atto|fixtures/cil/integer-div-trunc.atto)
       name="$(basename "$fixture" .atto)"
       artifact_dir="/tmp/atto-cil-$name-nativeaot"
       dotnet publish "$host" -c Release -r linux-x64 -p:PublishAot=true \
@@ -131,7 +136,7 @@ for fixture in fixtures/cil/precedence.atto fixtures/cil/forward-call.atto fixtu
       ;;
   esac
 done
-echo "ATTO_DIRECT_CIL_POSITIVE_PASS fixtures=5"
+echo "ATTO_DIRECT_CIL_POSITIVE_PASS fixtures=6"
 
 # Functional pipeline conformance is compiled from .atto source, not evaluated
 # in shell/C#/Python. The same produced CIL is executed under CoreCLR and,

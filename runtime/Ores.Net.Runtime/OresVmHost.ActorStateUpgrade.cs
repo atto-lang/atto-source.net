@@ -98,6 +98,62 @@ public sealed partial class OresVmHost
         _ => null, // String has no .NET scalar-state lowering yet.
     };
 
+    /// <summary>Why one field cannot take part in a derived migration.</summary>
+    public enum ActorStateMigrationRefusalKind
+    {
+        /// <summary>An old field the new version does not declare, and no explicit drop.</summary>
+        Removed,
+        /// <summary>Same name, different type.</summary>
+        Retyped,
+        /// <summary>A new field without a constant initializer.</summary>
+        Unsourced,
+    }
+
+    /// <summary>One refused field, with its types if it was retyped.</summary>
+    public sealed record ActorStateMigrationRefusal(
+        ActorStateMigrationRefusalKind Kind, string Field, string? OldType = null, string? NewType = null);
+
+    /// <summary>
+    /// The field rule of <see cref="MigrateActorStateV1"/> on its own, without
+    /// an actor: carry, removal, retype and initializer. Empty means it finds
+    /// nothing to refuse. The live call also refuses what .NET cannot lay out,
+    /// a String field or a layout outside 1..16 fields; this does not check
+    /// that. Null means there is nothing to compare: a descriptor is not
+    /// canonical, or they name different actor types.
+    /// </summary>
+    public static IReadOnlyList<ActorStateMigrationRefusal>? ActorStateMigrationRefusalsV1(
+        string oldDescriptor, string newDescriptor, IReadOnlySet<string> initializable)
+    {
+        ArgumentNullException.ThrowIfNull(initializable);
+        var oldState = ParseAttoStateDescriptor(oldDescriptor);
+        var newState = ParseAttoStateDescriptor(newDescriptor);
+        if (oldState is null || newState is null ||
+            !string.Equals(oldState.ActorType, newState.ActorType, StringComparison.Ordinal))
+            return null;
+        return MigrationRefusals(oldState, newState, initializable, new HashSet<string>());
+    }
+
+    /// <summary>Old fields first, so a rename names the field it removed.</summary>
+    private static List<ActorStateMigrationRefusal> MigrationRefusals(
+        AttoStateDescriptor oldState, AttoStateDescriptor newState,
+        IReadOnlySet<string> initializable, IReadOnlySet<string> explicitDrops)
+    {
+        var refusals = new List<ActorStateMigrationRefusal>();
+        foreach (var old in oldState.Fields) {
+            var to = newState.IndexOf(old.Name);
+            if (to < 0) {
+                if (!explicitDrops.Contains(old.Name))
+                    refusals.Add(new(ActorStateMigrationRefusalKind.Removed, old.Name));
+            }
+            else if (!string.Equals(old.Type, newState.Fields[to].Type, StringComparison.Ordinal))
+                refusals.Add(new(ActorStateMigrationRefusalKind.Retyped, old.Name, old.Type, newState.Fields[to].Type));
+        }
+        foreach (var field in newState.Fields)
+            if (oldState.IndexOf(field.Name) < 0 && !initializable.Contains(field.Name))
+                refusals.Add(new(ActorStateMigrationRefusalKind.Unsourced, field.Name));
+        return refusals;
+    }
+
     /// <summary>
     /// Common admission for adopt and migrate, under <c>_gate</c>. Order is
     /// fixed so every backend reports the same first failure.
@@ -196,17 +252,10 @@ public sealed partial class OresVmHost
                     (kind == ActorStateScalarKind.Boolean && newFields[i].Int64Default != 0))
                     return AttoActorStateUpgradeStatus.Shape;
                 kinds[i] = kind.Value;
-                var from = oldState.IndexOf(field.Name);
-                if (from >= 0 && !string.Equals(oldState.Fields[from].Type, field.Type,
-                        StringComparison.Ordinal))
-                    return AttoActorStateUpgradeStatus.Shape; // retype needs a handler
-                if (from < 0 && !initializable.Contains(field.Name))
-                    return AttoActorStateUpgradeStatus.Shape; // no initializer
-                carryFrom[i] = from;
+                carryFrom[i] = oldState.IndexOf(field.Name);
             }
-            foreach (var old in oldState.Fields)
-                if (newState.IndexOf(old.Name) < 0 && !explicitDrops.Contains(old.Name))
-                    return AttoActorStateUpgradeStatus.Shape; // implicit drop
+            if (MigrationRefusals(oldState, newState, initializable, explicitDrops).Count != 0)
+                return AttoActorStateUpgradeStatus.Shape;
             foreach (var name in explicitDrops)
                 if (oldState.IndexOf(name) < 0 || newState.IndexOf(name) >= 0)
                     return AttoActorStateUpgradeStatus.Shape; // not a removed field

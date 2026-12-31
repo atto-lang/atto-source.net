@@ -29,6 +29,13 @@ public sealed record AttoCanaryPolicyV1(IReadOnlyList<int> StepsBps, long MinSam
     /// <summary>Copied, so a later change by the caller cannot alter a running rollout.</summary>
     public IReadOnlyList<int> StepsBps { get; } = StepsBps.ToArray();
 
+    /// <summary>By the steps themselves: a policy built again from the same values is the same policy.</summary>
+    public bool Equals(AttoCanaryPolicyV1? other) => other is not null && StepsBps.SequenceEqual(other.StepsBps)
+        && MinSamples == other.MinSamples && MaxTicks == other.MaxTicks && MaxFailures == other.MaxFailures
+        && Equals(Healthy, other.Healthy);
+
+    public override int GetHashCode() => HashCode.Combine(StepsBps.Count, MinSamples, MaxTicks, MaxFailures);
+
     internal bool Valid()
     {
         if (StepsBps.Count is < 1 or > MaxSteps || MinSamples < 1 || MaxTicks < 1 || MaxFailures < 0
@@ -93,11 +100,15 @@ public sealed record AttoCanaryReportV1(int Status, AttoCanaryPhaseV1 Phase, int
 /// Busy. <see cref="TryEnqueue"/> never admits a message to a candidate the
 /// controller has given up on.</para>
 ///
+/// <para><b>Operation receipts.</b> <see cref="Submit"/> runs a deployment
+/// request at most once, so a controller that lost the reply can send it again
+/// (shared contract stdlib/core/deploy_receipt.atto).</para>
+///
 /// <para>All of a member's dispatches must go through the cohort. Not
 /// provided: durable state (a rollout does not survive the process), or
 /// unloading code. Ledgers are per cohort.</para>
 /// </summary>
-public sealed class AttoActorCohortV1
+public sealed partial class AttoActorCohortV1
 {
     private sealed class Image(long id, ActorCodeGenerationV1 generation)
     {

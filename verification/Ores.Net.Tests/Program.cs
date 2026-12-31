@@ -48,6 +48,13 @@ if (args is ["--temporal-rank-mut"])
     return;
 }
 
+if (args is ["--integer-div-trunc"])
+{
+    IntegerDivTruncTests.Run();
+    Console.WriteLine("NET_INTEGER_DIV_TRUNC_PASS");
+    return;
+}
+
 if (args is ["--strict-i64"])
 {
     StrictI64ProofTests.Run();
@@ -912,7 +919,10 @@ SuiteLedger.Run("VmActorHeapModelTests.Run", () => VmActorHeapModelTests.Run());
 SuiteLedger.Run("AttoActorStateHeapTests.Run", () => AttoActorStateHeapTests.Run()); // atto-spec ch. 27 actor state on the 32-bit slab heap
 SuiteLedger.Run("AttoActorStateUpgradeV1Tests.Run", () => AttoActorStateUpgradeV1Tests.Run()); // atto-spec ch. 27 3.3-3.4 actor state adopt/migrate (CBC21 HU-M)
 SuiteLedger.Run("ActorCodeRouteV1Tests.Run", () => ActorCodeRouteV1Tests.Run()); // atto-spec ch. 27 3.3-3.4 actor code route: in-place generated-code switch
+SuiteLedger.Run("ActorGenerationSourceEmitterTests.Run", () => ActorGenerationSourceEmitterTests.Run()); // hot upgrade between .atto versions linked ahead of time
+SuiteLedger.Run("ActorUpgradeCheckV1Tests.Run", () => ActorUpgradeCheckV1Tests.Run()); // build-time upgrade verdict equals the live one (atto-cbc21 HU02)
 SuiteLedger.Run("AttoActorCanaryV1Tests.Run", () => AttoActorCanaryV1Tests.Run()); // automatic canary controller over the cohort
+SuiteLedger.Run("AttoDeployReceiptsV1Tests.Run", () => AttoDeployReceiptsV1Tests.Run()); // operation IDs and receipts over the cohort
 SuiteLedger.Run("AttoActorCohortV1Tests.Run", () => AttoActorCohortV1Tests.Run()); // same-process canary, rollback, fault and restart over ActorCodeRouteV1
 SuiteLedger.Run("ShiftOperatorTests.Run", () => ShiftOperatorTests.Run()); // atto-spec bitwise-and-stream-operators-v1 shifts on the real CLR
 SuiteLedger.Run("DeclaredActorCounterV2Tests.Run", () => DeclaredActorCounterV2Tests.Run());
@@ -957,6 +967,7 @@ SuiteLedger.Run("StrictI64ProofTests.Run", () => StrictI64ProofTests.Run());
 SuiteLedger.Run("Signed64CandidateParityTests.Run", () => Signed64CandidateParityTests.Run()); // ten source-identical i64 candidates 40-49: typed IR + emitted CIL, not NativeAOT
 SuiteLedger.Run("StrictSigned64ArithmeticSelfTest.Run", () => StrictSigned64ArithmeticSelfTest.Run()); // host reference semantics vs shared Java contract vectors
 SuiteLedger.Run("StrictSigned64GuestRemTests.Run", () => StrictSigned64GuestRemTests.Run()); // Integer.rem/mod/pow verified IR + runtime MemberRef CIL, not NativeAOT
+SuiteLedger.Run("IntegerDivTruncTests.Run", () => IntegerDivTruncTests.Run()); // structured source + verified CFG, not NativeAOT
 SuiteLedger.Run("ActorHierarchyMlAdmissionTests.Run", () => ActorHierarchyMlAdmissionTests.Run());
 SuiteLedger.Run("AsyncInteropFailClosedTests.Run", () => AsyncInteropFailClosedTests.Run());
 SuiteLedger.Run("EtsPgFailClosedTests.Run", () => EtsPgFailClosedTests.Run());

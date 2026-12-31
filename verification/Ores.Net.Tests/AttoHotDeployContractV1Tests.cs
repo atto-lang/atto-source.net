@@ -36,11 +36,12 @@ internal static class AttoHotDeployContractV1Tests
         (int cases, int steps) = CheckLeases(dir);
         int canaries = CheckCanaryDecisions(dir);
         CheckCanaryStepsAndAdmission();
+        int receipts = CheckReceipts(dir);
         CheckCohortScenario();
         CheckEdges();
         CheckMigratingCandidate();
         CheckMigrationBudgetPassThrough();
-        Console.WriteLine($"ATTO_HOT_DEPLOY_CONTRACT_V1_PASS buckets={buckets} lease_cases={cases} lease_steps={steps} canary_cases={canaries}");
+        Console.WriteLine($"ATTO_HOT_DEPLOY_CONTRACT_V1_PASS buckets={buckets} lease_cases={cases} lease_steps={steps} canary_cases={canaries} receipt_cases={receipts}");
     }
 
     private static void CheckProvenance(string dir)
@@ -54,7 +55,7 @@ internal static class AttoHotDeployContractV1Tests
             Require(actual == m.Groups[1].Value, m.Groups[2].Value + " was edited; re-vendor from atto-common-source");
             checkedFiles++;
         }
-        Eq(3, checkedFiles, "provenance entries");
+        Eq(4, checkedFiles, "provenance entries");
     }
 
     private static int CheckBuckets(string dir)
@@ -88,6 +89,30 @@ internal static class AttoHotDeployContractV1Tests
         Eq(4608, byAction.Sum(), "canary vector rows");
         Require(byAction.All(count => count > 0), "every canary action occurs");
         return byAction.Sum();
+    }
+
+    private static int CheckReceipts(string dir)
+    {
+        var rows = new Dictionary<string, int>();
+        foreach (string raw in File.ReadAllLines(Path.Combine(dir, "receipt-vectors-v1.txt")))
+        {
+            string line = raw.Trim();
+            if (line.Length == 0 || line.StartsWith('#')) continue;
+            string[] words = line.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+            long[] f = words.Skip(1).Select(long.Parse).ToArray();
+            long got = words[0] switch
+            {
+                "admit" => AttoDeployReceiptV1.Admit(f[0] != 0, f[1], f[2], f[3], f[4] != 0, f[5] != 0),
+                "issue" => AttoDeployReceiptV1.Issue(f[0]),
+                "slot" => AttoDeployReceiptV1.Slot(f[0], f[1]),
+                _ => throw new Exception("FAILED: unknown receipt rule " + line)
+            };
+            Eq(f[^1], got, "receipt " + line);
+            rows[words[0]] = rows.GetValueOrDefault(words[0]) + 1;
+        }
+        Eq(3, rows.Count, "receipt rules");
+        Eq(610, rows.Values.Sum(), "receipt vector rows");
+        return rows.Values.Sum();
     }
 
     private static void CheckCanaryStepsAndAdmission()

@@ -25,6 +25,10 @@
           Link="annotation-compiler-corpus-v2.json"
           CopyToOutputDirectory="PreserveNewest" />
     <Compile Include="../ActorGeneratedRuntimeCounterChecks.cs" Link="ActorGeneratedRuntimeCounterChecks.cs" />
+    <Compile Include="../ActorGenerationUpgradeChecks.cs" Link="ActorGenerationUpgradeChecks.cs" />
+    <Compile Include="../ActorGenerationCohortChecks.cs" Link="ActorGenerationCohortChecks.cs" />
+    <Compile Include="../fixtures/actor-upgrade-v1/*.g.cs" LinkBase="actor-upgrade-v1" />
+    <Content Include="../fixtures/actor-upgrade-v1/*" LinkBase="actor-upgrade-v1" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="GeneratedOverflowCounterActor.g.cs" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../elm-composition-rejections.json" Link="elm-composition-rejections.json"
           CopyToOutputDirectory="PreserveNewest" />
