@@ -31,7 +31,7 @@ jobs:
           test -z "$(git status --porcelain)"
           test "$(git hash-object runtime/Ores.Net.Runtime/ActorRuntime.cs)" = 8d441aa226990399fb27616fbd5873fb9ccbd8a0
           test "$(git hash-object verification/Ores.Net.Tests/SupervisorDataFenceParitySelfTest.cs)" = 89b6878d79ae1c75f552288d3697a04aa0150d02
-          test "$(git hash-object verification/Ores.Net.Tests/Program.cs)" = 493b0eb58db8fea47b3ddb911d234a7b381a925e
+          test "$(git hash-object verification/Ores.Net.Tests/Program.cs)" = 83732e3b7dcd5e5fb64775ce8eddb6ec401fb5dd
       - name: Execute actual NET10 host ActorRuntime send/STOP and native cleanup test
         shell: bash
         run: |
