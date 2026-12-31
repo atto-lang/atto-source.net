@@ -34,7 +34,7 @@ internal static class AttoSemanticNegativeGateTests
             "// Legacy async is forbidden for functions; use suspends instead.\n"
             + "async fnc main(): int {\n  return 0;\n}\n",
             "26d392c8f609a730e81b503d9495de7e29b46755",
-            "E_CALLABLE_MODIFIERS", true),
+            null, false),
         new("critical-suspends-modifier",
             "// A critical function must never carry a suspending modifier.\n"
             + "critical suspends fnc main(): int {\n  return 0;\n}\n",
@@ -92,7 +92,7 @@ internal static class AttoSemanticNegativeGateTests
             if (!row.SemanticCredit)
                 Need(row.RequiredDiagnostic is null, "unsupported local semantics promoted");
         }
-        Need(Negative.Count(c => c.SemanticCredit) == 6,
+        Need(Negative.Count(c => c.SemanticCredit) == 5,
             "semantic evidence inflated by unsupported local bindings");
     }
 

@@ -282,7 +282,7 @@ class ScalarHarnessTest(unittest.TestCase):
                 "reject.unknown": "oresnet: Unknown or unsupported scalar identifier at offset 29",
                 "reject.division": "oresnet: Checked integer division requires typed guest error lowering; unsupported in the i64 source subset",
                 "reject.actor": "oresnet: Source actor lowering requires sealed state/handle_state and scheduler-owned logical continuation frames at offset 7",
-                "reject.async": "oresnet: E_CALLABLE_MODIFIERS: async fnc is removed; use suspends at offset 4",
+                "reject.async": "oresnet: E_SUSPENDS_UNSUPPORTED: suspension requires .NET continuation/effect lowering at offset 4",
                 "reject.structural": "oresnet: Unknown or unsupported scalar identifier at offset 29",
             },
         }

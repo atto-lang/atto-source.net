@@ -180,7 +180,7 @@ NEGATIVE_DIAGNOSTICS = {
         "reject.unknown": r"oresnet: Unknown or unsupported scalar identifier at offset (?P<offset>[0-9]+)",
         "reject.division": r"oresnet: Checked integer division requires typed guest error lowering; unsupported in the i64 source subset",
         "reject.actor": r"oresnet: Source actor lowering requires sealed state/handle_state and scheduler-owned logical continuation frames at offset (?P<offset>[0-9]+)",
-        "reject.async": r"oresnet: E_CALLABLE_MODIFIERS: async fnc is removed; use suspends at offset (?P<offset>[0-9]+)",
+        "reject.async": r"oresnet: E_SUSPENDS_UNSUPPORTED: suspension requires .NET continuation/effect lowering at offset (?P<offset>[0-9]+)",
         "reject.structural": r"oresnet: Unknown or unsupported scalar identifier at offset (?P<offset>[0-9]+)",
     },
 }

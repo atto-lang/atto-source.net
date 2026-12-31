@@ -228,7 +228,7 @@ internal sealed class CountedReadyCompiler
     }
     private string Parse()
     {
-        Eat("pub"); Need("suspends"); Need("fnc"); Need("main"); Need("("); Need(")"); Need(":"); Need("int"); Need("{");
+        Eat("pub"); if (!Eat("async")) Need("suspends"); Need("fnc"); Need("main"); Need("("); Need(")"); Need(":"); Need("int"); Need("{");
         List<string> statements = [];
         while (Peek != "return")
         {

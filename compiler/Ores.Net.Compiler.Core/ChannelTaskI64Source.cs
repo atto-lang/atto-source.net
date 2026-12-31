@@ -78,7 +78,7 @@ public static class ChannelTaskI64Source
         }
 
         Take("pub");
-        if (!Take("susp")) Expect("suspends");
+        if (!Take("susp") && !Take("async")) Expect("suspends");
         Expect("fnc"); Expect("main"); Expect("("); Expect(")"); Expect(":"); Expect("int");
         Expect("{"); Expect("val"); Expect("Channel"); Expect("<"); Expect("int"); Expect(">");
         string channel = Binding();

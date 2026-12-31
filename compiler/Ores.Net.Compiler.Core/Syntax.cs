@@ -191,6 +191,7 @@ public static partial class OresParser
                  (tokens[^1].Text == "pub" && tokens.Count > 1 && tokens[^2].Text == "define")))
                 throw new UnarySessionPreflight(() => lexer.Read().Text, token.Offset).Denial();
             tokens.Add(token);
+            NormalizeAsyncFunction(tokens);
             // Multiple actor forward signatures and file namespace headers
             // require an actual nominal actor linker and NativeAOT CIL actor
             // lowering. Detect at the token boundary, before later syntax is
@@ -256,6 +257,15 @@ public static partial class OresParser
             if (token.Text.Length == 0) break;
         }
         return tokens;
+    }
+
+    // `async fnc` is another spelling of `suspends fnc`. Rename the marker as
+    // soon as the callable head is known, so every later gate sees one word.
+    private static void NormalizeAsyncFunction(List<Token> tokens)
+    {
+        if (tokens.Count >= 2 && tokens[^2].Text == "async" &&
+            (tokens[^1].Text is "fnc" or "critical"))
+            tokens[^2] = tokens[^2] with { Text = "suspends" };
     }
 
     // Only the scalar parser's immediate Tuple.of literal projection can
@@ -404,9 +414,6 @@ public static partial class OresParser
                 tokens[i + 4].Text == "(")
                 throw new FormatException(
                     $"E_TELEMETRY_SCOPE_UNSUPPORTED: .NET NativeAOT requires compiler-owned begin/end, lexical cleanup and suspension-safe scope lowering at offset {tokens[i].Offset}");
-            if (word == "async" && next == "fnc")
-                throw new FormatException(
-                    $"E_CALLABLE_MODIFIERS: async fnc is removed; use suspends at offset {tokens[i].Offset}");
             if ((word == "critical" && next == "suspends") ||
                 (word == "suspends" && next == "critical"))
                 throw new FormatException(

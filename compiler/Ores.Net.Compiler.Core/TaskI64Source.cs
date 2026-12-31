@@ -44,7 +44,7 @@ public static class TaskI64Source
         }
         if (Current() == "define") at++;
         if (Current() == "pub") at++;
-        bool suspendingEntry = Current() is "susp" or "suspends";
+        bool suspendingEntry = Current() is "susp" or "suspends" or "async";
         if (suspendingEntry) at++;
         Expect("fnc"); Expect("main"); Expect("("); Expect(")");
         Expect(":"); Expect("int"); Expect("{");

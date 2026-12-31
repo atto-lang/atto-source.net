@@ -46,7 +46,7 @@ public static class CriticalTaskI64Source
         }
 
         Take("pub");
-        if (!Take("susp") && !Take("suspends"))
+        if (!Take("susp") && !Take("suspends") && !Take("async"))
             throw Error("E_AWAIT_EFFECT: critical entry requires a suspending root");
         Expect("fnc"); Expect("main"); Expect("("); Expect(")"); Expect(":"); Expect("int"); Expect("{");
         Expect("val");

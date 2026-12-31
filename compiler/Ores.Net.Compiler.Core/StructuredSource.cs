@@ -325,6 +325,15 @@ public static partial class OresStructuredParser
             throw new FormatException("Source exceeds 1 MiB UTF-8 parser limit");
     }
 
+    // `async fnc` is another spelling of `suspends fnc`. Rename the marker as
+    // soon as the callable head is known, so every later gate sees one word.
+    private static void NormalizeAsyncFunction(List<Token> tokens)
+    {
+        if (tokens.Count >= 2 && tokens[^2].Text == "async" &&
+            (tokens[^1].Text is "fnc" or "critical"))
+            tokens[^2] = tokens[^2] with { Text = "suspends" };
+    }
+
     private static List<Token> LexLinked(string source)
     {
         ValidateSourceInput(source);
@@ -333,6 +342,7 @@ public static partial class OresStructuredParser
         do
         {
             tokens.Add(lexer.Read());
+            NormalizeAsyncFunction(tokens);
             if (tokens.Count > MaxTokens) throw new FormatException("Structured token budget exceeded");
         } while (tokens[^1].Text.Length != 0);
         RejectActorPipe(tokens); // before any module graph/import resolution
@@ -508,6 +518,7 @@ public static partial class OresStructuredParser
                         $"Lexical captures require checked closure lowering at offset {token.Offset}");
             }
             tokens.Add(token);
+            NormalizeAsyncFunction(tokens);
             // Multiple actor forward signatures and file namespace headers
             // require an actual nominal actor linker and NativeAOT CIL actor
             // lowering. Detect at the token boundary, before later syntax is
@@ -657,9 +668,6 @@ public static partial class OresStructuredParser
                 tokens[i + 4].Text == "(")
                 throw new FormatException(
                     $"E_TELEMETRY_SCOPE_UNSUPPORTED: .NET NativeAOT requires compiler-owned begin/end, lexical cleanup and suspension-safe scope lowering at offset {tokens[i].Offset}");
-            if (word == "async" && next == "fnc")
-                throw new FormatException(
-                    $"E_CALLABLE_MODIFIERS: async fnc is removed; use suspends at offset {tokens[i].Offset}");
             if ((word == "critical" && next == "suspends") ||
                 (word == "suspends" && next == "critical"))
                 throw new FormatException(

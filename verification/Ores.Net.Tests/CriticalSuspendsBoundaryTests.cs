@@ -4,7 +4,7 @@ internal static class CriticalSuspendsBoundaryTests
 {
     public static void Run()
     {
-        foreach (string spelling in new[] { "suspends", "susp", "⧖", "∂" })
+        foreach (string spelling in new[] { "suspends", "susp", "⧖", "∂", "async" })
         {
             foreach (var (source, diagnostic) in new (string, string)[] {
                 ($"{spelling} fnc main():int{{return 42;}}", "E_SUSPENDS_UNSUPPORTED"),
@@ -26,7 +26,7 @@ internal static class CriticalSuspendsBoundaryTests
                 $"pub {spelling} fnc main():int{{val int result=sync task<int>{{return 42;}};return result;}}");
         }
         foreach (var (source, diagnostic) in new (string, string)[] {
-            ("async fnc main():int{return 42;}", "E_CALLABLE_MODIFIERS"),
+            ("async fnc main():int{return 42;}", "E_SUSPENDS_UNSUPPORTED"),
             ("critical suspends fnc main():int{return 42;}", "E_CALLABLE_MODIFIERS"),
             ("suspends critical fnc main():int{return 42;}", "E_CALLABLE_MODIFIERS"),
             ("critical fnc main():int{return 42;}", "E_CRITICAL_UNSUPPORTED"),
@@ -66,7 +66,7 @@ internal static class CriticalSuspendsBoundaryTests
         foreach (var (source, diagnostic) in new (string, string)[] {
             ("critical suspends fnc main():int{return 1;}", "E_CALLABLE_MODIFIERS"),
             ("suspends critical fnc main():int{return 1;}", "E_CALLABLE_MODIFIERS"),
-            ("async fnc main():int{return 1;}", "E_CALLABLE_MODIFIERS"),
+            ("async fnc main():int{return 1;}", "E_SUSPENDS_UNSUPPORTED"),
             ("pub suspends fnc main():int{return 1;}", "E_SUSPENDS_UNSUPPORTED"),
             ("pub suspends fnc main():int{return 1;} /* sync task */", "E_SUSPENDS_UNSUPPORTED"),
             ("pub suspends fnc main():int{return sync task<int>{return await 1;};}", "E_SYNC_TASK_SUSPEND"),

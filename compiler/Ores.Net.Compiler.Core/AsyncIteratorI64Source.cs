@@ -135,7 +135,7 @@ public static class AsyncIteratorI64Source
         Append(producer, new(RootTaskI64.StepComplete));
 
         Take("pub");
-        if (!Take("susp")) Expect("suspends");
+        if (!Take("susp") && !Take("async")) Expect("suspends");
         Expect("fnc"); Expect("main"); Expect("("); Expect(")"); Expect(":"); Expect("int"); Expect("{");
         Expect("val"); IntType("AsyncIterator"); string iterator = Name();
         if (iterator == generator) throw Error("iterator needs a distinct binding");
