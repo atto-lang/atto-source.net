@@ -206,14 +206,6 @@ public static partial class OresParser
             Expect("write");
         }
 
-        /// <summary>The second half of a two-character operator just begun.</summary>
-        internal void ExpectAdjacent(string word)
-        {
-            if (At.Offset != _tokens[_index - 1].Offset + 1)
-                throw new FormatException($"E_COUNTER_MAIN: '{word}' must follow directly at {At.Offset}");
-            Expect(word);
-        }
-
         internal bool TakeLifecycle(string token)
         {
             if (At.Text != token) return false;

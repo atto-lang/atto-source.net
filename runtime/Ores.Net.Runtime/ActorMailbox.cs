@@ -210,6 +210,12 @@ public sealed class ActorMailbox : IDisposable
         }
     }
 
+    /// <summary>Whether <see cref="EnqueueTrustedDispatch"/> has capacity for one more message.</summary>
+    internal bool HasDispatchRoom
+    {
+        get { lock (_gate) return _messages.Count < _maxMessages && _queuedBytes <= _maxQueuedBytes; }
+    }
+
     private void ValidateSendLocked(ActorRef destination, int length)
     {
         if (_closed || destination.Id != _id ||

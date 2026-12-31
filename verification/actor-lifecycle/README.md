@@ -8,7 +8,7 @@ The optional ATTO_LIFECYCLE_TRACE define records root observations on stderr. Re
 
 ## Serial counter
 
-`counter.atto` keeps its count in `state { ... }` and updates it in a `handle_state` guard. `counter-direct.atto` is the same actor with a plain field, read and written as `self.count`; only `define serial actor` may do that. Both emit the same program.
+`counter.atto` keeps its count in `state { ... }` and updates it in a `handle_state` guard. `counter-plain-field.atto` is the same actor with a plain field, updated in the same guard. Both emit the same program. Naming the field directly, as `self.count`, is refused with `E_SEALED`: a serial actor uses `handle_state` like any other.
 
 ## Supervised sibling forwarding
 

@@ -64,6 +64,29 @@ internal static class AttoEqualityNativeAotCandidateTests
             Reject("fnc main():int{if " + expression + "{return 1;}return 0;}", label);
         }
 
+        // On values without identity == means the same as eq.
+        foreach (var (type, left, right, equal) in new[] {
+            ("int", "7", "3 + 4", true), ("int", "7", "8", false),
+            ("bool", "true", "1 < 2", true), ("bool", "true", "false", false),
+        })
+        {
+            foreach (var (op, negated) in new[] { ("eq", false), ("==", false), ("neq", true), ("!=", true) })
+            {
+                Expect(equal != negated ? 42 : 0, "fnc same(" + type + " a," + type + " b):bool{return a " + op
+                    + " b;} fnc main():int{if same(" + left + "," + right + ") {return 42;}return 0;}",
+                    type + " " + op);
+            }
+        }
+        // eq must compare the fields of two class instances and == the objects.
+        // This backend does neither yet, so it has to reject both and not guess.
+        foreach (string op in new[] { "eq", "==", "neq", "!=" })
+        {
+            Reject("pub define class Point as pub val int x; "
+                + "pub constructor(int x) { self.x = x; } end "
+                + "pub fnc main():int{val Point a = new Point(1); val Point b = new Point(1); "
+                + "if a " + op + " b {return 42;}return 0;}", "class instances with " + op);
+        }
+
         // Shipping scalar mode must not silently accept this structured-only
         // operator and emit a fake integer-only executable.
         try { _ = OresParser.Parse("fnc main():int{return 7 !eq 8;}"); }
