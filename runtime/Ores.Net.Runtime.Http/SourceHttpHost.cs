@@ -219,10 +219,15 @@ public sealed class SourceHttpEnvironment
         return terminated;
     }
 
+    internal const int MaximumSourceTasks = 4096;
+
     private static async Task<bool> RunHostedAsync(Func<Task> main, bool processIo, bool outboundHttp,
         bool tcpNetwork, bool sourceErrors, ActorRuntime runtime, SocketReadinessReactor reactor)
     {
-        using var scheduler = runtime.CreateHostContinuationScheduler(tcpNetwork ? 1024 : 32);
+        // Every admitted source task can become ready in the same turn, next
+        // to its scope's own completion. A smaller reservation would refuse a
+        // continuation after admission and strand that task.
+        using var scheduler = runtime.CreateHostContinuationScheduler(2 * MaximumSourceTasks + 32);
         using var outputScheduler = runtime.CreateHostContinuationScheduler(8192);
         await using var stdout = new SourceStdout(reactor, outputScheduler,
             maximumRecordBytes: processIo ? 1_048_577 : 65_536);
@@ -580,7 +585,7 @@ public sealed class SourceHttpEnvironment
                 }
                 CurrentSourceCancellation().ThrowIfCancellationRequested();
                 environment._childTasks.RemoveAll(task => task.TryRetireJoined());
-                if (environment._childTasks.Count >= 4096)
+                if (environment._childTasks.Count >= MaximumSourceTasks)
                     throw new InvalidOperationException("Source structured task scope exceeded its quota");
                 identity = checked(++environment._nextTaskIdentity);
                 SourceTaskHandle<T> Create()

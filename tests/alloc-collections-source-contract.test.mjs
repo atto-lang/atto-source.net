@@ -41,11 +41,11 @@ test('String stages writes and admits only valid UTF-8 scalars',()=>{
  const s=source('string');
  assert.match(s,/fnc append_encoded_scalar_unchecked\(/);
  assert.doesNotMatch(s,/pub fnc append_encoded_scalar_unchecked/);
- assert.match(s,/!valid_scalar\(scalar\) \|\| !valid_utf8\(self\.bytes\)/);
+ assert.match(s,/!valid_scalar\(scalar\) \|\| !valid_utf8\(borrow! self\.bytes\)/);
  assert.match(s,/n > 9223372036854775807 - width/);
  const a=s.indexOf('let mut Array<int> staged = new Array<int>()');
  const b=s.indexOf('append_encoded_scalar_unchecked(borrow! mut staged, scalar)');
- const c=s.indexOf('self.bytes = take! staged');
+ const c=s.indexOf('set self.bytes <- take! staged');
  assert.ok(a>=0 && a<b && b<c,'buffer commit must occur after staged encoding');
  assert.match(s,/a == 224 && \(b < 160 \|\| b > 191\)/);
  assert.match(s,/a == 237 && \(b < 128 \|\| b > 159\)/);
@@ -95,8 +95,8 @@ test('owned collection storage and reassigned counters explicitly declare mutabi
   assert.match(box,/^\s*let mut Option<T> slot = None;/m);
   assert.doesNotMatch(box,/^\s*let Option<T> slot = None;/m);
   for(const [name,count] of [['i',3],['count',1],['width',1]]) {
-   assert.equal([...string.matchAll(new RegExp('^\\s*let mut int '+name+' = [01];','gm'))].length,count);
-   assert.equal([...string.matchAll(new RegExp('^\\s*let int '+name+' = [01];','gm'))].length,0);
+   assert.equal([...string.matchAll(new RegExp('^\\s*let int '+name+' = [01];','gm'))].length,count);
+   assert.equal([...string.matchAll(new RegExp('^\\s*val int '+name+' = [01];','gm'))].length,0);
   }
   assert.match(vec,/^\s*let mut int capacity = current;/m);
   assert.doesNotMatch(vec,/^\s*let int capacity = current;/m);
@@ -104,13 +104,13 @@ test('owned collection storage and reassigned counters explicitly declare mutabi
  const values=[source('box'),source('string'),source('vec')];
  verify(...values);
  const sites=[[0,/let mut Option<T> slot = None;/g,0],
-  [1,/let mut int i = 0;/g,0],[1,/let mut int i = 0;/g,1],[1,/let mut int i = 0;/g,2],
-  [1,/let mut int count = 0;/g,0],[1,/let mut int width = 1;/g,0],
+  [1,/let int i = 0;/g,0],[1,/let int i = 0;/g,1],[1,/let int i = 0;/g,2],
+  [1,/let int count = 0;/g,0],[1,/let int width = 1;/g,0],
   [2,/let mut int capacity = current;/g,0]];
  for(const [file,pattern,index] of sites) {
   const mutant=[...values], hit=[...mutant[file].matchAll(pattern)][index];
   assert.ok(hit,'mutation anchor');
-  mutant[file]=mutant[file].slice(0,hit.index)+hit[0].replace('let mut ','let ')+mutant[file].slice(hit.index+hit[0].length);
+  mutant[file]=mutant[file].slice(0,hit.index)+(hit[0].startsWith('let mut ')?hit[0].replace('let mut ','let '):hit[0].replace('let ','val '))+mutant[file].slice(hit.index+hit[0].length);
   assert.throws(()=>verify(...mutant));
  }
 });

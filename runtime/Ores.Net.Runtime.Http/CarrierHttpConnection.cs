@@ -406,6 +406,27 @@ internal sealed class CarrierHttpConnection : IDisposable
         _finished = true;
     }
 
+    /// <summary>After an error response, end the send side and discard a
+    /// bounded amount of the refused request so the close is not a reset.</summary>
+    internal async Task DrainRefusedRequestAsync(CancellationToken cancellation)
+    {
+        const int maximumDiscarded = 256 * 1024;
+        try { _transport.Socket.Shutdown(SocketShutdown.Send); }
+        catch (SocketException) { return; }
+        int discarded = 0;
+        try
+        {
+            while (discarded < maximumDiscarded)
+            {
+                discarded += _transport.End - _transport.Begin;
+                _transport.Begin = _transport.End;
+                await FillAsync(cancellation);
+            }
+        }
+        catch (EndOfStreamException) { }
+        finally { CryptographicOperations.ZeroMemory(_transport.Input); }
+    }
+
     internal async Task StartChunkedAsync(int status, string contentType,
         IReadOnlyDictionary<string, string> headers, CancellationToken cancellation)
     {

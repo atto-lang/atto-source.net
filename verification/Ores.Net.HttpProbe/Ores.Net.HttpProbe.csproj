@@ -3,6 +3,7 @@
     <OutputType>Exe</OutputType>
     <PublishAot>true</PublishAot>
     <StripSymbols>true</StripSymbols>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../../runtime/Ores.Net.Runtime.Http/Ores.Net.Runtime.Http.csproj" />

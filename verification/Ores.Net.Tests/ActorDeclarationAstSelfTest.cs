@@ -10,21 +10,21 @@ internal static class ActorDeclarationAstSelfTest
         KeepsCommentsAndStringsLexicallyInert();
         EnforcesInputAndNestingBudgets();
         RejectsReservedActorFailureHooksAndForgedSignatureMetadata();
-        Console.WriteLine("PASS actor-declaration-ast-v1|actors=2|handlers=3|negative=17|execution=0");
+        Console.WriteLine("PASS actor-declaration-ast-v1|actors=2|handlers=3|negative=22|execution=0");
     }
 
     private static void ParsesBoundedActorSignaturesAndOpaqueBodies()
     {
         const string source = """
             pub define actor Counter as
-                receive(self, int amount):void {
-                    let int ignored = amount;
+                receive(self, ActorMail<int> amount):void {
+                    let int ignored = amount.value;
                     if (ignored > 0) { /* balanced nested body */ }
                 }
                 reset():void { /* zero-argument lifecycle-like method is just parsed */ }
             end
             define actor Flag as
-                receive(bool enabled):void { let bool value = enabled; }
+                receive(ActorMail<bool> enabled):void { let bool value = enabled.value; }
             end
             """;
         ActorDeclarationUnit unit = OresActorDeclarationParser.Parse(source);
@@ -52,14 +52,14 @@ internal static class ActorDeclarationAstSelfTest
     {
         const string first = """
             define actor Meter as
-                receive(self, int amount):void { let int local = amount; }
+                receive(self, ActorMail<int> amount):void { let int local = amount.value; }
                 reset():void { }
             end
             """;
         const string reorderedAndDifferentBody = """
             define actor Meter as
                 reset():void { let bool local = true; }
-                receive(int amount):void { /* another opaque body */ }
+                receive(ActorMail<int> amount):void { /* another opaque body */ }
             end
             """;
         ActorDeclarationSignatureTable a =
@@ -102,18 +102,23 @@ internal static class ActorDeclarationAstSelfTest
     {
         string[] rejected =
         {
-            "define actor A as receive(int x):void{} receive(bool y):void{} end",
-            "define actor A as receive(int x):void{} receive(self, int y):void{} end",
-            "define actor A as receive(int x, int x):void{} end",
-            "define actor A as receive(string x):void{} end",
-            "define actor A as receive(int x):int{} end",
-            "define actor A as receive(int x):void{ await next; } end",
-            "define actor A as receive(int x):void{ suspends fnc work(){} } end",
-            "define actor A as receive(int x):void{ critical {} } end",
-            "define actor A as receive(int x):void{}",
+            "define actor A as receive(ActorMail<int> x):void{} receive(ActorMail<bool> y):void{} end",
+            "define actor A as receive(ActorMail<int> x):void{} receive(self, ActorMail<int> y):void{} end",
+            "define actor A as receive(ActorMail<int> x, ActorMail<int> x):void{} end",
+            "define actor A as receive(ActorMail<string> x):void{} end",
+            "define actor A as receive(ActorMail<int> x):int{} end",
+            "define actor A as receive(ActorMail<int> x):void{ await next; } end",
+            "define actor A as receive(ActorMail<int> x):void{ suspends fnc work(){} } end",
+            "define actor A as receive(ActorMail<int> x):void{ critical {} } end",
+            "define actor A as receive(ActorMail<int> x):void{}",
             "define actor A as end",
-            "define actor A as receive(int x):void{ define actor B as end } end",
-            "define actor A as receive(int x):void{} end define actor A as receive(int y):void{} end"
+            "define actor A as receive(int x):void{} end",
+            "define actor A as receive(self, bool x):void{} end",
+            "define actor A as receive(Increment x):void{} end",
+            "define actor A as receive():void{} end",
+            "define actor A as receive(ActorMail x):void{} end",
+            "define actor A as receive(ActorMail<int> x):void{ define actor B as end } end",
+            "define actor A as receive(ActorMail<int> x):void{} end define actor A as receive(ActorMail<int> y):void{} end"
         };
         foreach (string source in rejected)
             ExpectFormat(() => OresActorDeclarationParser.Parse(source),
@@ -125,9 +130,9 @@ internal static class ActorDeclarationAstSelfTest
         const string source = """
             /* define actor Fake as end */
             define actor Real as
-                receive(int value):void {
+                receive(ActorMail<int> value):void {
                     // } define actor CommentFake as end
-                    let int ignored = value;
+                    let int ignored = value.value;
                     let int stringLookalike = 1; /* nested /* await */ comment */
                 }
             end
@@ -138,7 +143,7 @@ internal static class ActorDeclarationAstSelfTest
 
         const string stringSource = """
             define actor Text as
-                receive(bool enabled):void {
+                receive(ActorMail<bool> enabled):void {
                     let int quoted = 1;
                     let bool marker = true;
                     "literal brace } and text: define actor Fake as end await";
@@ -155,12 +160,12 @@ internal static class ActorDeclarationAstSelfTest
 
     private static void EnforcesInputAndNestingBudgets()
     {
-        ExpectFormat(() => OresActorDeclarationParser.Parse("define actor A as receive(int x):void{" +
+        ExpectFormat(() => OresActorDeclarationParser.Parse("define actor A as receive(ActorMail<int> x):void{" +
             new string('{', 130) + new string('}', 130) + "} end"),
             "handler source nesting bound");
         ExpectFormat(() => OresActorDeclarationParser.Parse(new string('x', 1_048_577)),
             "UTF-8 source byte bound");
-        ExpectFormat(() => OresActorDeclarationParser.Parse("define actor A as receive(int x):void{/* never closed"),
+        ExpectFormat(() => OresActorDeclarationParser.Parse("define actor A as receive(ActorMail<int> x):void{/* never closed"),
             "unterminated comment");
         ExpectFormat(() => OresActorDeclarationParser.Parse(""),
             "empty actor unit");
@@ -188,7 +193,7 @@ internal static class ActorDeclarationAstSelfTest
 
         const string allowed = """
             define actor A as
-                receive(int value):void {
+                receive(ActorMail<int> value):void {
                     "on_panic on_throw on_raise";
                     /* on_panic() { } on_raise() { } */
                 }
@@ -200,7 +205,7 @@ internal static class ActorDeclarationAstSelfTest
             "hook lookalikes inside strings/comments must stay inert");
 
         var original = OresActorDeclarationParser.Parse(
-            "define actor A as receive(int value):void{} end");
+            "define actor A as receive(ActorMail<int> value):void{} end");
         foreach (string name in reservedNames)
         {
             var forged = original.Actors[0].Handlers[0] with { Name = name };

@@ -21,7 +21,10 @@ internal sealed class SourceStdout : IAsyncDisposable
     });
     private readonly SocketReadinessReactor _reactor;
     private readonly HostContinuationScheduler _scheduler;
-    private readonly PosixProcessDescriptor _descriptor;
+    private readonly PosixProcessDescriptor? _descriptor;
+    // Windows standard handles have no readiness poll. Their stream completes
+    // off the carriers and resumes the drain on the same host scheduler.
+    private readonly Stream? _stream;
     private readonly Task _drain;
     private readonly CancellationTokenSource _drainDeadline = new();
     internal Task Completion => _drain;
@@ -33,9 +36,16 @@ internal sealed class SourceStdout : IAsyncDisposable
         _maximumRecordBytes = maximumRecordBytes;
         _reactor = reactor;
         _scheduler = scheduler;
-        _descriptor = new PosixProcessDescriptor(descriptor, System.Net.Sockets.SelectMode.SelectWrite);
+        if (OperatingSystem.IsWindows())
+            _stream = descriptor switch
+            {
+                1 => Console.OpenStandardOutput(),
+                2 => Console.OpenStandardError(),
+                _ => throw new ArgumentOutOfRangeException(nameof(descriptor))
+            };
+        else _descriptor = new PosixProcessDescriptor(descriptor, System.Net.Sockets.SelectMode.SelectWrite);
         try { _drain = scheduler.Run(DrainAsync); }
-        catch { _descriptor.Dispose(); throw; }
+        catch { _descriptor?.Dispose(); throw; }
     }
 
     internal Task WriteLineAsync(string text, CancellationToken cancellation) => WriteAsync(text + "\n", cancellation);
@@ -91,11 +101,19 @@ internal sealed class SourceStdout : IAsyncDisposable
                 try
                 {
                     ReadOnlyMemory<byte> remaining = record.Bytes;
+                    if (_stream is { } stream)
+                    {
+                        // A blocked Windows pipe write ignores its token, so
+                        // the deadline must also end the wait itself.
+                        await stream.WriteAsync(remaining, _drainDeadline.Token).AsTask().WaitAsync(_drainDeadline.Token);
+                        await stream.FlushAsync(_drainDeadline.Token).WaitAsync(_drainDeadline.Token);
+                        remaining = default;
+                    }
                     while (!remaining.IsEmpty)
                     {
                         var completion = new TaskCompletionSource<(SocketReadiness State, int Count)>(
                             TaskCreationOptions.RunContinuationsAsynchronously);
-                        var watch = _reactor.TryWriteOutput(_descriptor, remaining[..Math.Min(65_536, remaining.Length)],
+                        var watch = _reactor.TryWriteOutput(_descriptor!, remaining[..Math.Min(65_536, remaining.Length)],
                             (state, count) => completion.TrySetResult((state, count)));
                         if (watch is null) throw new IOException("Source output readiness admission exhausted");
                         using var deadline = _drainDeadline.Token.Register(() => _reactor.Cancel(watch));
@@ -130,7 +148,7 @@ internal sealed class SourceStdout : IAsyncDisposable
         finally
         {
             _drainDeadline.Dispose();
-            _descriptor.Dispose();
+            _descriptor?.Dispose();
         }
     }
 }

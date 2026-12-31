@@ -112,8 +112,10 @@ internal static unsafe partial class SourceReadFile
         bool darwin = OperatingSystem.IsMacOS();
         if (!darwin && !OperatingSystem.IsLinux())
             throw new PlatformNotSupportedException("Source file admission requires POSIX descriptors");
-        int directory = darwin ? 0x100000 : 0x10000;
-        int nofollow = darwin ? 0x100 : 0x20000;
+        // Linux arm64 does not share the x86-64 values of these two flags.
+        bool arm = RuntimeInformation.ProcessArchitecture == Architecture.Arm64;
+        int directory = darwin ? 0x100000 : arm ? 0x4000 : 0x10000;
+        int nofollow = darwin ? 0x100 : arm ? 0x8000 : 0x20000;
         int nonblock = darwin ? 0x4 : 0x800;
         int cloexec = darwin ? 0x1000000 : 0x80000;
         string[] parts = authorized.Split('/', StringSplitOptions.RemoveEmptyEntries);

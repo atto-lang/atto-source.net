@@ -204,12 +204,12 @@ public static partial class OresStructuredParser
             Expect(">"); Expect("fair"); Expect("over");
             var cases = new List<string>();
             var arms = new List<string>();
-            var before = LiveBindings();
-            Dictionary<Binding, BindingLiveness>? merged = null;
+            var bodies = new List<(int Start, int Next, NominalType Payload)>();
+            // Every endpoint is evaluated before any arm runs. Check them in
+            // order against one state, then start each arm after all of them.
             while (Take("when"))
             {
                 if (cases.Count == 32) throw Error("LIMIT", "selection cases");
-                Restore(before);
                 (string Code, NominalType Payload) endpoint;
                 if (Take("readch")) endpoint = ReadSelectEndpoint();
                 else
@@ -222,30 +222,64 @@ public static partial class OresStructuredParser
                 }
                 cases.Add(endpoint.Code);
                 Expect(":");
-                if (!Take("val") && ReadType() != endpoint.Payload) throw Error("SELECT", "selection binder type differs from endpoint payload");
+                int body = index;
+                SkipSelectArm();
+                bool more = Take(",");
+                bodies.Add((body, index, endpoint.Payload));
+                if (!more) break;
+            }
+            Expect("end");
+            int afterSelection = index;
+            var before = LiveBindings();
+            Dictionary<Binding, BindingLiveness>? merged = null;
+            for (int arm = 0; arm < bodies.Count; arm++)
+            {
+                (int start, int next, NominalType payload) = bodies[arm];
+                index = start;
+                Restore(before);
+                if (!Take("val") && ReadType() != payload) throw Error("SELECT", "selection binder type differs from endpoint payload");
                 string binder = Name(); Expect("->");
                 scopes.Add(new Dictionary<string, Binding>(StringComparer.Ordinal));
-                Binding line = Bind(binder, endpoint.Payload, owner: endpoint.Payload.Owned, mutable: false, writable: endpoint.Payload.Owned);
-                Value arm = Expression(expected: result);
-                arm = CheckArgument(arm, result, result.Copy ? ParameterMode.Value : ParameterMode.ImplicitTake);
+                Binding line = Bind(binder, payload, owner: payload.Owned, mutable: false, writable: payload.Owned);
+                Value value = Expression(expected: result);
+                value = CheckArgument(value, result, result.Copy ? ParameterMode.Value : ParameterMode.ImplicitTake);
                 string selected = "__selection" + line.Code;
-                string convert = endpoint.Payload == LineResultType
+                string convert = payload == LineResultType
                     ? $"GuestProcessIo.WrapLine((SourceLineOutcome){selected})"
-                    : $"({TypeCode(endpoint.Payload)}){selected}";
-                arms.Add($"{selected} => {{ {TypeCode(endpoint.Payload)} {line.Code} = {convert}; return {arm.Code}; }}");
+                    : $"({TypeCode(payload)}){selected}";
+                arms.Add($"{selected} => {{ {TypeCode(payload)} {line.Code} = {convert}; return {value.Code}; }}");
                 LeaveScope();
                 var after = LiveBindings();
                 if (merged is null) merged = after;
                 else { Join(merged, after); merged = LiveBindings(); }
-                if (!Take(",")) break;
+                Take(",");
+                // The scan above only finds arm boundaries. The checked parse
+                // must consume exactly the same tokens.
+                if (index != next)
+                    throw Error("SYNTAX", "selection arm must be one expression");
             }
-            Expect("end");
+            index = afterSelection;
             if (merged is null) throw Error("SELECT", "selection requires at least one arm");
             Restore(merged);
             long site = ++nextSelectSite;
             string call = $"(await SourceHttpEnvironment.SelectValueAsync({site}L, {string.Join(", ", cases)}))";
             return new Value(result, result.Owned ? Access.Owned : Access.Value,
                 $"GuestProcessIo.MapValueSelection<{TypeCode(result)}>({call}, {string.Join(", ", arms)})", Writable: result.Owned);
+        }
+
+        private void SkipSelectArm()
+        {
+            int nested = 0;
+            for (; Current.Text.Length != 0; index++)
+            {
+                string token = Current.Text;
+                if (nested == 0 && (token == "end" ||
+                        token == "," && index + 1 < tokens.Count && tokens[index + 1].Text is ("when" or "end")))
+                    return;
+                if (token is "(" or "[" or "{" or "match" or "over") nested++;
+                else if (token is ")" or "]" or "}" or "end") nested--;
+            }
+            throw Error("SYNTAX", "unterminated selection");
         }
 
         private void EmitProcessCoreTypes()

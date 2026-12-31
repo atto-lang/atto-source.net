@@ -9,7 +9,7 @@ compiler and does not make actor handlers executable.
 
 ```atto
 pub define actor Counter as
-    receive(self, int amount):void {
+    receive(self, ActorMail<int> amount):void {
         // Retained as an exact opaque source span in AST v1.
     }
     reset():void { }
@@ -19,6 +19,8 @@ end
 - Top-level `define actor Name as ... end`; optional leading `pub`.
 - One or more named handler declarations with explicit `void` result.
 - Optional leading `self` is erased from value-parameter slots.
+- `receive` takes exactly one `ActorMail<T>` parameter. A bare message such as
+  `receive(int amount)` is rejected.
 - Only data-only `int` (i64) and `bool` message parameters are admitted in
   this first typed-signature slice.
 - Handler body braces are balanced and the original body source span,

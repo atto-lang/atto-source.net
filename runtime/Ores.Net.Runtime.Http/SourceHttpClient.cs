@@ -18,7 +18,15 @@ internal sealed class SourceHttpClientHost : IAsyncDisposable
     private readonly List<Task> _operations = [];
     private bool _closed;
     private int _opening, _configuredConnections, _configuredWaiters;
+    // The transport owns framing and every hop-by-hop field.
+    private static readonly HashSet<string> TransportHeaders = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "Host", "Connection", "Content-Length", "Transfer-Encoding",
+        "Keep-Alive", "Proxy-Connection", "TE", "Trailer", "Upgrade"
+    };
     private const int RootConnectionLimit = 256, RootOpeningLimit = 256;
+    // Same total decoded response body bound as the LLVM client.
+    private const long MaxBodyBytes = 8 * 1024 * 1024;
 
     internal SourceHttpClientHost(SocketReadinessReactor reactor, HostContinuationScheduler scheduler, CancellationToken root)
     { _reactor = reactor; _scheduler = scheduler; _root = root; }
@@ -100,10 +108,7 @@ internal sealed class SourceHttpClientHost : IAsyncDisposable
         foreach (var header in headers)
         {
             if (header.Key.Length == 0 || !header.Key.All(Token) || header.Value.Any(c => c < ' ' || c >= 127) ||
-                header.Key.Equals("Host", StringComparison.OrdinalIgnoreCase) ||
-                header.Key.Equals("Connection", StringComparison.OrdinalIgnoreCase) ||
-                header.Key.Equals("Content-Length", StringComparison.OrdinalIgnoreCase) ||
-                header.Key.Equals("Transfer-Encoding", StringComparison.OrdinalIgnoreCase))
+                TransportHeaders.Contains(header.Key))
                 throw GuestResults.Throw(Error("HttpError", "Invalid HTTP request header"));
             if (header.Key.Length + header.Value.Length + requestText.Length > 8186)
                 throw GuestResults.Throw(Error("ResourceLimitError", "HTTP request headers exceed quota"));
@@ -194,25 +199,60 @@ internal sealed class SourceHttpClientHost : IAsyncDisposable
         internal long IdleSince { get; set; }
         internal long IdleGeneration { get; set; }
         internal SocketReadinessReactor.Watch? Expiry { get; set; }
+        internal bool DisposeAfterWatch { get; set; }
     }
 
     internal sealed class Pool(SocketReadinessReactor reactor, int capacity, int waiters, long idle, long age, long timeout) : IDisposable
     {
-        internal readonly SemaphoreSlim Slots = new(capacity, capacity);
+        private int _free = capacity;
+        private readonly LinkedList<TaskCompletionSource> _waiting = [];
         internal readonly List<Connection> Idle = [];
         internal readonly object Gate = new();
         internal readonly long IdleMilliseconds = idle, AgeMilliseconds = age, TimeoutMilliseconds = timeout;
-        private int _queued;
-        internal bool TryQueue()
+
+        // Admission is FIFO within the origin: a released slot is handed to
+        // the oldest waiter and never becomes free while anybody waits.
+        internal async Task EnterAsync(CancellationToken cancellation)
         {
+            LinkedListNode<TaskCompletionSource> waiter;
             lock (Gate)
             {
-                if (_queued >= waiters) return false;
-                ++_queued;
-                return true;
+                if (_free != 0) { --_free; return; }
+                if (_waiting.Count >= waiters)
+                    throw GuestResults.Throw(Error("ResourceLimitError", "Origin pool queue is full"));
+                waiter = _waiting.AddLast(new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously));
             }
+            using var registration = cancellation.Register(() =>
+            {
+                lock (Gate)
+                {
+                    if (waiter.List is null) return;
+                    _waiting.Remove(waiter);
+                }
+                waiter.Value.TrySetCanceled(cancellation);
+            });
+            await waiter.Value.Task;
         }
-        internal void Dequeue() { lock (Gate) --_queued; }
+        internal void Leave()
+        {
+            TaskCompletionSource next;
+            lock (Gate)
+            {
+                if (_waiting.First is not { } first) { ++_free; return; }
+                _waiting.Remove(first);
+                next = first.Value;
+            }
+            next.TrySetResult();
+        }
+
+        // Caller holds Gate. The poll thread may still have a cancelled
+        // socket in its Select snapshot, where disposal would fail the shared
+        // reactor. The cancelled watch's publisher then disposes it instead.
+        private void Discard(Connection connection)
+        {
+            if (connection.Expiry is { } expiry && reactor.Cancel(expiry)) connection.DisposeAfterWatch = true;
+            else connection.Socket.Dispose();
+        }
         internal Connection? Take()
         {
             lock (Gate)
@@ -221,13 +261,15 @@ internal sealed class SourceHttpClientHost : IAsyncDisposable
                 {
                     Connection next = Idle[0];
                     Idle.RemoveAt(0);
-                    bool idleWasPending = next.Expiry is { } expiry && reactor.Cancel(expiry);
-                    next.Expiry = null;
                     ++next.IdleGeneration;
                     long now = Environment.TickCount64;
-                    if (idleWasPending && now - next.IdleSince < IdleMilliseconds && now - next.Created < AgeMilliseconds)
+                    if (now - next.IdleSince < IdleMilliseconds && now - next.Created < AgeMilliseconds &&
+                        next.Expiry is { } expiry && reactor.Cancel(expiry))
+                    {
+                        next.Expiry = null;
                         return next;
-                    next.Socket.Dispose();
+                    }
+                    Discard(next);
                 }
                 return null;
             }
@@ -246,9 +288,13 @@ internal sealed class SourceHttpClientHost : IAsyncDisposable
                     connection.Expiry = reactor.TryWatch(connection.Socket, SelectMode.SelectRead,
                         TimeSpan.FromMilliseconds(Math.Min(IdleMilliseconds, ageRemaining)), state =>
                         {
-                            if (state == SocketReadiness.Cancelled) return;
                             lock (Gate)
                             {
+                                if (state == SocketReadiness.Cancelled)
+                                {
+                                    if (connection.DisposeAfterWatch) connection.Socket.Dispose();
+                                    return;
+                                }
                                 if (connection.IdleGeneration == generation && Idle.Remove(connection)) connection.Socket.Dispose();
                             }
                         });
@@ -261,14 +307,9 @@ internal sealed class SourceHttpClientHost : IAsyncDisposable
         {
             lock (Gate)
             {
-                foreach (Connection connection in Idle)
-                {
-                    if (connection.Expiry is { } expiry) reactor.Cancel(expiry);
-                    connection.Socket.Dispose();
-                }
+                foreach (Connection connection in Idle) Discard(connection);
                 Idle.Clear();
             }
-            Slots.Dispose();
         }
     }
 
@@ -283,7 +324,7 @@ internal sealed class SourceHttpClientHost : IAsyncDisposable
         private readonly byte[] _input = new byte[8192];
         private int _begin, _end, _chunks;
         private bool _slot, _closed, _eof, _chunked, _closeDelimited, _connectionClose;
-        private long _remaining;
+        private long _remaining, _received;
         private Connection? _connection;
         private readonly SemaphoreSlim _operation = new(1, 1);
         private CancellationTokenRegistration _retirement;
@@ -329,12 +370,7 @@ internal sealed class SourceHttpClientHost : IAsyncDisposable
             _timer = _host._reactor.TryTimer(TimeSpan.FromMilliseconds(_pool.TimeoutMilliseconds),
                 state => { if (state == SocketReadiness.Ready) try { _stop.Cancel(); } catch (ObjectDisposedException) { } });
             if (_timer is null) throw GuestResults.Throw(Error("ResourceLimitError", "HTTP timeout admission exhausted"));
-            if (!await _pool.Slots.WaitAsync(0))
-            {
-                if (!_pool.TryQueue()) throw GuestResults.Throw(Error("ResourceLimitError", "Origin pool queue is full"));
-                try { await _pool.Slots.WaitAsync(_stop.Token); }
-                finally { _pool.Dequeue(); }
-            }
+            await _pool.EnterAsync(_stop.Token);
             _slot = true;
             _stop.Token.ThrowIfCancellationRequested();
             _connection = _pool.Take();
@@ -458,9 +494,13 @@ internal sealed class SourceHttpClientHost : IAsyncDisposable
             if (lengths is not null && !long.TryParse(lengths[0], NumberStyles.None, CultureInfo.InvariantCulture, out _remaining))
                 throw new IOException("Invalid HTTP response length");
             if (method == "HEAD" || Status is 204 or 304) { _eof = true; return; }
+            if (_remaining > MaxBodyBytes) throw BodyLimit();
             _closeDelimited = lengths is null && !_chunked;
             if (!_chunked && !_closeDelimited && _remaining == 0) _eof = true;
         }
+
+        private static Exception BodyLimit() =>
+            GuestResults.Throw(Error("ResourceLimitError", "HTTP response body exceeds quota"));
 
         internal Task<T> Read<T>(long maximum, Func<long[], T> convert)
         {
@@ -512,6 +552,7 @@ internal sealed class SourceHttpClientHost : IAsyncDisposable
                     _eof = true; return [];
                 }
             }
+            if (!_closeDelimited && _remaining > MaxBodyBytes - _received) throw BodyLimit();
             if (!await FillAsync())
             {
                 if (_closeDelimited) { _eof = true; return []; }
@@ -519,6 +560,8 @@ internal sealed class SourceHttpClientHost : IAsyncDisposable
             }
             int countBytes = Math.Min(maximum, _end - _begin);
             if (!_closeDelimited) countBytes = (int)Math.Min(countBytes, _remaining);
+            if (countBytes > MaxBodyBytes - _received) throw BodyLimit();
+            _received += countBytes;
             long[] result = new long[countBytes];
             for (int i = 0; i < countBytes; i++) result[i] = _input[_begin++];
             if (!_closeDelimited)
@@ -555,7 +598,7 @@ internal sealed class SourceHttpClientHost : IAsyncDisposable
                 if (_timer is not null) _host._reactor.Cancel(_timer);
                 if (_connection is not null) _pool.Return(_connection, allowReuse && _eof && _begin == _end &&
                     !_connectionClose && !_closeDelimited && !_stop.IsCancellationRequested);
-                if (_slot) _pool.Slots.Release();
+                if (_slot) _pool.Leave();
                 _stop.Dispose();
                 lock (_host._gate) _host._active.Remove(this);
             }

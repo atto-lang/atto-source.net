@@ -90,8 +90,8 @@ public static class OresSourceModuleCompiler
             // Exact atto-common-source 5848329e allocation String source.
             ["alloc/string"] = ("alloc", "Atto.Lib.Alloc.String", "d195cf2965d8170206b0aa400a6a50fbc53d1dd9e4da16c8739f432aab9dae47"),
             ["core/html_text_width_v1"] = ("core", "Atto.Lib.Core.HtmlTextWidthV1", "5269bef3fc9214df54da131d68ca681ec1f531f0aeb4c4d0eb56d4d1ee5d0459"),
-            // Exact atto-common-source fe680e47 text-object JSON source.
-            ["std/json_text_object"] = ("std", "Atto.Lib.Std.JsonTextObject", "15dc738ffc789b0884ff8d4895e542d6f6e299125f8096ae48d188a38f4ab8f2"),
+            // Exact atto-common-source ded0f155 text-object JSON source.
+            ["std/json_text_object"] = ("std", "Atto.Lib.Std.JsonTextObject", "9af2e99122c6957aa5b183d54df68c852b1c01e55ad1437043219e2480d2e780"),
             ["std/stream"] = ("std", "Atto.Lib.Std.NativeStream", "ff048925228490045d1979582bc1d591ecef3f0e8b8ccdae8336dec7a1f2cc8f"),
             ["std/rx"] = ("std", "Atto.Lib.Std.NativeRx", "468bef841546327fc6772ec622e06f10d35c11428a8411a0a7e2614b4b99cfba"),
             ["std/flow"] = ("std", "Atto.Lib.Std.NativeFlow", "6aa0456f69f2285c00f4e7d3ee72c1e5ea5f3a30334d30abc6aafcaac009ec72"),

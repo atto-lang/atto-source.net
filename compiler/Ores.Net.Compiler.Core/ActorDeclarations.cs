@@ -371,6 +371,7 @@ public static class OresActorDeclarationParser
             Expect("(");
             var parameters = new List<ActorHandlerParameter>();
             bool receiverSeen = false;
+            bool isReceive = name == "receive";
             if (Current.Text != ")")
             {
                 do
@@ -384,6 +385,14 @@ public static class OresActorDeclarationParser
                         receiverSeen = true;
                         continue;
                     }
+                    // receive takes only ActorMail<T>; never wrap a bare message.
+                    if (isReceive)
+                    {
+                        if (Current.Text != "ActorMail" || parameters.Count != 0)
+                            throw Error("receive must take exactly one ActorMail<T> parameter");
+                        index++;
+                        Expect("<");
+                    }
                     ActorMessageType type = Current.Text switch
                     {
                         "int" => ActorMessageType.I64,
@@ -391,6 +400,7 @@ public static class OresActorDeclarationParser
                         _ => throw Error("actor message parameter type must be int or bool in declaration AST v1")
                     };
                     index++;
+                    if (isReceive) Expect(">");
                     string parameterName = ReadName();
                     if (parameters.Any(p => p.Name == parameterName))
                         throw Error($"duplicate actor handler parameter '{parameterName}'");
@@ -398,6 +408,8 @@ public static class OresActorDeclarationParser
                 }
                 while (Take(","));
             }
+            if (isReceive && parameters.Count != 1)
+                throw Error("receive must take exactly one ActorMail<T> parameter");
             Expect(")");
             if (parameters.Count > MaxParameters)
                 throw Error("actor handler parameter count exceeds limit");

@@ -1544,6 +1544,17 @@ public static partial class OresStructuredParser
         private static void Join(Dictionary<Binding, BindingLiveness> previous, Dictionary<Binding, BindingLiveness> branch) =>
             Restore(previous.ToDictionary(pair => pair.Key, pair => pair.Value.Join(branch.GetValueOrDefault(pair.Key))));
 
+        // The checker retires a loan that ended in only one arm. The exported
+        // graph has no matching end on the other arm, so it cannot claim to
+        // describe that join.
+        private void RequireReportedLoanJoin(Dictionary<Binding, BindingLiveness> left,
+            Dictionary<Binding, BindingLiveness> right)
+        {
+            if (borrowObserver is { } observer && left.Any(pair => pair.Key.Loan is not null &&
+                    pair.Value.Live != right.GetValueOrDefault(pair.Key).Live))
+                observer.Unavailable("loan ended on only one arm outside the reported ownership profile");
+        }
+
         private static bool RepeatingMove(Binding binding, BindingLiveness before) =>
             before.Live && !binding.Live || before.SelectedValueLive && !binding.SelectedValueLive ||
             binding.MovedProjections.Any(path => !(before.MovedProjections ?? []).Contains(path));
@@ -1917,7 +1928,11 @@ public static partial class OresStructuredParser
             Dictionary<Binding, BindingLiveness> afterFalse = LiveBindings();
             if (trueReturns) Restore(afterFalse);
             else if (falseReturns) Restore(afterTrue);
-            else Join(afterTrue, afterFalse);
+            else
+            {
+                RequireReportedLoanJoin(afterTrue, afterFalse);
+                Join(afterTrue, afterFalse);
+            }
             borrowObserver?.IfEnd();
             return trueReturns && falseReturns;
         }
@@ -2095,6 +2110,7 @@ public static partial class OresStructuredParser
                     Value right = Expression(priority);
                     if (before is not null)
                     {
+                        RequireReportedLoanJoin(before, LiveBindings());
                         Join(before, LiveBindings()); borrowObserver?.IfElse(); borrowObserver?.IfEnd();
                     }
                     left = Binary(op, left, right);
@@ -2912,6 +2928,11 @@ public static partial class OresStructuredParser
             string arguments = Arguments(target.Parameters, out bool scopedLoan,
                 receiverValue, target.MutableReceiver, stageArguments,
                 retainsTemporaryLoan: target.Suspend || parking, requireReceiverProof: true, labels: labels);
+            // Arguments() records these loans as ended, but a suspending callee
+            // holds them while the caller is parked. Do not export a graph that
+            // hides a loan which is live at that suspension.
+            if (scopedLoan && (target.Suspend || parking))
+                borrowObserver?.Unavailable("loan retained by a suspending callee outside the reported ownership profile");
             string mail = parking ? ContextMailCode() : "null";
             if (parking)
             {

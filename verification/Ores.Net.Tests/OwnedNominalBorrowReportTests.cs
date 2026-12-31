@@ -43,6 +43,21 @@ internal static class OwnedNominalBorrowReportTests
         if (Operations(negative).Contains("EndBorrow", StringComparer.Ordinal))
             throw new Exception("A loan needed after await was falsely retired");
 
+        // The callee holds this loan while its caller is parked. A graph that
+        // ends it before Suspend would let the verifier certify a hidden loan.
+        JsonElement retained = Report(Item + "susp fnc later(borrow! Item x) -> int { await process.sleep_async(1); return x.value; }\n" +
+            "pub susp fnc main() -> int { val p = new Item(21); return await later(p); }")
+            .Single(row => row.GetProperty("function").GetString()!.Contains("main", StringComparison.Ordinal));
+        RequireVerdict(retained, "accept");
+        if (!retained.TryGetProperty("mirUnavailable", out _) || retained.TryGetProperty("mir", out _))
+            throw new Exception("A loan held by a suspended callee was exported as ended");
+
+        // Only one arm ends the loan, so the exported join would be unproven.
+        JsonElement oneArm = Report(prefix + "val n = view.value; if n eq 3 do await process.sleep_async(1); fi return p.value; }").Single();
+        RequireVerdict(oneArm, "accept");
+        if (!oneArm.TryGetProperty("mirUnavailable", out _))
+            throw new Exception("A loan retired on one arm was exported without its other end");
+
         // A field name equal to the local loan is not a reference to the loan.
         OresStructuredParser.EmitOwnedNominalCSharp(Item + "define class View as pub val int view; end\n" +
             "pub susp fnc main() -> int { val p = new Item(21); val view = borrow! p; val n = view.value; " +

@@ -1,8 +1,8 @@
 {
   "version": 1,
   "upstream": {
-    "commit": "ee3acfd1de0f0e6a487ec605dfe08c1c8f9380b4",
-    "tree": "6363f64032605f033f118d135fab412591fd2115"
+    "commit": "ded0f1559747f270e3360617d417d40b7798b499",
+    "tree": "6e94fe194c65527f0243a842f7958b08c764d197"
   },
   "units": [
     {
@@ -185,8 +185,8 @@
     {
       "source": "stdlib/std/json_text_object.atto",
       "output": "stdlib/std/json_text_object.atto",
-      "source_sha256": "15dc738ffc789b0884ff8d4895e542d6f6e299125f8096ae48d188a38f4ab8f2",
-      "output_sha256": "15dc738ffc789b0884ff8d4895e542d6f6e299125f8096ae48d188a38f4ab8f2"
+      "source_sha256": "9af2e99122c6957aa5b183d54df68c852b1c01e55ad1437043219e2480d2e780",
+      "output_sha256": "9af2e99122c6957aa5b183d54df68c852b1c01e55ad1437043219e2480d2e780"
     },
     {
       "source": "stdlib/std/metrics.atto",

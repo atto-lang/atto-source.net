@@ -236,6 +236,7 @@ public sealed class ActorHttpServer : IAsyncDisposable
 
     private async Task AcceptAsync()
     {
+        int failures = 0;
         while (!_stopping.IsCancellationRequested)
         {
             var ready = new TaskCompletionSource<(SocketReadiness State, Socket? Socket)>(
@@ -243,7 +244,10 @@ public sealed class ActorHttpServer : IAsyncDisposable
             var watch = _reactor.TryAccept(_listener, Timeout.InfiniteTimeSpan,
                 (state, socket) => ready.TrySetResult((state, socket)));
             if (watch is null)
-                throw new IOException("HTTP accept readiness admission exhausted");
+            {
+                await AcceptBackoffAsync(++failures);
+                continue;
+            }
             using var registration = _stopping.Token.Register(() => _reactor.Cancel(watch));
             var accepted = await ready.Task;
             if (_stopping.IsCancellationRequested)
@@ -252,8 +256,16 @@ public sealed class ActorHttpServer : IAsyncDisposable
                 break;
             }
             if (accepted.State == SocketReadiness.Retry) continue;
-            if (accepted.State != SocketReadiness.Ready || accepted.Socket is null)
+            if (accepted.State is SocketReadiness.Closed or SocketReadiness.Cancelled)
                 throw new IOException($"HTTP accept readiness ended: {accepted.State}");
+            if (accepted.State != SocketReadiness.Ready || accepted.Socket is null)
+            {
+                // A client can exhaust descriptors or abort its handshake.
+                // Neither may stop the listener for every later client.
+                await AcceptBackoffAsync(++failures);
+                continue;
+            }
+            failures = 0;
             try { accepted.Socket.NoDelay = true; }
             catch (SocketException) { accepted.Socket.Dispose(); continue; }
             var http = new CarrierHttpConnection(accepted.Socket, _reactor);
@@ -274,6 +286,19 @@ public sealed class ActorHttpServer : IAsyncDisposable
             lock (_retirementGate) _retirements.Add(session);
             session.Completion = RunSessionAsync(session, http, admitted);
         }
+    }
+
+    private async Task AcceptBackoffAsync(int failures)
+    {
+        // A failed reactor never reports readiness again. Retrying would leave
+        // a listener that looks alive and accepts nobody.
+        if (_reactor.Failure is { } failure)
+            throw new IOException("HTTP accept readiness ended", failure);
+        try
+        {
+            await Task.Delay(TimeSpan.FromMilliseconds(Math.Min(1000, 5 << Math.Min(failures, 8))), _stopping.Token);
+        }
+        catch (OperationCanceledException) { }
     }
 
     private async Task RejectAsync(CarrierHttpConnection http)
@@ -298,7 +323,7 @@ public sealed class ActorHttpServer : IAsyncDisposable
         finally { http.Dispose(); _rejections.Release(); }
     }
 
-    private async Task ErrorAsync(CarrierHttpConnection http, int status)
+    private async Task ErrorAsync(CarrierHttpConnection http, int status, bool drain = false)
     {
         // Once an exchange has begun its response, physical completion
         // (or lack of it) owns the connection decision. A later logical
@@ -312,6 +337,9 @@ public sealed class ActorHttpServer : IAsyncDisposable
         {
             await http.WriteResponseAsync(status, "", ReadOnlyMemory<byte>.Empty,
                 new Dictionary<string, string>(), timeout.Token);
+            // Closing with unread request bytes resets the connection, which
+            // can discard the response before the peer reads it.
+            if (drain) await http.DrainRefusedRequestAsync(timeout.Token);
         }
         catch (IOException) { }
         catch (OperationCanceledException) { }
@@ -418,7 +446,7 @@ public sealed class ActorHttpServer : IAsyncDisposable
         catch (HttpFramingException failure)
         {
             sourceExchange?.CompleteDirect(failure);
-            await ErrorAsync(http, failure.Status);
+            await ErrorAsync(http, failure.Status, drain: true);
         }
         catch (EndOfStreamException failure) { http.ForceClose(); sourceExchange?.CompleteDirect(failure); }
         catch (OperationCanceledException failure)

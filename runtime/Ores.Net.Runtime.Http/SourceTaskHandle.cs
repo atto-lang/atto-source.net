@@ -26,7 +26,7 @@ public sealed class SourceTaskScope : IAsyncDisposable
         lock (_gate)
         {
             _children.RemoveAll(child => child.TryRetireJoined());
-            if (_closed || _children.Count >= 4096) throw new InvalidOperationException("Structured task scope admission closed or exhausted");
+            if (_closed || _children.Count >= SourceHttpEnvironment.MaximumSourceTasks) throw new InvalidOperationException("Structured task scope admission closed or exhausted");
             T task = create();
             _children.Add(task);
             return task;

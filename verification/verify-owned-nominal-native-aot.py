@@ -125,6 +125,13 @@ POSITIVE = {
         }
     """,
 }
+PANIC = """
+    fnc fail(): int { panic new Error("guest panic"); }
+    pub fnc main(): int {
+        try { return fail(); } catch (e) { return 1; }
+    }
+"""
+
 NEGATIVE = {
     "borrowed-http-response-future-return": ("""
         fnc escape(mut HttpExchange exchange): Future<void> {
@@ -286,7 +293,7 @@ def main():
     compiler = repo / "compiler/Ores.Net.Compiler"
     subprocess.run([args.dotnet, "build", str(compiler), "-c", "Release"], check=True)
     with tempfile.TemporaryDirectory(prefix="atto-net-nominal-") as directory:
-        work = Path(directory)
+        work = Path(directory).resolve()
         guest = work / "guest"
         guest.mkdir()
         project = guest / "NominalGuest.csproj"
@@ -321,8 +328,12 @@ def main():
             start = time.monotonic()
             published = subprocess.run([str(binary)], capture_output=True, text=True, timeout=10)
             elapsed = time.monotonic() - start
-            assert (published.returncode, published.stdout, published.stderr) == (
-                expected_exit, expected_output, ""), (name, published)
+            if expected_exit is None:
+                # An uncaught panic: a failing exit with the message on stderr.
+                assert published.returncode not in (0, 1, 42) and "guest panic" in published.stderr, (name, published)
+            else:
+                assert (published.returncode, published.stdout, published.stderr) == (
+                    expected_exit, expected_output, ""), (name, published)
             generated.unlink()
             return elapsed
 
@@ -368,6 +379,19 @@ def main():
             result = compile_source(name, source)
             assert result.returncode == 0, (name, result.stderr)
             publish_guest(name)
+
+        result = compile_source("panic-bypasses-catch", PANIC)
+        assert result.returncode == 0, result.stderr
+        # Panic and catch use the runtime's failure types, as every guest that
+        # build-native-source.py publishes does. The guests above need none.
+        standalone = project.read_text()
+        runtime = repo / "runtime/Ores.Net.Runtime.Http/Ores.Net.Runtime.Http.csproj"
+        project.write_text(standalone.replace("</Project>", f"""  <ItemGroup>
+    <ProjectReference Include="{runtime}" />
+  </ItemGroup>
+</Project>"""))
+        publish_guest("panic-bypasses-catch", expected_exit=None)
+        project.write_text(standalone)
 
         package = work / "package"
         (package / "src").mkdir(parents=True)
