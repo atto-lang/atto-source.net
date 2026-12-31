@@ -158,6 +158,14 @@ internal static class OwnedNominalCallSiteOwnershipTests
         Emit(Sink("mut Item", reads, "borrow! item"));
         Emit(Sink("mut Item", reads, "take! item"));
         Reject(Sink("mut Item", keeps, "take! item"), "TYPE");
+        // Bodies are read once before the check that every class has every method.
+        Reject("""
+            define class Item as pub let int x; end
+            define interface Sink as accept(mut Item item): int; end
+            define class Empty implements Sink as pub let int n; end
+            fnc send(mut Sink sink, mut Item item): int { return sink.accept(take! item); }
+            pub fnc main(): int { return 0; }
+            """, "TYPE", "accept");
     }
 
     private static void Suspension()
