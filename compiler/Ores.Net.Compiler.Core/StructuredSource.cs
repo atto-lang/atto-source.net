@@ -1572,6 +1572,8 @@ public static partial class OresStructuredParser
         // Closed source-local single-int generic identity specialization.
         private readonly Dictionary<string, string> scalarGenericParameters = new(StringComparer.Ordinal);
         private string? declaredModule;
+        // "end" for `define module M as ... end`, "}" for `define module M { ... }`.
+        private string moduleEnd = "end";
         private bool namespaceHeader;
         private int index, statements, loopDepth;
         private IrValueType activeReturnType = IrValueType.I64;
@@ -1837,7 +1839,7 @@ public static partial class OresStructuredParser
                     if (kind is not ("fnc" or "module"))
                         throw Error("Linked source supports fnc, module and authenticated Core wildcard imports");
                     index++;
-                    name = Name();
+                    name = kind == "module" ? ModuleName() : Name();
                 }
                 string exportedName = name;
                 if (kind != "builtin_namespace" && Take("as")) name = Name();
@@ -1963,15 +1965,13 @@ public static partial class OresStructuredParser
                 tokens[index + 1].Text == "pub" && tokens[index + 2].Text == "module")
             {
                 index += 3;
-                declaredModule = Name();
-                Expect("as");
+                ReadModuleHeader();
             }
             else if (Current.Text == "pub" && index + 2 < tokens.Count &&
                      tokens[index + 1].Text == "define" && tokens[index + 2].Text == "module")
             {
                 index += 3;
-                declaredModule = Name();
-                Expect("as");
+                ReadModuleHeader();
             }
             else if (Current.Text == "define" && index + 1 < tokens.Count &&
                      tokens[index + 1].Text == "module")
@@ -1979,17 +1979,33 @@ public static partial class OresStructuredParser
                 if (linking!.ExpectedPackageNamespace is not null)
                     throw Error("E_PACKAGE_NAMESPACE: package module must be public");
                 index += 2;
-                declaredModule = Name();
-                Expect("as");
+                ReadModuleHeader();
             }
             var program = ReadDeclarations(linking!.Entry);
             return new StructuredLinkedUnit(program, declaredModule,
                 new System.Collections.ObjectModel.ReadOnlyDictionary<string, StructuredFunction>(exports));
         }
 
+        private void ReadModuleHeader()
+        {
+            declaredModule = ModuleName();
+            if (Take("{")) moduleEnd = "}";
+            else Expect("as");
+        }
+
+        // One flat logical name such as foo.bar.baz (atto-spec import-selectors-v1).
+        // It is not nested in foo.bar, and no prefix has to exist.
+        private string ModuleName()
+        {
+            string path = Name();
+            for (int count = 1; Take("."); path += "." + Name())
+                if (++count > 8) throw Error("Module name exceeds eight components");
+            return path;
+        }
+
         private StructuredProgram Finish(string name, IReadOnlyList<StructuredStmt> body)
         {
-            if (declaredModule is not null && !namespaceHeader) Expect("end");
+            if (declaredModule is not null && !namespaceHeader) Expect(moduleEnd);
             if (Current.Text.Length != 0) throw Error("Unexpected trailing token");
             return new StructuredProgram(name, body,
                 new System.Collections.ObjectModel.ReadOnlyDictionary<string, StructuredFunction>(
@@ -2070,7 +2086,7 @@ public static partial class OresStructuredParser
             // recursion, mutual recursion and forward references fail closed.
             while (true)
             {
-                if (!entry && (Current.Text.Length == 0 || Current.Text == "end"))
+                if (!entry && (Current.Text.Length == 0 || Current.Text == moduleEnd))
                     return Finish("library", Array.Empty<StructuredStmt>());
                 bool defined = false, exposed = false;
                 while (Current.Text is "define" or "pub")

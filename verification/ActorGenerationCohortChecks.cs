@@ -13,7 +13,8 @@ using Route = Ores.Net.Runtime.Deploy.AttoDeployRouteV1;
 /// uses, compiled ahead of time and linked in. Runs in the managed suite and in
 /// the NativeAOT actor probe, with the same code. Every routing decision is
 /// checked by what the compiled actor replies: v2 counts in steps, from 1000,
-/// and v3, with the same state, counts in count, from 5 (v1's) or 999.
+/// and v3, with the same state, counts in count, from 5 (v1's) or 999. The keyed shard
+/// table is checked here too, with v2.
 /// </summary>
 internal static class ActorGenerationCohortChecks
 {
@@ -136,10 +137,38 @@ internal static class ActorGenerationCohortChecks
         fleet.Round(_ => true, "after the resend");
     }
 
+    /// <summary>One compiled actor per key: its state and unread mail follow its shard to another isolate.</summary>
+    private static void KeyedShardMove()
+    {
+        var replies = new Dictionary<string, long>();
+        var nodes = new[] { "a", "b" }.Select(name => {
+            var host = new OresVmHost(maxTenants: 1);
+            var isolate = host.CreateIsolate(name, maxActors: N);
+            host.Start(isolate);
+            return new AttoShardNodeV1(name, host, host.CreateTrustedScheduler(), isolate, Counter_V2.Generation);
+        }).ToArray();
+        using var table = new AttoKeyedActorShardsV1("compiled", "Counter", 4, 16, nodes, (key, epoch, reply) => {
+            Require(reply == (replies.TryGetValue(key, out var last) ? last : 1000) + 1, $"{key} counts on");
+            replies[key] = reply;
+        });
+        var keys = Enumerable.Range(0, N).Select(i => "key-" + i).ToArray();
+        void Tell() { foreach (var key in keys) Require(table.Tell(key) == AttoShardStatusV1.Ok, key + " admitted"); }
+        void Drain(int shard) { while (table.DispatchNext(shard).Status == AttoShardStatusV1.Ok) { } }
+        Tell();
+        for (var shard = 0; shard < 4; shard++) Drain(shard);
+        Tell();
+        for (var shard = 0; shard < 4; shard++) {
+            Require(table.Move(shard, table.Placement(shard).Owner == "a" ? "b" : "a", 1).Status == AttoShardStatusV1.Ok, "move");
+            Drain(shard);
+        }
+        Require(replies.Count == N && replies.Values.All(reply => reply == 1002), "every message ran once, on moved state");
+    }
+
     public static void Run()
     {
         HealthyRollout();
         UnhealthyRollback();
         ResentRequest();
+        KeyedShardMove();
     }
 }
