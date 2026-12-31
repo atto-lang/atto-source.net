@@ -76,8 +76,9 @@ internal sealed class SourceHttpActorPool : IAsyncDisposable
         internal TaskCompletionSource Retired { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
 
-    private sealed class AwaitSuspension(Action<ActorContext> continuation)
+    private sealed class AwaitSuspension(Action<ActorContext> continuation, string cause)
     {
+        internal string Cause { get; } = cause;
         internal Guid Token { get; } = Guid.NewGuid();
         internal Action<ActorContext> Continuation { get; } = continuation;
         internal TaskCompletionSource Retired { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -225,6 +226,7 @@ internal sealed class SourceHttpActorPool : IAsyncDisposable
         try
         {
             if (delivery.Phase != Phase.Initial) _runtime.RecordHttpActorWake(context);
+            WakeCauseProbe.Actor(delivery.Phase == Phase.Await ? (delivery.Await?.Cause ?? "await-missing") : delivery.Phase.ToString());
             switch (delivery.Phase)
             {
                 case Phase.Initial:
@@ -283,7 +285,7 @@ internal sealed class SourceHttpActorPool : IAsyncDisposable
     }
 
     private AwaitSuspension RegisterAwait(Invocation invocation, ActorContext actor,
-        Action<ActorContext> continuation)
+        Action<ActorContext> continuation, string cause)
     {
         actor.ValidateActiveTurn();
         lock (_gate)
@@ -291,7 +293,7 @@ internal sealed class SourceHttpActorPool : IAsyncDisposable
             if (invocation.Revoked || invocation.Slot.Actor != actor.Self)
                 throw new InvalidOperationException("Await outside admitted source receive");
             invocation.Awaits.RemoveAll(prior => prior.Retired.Task.IsCompleted);
-            var suspension = new AwaitSuspension(continuation);
+            var suspension = new AwaitSuspension(continuation, cause);
             invocation.Awaits.Add(suspension);
             return suspension;
         }
@@ -321,7 +323,7 @@ internal sealed class SourceHttpActorPool : IAsyncDisposable
     private void ScheduleAwait(Invocation invocation, ActorContext actor, Task task,
         Action<ActorContext> continuation)
     {
-        AwaitSuspension suspension = RegisterAwait(invocation, actor, continuation);
+        AwaitSuspension suspension = RegisterAwait(invocation, actor, continuation, WakeCauseProbe.TaskKind(task));
         try
         {
             _ = _scheduler.Run(async () =>
@@ -341,7 +343,7 @@ internal sealed class SourceHttpActorPool : IAsyncDisposable
     private void ScheduleCooperate(Invocation invocation, ActorContext actor,
         Action<ActorContext> continuation)
     {
-        AwaitSuspension suspension = RegisterAwait(invocation, actor, continuation);
+        AwaitSuspension suspension = RegisterAwait(invocation, actor, continuation, "cooperate");
         try
         {
             // The current actor carrier publishes its own runnable token only
