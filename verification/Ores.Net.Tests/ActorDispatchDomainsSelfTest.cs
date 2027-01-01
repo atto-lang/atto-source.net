@@ -248,6 +248,7 @@ internal static class ActorDispatchDomainsSelfTest
         Require(reactor.Cancel(Wait(near, SelectMode.SelectWrite, "gone")), "cancel before closing");
         var others = new List<(Socket Near, Socket Far)>();
         far.Send(new byte[] { 3 });
+        Require(SpinWait.SpinUntil(() => near.Available != 0, TimeSpan.FromSeconds(5)), "data for the last wait");
         Expect("gone:Cancelled,next:Ready", "the last wait of the old socket");
         near.Dispose();
         far.Dispose();
