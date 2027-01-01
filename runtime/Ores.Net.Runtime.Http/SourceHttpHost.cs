@@ -645,7 +645,8 @@ public sealed class SourceHttpEnvironment
     }
 
     public static async Task<SourceLocalActorRef> SpawnLocalActorAsync(ActorKind kind, SourceActorRequestContract[] contract,
-        Func<SourceLocalActorContext, SourceLocalActorBehavior> factory, bool supervised = false, int mailboxCapacity = 0)
+        Func<SourceLocalActorContext, SourceLocalActorBehavior> factory, bool supervised = false, int mailboxCapacity = 0,
+        bool conversation = false)
     {
         SourceHttpEnvironment environment = CurrentProcess();
         ActorRuntime.ActorWorkersSupervisor? workers = environment.SelectWorkers(supervised, mailboxCapacity, stage: false);
@@ -657,7 +658,7 @@ public sealed class SourceHttpEnvironment
                 SourceLocalActorBehavior behavior = environment.InProcessContext(() => factory(context));
                 return new SourceLocalActorBehavior(mail => environment.InProcessContext(() => { behavior.RunReceive(mail); return true; }),
                     behavior.TearDown is null ? null : teardown => environment.InProcessContext(() => { behavior.TearDown(teardown); return true; }));
-            }, workers, mailboxCapacity);
+            }, workers, mailboxCapacity, conversation);
         }
         catch (InvalidOperationException failure) when (failure.Message.StartsWith("E_SPAWN_", StringComparison.Ordinal) ||
             failure.Message.StartsWith("E_SUPERVISOR_", StringComparison.Ordinal))

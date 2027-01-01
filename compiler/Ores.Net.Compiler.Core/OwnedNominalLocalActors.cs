@@ -370,7 +370,7 @@ public static partial class OresStructuredParser
             string handler = actor.Unary ? $"mail => mail.ReturnUnary({invocation})" : $"mail => {invocation}";
             string teardown = actor.TearDown is null ? "null" : $"context => {CallableCode(actor.TearDown)}({state}context)";
             Line(3, $"return new {(stage ? "SourceStageBehavior" : "SourceLocalActorBehavior")}({handler}, {teardown});");
-            Line(2, "}, supervised, mailboxCapacity);");
+            Line(2, $"}}, supervised, mailboxCapacity{(protocolActors.ContainsKey(actor.Key) ? ", conversation: true" : "")});");
         }
 
         private bool IsLocalActorNativeType(NominalType type) => type.ActorReference || type == RequestErrorType ||

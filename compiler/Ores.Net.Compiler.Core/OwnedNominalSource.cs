@@ -2533,7 +2533,7 @@ public static partial class OresStructuredParser
                     if (raises) borrowObserver?.Unavailable("raise requires a graph of every exit");
                     else Expect("throw!");
                     Value error = Expression(expected: ErrorValue);
-                    RequireFinished();
+                    RequireFinished(raises);
                     // `throw! e` ends the use of `e`, as `return e` does.
                     if (error.Mode == Access.Place && error.Path.Length == 0 && (error.Type == ErrorValue || IsErrorClass(error.Type)))
                         error = ConsumeIntrinsicReceiver(error);
@@ -3930,6 +3930,7 @@ public static partial class OresStructuredParser
             };
             if (query.Length != 0)
             {
+                if (receiver.Binding is null && MustUse(receiver.Type) is { } unused) throw Unused(unused);
                 EnsureReadable(receiver);
                 return new Value(Bool, Access.Value, receiver.Code + "." + query + "()");
             }
@@ -4249,7 +4250,7 @@ public static partial class OresStructuredParser
             if (value.Type == expected) return;
             if (Implements(value.Type, expected) || ExtendsError(value.Type, expected)) return;
             if (value.Type.Row) throw RowEscapes("a stored row is only borrowed");
-            throw Error("TYPE", $"expected {DescribeType(expected)}, found {DescribeType(value.Type)}");
+            throw Error("TYPE", $"expected {DescribeHandle(expected)}, found {DescribeHandle(value.Type)}");
         }
 
         // `take! self.slot` leaves an empty value behind, so the object stays whole

@@ -65,7 +65,7 @@ public static partial class OresStructuredParser
                 var made = new List<Token>();
                 for (int at = 0; at < tokens.Count; at++)
                     if (tokens[at].Text == "implements" && at > 1 && tokens[at - 2].Text == "actor")
-                        ExpandProtocolActor(at, declared, made);
+                        at = ExpandProtocolActor(at, declared, made) - 1;
                 // A module keeps its own `end` last.
                 int last = tokens.Count - 1, start = tokens.FindIndex(token => token.Text == "define");
                 if (start >= 0 && ModuleEnd(tokens, start, out _) == last) last--;
@@ -74,7 +74,9 @@ public static partial class OresStructuredParser
             SwitchScope(entryScope);
         }
 
-        private void ExpandProtocolActor(int at, Dictionary<string, Protocol> declared, List<Token> made)
+        // Gives the place after the actor. It moves behind the other declarations, because its
+        // contract reads the classes of its messages.
+        private int ExpandProtocolActor(int at, Dictionary<string, Protocol> declared, List<Token> made)
         {
             index = at - 1;
             string actor = Name();
@@ -95,8 +97,8 @@ public static partial class OresStructuredParser
                     new ProtocolPart(actor, step.From, step.Message, protocol));
             (string formals, string given) = ProtocolArguments(index);
             Token here = tokens[at - 1];
-            made.AddRange(ProtocolSource(actor, protocol, formals, given)
-                .Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Select(word => here with { Text = word }));
+            List<Token> expanded = [.. ProtocolSource(actor, protocol, formals, given)
+                .Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Select(word => here with { Text = word })];
             // One client takes one step at a time, so the turns are serial anyway.
             string contract = $"receives {ProtocolMail(index) ?? string.Join(" | ", protocol.Steps.Select(step => step.MessageType).Distinct())} " +
                 $"sends {string.Join(" | ", protocol.Steps.Select(step => step.Reply).Distinct())}";
@@ -104,6 +106,18 @@ public static partial class OresStructuredParser
             tokens.InsertRange(at, contract.Split(' ').Select(word => here with { Text = word }));
             tokens.RemoveRange(first, at - 2 - first);
             tokens.Insert(first, here with { Text = "serial" });
+            while (tokens[first].Text != "define") first--;
+            if (first > 0 && tokens[first - 1].Text == "pub") first--;
+            int end = tokens.FindIndex(first, token => token.Text == "as") + 1;
+            for (int open = 1, braces = 0; open != 0 && tokens[end].Text.Length != 0; end++)
+            {
+                braces += tokens[end].Text switch { "{" => 1, "}" => -1, _ => 0 };
+                if (braces == 0) open += tokens[end].Text switch { "as" => 1, "end" => -1, _ => 0 };
+            }
+            made.AddRange(tokens[first..end]);
+            made.AddRange(expanded);
+            tokens.RemoveRange(first, end - first);
+            return first;
         }
 
         // The messages in `receive(ActorMail<...> mail)`, in the order of the source.
@@ -341,6 +355,9 @@ public static partial class OresStructuredParser
         private bool HoldsHandle(NominalType? type) => type is not null &&
             (protocolParts.ContainsKey(type.Name) || HoldsHandle(type.Argument) || HoldsHandle(type.Error));
 
+        private string DescribeHandle(NominalType type) => protocolParts.GetValueOrDefault(type.Name) is { Message: null } part
+            ? $"ProtocolHandle<{part.Actor}, {part.Protocol.Name}, {part.State}>" : DescribeType(type);
+
         // A handle is a local value, a parameter or a result. Nothing else may keep it,
         // because nothing else has to finish it.
         private void RefuseKeptHandles(NominalType type)
@@ -379,15 +396,33 @@ public static partial class OresStructuredParser
             : target.Parameters.FirstOrDefault(parameter => MustFinish(parameter.Type)) is not { } parameter ? null
             : $"{MustUse(parameter.Type)}: await the call that takes parameter {parameter.Name} where it is made";
 
-        // The first scope of each `try` body around this place. Its catch block sees what is outside.
+        // The first scope of each `try` body around this place that catches every error.
+        // The code after the catch sees what is outside.
         private readonly List<int> tryScopes = [];
 
-        // An exception may leave a thread handle behind, but not a conversation. What the
-        // catch block can still see may be finished there.
-        private void RequireFinished()
+        private bool CatchesErrors(int body)
+        {
+            int After(int at)
+            {
+                for (int nested = 1; nested != 0 && tokens[at].Text.Length != 0; at++)
+                    nested += tokens[at].Text switch { "{" => 1, "}" => -1, _ => 0 };
+                return at;
+            }
+            for (int at = After(body); tokens[at].Text == "catch";)
+            {
+                if (tokens[++at].Text != "(" || tokens[at + 2].Text == ")" || tokens[at + 1].Text == "Error") return true;
+                while (tokens[at].Text is not ("{" or "")) at++;
+                at = After(at + 1);
+            }
+            return false;
+        }
+
+        // An exception may leave a thread handle behind, but not a conversation. What the code
+        // after a catch can still see may be finished there. No catch stops a `raise!`.
+        private void RequireFinished(bool raises)
         {
             if (protocolParts.Count == 0 || InProtocolCode) return;
-            foreach (Binding binding in scopes.Skip(tryScopes.LastOrDefault()).SelectMany(scope => scope.Values))
+            foreach (Binding binding in scopes.Skip(raises ? 0 : tryScopes.LastOrDefault()).SelectMany(scope => scope.Values))
                 if (binding.Pending && binding.DeclaredOwner && MustFinish(binding.Type))
                     throw Error("PROTOCOL", $"{MustUse(binding.Type)} before the exception, and `{binding.Name}` is not");
         }

@@ -824,10 +824,11 @@ public static partial class OresStructuredParser
             exceptionalFlows.Add(before);
             borrowObserver?.TryStart(scopes.Count - 1);
             bool successReturns;
-            tryScopes.Add(scopes.Count - 1);
+            int outerTries = tryScopes.Count;
+            if (CatchesErrors(index)) tryScopes.Add(scopes.Count - 1);
             try { successReturns = Statements(indentation + 1, "}"); }
             catch { exceptionalFlows.Remove(interrupted); throw; }
-            finally { exceptionalFlows.Remove(before); tryScopes.RemoveAt(tryScopes.Count - 1); }
+            finally { exceptionalFlows.Remove(before); tryScopes.RemoveRange(outerTries, tryScopes.Count - outerTries); }
             Expect("}");
             LeaveScope();
             Dictionary<Binding, BindingLiveness> afterSuccess = LiveBindings();
