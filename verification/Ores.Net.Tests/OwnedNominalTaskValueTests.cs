@@ -44,12 +44,12 @@ internal static class OwnedNominalTaskValueTests
         Reject(Body("val t = task { if true do return 1; fi return false; }; return await t;"), "TYPE");
 
         // A function that starts tasks ends them, unless it returns a Future.
-        const string scope = "OpenTaskScope();", mainScope = "OpenMainScope();";
+        const string scope = "OpenMainScope();";
         string later = Emit("fnc later(): Future<int> { return task { return 1; }; } " + Body("return await later();"));
         Require(later.Split("var __task_scope").Length == 2, "the caller of a function that returns a task owns the task");
         Require(!Emit("susp fnc later(): Future<int> { return task { return 1; }; } pub fnc main(): int { return 0; }")
             .Contains("__task_scope", StringComparison.Ordinal), "a returned task outlives its function");
-        Require(Emit(Body("val ch = Channel<int>.bounded(1); val r = nb readch ch; return 0;")).Contains(mainScope, StringComparison.Ordinal),
+        Require(Emit(Body("val ch = Channel<int>.bounded(1); val r = nb readch ch; return 0;")).Contains(scope, StringComparison.Ordinal),
             "a pending read ends with its function");
 
         // Objects move into the task.
