@@ -75,7 +75,7 @@ internal sealed partial class SourceHttpClientHost
                 return;
             }
             inbound.Sent = true;
-            var upload = new CarrierTransfer(_host._reactor);
+            var upload = new CarrierTransfer(_reactor);
             using var stopped = _stop.Token.UnsafeRegister(static transfer => ((CarrierTransfer)transfer!).Cancel(), upload);
             Task sending = SendAsync(upload, socket, head, inbound);
             if (sending.IsCompletedSuccessfully)

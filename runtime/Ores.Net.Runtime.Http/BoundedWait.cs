@@ -63,7 +63,7 @@ internal sealed class BoundedWait(Task task, CancellationToken cancellation) : I
 
     public void GetResult()
     {
-        if (_finished || task.IsCompleted) task.GetAwaiter().GetResult();
+        if (_finished || task.IsCompleted) GuestAwaitResults.ObserveCompleted(task);
         else throw new OperationCanceledException(cancellation);
     }
 }

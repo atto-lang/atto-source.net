@@ -276,7 +276,7 @@ public sealed class ActorHttpServer : IAsyncDisposable
             failures = 0;
             try { accepted.Socket.NoDelay = true; }
             catch (SocketException) { accepted.Socket.Dispose(); continue; }
-            var http = new CarrierHttpConnection(accepted.Socket, _reactor, _options.Proxy);
+            var http = new CarrierHttpConnection(accepted.Socket, _actors.NextSocketReactor(), _options.Proxy);
             if (!await _connections.WaitAsync(0))
             {
                 http.Dispose();

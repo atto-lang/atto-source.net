@@ -127,12 +127,22 @@ internal sealed partial class SourceHttpClientHost : IAsyncDisposable
         }
     }
 
+    // Caller holds _gate. Not for each one, because the list is as long as
+    // there are requests.
+    private void PurgeOperations()
+    {
+        if (_operations.Count < _purgeAt) return;
+        _operations.RemoveAll(task => task.IsCompleted);
+        _purgeAt = Math.Max(64, 2 * _operations.Count);
+    }
+    private int _purgeAt = 64;
+
     internal Task<T> Run<T>(Func<Task<T>> operation)
     {
         lock (_gate)
         {
             if (_closed) throw new OperationCanceledException(_root);
-            _operations.RemoveAll(task => task.IsCompleted);
+            PurgeOperations();
             Task<T> task = Task.Factory.StartNew(operation, CancellationToken.None,
                 TaskCreationOptions.DenyChildAttach, _scheduler).Unwrap();
             _operations.Add(task);
@@ -145,7 +155,7 @@ internal sealed partial class SourceHttpClientHost : IAsyncDisposable
         lock (_gate)
         {
             if (_closed) throw new OperationCanceledException(_root);
-            _operations.RemoveAll(task => task.IsCompleted);
+            PurgeOperations();
             Task task = _scheduler.Run(operation);
             _operations.Add(task);
             return task;
@@ -192,6 +202,8 @@ internal sealed partial class SourceHttpClientHost : IAsyncDisposable
         internal long IdleSince { get; set; }
         internal long IdleGeneration { get; set; }
         internal SocketReadinessReactor.Watch? Expiry { get; set; }
+        /// <summary>Of the carrier that used it last. It watches it while it is idle.</summary>
+        internal SocketReadinessReactor? Reactor { get; set; }
         internal bool DisposeAfterWatch { get; set; }
     }
 
@@ -243,7 +255,7 @@ internal sealed partial class SourceHttpClientHost : IAsyncDisposable
         // reactor. The cancelled watch's publisher then disposes it instead.
         private void Discard(Connection connection)
         {
-            if (connection.Expiry is { } expiry && reactor.Cancel(expiry)) connection.DisposeAfterWatch = true;
+            if (connection.Expiry is { } expiry && connection.Reactor!.Cancel(expiry)) connection.DisposeAfterWatch = true;
             else connection.Socket.Dispose();
         }
         internal Connection? Take()
@@ -252,12 +264,18 @@ internal sealed partial class SourceHttpClientHost : IAsyncDisposable
             {
                 while (Idle.Count != 0)
                 {
-                    Connection next = Idle[0];
-                    Idle.RemoveAt(0);
+                    // The one that this carrier used last, if there is one. Then
+                    // no other carrier has to wake, and the rest can expire.
+                    SocketReadinessReactor local = reactor.Local;
+                    int at = Idle.Count - 1;
+                    while (at > 0 && !ReferenceEquals(Idle[at].Reactor, local)) --at;
+                    if (!ReferenceEquals(Idle[at].Reactor, local)) at = Idle.Count - 1;
+                    Connection next = Idle[at];
+                    Idle.RemoveAt(at);
                     ++next.IdleGeneration;
                     long now = Environment.TickCount64;
                     if (now - next.IdleSince < IdleMilliseconds && now - next.Created < AgeMilliseconds &&
-                        next.Expiry is { } expiry && reactor.Cancel(expiry))
+                        next.Expiry is { } expiry && next.Reactor!.Cancel(expiry))
                     {
                         next.Expiry = null;
                         return next;
@@ -278,7 +296,8 @@ internal sealed partial class SourceHttpClientHost : IAsyncDisposable
                 {
                     // A readable idle socket is stale (peer EOF or unexpected
                     // octets). Expiry and liveness share one root reactor watch.
-                    connection.Expiry = reactor.TryWatch(connection.Socket, SelectMode.SelectRead,
+                    connection.Reactor = reactor.Local;
+                    connection.Expiry = connection.Reactor.TryWatch(connection.Socket, SelectMode.SelectRead,
                         TimeSpan.FromMilliseconds(Math.Min(IdleMilliseconds, ageRemaining)), state =>
                         {
                             lock (Gate)
@@ -309,6 +328,7 @@ internal sealed partial class SourceHttpClientHost : IAsyncDisposable
     internal sealed partial class Lease
     {
         private readonly SourceHttpClientHost _host;
+        private readonly SocketReadinessReactor _reactor;
         private readonly Pool _pool;
         private readonly SourceHttpMail? _owner;
         private readonly CancellationToken _caller;
@@ -340,7 +360,8 @@ internal sealed partial class SourceHttpClientHost : IAsyncDisposable
         {
             _host = host; _pool = pool; _owner = owner; _caller = caller;
             _stop = CancellationTokenSource.CreateLinkedTokenSource(host._root, caller);
-            _transfer = new CarrierTransfer(host._reactor);
+            _reactor = host._reactor.Local;
+            _transfer = new CarrierTransfer(_reactor);
             _stopped = _stop.Token.UnsafeRegister(static transfer => ((CarrierTransfer)transfer!).Cancel(), _transfer);
         }
 
@@ -370,7 +391,7 @@ internal sealed partial class SourceHttpClientHost : IAsyncDisposable
 
         private async Task AcquireAsync(string endpoint, InboundRequest? inbound)
         {
-            _timer = _host._reactor.TryTimer(TimeSpan.FromMilliseconds(inbound?.Within(_pool.TimeoutMilliseconds) ?? _pool.TimeoutMilliseconds),
+            _timer = _reactor.TryTimer(TimeSpan.FromMilliseconds(inbound?.Within(_pool.TimeoutMilliseconds) ?? _pool.TimeoutMilliseconds),
                 state => { if (state == SocketReadiness.Ready) try { _stop.Cancel(); } catch (ObjectDisposedException) { } });
             if (_timer is null) throw GuestResults.Throw(Error("ResourceLimitError", "HTTP timeout admission exhausted"));
             await _pool.EnterAsync(_stop.Token);
@@ -383,7 +404,7 @@ internal sealed partial class SourceHttpClientHost : IAsyncDisposable
                     { Blocking = false, NoDelay = true };
                 _connection = new Connection(socket);
                 int port = int.Parse(endpoint.AsSpan(10), CultureInfo.InvariantCulture);
-                if (!_host._reactor.BeginConnect(socket, new IPEndPoint(IPAddress.Loopback, port)))
+                if (!_reactor.BeginConnect(socket, new IPEndPoint(IPAddress.Loopback, port)))
                 {
                     await _transfer.WaitAsync(socket, SelectMode.SelectWrite);
                     if ((int)socket.GetSocketOption(SocketOptionLevel.Socket, SocketOptionName.Error)! != 0)
@@ -601,7 +622,7 @@ internal sealed partial class SourceHttpClientHost : IAsyncDisposable
             _closed = true;
             _retirement.Unregister();
             _stopped.Unregister();
-            if (_timer is not null) _host._reactor.Cancel(_timer);
+            if (_timer is not null) _reactor.Cancel(_timer);
             if (_connection is not null) _pool.Return(_connection, allowReuse && _eof && _begin == _end &&
                 !_connectionClose && !_closeDelimited && !_stop.IsCancellationRequested);
             if (_slot) _pool.Leave();

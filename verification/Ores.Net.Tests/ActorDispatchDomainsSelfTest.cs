@@ -9,6 +9,7 @@ internal static class ActorDispatchDomainsSelfTest
         RejectOversizedSchedulerConfiguration();
         IdleReactorCarrierReentersPollWithoutLaneDelay();
         CoalescedWakeSurvivesDroppedDatagram();
+        IdleCarrierServesSocketsOfABusyOne();
         RealReadinessAndActorDataUseTheSameCarrier();
         RealTcpAcceptReadWriteUseTheSameCarrier();
         SplitControlSharedAndIsolatedCarriers();
@@ -116,6 +117,12 @@ internal static class ActorDispatchDomainsSelfTest
         // Observe the actual private loopback datagrams in this host-only
         // test. Pulling them without polling models a lost kernel wake.
         var observation = new WakeSocketObservation(reactor);
+        // Nobody waits in a poll, so there is nobody to interrupt. The next
+        // poll finds the latch.
+        for (int index = 0; index < 256; ++index) reactor.Wake();
+        Require(!observation.HasDatagram(), "no datagram without a waiting poll");
+        reactor.Poll(true);
+        observation.Park();
         for (int index = 0; index < 256; ++index) reactor.Wake();
         Require(SpinWait.SpinUntil(observation.HasDatagram, TimeSpan.FromSeconds(2)),
             "coalesced burst publishes a physical wake");
@@ -168,6 +175,7 @@ internal static class ActorDispatchDomainsSelfTest
         reactor.Poll(true);
         Require(ready == 3 && reactor.PendingCount == 0 && reactor.Failure is null,
             "full wake socket cannot strand a ready timer");
+        observation.Park();
         reactor.Wake();
         Require(SpinWait.SpinUntil(observation.HasDatagram, TimeSpan.FromSeconds(2)) &&
             observation.Drain() == 1, "next wake epoch still publishes");
@@ -175,17 +183,68 @@ internal static class ActorDispatchDomainsSelfTest
         Console.WriteLine("NET_COALESCED_SOCKET_WAKE_PASS burst=256 dropped=1 nested=1 full=1");
     }
 
+    // Each host carrier polls its own sockets. A long turn must not stop those.
+    private static void IdleCarrierServesSocketsOfABusyOne()
+    {
+        var reactor = new SocketReadinessReactor(16);
+        var domains = new ActorDispatchDomains(new ActorDispatcherOptions { SharedWorkers = 2, SharedReactor = reactor });
+        using var release = new ManualResetEventSlim();
+        using var busy = new ManualResetEventSlim();
+        using var served = new ManualResetEventSlim();
+        string? blocked = null, helper = null;
+        HostContinuationScheduler scheduler = domains.CreateHostScheduler(8);
+        try
+        {
+            SocketReadinessReactor first = domains.NextReactor(), second = domains.NextReactor();
+            Require(ReferenceEquals(first, reactor) && !ReferenceEquals(first, second) && second.IsMemberOf(reactor),
+                "connections alternate between the carriers");
+            Require(ReferenceEquals(domains.NextReactor(), first), "a third connection returns to the first carrier");
+            bool stayed = false;
+            Require(second.TryTimer(TimeSpan.Zero, _ => scheduler.Run(() =>
+            {
+                stayed = ReferenceEquals(reactor.Local, second);
+                blocked = Thread.CurrentThread.Name;
+                busy.Set();
+                release.Wait(TimeSpan.FromSeconds(10));
+                return Task.CompletedTask;
+            })) is not null, "timer on the second carrier");
+            Require(busy.Wait(TimeSpan.FromSeconds(5)) && stayed, "its continuation stays on the second carrier");
+            Require(second.TryTimer(TimeSpan.Zero, _ => scheduler.Run(() =>
+            {
+                helper = Thread.CurrentThread.Name;
+                served.Set();
+                return Task.CompletedTask;
+            })) is not null, "timer behind a long turn");
+            Require(served.Wait(TimeSpan.FromSeconds(5)) && helper != blocked, "the idle carrier serves it meanwhile");
+        }
+        finally { release.Set(); }
+        Require(SpinWait.SpinUntil(() => reactor.PendingCount == 0 && domains.QueuedTurns == 0, TimeSpan.FromSeconds(5)), "quiet before disposal");
+        Require(SpinWait.SpinUntil(() => { try { scheduler.Dispose(); return true; } catch (InvalidOperationException) { return false; } },
+            TimeSpan.FromSeconds(5)), "scheduler drains");
+        reactor.Close();
+        domains.Dispose();
+        reactor.Dispose();
+        Console.WriteLine("NET_CARRIER_REACTOR_HELP_PASS");
+    }
+
     private sealed class WakeSocketObservation
     {
         private readonly Socket _reader;
         private readonly Socket _writer;
+        private readonly SocketReadinessReactor _reactor;
+        private readonly System.Reflection.FieldInfo _parked;
 
         internal WakeSocketObservation(SocketReadinessReactor reactor)
         {
+            _reactor = reactor;
             var flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
             _reader = (Socket)typeof(SocketReadinessReactor).GetField("_wakeReader", flags)!.GetValue(reactor)!;
+            _parked = typeof(SocketReadinessReactor).GetField("_parked", flags)!;
             _writer = (Socket)typeof(SocketReadinessReactor).GetField("_wakeWriter", flags)!.GetValue(reactor)!;
         }
+
+        // What a poll says before it waits.
+        internal void Park() => _parked.SetValue(_reactor, 1);
 
         internal bool HasDatagram() => _reader.Poll(0, SelectMode.SelectRead);
 

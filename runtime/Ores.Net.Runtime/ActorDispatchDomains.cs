@@ -283,9 +283,16 @@ public sealed class ActorDispatchDomains : IDisposable
         ActorDispatchPool host = HostPool;
         host.ReserveHostContinuations(reservation);
         return new HostContinuationScheduler(reservation,
-            work => host.TryEnqueue(work, host.IsCurrentWorker ? CurrentLane : -1, out _, hostContinuation: true),
+            work => host.TryEnqueue(work, -1, out _, hostContinuation: true),
             () => host.ReleaseHostContinuations(reservation), host.Reactor);
     }
+
+    /// <summary>The reactor for a new connection. In turn, so that each carrier
+    /// of the host domain gets its share of them.</summary>
+    internal SocketReadinessReactor NextReactor() => HostPool.NextReactor();
+
+    /// <summary>What the calling carrier polls for itself, if anything.</summary>
+    internal static SocketReadinessReactor? CurrentReactor => ActorDispatchPool.CurrentReactor;
 
     /// <summary>The calling carrier's lane in its domain, or -1 off-carrier.</summary>
     public static int CurrentLane => ActorDispatchPool.CurrentLaneIndex;
@@ -363,6 +370,7 @@ public sealed class ActorDispatchDomains : IDisposable
     private sealed class ActorDispatchPool : IDisposable
     {
         private const int LocalSlack = 2;
+        private const int StickySlack = 64;
         private const int PollWorkBudget = 32;
         private const int IdleParkMilliseconds = 10;
 
@@ -409,11 +417,31 @@ public sealed class ActorDispatchDomains : IDisposable
                 ? -1
                 : (long)stealGraceMicroseconds * System.Diagnostics.Stopwatch.Frequency / 1_000_000;
             _lanes = new Lane[maxWorkers];
+            _sharded = reactor is SocketReadinessReactor;
             for (int i = 0; i < maxWorkers; ++i)
                 _lanes[i] = new Lane(this, i);
         }
 
         internal static int CurrentLaneIndex => t_currentLane?.Index ?? -1;
+        internal static SocketReadinessReactor? CurrentReactor => t_currentLane?.Reactor;
+
+        // Each carrier of a host pool polls a reactor of its own and waits only there.
+        private readonly bool _sharded;
+        private int _nextReactor;
+
+        internal SocketReadinessReactor NextReactor()
+        {
+            if (!_sharded) return (SocketReadinessReactor)_reactor!;
+            lock (_gate)
+            {
+                // The first connection stays on the carrier that accepts.
+                int next = _nextReactor++ % _lanes.Length;
+                _nextReactor %= _lanes.Length;
+                try { while (_startedLanes <= next && !_closed) StartLaneLocked(); }
+                catch (Exception) { Interlocked.Increment(ref _workerStartFailures); }
+                return _lanes[next % Math.Max(1, _startedLanes)].Reactor!;
+            }
+        }
 
         internal int StartedWorkers
         {
@@ -475,7 +503,7 @@ public sealed class ActorDispatchDomains : IDisposable
         // carrier is already executing, so no worker is started here.
         internal SocketReadinessReactor EnsureTimerReactor()
         {
-            if (_reactor is SocketReadinessReactor existing) return existing;
+            if (_reactor is SocketReadinessReactor existing) return existing.Local;
             lock (_gate)
             {
                 if (_closed) throw new ObjectDisposedException(nameof(ActorDispatchPool));
@@ -527,6 +555,31 @@ public sealed class ActorDispatchDomains : IDisposable
             bool hostContinuation = false)
         {
             placedLane = -1;
+            // Work that a carrier makes for itself stays there, without a lock
+            // or a wake. If its own turn then takes long, an idle carrier helps.
+            if (_sharded && t_currentLane is { } here && here.Pool == this &&
+                (hostContinuation ? preferredLane < 0 : preferredLane == here.Index) && here.Queued < StickySlack)
+            {
+                if (hostContinuation ? Volatile.Read(ref _hostQueued) >= Volatile.Read(ref _hostCapacity)
+                        : Volatile.Read(ref _queued) >= _capacity)
+                {
+                    if (_captureTopology) Interlocked.Increment(ref _rejected);
+                    return false;
+                }
+                ref int queued = ref hostContinuation ? ref _hostQueued : ref _queued;
+                Interlocked.Increment(ref queued);
+                Interlocked.Increment(ref here.Queued);
+                try { here.Queue.Add(new Turn(this, work, here, hostContinuation)); }
+                catch (InvalidOperationException)
+                {
+                    // The pool closed.
+                    Interlocked.Decrement(ref queued);
+                    Interlocked.Decrement(ref here.Queued);
+                    return false;
+                }
+                placedLane = here.Index;
+                return true;
+            }
             Lane? probeLane = null;
             Turn turn;
             lock (_gate)
@@ -562,6 +615,14 @@ public sealed class ActorDispatchDomains : IDisposable
             // a racing submission wakes the poller, including before entry.
             // Other carriers wait on their own queue, so a turn for one of
             // them leaves the poller alone.
+            if (_sharded)
+            {
+                // Either the carrier sees the work before it waits, or this sees that it waits.
+                Interlocked.MemoryBarrier();
+                if (Volatile.Read(ref _lanes[placedLane].Waiting) != 0) _lanes[placedLane].Reactor!.Wake();
+                if (probeLane is not null && Volatile.Read(ref probeLane.Waiting) != 0) probeLane.Reactor!.Wake();
+                return true;
+            }
             int owner = Volatile.Read(ref _pollOwner);
             if (owner != 0 && (owner == placedLane + 1 || owner == probeLane?.Index + 1)) WakeReactor();
             return true;
@@ -660,6 +721,8 @@ public sealed class ActorDispatchDomains : IDisposable
             if (workers is null) return;
 
             WakeReactor();
+            if (_sharded)
+                foreach (Lane lane in _lanes) lane.Reactor?.Wake();
             foreach (Thread? worker in workers)
                 worker?.Join();
 
@@ -675,6 +738,7 @@ public sealed class ActorDispatchDomains : IDisposable
         private Lane StartLaneLocked()
         {
             Lane lane = _lanes[_startedLanes];
+            if (_sharded) lane.Reactor = ((SocketReadinessReactor)_reactor!).Member(lane.Index);
             int sequence = checked(++_workerSequence);
             var worker = new Thread(() => WorkerLoop(lane))
             {
@@ -716,8 +780,16 @@ public sealed class ActorDispatchDomains : IDisposable
                         }
                         continue;
                     }
-                    bool polledWithWait = PollReactor(true);
                     turns = 0;
+                    if (_sharded)
+                    {
+                        if (!HelpBusyLane(lane)) PollReactor(true);
+                        // Otherwise the queue ends the wait that the reactor no longer can.
+                        if (ReactorFailure is not null && lane.Queue.TryTake(out item, IdleParkMilliseconds))
+                            item.Execute(lane);
+                        continue;
+                    }
+                    bool polledWithWait = PollReactor(true);
                     // The elected idle carrier already parked inside the
                     // reactor, whose wake descriptor interrupts it for new
                     // work. Return directly to the queue/poll loop so socket
@@ -734,8 +806,67 @@ public sealed class ActorDispatchDomains : IDisposable
             }
         }
 
+        // Any time above this in one turn makes a carrier look busy.
+        private static readonly long BusyTicks = System.Diagnostics.Stopwatch.Frequency / 1000;
+
+        /// <summary>A guest may compute for long in one turn. Meanwhile an idle
+        /// carrier takes the work that waits behind it, sockets included.</summary>
+        private bool HelpBusyLane(Lane idle)
+        {
+            int started = Volatile.Read(ref _startedLanes);
+            if (started < 2) return false;
+            long now = System.Diagnostics.Stopwatch.GetTimestamp();
+            bool helped = false;
+            for (int i = 0; i < started; ++i)
+            {
+                Lane busy = _lanes[i];
+                if (busy == idle || Volatile.Read(ref busy.Running) == 0 ||
+                    now - Volatile.Read(ref busy.TurnStarted) < BusyTicks) continue;
+                if (busy.Queue.TryTake(out WorkItem? item))
+                {
+                    item.Execute(idle);
+                    helped = true;
+                }
+                // What becomes ready is queued on this carrier.
+                helped |= PollLane(busy, false) && idle.Queue.Count != 0;
+            }
+            return helped;
+        }
+
+        private bool PollLane(Lane lane, bool mayWait)
+        {
+            if (ReactorFailure is not null || Closed || Interlocked.CompareExchange(ref lane.Polling, 1, 0) != 0)
+                return false;
+            try
+            {
+                if (_captureTopology)
+                {
+                    Interlocked.Increment(ref _polls);
+                    Interlocked.Increment(ref t_currentLane!.Polls);
+                }
+                if (mayWait)
+                {
+                    Interlocked.Exchange(ref lane.Waiting, 1);
+                    mayWait = lane.Queue.Count == 0;
+                }
+                lane.Reactor!.Poll(mayWait);
+                return true;
+            }
+            catch (Exception failure)
+            {
+                Interlocked.CompareExchange(ref _reactorFailure, failure, null);
+                return false;
+            }
+            finally
+            {
+                Volatile.Write(ref lane.Waiting, 0);
+                Volatile.Write(ref lane.Polling, 0);
+            }
+        }
+
         private bool PollReactor(bool mayWait)
         {
+            if (_sharded) return PollLane(t_currentLane!, mayWait);
             if (_reactor is null || ReactorFailure is not null || Closed ||
                     Interlocked.CompareExchange(ref _pollOwner, t_currentLane!.Index + 1, 0) != 0)
                 return false;
@@ -769,10 +900,7 @@ public sealed class ActorDispatchDomains : IDisposable
             }
         }
 
-        private bool Closed
-        {
-            get { lock (_gate) return _closed; }
-        }
+        private bool Closed => Volatile.Read(ref _closed);
 
         private sealed class Lane
         {
@@ -785,6 +913,9 @@ public sealed class ActorDispatchDomains : IDisposable
             internal int Running; // turns executing on this lane's carrier
             internal int Probe;   // 1 while a steal probe is queued or waiting
             internal long Completed, Polls;
+            internal SocketReadinessReactor? Reactor; // its own, in a host pool
+            internal int Waiting, Polling;
+            internal long TurnStarted;
 
             internal Lane(ActorDispatchPool pool, int index)
             {
@@ -823,6 +954,7 @@ public sealed class ActorDispatchDomains : IDisposable
             {
                 if (Interlocked.CompareExchange(ref _claim, 1, 0) != 0)
                     return false;
+                if (_pool._sharded) Volatile.Write(ref lane.TurnStarted, System.Diagnostics.Stopwatch.GetTimestamp());
                 Interlocked.Increment(ref lane.Running);
                 if (_pool._captureTopology) _pool.RecordTurnStarted();
                 // A steal is a successful non-home claim, not a completed callback.

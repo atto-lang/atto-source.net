@@ -318,7 +318,7 @@ internal sealed class CarrierHttpConnection : IDisposable
     internal Task FillAsync(CancellationToken cancellation)
     {
         if (TaskScheduler.Current is not HostContinuationScheduler scheduler ||
-            !ReferenceEquals(scheduler.Reactor, _transport.Reactor))
+            !_transport.Reactor.IsMemberOf(scheduler.Reactor))
             throw new InvalidOperationException("HTTP refill requires its owning host carrier");
         return new FillOperation(_transport, cancellation, scheduler).Start();
     }

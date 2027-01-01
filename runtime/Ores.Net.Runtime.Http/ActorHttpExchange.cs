@@ -705,7 +705,7 @@ internal sealed class HttpExchangeLease
     internal Task Tunnel(ActorContext actor, ulong generation, int port, int idle, Action respondable) =>
         ScheduleTransfer(actor, generation, 200, respondable, async commit =>
         {
-            SocketReadinessReactor reactor = _runtime.SharedSocketReactor!;
+            SocketReadinessReactor reactor = _runtime.SharedSocketReactor!.Local;
             using var origin = new System.Net.Sockets.Socket(System.Net.Sockets.AddressFamily.InterNetwork,
                 System.Net.Sockets.SocketType.Stream, System.Net.Sockets.ProtocolType.Tcp) { Blocking = false, NoDelay = true };
             long patience = Math.Min(Deadline - Environment.TickCount64, int.MaxValue);

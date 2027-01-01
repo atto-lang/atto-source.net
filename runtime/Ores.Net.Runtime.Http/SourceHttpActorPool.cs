@@ -92,6 +92,7 @@ internal sealed class SourceHttpActorPool : IAsyncDisposable
     }
 
     private readonly object _gate = new();
+    private volatile bool _someEnded;
     private readonly ActorRuntime _runtime;
     private readonly HostContinuationScheduler _scheduler;
     private const int RetryMilliseconds = 1000;
@@ -182,7 +183,13 @@ internal sealed class SourceHttpActorPool : IAsyncDisposable
             lock (_gate)
             {
                 if (_closed) throw new ObjectDisposedException(nameof(SourceHttpActorPool));
-                _slots.RemoveAll(slot => !slot.Retiring && slot.Active.Count == 0 && slot.Termination.IsCompleted);
+                if (_someEnded)
+                {
+                    _someEnded = false;
+                    _slots.RemoveAll(slot => !slot.Retiring && slot.Active.Count == 0 && slot.Termination.IsCompleted);
+                    // One that still has requests goes another time.
+                    _someEnded |= _slots.Exists(slot => slot.Termination.IsCompleted);
+                }
                 Slot? slot = SelectSlot();
                 if (slot is not null)
                 {
@@ -210,6 +217,8 @@ internal sealed class SourceHttpActorPool : IAsyncDisposable
             var slot = new Slot { Code = version?.Endpoint ?? _handler.Endpoint, Version = version };
             slot.Actor = _runtime.Spawn(slot.Code.Kind, (context, bytes) => Receive(slot, context, bytes));
             slot.Termination = _runtime.ObserveTermination(slot.Actor);
+            slot.Termination.ContinueWith(_ => _someEnded = true, CancellationToken.None,
+                TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
             _slots.Add(slot);
             _handler.RecordCreation();
             return slot;

@@ -711,6 +711,9 @@ public sealed class ActorRuntime : IDisposable, IAsyncDisposable
     /// <summary>Host-only socket readiness capability already bound to this
     /// runtime's carrier pool. Consumers must retire their registrations before
     /// disposing either the runtime or its externally owned reactor.</summary>
+    /// <summary>The reactor for a new connection, which stays on that carrier.</summary>
+    internal SocketReadinessReactor NextSocketReactor() => _domains.NextReactor();
+
     public SocketReadinessReactor? SharedSocketReactor => _options.Dispatcher.SharedReactor as SocketReadinessReactor;
 
     /// <summary>Reserved host async continuations run on existing shared
