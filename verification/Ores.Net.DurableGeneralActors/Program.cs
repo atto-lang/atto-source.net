@@ -15,6 +15,8 @@ using Resume = Ores.Net.Runtime.Deploy.AttoDurableResumeV1;
 
 if (args is ["--child", var file, var log, var messages, var versions])
     await Checks.ChildAsync(file, log, int.Parse(messages), versions);
+else if (args is ["--share", var name, var common])
+    await Checks.ShareShardsAsync(name, common);
 else if (args is ["crash", var shared])
     await Checks.ShareAsync(shared);
 else if (args is [var only] && !int.TryParse(only, out _))
@@ -70,20 +72,20 @@ internal static class Checks
         public readonly ConcurrentQueue<(string Key, string Output)> Out = new();
         public Action<string, string>? OnOutput;
 
-        private Host(string file, AttoDurableActorRuntimeV1 actors, int shards, SourceActorVersion[] nodes, SourceActorVersion? newer, TimeSpan? remember)
+        private Host(string file, AttoDurableActorRuntimeV1 actors, int shards, SourceActorVersion[] nodes, SourceActorVersion? newer, TimeSpan? remember, AttoDurableShareV1? share)
         {
             (_store, _actors) = (new(file), actors);
             Table = new(_store, "tenant", "test", nodes[0].Name, shards, nodes.Select((code, i) => actors.Node("ab"[i].ToString(), code)).ToArray(),
                 (key, id, value) => {
                     Out.Enqueue((key, $"{id}={value}"));
                     OnOutput?.Invoke(key, $"{id}={value}");
-                }, TimeSpan.FromSeconds(10), newer, remember);
+                }, TimeSpan.FromSeconds(10), newer, remember, share);
         }
 
-        public static async Task<Host> OpenAsync(string file, SourceActorVersion a, SourceActorVersion? b = null, SourceActorVersion? newer = null, int shards = 4, TimeSpan? remember = null)
+        public static async Task<Host> OpenAsync(string file, SourceActorVersion a, SourceActorVersion? b = null, SourceActorVersion? newer = null, int shards = 4, TimeSpan? remember = null, AttoDurableShareV1? share = null)
         {
             var actors = await AttoDurableActorRuntimeV1.StartAsync();
-            try { return new(file, actors, shards, b is null ? [a] : [a, b], newer, remember); }
+            try { return new(file, actors, shards, b is null ? [a] : [a, b], newer, remember, share); }
             catch { await actors.DisposeAsync(); throw; }
         }
 
@@ -106,6 +108,16 @@ internal static class Checks
                     if (turn.Status == Durable.Stopped) stopped = turn;
                 }
             return stopped;
+        }
+
+        /// <summary>One round of the loop of a host that shares its shards.</summary>
+        public async Task<int> ShareAsync()
+        {
+            var ran = 0;
+            foreach (var shard in await Table.ShareAsync())
+                for (AttoDurableTurnV1 turn; (turn = await Table.DispatchNextAsync(shard)).Status is not (Durable.Idle or Durable.NotOwner or Durable.Busy); ran++)
+                    Equal(Durable.Ok, turn.Status, "turn: " + turn.Failure);
+            return ran;
         }
 
         public async ValueTask DisposeAsync()
@@ -165,6 +177,135 @@ internal static class Checks
         Equal(Durable.Ok, await table.Table.TellAsync("y", "m2", "b"), "this id is new again");
         foreach (var n in (int[])[1, 256, 257, 300]) Equal(Durable.Ok, await table.Table.TellAsync("x", $"m{n}", "again"), "this one, too");
         Require(await table.RunAllAsync() is null, "they run again");
+    }
+
+    private static async Task ProcessesShareTheShardsAsync()
+    {
+        var file = NewFile();
+        var lease = TimeSpan.FromMilliseconds(600);
+        string[] keys = [.. Enumerable.Range(0, 24).Select(i => "k" + i)];
+        var a = await Host.OpenAsync(file, V1, shards: 9, share: new("a", lease));
+        await using var b = await Host.OpenAsync(file, V1, shards: 9, share: new("b", lease));
+        Equal(Durable.NotOwner, (await a.Table.DispatchNextAsync(0)).Status, "before it has shards");
+        Equal(9, (await a.Table.ShareAsync()).Count, "alone");
+        Equal(0, (await b.Table.ShareAsync()).Count, "a has all");
+        // b accepts messages for shards of a, between those that a accepts.
+        foreach (var key in keys) { await a.TellAsync(key, 0, "a"); await b.TellAsync(key, 1, "b"); await a.TellAsync(key, 2, "c"); }
+        while (a.Out.Count < keys.Length * 9) await a.ShareAsync();
+        foreach (var key in keys) Same(Outputs("a", "b", "c"), a.Of(key), key);
+
+        async Task Until(Func<bool> done, string what, params Host[] hosts)
+        {
+            for (var clock = Stopwatch.StartNew(); !done(); await Task.Delay(1)) {
+                Require(clock.ElapsedMilliseconds < 20_000, what);
+                foreach (var host in hosts) await host.ShareAsync();
+            }
+        }
+        int Shards(Host h) => Enumerable.Range(0, 9).Count(shard => h.Table.Runs(shard));
+        await Until(() => Shards(a) == 5 && Shards(b) == 4 || Shards(a) == 4 && Shards(b) == 5, "both have a part", a, b);
+        await using (var other = await Host.OpenAsync(file, V1, shards: 8, share: new("c", lease)))
+            await RefusedAsync<InvalidOperationException>(async () => await other.Table.ShareAsync(), "another number of shards");
+
+        // a stands still after one more message, and its lease ends. b runs the rest, also for a's shards.
+        var slow = keys.First(key => a.Table.Runs(a.Table.ShardOf(key)));
+        await a.TellAsync(slow, 3, "wait");
+        var running = a.Table.DispatchNextAsync(a.Table.ShardOf(slow)).AsTask();
+        foreach (var key in keys) if (key != slow) await b.TellAsync(key, 3, "wait");
+        await Until(() => keys.All(key => b.Of(key).Concat(a.Of(key)).Contains(Outputs("a", "b", "c", "wait")[^1])), "b runs all", b);
+        Equal((9, 0), (Shards(b), Shards(a)), "b has all");
+        Require((await running).Status is Durable.Ok or Durable.NotOwner, "a");
+        foreach (var key in keys) Same(Outputs("a", "b", "c", "wait")[9..], a.Of(key)[9..].Concat(b.Of(key)).Distinct(), key);
+
+        // It comes back, and ends.
+        await Until(() => Shards(a) >= 4, "a is back", a, b);
+        foreach (var key in keys) await a.TellAsync(key, 4, "e");
+        await a.DisposeAsync();
+        await Until(() => keys.All(key => b.Of(key).Contains(Outputs("a", "b", "c", "wait", "e")[^3])), "b runs the rest", b);
+        Equal(9, Shards(b), "b has all again");
+
+        // The next one does not wait for the lease of one that ended, which is longer than this test may take.
+        file = NewFile();
+        await using (var first = await Host.OpenAsync(file, V1, shards: 9, share: new("first", TimeSpan.FromMinutes(5))))
+            Equal(9, (await first.Table.ShareAsync()).Count, "the first has all");
+        await using var second = await Host.OpenAsync(file, V1, shards: 9, share: new("second"));
+        Equal(9, (await second.Table.ShareAsync()).Count, "the second has all");
+    }
+
+    /// <summary>
+    /// Several processes tell and run messages on one file. They are killed, or stand still until
+    /// the others have taken their shards and then go on.
+    /// </summary>
+    private static async Task KilledAndFrozenProcessesShareTheShardsAsync(int kills, int seed)
+    {
+        var (random, file) = (new Random(seed), NewFile());
+        var (tried, accepted) = (new ConcurrentBag<string>(), new ConcurrentBag<string>());
+        var children = new List<Process>();
+        var started = 0;
+        void Start() {
+            var start = new ProcessStartInfo(Environment.ProcessPath!) { RedirectStandardOutput = true };
+            if (Path.GetFileNameWithoutExtension(Environment.ProcessPath) == "dotnet") start.ArgumentList.Add(Path.Combine(AppContext.BaseDirectory, "Ores.Net.DurableGeneralActors.dll"));
+            foreach (var argument in new[] { "--share", "p" + started++, file }) start.ArgumentList.Add(argument);
+            var child = Process.Start(start)!;
+            child.OutputDataReceived += (_, line) => {
+                if (line.Data is { Length: > 1 } said) (said[0] == '?' ? tried : accepted).Add(said[1..]);
+            };
+            child.BeginOutputReadLine();
+            children.Add(child);
+        }
+        // In one command: on macOS, .NET does not see that a child has ended while another one stands still.
+        void Freeze(Process child) { using var shell = Process.Start("sh", ["-c", "kill -STOP $0; sleep 1.5; kill -CONT $0", child.Id.ToString()]); shell.WaitForExit(); }
+        var frozen = 0;
+        try {
+            for (var i = 0; i < 3; i++) Start();
+            for (var i = 0; i < kills; i++) {
+                var before = accepted.Count;
+                for (var clock = Stopwatch.StartNew(); accepted.Count < before + 40; await Task.Delay(5)) {
+                    Require(children.All(child => !child.HasExited), "no process fails");
+                    Require(clock.ElapsedMilliseconds < 60_000, "messages are accepted");
+                }
+                await Task.Delay(random.Next(0, 300));
+                var child = children[random.Next(children.Count)];
+                if (random.Next(2) == 0) {
+                    Freeze(child); // for three leases
+                    frozen++;
+                    continue;
+                }
+                child.Kill();
+                child.WaitForExit(); // with all it has said
+                children.Remove(child);
+                Start();
+            }
+        }
+        finally { foreach (var child in children) { child.Kill(); child.WaitForExit(); } }
+
+        await using var h = await Host.OpenAsync(file, V1, shards: 8, share: new("last"));
+        string[] keys = [.. Enumerable.Range(0, 5).Select(i => "k" + i)];
+        foreach (var key in keys) await h.Table.TellAsync(key, "end", "end");
+        for (var clock = Stopwatch.StartNew(); h.Out.Count(one => one.Output.StartsWith("end/0=")) < keys.Length; await h.ShareAsync())
+            Require(clock.ElapsedMilliseconds < 60_000, "the rest runs");
+        foreach (var key in keys) {
+            var ran = h.Of(key).Single(output => output.StartsWith("end/0="))["end/0=start,".Length..].Split(',', StringSplitOptions.RemoveEmptyEntries)[..^1];
+            Equal(ran.Length, ran.Distinct().Count(), key + ": no message runs twice");
+            Same([], accepted.Where(line => line.StartsWith(key + " ")).Select(line => line[3..]).Except(ran), key + ": every accepted message ran, seed " + seed);
+            Same([], ran.Except(tried.Where(line => line.StartsWith(key + " ")).Select(line => line[3..])), key + ": nothing else ran");
+            foreach (var sender in ran.GroupBy(text => text.Split('.')[0]))
+                Same(sender.OrderBy(text => int.Parse(text.Split('.')[1])), sender, key + ": in order");
+        }
+        Console.WriteLine($"shared shards: {kills - frozen} kills, {frozen} times frozen, {accepted.Count} messages");
+    }
+
+    /// <summary>One of several processes. It tells messages and runs those of its shards until it is killed.</summary>
+    internal static async Task ShareShardsAsync(string name, string file)
+    {
+        using var says = new StreamWriter(Console.OpenStandardOutput()) { AutoFlush = true };
+        await using var h = await Host.OpenAsync(file, V1, shards: 8, share: new(name, TimeSpan.FromMilliseconds(500)));
+        for (var n = 0;; n++) {
+            var (key, text) = ($"k{n % 5}", $"{name}.{n}");
+            says.Write($"?{key} {text}\n");
+            Require(await h.Table.TellAsync(key, text, text) is Durable.Ok, "accepted");
+            says.Write($"!{key} {text}\n");
+            await h.ShareAsync();
+        }
     }
 
     private static async Task AFailureStopsOnlyItsKeyAndNothingOfItLeavesAsync()
@@ -654,7 +795,7 @@ internal static class Checks
     {
         _folder = Directory.CreateTempSubdirectory("atto-durable-").FullName;
         try {
-            foreach (var check in new Func<Task>[] { StateAndUnreadMessagesSurviveARestartAsync, OldReceiptsAreRemovedAsync, AFailureStopsOnlyItsKeyAndNothingOfItLeavesAsync,
+            foreach (var check in new Func<Task>[] { StateAndUnreadMessagesSurviveARestartAsync, OldReceiptsAreRemovedAsync, ProcessesShareTheShardsAsync, AFailureStopsOnlyItsKeyAndNothingOfItLeavesAsync,
                 ATakeoverDoesNotWaitForAReceiveThatWaitsAsync, AWaitingReceiveHoldsNoThreadAsync, OnStartRunsOnceForSeveralFirstMessagesAsync, ABlockConvertsSavedStateAndAnotherGoesBackAsync, AFailedBlockStopsTheKeyAndChangesNothingAsync,
                 TwoVersionsRunSideBySideAsync, OneKeyReceivesEveryTypeAsync, AVersionIsCheckedBeforeItRunsAsync, CodeThatCannotBeSavedIsRefusedAsync, SavedStateIsTheSameAsJavasAsync, EnumsAreTheSameAsJavasAsync, EnumsAreConvertedAsync, ArraysAreSavedAndCarriedAsync, ADurableActorRunsOnlyWhereItIsStoredAsync, StateWithoutADescriptionIsConvertedIfItsBytesSayEnoughAsync,
                 ManyKeysRunAsync, NothingIsLostRepeatedOrReorderedWhileShardsMoveAsync }) {
@@ -663,6 +804,7 @@ internal static class Checks
                 await check().WaitAsync(TimeSpan.FromMinutes(3));
                 Console.WriteLine($"ok {check.Method.Name} {clock.ElapsedMilliseconds} ms");
             }
+            if (kills > 0) await KilledAndFrozenProcessesShareTheShardsAsync(kills, seed).WaitAsync(TimeSpan.FromMinutes(10));
             if (kills > 0) KilledAtRandomMomentsNothingIsLostOrAppliedTwice(kills, seed);
         }
         finally { Directory.Delete(_folder, recursive: true); }
