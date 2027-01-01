@@ -121,11 +121,11 @@ internal static class TaskI64SourceTests
         _ = ChannelTaskI64Source.Check(futuresSource);
         foreach (var rejected in new[]
         {
-            futuresSource.Replace("await pendingWrite;", "", StringComparison.Ordinal),
-            futuresSource.Replace("await pendingWrite;", "await pendingWrite; await pendingWrite;", StringComparison.Ordinal),
-            futuresSource.Replace("await pendingWrite;", "await pendingRead;", StringComparison.Ordinal),
-            futuresSource.Replace("await pendingRead", "await pendingWrite", StringComparison.Ordinal),
-            futuresSource.Replace("Future<int> pendingRead", "Future<void> pendingRead", StringComparison.Ordinal)
+            futuresSource.Replace("await pending_write;", "", StringComparison.Ordinal),
+            futuresSource.Replace("await pending_write;", "await pending_write; await pending_write;", StringComparison.Ordinal),
+            futuresSource.Replace("await pending_write;", "await pending_read;", StringComparison.Ordinal),
+            futuresSource.Replace("await pending_read", "await pending_write", StringComparison.Ordinal),
+            futuresSource.Replace("Future<int> pending_read", "Future<void> pending_read", StringComparison.Ordinal)
         })
         {
             try { _ = ChannelTaskI64Source.Check(rejected); }

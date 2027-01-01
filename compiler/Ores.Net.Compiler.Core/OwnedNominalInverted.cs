@@ -40,10 +40,10 @@ public static partial class OresStructuredParser
         {
             if (Current.Text == "actor")
                 throw Error("INVERTED", "`inverted` applies to a class; an actor keeps columns in an InvertedArray<T> it owns");
-            if (Current.Text == "struct") throw Error("INVERTED", "this compiler has no struct yet; write `inverted class`");
-            if (Current.Text != "class") throw Error("INVERTED", "`inverted` must be followed by class");
+            if (Current.Text is not ("class" or "struct")) throw Error("INVERTED", "`inverted` must be followed by class or struct");
             invertedNames.Add(currentScope.Canonical(tokens[index + 1].Text));
-            ReadClass(isPublic);
+            if (Current.Text == "struct") ReadStruct(isPublic);
+            else ReadClass(isPublic);
         }
 
         private void RequireColumns(Class owner)
@@ -77,7 +77,7 @@ public static partial class OresStructuredParser
             string name = RowPrefix + element.Name;
             if (classes.ContainsKey(name)) return new NominalType(name);
             Class source = classes[element.Name];
-            var row = new Class(name, source.Unit, source.Public) { TypeArguments = source.TypeArguments, RowOf = source.Name };
+            var row = new Class(name, source.Unit, source.Public) { TypeArguments = source.TypeArguments, RowOf = source.Name, Struct = source.Struct };
             row.Fields.AddRange(source.Fields);
             foreach (var (member, overloads) in source.Methods)
                 row.Methods.Add(member, [.. overloads.Select(method => method with { Owner = name, Original = method })]);
@@ -112,7 +112,7 @@ public static partial class OresStructuredParser
         {
             Class owner = classes[row.Type.Name];
             Field? field = owner.Fields.Find(candidate => candidate.Name == member);
-            if (field is null || !field.Public && !SameOwner(method!.Owner, owner.Name))
+            if (field is null || !field.Public && !SameOwner(method!.Owner, owner.Name) && !SeesPrivateFields(owner))
                 throw Error("VISIBILITY", "unknown or private field " + member);
             return new Value(field.Type, field.Type.Scalar ? Access.Value : Access.Borrow, $"{row.Code}.{FieldIdentifier(member)}",
                 row.Binding, Rebind: row.Writable && field.Rebind, Path: row.Path + "." + member,
@@ -156,10 +156,10 @@ public static partial class OresStructuredParser
                 case ("push" or "add", _):
                 {
                     EnsureWritable(store);
-                    bool whole = arity == 1 && (owner.Fields.Count != 1 || owner.Constructors.Count != 0 || tokens[index + 1].Text is "new" or "take!");
+                    bool whole = arity == 1 && (owner.Fields.Count != 1 || owner.Constructors.Count != 0 || tokens[index + 1].Text is "new" or "take!" || tokens[index + 2].Text == "{");
                     if (!whole && (owner.Constructors.Count != 0 || arity != owner.Fields.Count))
                         throw Error("INVERTED", $"{member} expects one {PlainName(owner.Name)} or its {owner.Fields.Count} field values");
-                    if (!whole && owner.Fields.Find(field => !field.Public && !SameOwner(method!.Owner, owner.Name)) is { } hidden)
+                    if (!whole && owner.Fields.Find(field => !field.Public && !SameOwner(method!.Owner, owner.Name) && !SeesPrivateFields(owner)) is { } hidden)
                         throw Error("VISIBILITY", "unknown or private field " + hidden.Name);
                     // The values are read before the store changes, so they may come from it.
                     string added = Arguments(whole ? [new Parameter("value", element, ParameterMode.ImplicitTake)]

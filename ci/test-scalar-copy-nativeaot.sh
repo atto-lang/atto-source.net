@@ -50,7 +50,7 @@ done
 bash verification/assert-linux-native-release.sh "$compiler"
 for case in 'option-copy:E_COPY_UNSUPPORTED_TYPE' \
     'triple-bang:E_BANG_KEYWORD_WHITESPACE' \
-    "unbound:Undefined local 'notDeclared'" \
+    "unbound:Undefined local 'not_declared'" \
     'borrow-through-copy:OWNERSHIP_BANG_BACKEND_UNSUPPORTED' \
     'move-through-copy:OWNERSHIP_BANG_BACKEND_UNSUPPORTED'; do
     fixture=${case%%:*}

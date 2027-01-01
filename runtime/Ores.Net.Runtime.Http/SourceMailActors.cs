@@ -709,7 +709,7 @@ public sealed class SourceMailActorRef
             if (_ended || _dropped) return Now(SourceActorUpgradeOutcome.ActorEnded);
             if (_upgrade is not null || generation != _generation) return Now(SourceActorUpgradeOutcome.StaleGeneration);
             if (_version is null) return Now(SourceActorUpgradeOutcome.Refused, "E_UPGRADE_SEAM_INCOMPATIBLE: actor " + _name + ": its version is unknown");
-            if (_version.RefusalsTo(version) is { Count: > 0 } reasons) return Now(SourceActorUpgradeOutcome.Refused, reasons);
+            if (_version.RefusalsInMemoryTo(version) is { Count: > 0 } reasons) return Now(SourceActorUpgradeOutcome.Refused, reasons);
             if (BeginUpgradeLocked(version) is not { } begun)
                 return Now(SourceActorUpgradeOutcome.Refused, "E_UPGRADE_BUSY: the mailbox of actor " + _name + " cannot admit the request");
             pending = begun;
@@ -770,7 +770,7 @@ public sealed class SourceMailActorRef
                 if (pending.Running) { _next = (version, drain); return; }
                 AbandonUpgradeLocked(pending, SourceActorUpgradeOutcome.Superseded);
             }
-            if (ReferenceEquals(_version, version) || _version.RefusalsTo(version).Count != 0) return;
+            if (ReferenceEquals(_version, version) || _version.RefusalsInMemoryTo(version).Count != 0) return;
             begun = BeginUpgradeLocked(version);
         }
         if (begun is not null) _ = ExpireAsync(begun, drain);
