@@ -702,19 +702,27 @@ internal static class Checks
         await using var h = await Host.OpenAsync(NewFile(), V1, V2);
         var keys = Enumerable.Range(0, 8).Select(i => "key-" + i).ToArray();
         var texts = Enumerable.Range(1, 12).Select(n => n % 4 == 0 ? "wait" : "t" + n).ToArray();
-        var sender = Task.Run(async () => { for (var n = 0; n < texts.Length; n++) foreach (var key in keys) await h.TellAsync(key, n, texts[n]); });
-        var clock = Stopwatch.StartNew();
-        bool Done() => h.Out.Count >= keys.Length * texts.Length * 3 || clock.Elapsed > TimeSpan.FromSeconds(100);
+        var (moves, clock) = (0, Stopwatch.StartNew());
+        bool Late() => clock.Elapsed > TimeSpan.FromSeconds(100);
+        var sent = 0; // to each key
+        // It goes on until shards have moved often enough, however slow the machine is.
+        var sender = Task.Run(async () => {
+            for (var n = 0; n < texts.Length || Volatile.Read(ref moves) <= 10 && !Late(); n++) {
+                foreach (var key in keys) await h.TellAsync(key, n, texts[n % texts.Length]);
+                Volatile.Write(ref sent, n + 1);
+            }
+        });
+        bool Done() => sender.IsCompleted && h.Out.Count >= keys.Length * sent * 3 || Late();
         var carriers = Enumerable.Range(0, 2).Select(_ => Task.Run(async () => { while (!Done()) for (var s = 0; s < 4; s++) await h.Table.DispatchNextAsync(s); })).ToArray();
-        var moves = 0;
         for (var i = 0; !Done(); i++) {
             var (_, owner, epoch, _) = h.Table.Placement(i % 4);
             var target = owner == "a" ? "b" : "a";
-            if ((i % 3 == 0 ? h.Table.TakeOver(i % 4, target, epoch) : (await h.Table.MoveAsync(i % 4, target, epoch))).Status == Durable.Ok) moves++;
+            if ((i % 3 == 0 ? h.Table.TakeOver(i % 4, target, epoch) : (await h.Table.MoveAsync(i % 4, target, epoch))).Status == Durable.Ok) Interlocked.Increment(ref moves);
             await Task.Delay(3);
         }
         await Task.WhenAll([sender, .. carriers]).WaitAsync(TimeSpan.FromSeconds(60));
-        foreach (var key in keys) Same(Outputs(texts), h.Of(key), key);
+        var all = Enumerable.Range(0, sent).Select(n => texts[n % texts.Length]).ToArray();
+        foreach (var key in keys) Same(Outputs(all), h.Of(key), key);
         Require(moves > 10, "shards moved while busy: " + moves);
     }
 

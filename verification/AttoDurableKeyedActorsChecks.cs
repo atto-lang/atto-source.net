@@ -1133,28 +1133,32 @@ internal static partial class AttoDurableKeyedActorsChecks
         using var h = new Host(NewFile());
         var keys = Enumerable.Range(0, 8).Select(i => "key-" + i).ToArray();
         const int each = 12;
-        var sending = 2;
+        var (moves, clock) = (0, Stopwatch.StartNew());
+        bool Late() => clock.Elapsed > TimeSpan.FromSeconds(60);
+        var (sent, sending) = (new int[2], 2); // to each key
+        // They go on until shards have moved often enough, however slow the machine is.
         var senders = Enumerable.Range(0, 2).Select(half => Task.Run(() => {
-            for (var n = 1; n <= each; n++)
+            for (var n = 1; n <= each || Volatile.Read(ref moves) <= 10 && !Late(); n++) {
                 for (var k = half; k < keys.Length; k += 2) Equal(Durable.Ok, h.Table.Tell(keys[k], "m" + n, n), "accepted");
+                Volatile.Write(ref sent[half], n);
+            }
             Interlocked.Decrement(ref sending);
         })).ToArray();
-        var expected = Replies(Enumerable.Range(1, each).Select(n => ("m" + n, (long)n)).ToArray());
         int Count() { lock (h.Out) return h.Out.Count; }
-        var clock = Stopwatch.StartNew();
-        bool Done() => Count() >= keys.Length * each || clock.Elapsed > TimeSpan.FromSeconds(60);
+        bool Done() => Volatile.Read(ref sending) == 0 && Count() >= keys.Length / 2 * sent.Sum() || Late() || senders.Any(sender => sender.IsFaulted);
         var carriers = Enumerable.Range(0, 2).Select(_ => Task.Run(() => {
             while (!Done()) for (var s = 0; s < 4; s++) h.Table.DispatchNext(s);
         })).ToArray();
-        var moves = 0;
         for (var i = 0; !Done(); i++) {
             var epoch = h.Table.Placement(i % 4).Epoch;
             var move = i % 3 == 0 ? h.Table.TakeOver(i % 4, h.Other(i % 4), epoch) : h.MoveAndWait(i % 4, h.Other(i % 4), epoch);
-            if (move.Status == Durable.Ok) moves++;
+            if (move.Status == Durable.Ok) Interlocked.Increment(ref moves);
             Thread.Sleep(1);
         }
         Require(Task.WaitAll([.. senders, .. carriers], 60_000), "finished");
-        foreach (var key in keys) Require(h.Of(key).SequenceEqual(expected), key + ": " + string.Join(' ', h.Of(key)));
+        for (var k = 0; k < keys.Length; k++)
+            Require(h.Of(keys[k]).SequenceEqual(Replies(Enumerable.Range(1, sent[k % 2]).Select(n => ("m" + n, (long)n)).ToArray())),
+                keys[k] + ": " + string.Join(' ', h.Of(keys[k])));
         Require(moves > 10, $"shards moved while busy: {moves}");
         for (var s = 0; s < 4; s++) h.Table.DispatchNext(s);
         Require(h.Actors() <= keys.Length, "no actor left behind: " + h.Actors());
