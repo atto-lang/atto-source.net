@@ -310,6 +310,8 @@ public static partial class OresStructuredParser
             /// <summary>On some path to here it still holds its value.</summary>
             internal bool Pending { get; set; } = true;
             internal bool SelectedValueLive { get; set; } = true;
+            /// <summary>`drop!` ended this name for good. After take! it can get a new value.</summary>
+            internal bool Dropped { get; set; }
             /// <summary>A lambda that changes this variable owns it now.</summary>
             internal bool TakenByLambda { get; set; }
             /// <summary>A lambda keeps this object, so its body can only lend it.</summary>
@@ -1219,7 +1221,8 @@ public static partial class OresStructuredParser
                     string exported = import.ExportedName ?? import.Name;
                     if (import.Kind == "module")
                     {
-                        if (target.ModuleName != exported || import.Package && !target.PublicModule)
+                        if (!OresSourceModuleCompiler.IsLibraryFileWithoutModule(resolved.TargetIdentity, target.ModuleName) &&
+                            (target.ModuleName != exported || import.Package && !target.PublicModule))
                             throw Error("IMPORT", "import does not select the declared public module " + exported);
                     }
                     else if (import.Kind == "namespace")
@@ -2011,14 +2014,14 @@ public static partial class OresStructuredParser
                     if (binding.TakenByLambda)
                         throw Error("CAPTURE", $"a lambda changes `{name}`, so the variable belongs to that lambda now");
                     if (taskCaptureScope >= 0 && i < taskCaptureScope) RequireUsedHere(binding);
-                    bool initializes = allowReinitialize && binding.Mutable && (binding.DeclaredOwner || binding.Type == Text);
+                    bool initializes = allowReinitialize && binding.Mutable && (binding.DeclaredOwner || binding.Type.Copy && !binding.Dropped);
                     if (!initializes) RequireLendersInScope(binding);
                     if (!binding.Live && !initializes)
                     {
                         borrowObserver?.Read(binding, Current.Offset);
                         if (binding.Loan is not null || binding.Held.Count != 0)
                             throw Error("BORROW", "E_BORROW_ACROSS_SUSPENSION: local loan " + name + " expired at a prior await");
-                        if (binding.Type == Int || binding.Type == Bool)
+                        if (binding.Dropped)
                             throw Error("DROPPED", "scalar " + name + " has already been dropped");
                         throw Error("MOVED", binding.MovedIntoLambda ? $"`{name}` moved into a lambda, which keeps it now" : "owner " + name + " has already moved");
                     }
@@ -2418,6 +2421,7 @@ public static partial class OresStructuredParser
                     // local slot and invalidate it on every outgoing flow.
                     borrowObserver?.DropScalar(binding, Current.Offset);
                     binding.Live = false;
+                    binding.Dropped = true;
                     RecordExceptionalMove(binding);
                     Line(indentation, binding.Code + " = default;");
                 }
@@ -2750,7 +2754,7 @@ public static partial class OresStructuredParser
                 binding.SelectedValueLive = true;
                 return replacement;
             }
-            else if (place.Path.Length == 0 && place.Type == Text && place.Binding is { } text) text.Live = true;
+            else if (place.Path.Length == 0 && place.Type.Copy && place.Binding is { } plain) plain.Live = true;
             else if (place.Binding is { } projectionOwner)
                 projectionOwner.MovedProjections.RemoveWhere(path => path == place.Path || path.StartsWith(place.Path + ".", StringComparison.Ordinal));
             if (skipped) return $"if (!actorState.Restarted) {place.Code} = {value.Code}";
@@ -3098,8 +3102,8 @@ public static partial class OresStructuredParser
                     RecordExceptionalMove(binding);
                     return new Value(operand.Type, Access.Owned, move, Writable: true, ExplicitOwnershipTransfer: true);
                 }
-                // A string is a value, so taking one only ends the use of the name.
-                if (operand.Type == Text && operand.Path.Length == 0 && binding is not null)
+                // An int, a string or an enum of plain data is a value, so taking one only ends the use of the name.
+                if (operand.Type.Copy && operand.Path.Length == 0 && binding is not null)
                 {
                     EnsureReadable(operand);
                     binding.Live = false;

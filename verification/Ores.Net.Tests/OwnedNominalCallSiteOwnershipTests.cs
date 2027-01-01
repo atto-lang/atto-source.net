@@ -61,6 +61,7 @@ internal static class OwnedNominalCallSiteOwnershipTests
         Generics();
         SameAsTheOldSpelling();
         ReturnedOwners();
+        TakenValues();
     }
 
     private static void KeepingNeedsATransfer()
@@ -275,6 +276,30 @@ internal static class OwnedNominalCallSiteOwnershipTests
         foreach (string value in new[] { "Some(a).is_some() ? None : None", "(Some(a)).is_some() ? None : None" })
             Reject(Give("Option<Item>", value), "OWNERSHIP");
         Reject(Give("Option<Item>", "Some(a)").Replace("rebind Item a", "Item a"), "OWNERSHIP", "consuming position");
+    }
+
+    // `take!` of a value that can be copied ends the use of the name and nothing else.
+    private static void TakenValues()
+    {
+        static string Body(string type, string value, string statements) => $$"""
+            define enum Level { Low, High { by: int } }
+            fnc keep({{type}} v): int { return 1; }
+            pub fnc main(): int { let {{type}} a = {{value}}; {{statements}} return 0; }
+            """;
+        foreach ((string type, string value) in new[]
+            { ("int", "1"), ("bool", "true"), ("String", "\"x\""), ("Level", "Level.Low"), ("Level", "Level.High { by: 1 }") })
+        {
+            Emit(Body(type, value, "val b = a; val c = take! a; keep(b); keep(c);"));
+            Emit(Body(type, value, $"keep(take! a); a = {value}; keep(a);"));
+            foreach (string use in new[]
+            {
+                "val b = take! a; keep(a);", "keep(take! a); keep(take! a);", "if true do keep(take! a); fi keep(a);",
+            })
+                Reject(Body(type, value, use), "MOVED");
+            string loop = "let int i = 0; while i < 2 do keep(take! a);{0} set i++; done";
+            Reject(Body(type, value, string.Format(loop, "")), "OWNERSHIP", "repeating loop");
+            Emit(Body(type, value, string.Format(loop, $" a = {value};")));
+        }
     }
 
     // The parameter's spelling changes what the checker allows, not the code.

@@ -80,76 +80,34 @@ public static class OresSourceModuleCompiler
     private const string HashSha256 = "8f1627965e1f1459d508efa041f8f9eb784419506bb8b31daf37d5bbcd22718c";
     private const string CellSha256 = "ad35ecf72ce0898cee0e406363281bd602c1fb788fb3c2fd579ee8f25420b1f4";
 
-    // Layered core/alloc/std v1 units (atto-spec core-alloc-std-libraries-v1).
-    // Canonical selector "<layer>/<unit>"; "atto.<layer>/" and ".atto" are
-    // aliases. Only units this backend lowers today are registered; the rest
-    // of the catalog fails closed with an explicit "not implemented" error.
-    private static readonly IReadOnlyDictionary<string, (string Layer, string Resource, string Sha256)> V1Units =
-        new Dictionary<string, (string, string, string)>(StringComparer.Ordinal)
-        {
-            ["core/num"] = ("core", "Atto.Lib.Core.Num", "b24ac2dc8edf162176d80ca9fea293afc1c991ef2652bc245c8b96380ee94c7c"),
-            ["core/cmp"] = ("core", "Atto.Lib.Core.Cmp", "9ada8e44b82a199638ed8ed0d591e47a4f62b4a8cfba536de6ad7e3a326d0a8d"),
-            ["core/mem"] = ("core", "Atto.Lib.Core.Mem", "68fc25df29f43c70ba10aead8d30969363ea5f0be2aaf1e98d07db0352c27a83"),
-            ["core/perf_policy"] = ("core", "Atto.Lib.Core.PerfPolicy", "1cf878b640000b4668e18f24d0033cbd9321c896cf2edf493a5c0f9c5ff416ee"),
-            ["core/tcp_policy"] = ("core", "Atto.Lib.Core.TcpPolicy", "bf20d1603dd6323a23ec911c5c7fa1ad25efee18f1126b7ab86ab5288a05cce0"),
-            ["std/sync"] = ("std", "Atto.Lib.Std.Sync", "4a0450ec7c5d2293310dee7ef3f51695f0eaf022e9e94a74439b3c8fd9cd8bb8"),
-            ["core/byte_budget"] = ("core", "Atto.Lib.Core.ByteBudget", "df8cfecf73c5db1271d1274f9ea18b7d796fee70fb3ebd0dbe79a156c33a5876"),
-            ["core/borrow_ranges"] = ("core", "Atto.Lib.Core.BorrowRanges", "012d4cf9bcda5c7dc383d8a578116b808fb13a7af982d67a7f8348767c6eae44"),
-            ["core/arena_limits"] = ("core", "Atto.Lib.Core.ArenaLimits", "c472fde2c33e6abcd43d62709e1825bb1a1bb22ff13a2669413cf28b3252df5c"),
-            ["alloc/arena_lifecycle"] = ("alloc", "Atto.Lib.Alloc.ArenaLifecycle", "6524664ceecad25ff5d61569ef207950b413be4f7712f59dc5e666faf79ce804"),
-            ["alloc/capacity_plan"] = ("alloc", "Atto.Lib.Alloc.CapacityPlan", "3864bcc57dbca72cc0c3a0031293452cc895ce1b15c994f1264c85014eb7f248"),
-            ["std/stream_watermarks"] = ("std", "Atto.Lib.Std.StreamWatermarks", "19eb0c17bcba90c38da1aa68289294d4cac883bc7ebb0c35a433c3510a318ca5"),
-            ["std/fs_text_policy"] = ("std", "Atto.Lib.Std.FsTextPolicy", "38b20ee2f06f4bfa785e17f62e67c41b3ed00f5595ce0fe779a5b55cc280175d"),
-            ["core/utf8_width_v1"] = ("core", "Atto.Lib.Core.Utf8WidthV1", "eb6ec2e83eac3d07a798fb49e4e6c8dd09e2af104d1d9ea733d2ef17b67683bf"),
-            ["core/budget_growth_v2"] = ("core", "Atto.Lib.Core.BudgetGrowthV2", "5d5d6baf82a03f6f46864f3bd461ed24a00b854d0f349606b817af7f3f86eba7"),
-            // Exact atto-common-source 3b237f16 allocation String source.
-            ["alloc/string"] = ("alloc", "Atto.Lib.Alloc.String", "dc3b21bf5d1e6feb30ef3a8c44f8d121f95d31889b2f75ff05da7e06b4856cf5"),
-            ["core/html_text_width_v1"] = ("core", "Atto.Lib.Core.HtmlTextWidthV1", "5269bef3fc9214df54da131d68ca681ec1f531f0aeb4c4d0eb56d4d1ee5d0459"),
-            // Exact atto-common-source 3b237f16 text-object JSON source.
-            ["std/json_text_object"] = ("std", "Atto.Lib.Std.JsonTextObject", "516179782750b1966d66ec48f2fb07441a6537eb859a6c86dc24a3d060b3a731"),
-            // Exact atto-common-source ded0f155 text-object JSON source.
-            ["std/stream"] = ("std", "Atto.Lib.Std.NativeStream", "ff048925228490045d1979582bc1d591ecef3f0e8b8ccdae8336dec7a1f2cc8f"),
-            ["std/rx"] = ("std", "Atto.Lib.Std.NativeRx", "468bef841546327fc6772ec622e06f10d35c11428a8411a0a7e2614b4b99cfba"),
-            ["std/flow"] = ("std", "Atto.Lib.Std.NativeFlow", "6aa0456f69f2285c00f4e7d3ee72c1e5ea5f3a30334d30abc6aafcaac009ec72"),
-            ["std/http"] = ("std", "Atto.Lib.Std.NativeHttp", "0a950fa32297169c49fc59c666c738cff202f1ac0f360947738682b948a25cae"),
-            ["std/fs"] = ("std", "Atto.Lib.Std.NativeFs", "900fa1ad8244dd24a13208a0b0fcbd9e1f87aa86fd4d11af9fb0157748d01b70"),
-            ["std/db/sqlite"] = ("std", "Atto.Lib.Std.NativeSqlite", "9dd8934d6b0366e7d49eec36d5677da7d998c602abe3c0ef6502c581b2b474ba"),
-        };
-    private static readonly HashSet<string> V1Catalog = new(StringComparer.Ordinal)
+    private static readonly string[] LibraryLayers = ["core", "alloc", "std", "actor"];
+
+    internal static bool IsBundled(string path) => path.StartsWith("@atto.", StringComparison.Ordinal);
+
+    private static int LayerRank(string layer) => layer switch { "core" => 0, "alloc" => 1, "std" => 2, _ => 3 };
+
+    // "@atto.alloc/map.atto" is in layer alloc.
+    private static string LayerOfIdentity(string identity) => identity["@atto.".Length..identity.IndexOf('/')];
+
+    /// <summary>
+    /// "core/num" and "atto.core/num", both also with ".atto", name a library file
+    /// (atto-spec core-alloc-std-libraries-v1). Null when the specifier names no layer.
+    /// </summary>
+    internal static string? ResolveLayered(string specifier, bool fromLibrary = false)
     {
-        "core/num", "core/cmp", "core/option", "core/result", "core/mem",
-        "alloc/arena", "alloc/vec", "std/io", "std/path",
-    };
-
-    private static bool IsBundled(string path) => path.StartsWith("@atto.", StringComparison.Ordinal);
-
-    private static int LayerRank(string layer) => layer switch { "core" => 0, "alloc" => 1, _ => 2 };
-
-    private static string LayerOfIdentity(string identity) =>
-        identity.StartsWith("@atto.alloc/", StringComparison.Ordinal) ? "alloc"
-        : identity.StartsWith("@atto.std/", StringComparison.Ordinal) ? "std" : "core";
-
-    /// <summary>Resolve a layered selector to a bundled identity, or null when not layered.</summary>
-    internal static string? ResolveLayered(string specifier)
-    {
-        string[] v1Roots = { "core/", "alloc/", "atto.core/", "atto.alloc/", "atto.std/", "std/" };
-        string? root = v1Roots.FirstOrDefault(r => specifier.StartsWith(r, StringComparison.Ordinal));
-        if (root is null) return null;
-        string layer = root.Replace("atto.", "", StringComparison.Ordinal).TrimEnd('/');
-        string unit = specifier[root.Length..];
-        if (unit.EndsWith(".atto", StringComparison.Ordinal)) unit = unit[..^5];
-        bool valid = layer == "std" && unit == "db/sqlite" ||
-            unit.Length is > 0 and <= 64 && unit[0] is >= 'a' and <= 'z' &&
-            unit.All(c => c is >= 'a' and <= 'z' or >= '0' and <= '9' or '_');
-        string key = layer + "/" + unit;
-        if (key is "alloc/budget_growth_v2" or "std/html_text_width_v1") key = "core/" + unit;
-        if (valid && V1Units.ContainsKey(key)) return "@atto." + key + ".atto";
+        string name = specifier.StartsWith("atto.", StringComparison.Ordinal) ? specifier["atto.".Length..] : specifier;
+        string? layer = LibraryLayers.FirstOrDefault(layer => name.StartsWith(layer + "/", StringComparison.Ordinal));
+        if (layer is null) return null;
+        if (name.EndsWith(".atto", StringComparison.Ordinal)) name = name[..^".atto".Length];
+        if (SharedLibraryUnits.Find(name, fromLibrary) is { } unit) return "@atto." + unit + ".atto";
         // Hosted std keeps its historical diagnostic phrase on every root.
         string legacy = layer == "std" ? " (unsupported compiler-owned AttoLang library namespace)" : "";
-        if (valid && V1Catalog.Contains(key))
-            throw new FormatException($"compiler-owned atto.{layer} module '{specifier}' is not implemented by the .NET backend yet{legacy}");
         throw new FormatException($"unknown compiler-owned atto.{layer} module '{specifier}'{legacy}");
     }
+
+    /// <summary>`import module x from "atto.layer/x"` also names a library file that declares no module.</summary>
+    internal static bool IsLibraryFileWithoutModule(string identity, string? moduleName) =>
+        moduleName is null && IsBundled(identity);
 
     private sealed record Unit(string PhysicalPath, string Identity, string Source,
         SourceUnitIdentity Witness, IReadOnlyList<SourceImport> Imports);
@@ -183,7 +141,8 @@ public static class OresSourceModuleCompiler
                     // name. A canonical builtin 'import * as alias' may choose
                     // a local alias but can only target the authenticated pinned
                     // Core namespace identities resolved below.
-                    if (import.Kind != "builtin_namespace" && target.ModuleName != (import.ExportedName ?? import.Name))
+                    if (import.Kind != "builtin_namespace" && target.ModuleName != (import.ExportedName ?? import.Name) &&
+                        !IsLibraryFileWithoutModule(targetPath, target.ModuleName))
                         throw new FormatException($"Module import '{import.Name}' does not match declared module in {targetPath}");
                     if (import.Kind == "builtin_namespace" &&
                         targetPath is not (CoreMath or CoreHash or CoreCell))
@@ -263,7 +222,7 @@ public static class OresSourceModuleCompiler
             if (units.Count >= MaxUnits) throw new FormatException("Source graph exceeds 64 units");
             byte[] bytes = path is CoreIdentity or CoreNumeric or CoreMath or CoreHash or CoreCell or CoreSlice or CoreIter
                 ? ReadBundledCore(path)
-                : IsBundled(path) ? ReadBundledLibrary(path) : ReadBounded(path);
+                : IsBundled(path) ? SharedLibraryUnits.Read(path["@atto.".Length..^".atto".Length]) : ReadBounded(path);
             totalBytes = checked(totalBytes + bytes.Length);
             if (totalBytes > MaxGraphBytes) throw new FormatException("Source graph exceeds 8 MiB");
             string source;
@@ -273,13 +232,22 @@ public static class OresSourceModuleCompiler
             string identity = path is CoreIdentity or CoreNumeric or CoreMath or CoreHash or CoreCell or CoreSlice or CoreIter || IsBundled(path)
                 ? path
                 : Identity(path);
-            var unit = new Unit(path, identity, source,
-                new SourceUnitIdentity(identity, Convert.ToHexStringLower(SHA256.HashData(bytes)), bytes.Length),
-                ownedNominal
+            IReadOnlyList<SourceImport> imports;
+            try
+            {
+                imports = ownedNominal
                     ? OresStructuredParser.ReadNominalImportHeader(source, PackageNamespace(path), path is CoreMath or CoreHash or CoreCell)
                     : PackageNamespace(path) is { } expectedNamespace
                         ? OresStructuredParser.ReadPackageLinkedImports(source, expectedNamespace)
-                        : OresStructuredParser.ReadLinkedImports(source, path is CoreMath or CoreHash or CoreCell));
+                        : OresStructuredParser.ReadLinkedImports(source, path is CoreMath or CoreHash or CoreCell);
+            }
+            catch (FormatException failure) when (IsBundled(path))
+            {
+                // The offset is in the library file, not in the program.
+                throw new FormatException($"{identity}: {failure.Message}", failure);
+            }
+            var unit = new Unit(path, identity, source,
+                new SourceUnitIdentity(identity, Convert.ToHexStringLower(SHA256.HashData(bytes)), bytes.Length), imports);
             units.Add(path, unit);
             states.Add(path, 1);
             foreach (var import in unit.Imports) Visit(Resolve(path, import), depth + 1);
@@ -313,7 +281,7 @@ public static class OresSourceModuleCompiler
             if (specifier is "atto.core/math" or "atto.core/math.atto" or "core/math" or "core/math.atto") return CoreMath;
             if (specifier is "atto.core/hash" or "atto.core/hash.atto" or "core/hash" or "core/hash.atto") return CoreHash;
             if (specifier is "atto.core/cell" or "atto.core/cell.atto" or "core/cell" or "core/cell.atto") return CoreCell;
-            if (ResolveLayered(specifier) is string layered)
+            if (ResolveLayered(specifier, IsBundled(importer)) is string layered)
             {
                 if (IsBundled(importer) && LayerRank(LayerOfIdentity(layered)) > LayerRank(LayerOfIdentity(importer)))
                     throw new FormatException($"compiler-owned atto.{LayerOfIdentity(importer)} modules may not depend on atto.{LayerOfIdentity(layered)}/*");
@@ -485,30 +453,6 @@ public static class OresSourceModuleCompiler
         };
         if (!string.Equals(Convert.ToHexStringLower(SHA256.HashData(bytes)), expected, StringComparison.Ordinal))
             throw new FormatException("compiler-owned atto.core module source digest mismatch");
-        return bytes;
-    }
-
-    // Layered v1 units are compiler-embedded resources; never project files.
-    private static byte[] ReadBundledLibrary(string identity)
-    {
-        string key = identity["@atto.".Length..^".atto".Length];
-        if (!V1Units.TryGetValue(key, out var entry))
-            throw new FormatException("unknown compiler-owned library resource");
-        using var stream = typeof(OresSourceModuleCompiler).Assembly.GetManifestResourceStream(entry.Resource)
-            ?? throw new FormatException("compiler-owned library module source resource is missing");
-        var data = new byte[MaxFileBytes + 1];
-        int count = 0;
-        while (count < data.Length)
-        {
-            int n = stream.Read(data, count, data.Length - count);
-            if (n == 0) break;
-            count += n;
-        }
-        if (count > MaxFileBytes)
-            throw new FormatException("compiler-owned library resource exceeds 1 MiB");
-        byte[] bytes = data.AsSpan(0, count).ToArray();
-        if (!string.Equals(Convert.ToHexStringLower(SHA256.HashData(bytes)), entry.Sha256, StringComparison.Ordinal))
-            throw new FormatException("compiler-owned atto library module source digest mismatch");
         return bytes;
     }
 
