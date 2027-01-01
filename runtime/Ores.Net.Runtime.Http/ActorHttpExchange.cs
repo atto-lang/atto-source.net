@@ -171,6 +171,10 @@ internal sealed class HttpExchangeLease
     internal void RetainAdmissionAfterResponse() => Volatile.Write(ref _retainsAdmissionAfterResponse, 1);
     internal string RequestId { get; }
     internal Task OwnerTermination { get; private set; } = Task.CompletedTask;
+    /// <summary>The version that answers, if the program can be deployed to.</summary>
+    internal SourceHttpVersion? SourceVersion;
+    /// <summary>The status that the actor answered with, or 0.</summary>
+    internal int ResponseStatus { get; private set; }
     internal void Fail(Exception failure) => _completion.TrySetException(failure);
     internal bool ResponseBelongsToInitialOwner(ActorRef actor)
     {
@@ -391,6 +395,7 @@ internal sealed class HttpExchangeLease
                 bytes = Encoding.UTF8.GetBytes(body);
                 _physicalOperation = _scheduler.Run(() => WritePinnedResponseAsync(status, contentType, bytes, pin));
                 _pending = true;
+                ResponseStatus = status;
             }
             catch
             {
@@ -423,6 +428,7 @@ internal sealed class HttpExchangeLease
                 }
                 _physicalOperation = _scheduler.Run(() => WritePinnedResponseAsync(status, contentType, bytes, pin, guestErrors: true));
                 _pending = true;
+                ResponseStatus = status;
             }
             catch
             {
@@ -474,6 +480,7 @@ internal sealed class HttpExchangeLease
                         _completion.TrySetException(new InvalidOperationException("Unary receive did not complete successfully"));
                     });
                 _pending = true;
+                ResponseStatus = response.Status;
             }
             catch
             {
@@ -537,6 +544,7 @@ internal sealed class HttpExchangeLease
                 () => _http!.StartChunkedAsync(status, contentType, _responseHeaders, _cancellation));
             _streaming = true;
             _pending = true;
+            ResponseStatus = status;
             return operation;
         }
     }

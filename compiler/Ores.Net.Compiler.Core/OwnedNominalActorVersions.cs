@@ -30,6 +30,10 @@ public static partial class OresStructuredParser
 
         private bool MailStateType(NominalType type) => type.Scalar || type.Enum || type.Targets || IsMailActorReference(type);
 
+        // An array of values that a program of another version can read.
+        private bool StateArrayType(NominalType type) => type.Inverted || type.Array && type.Argument is { } element &&
+            (element == Int || element == Bool || element.Enum && EnumOf(element).Plain);
+
         private void ReadMailMigration(string key)
         {
             int start = index;
@@ -70,10 +74,13 @@ public static partial class OresStructuredParser
         {
             if (!mailMigrations.TryGetValue(actor.Key, out var blocks)) return;
             IReadOnlyList<Field> own = actor.State?.Fields ?? [];
+            Field? array = own.FirstOrDefault(field => StateArrayType(field.Type));
             for (int at = 0; at < blocks.Count; at++)
             {
                 MailMigration block = blocks[at];
                 SwitchScope(sourceByIdentity[block.Unit], block.Start);
+                if (array is not null)
+                    throw Error("STATE", $"{block.Title}: an actor with an array in its state cannot have one yet, and '{array.Name}' is an array");
                 if (SameFields(block.Header, own))
                     throw Error("MIGRATION", block.Title + ": these are the actor's own fields, so there is nothing to migrate");
                 if (blocks.Take(at).Any(known => known.Reverse == block.Reverse && SameFields(known.Header, block.Header)))
@@ -118,11 +125,11 @@ public static partial class OresStructuredParser
 
         // A start hook or a method it calls may replace a field's literal. An
         // upgrade runs neither, so such a literal is not what the field starts from.
-        private HashSet<string> StartMayAssign(LocalActor actor)
+        private HashSet<string> StartMayAssign(IReadOnlyDictionary<string, Method> helpers, params Method?[] starts)
         {
             var assigned = new HashSet<string>(StringComparer.Ordinal);
             var seen = new HashSet<Method>(ReferenceEqualityComparer.Instance);
-            var work = new Stack<Method>(new[] { actor.Init, actor.Start }.OfType<Method>());
+            var work = new Stack<Method>(starts.OfType<Method>());
             while (work.TryPop(out Method? body))
             {
                 if (!seen.Add(body)) continue;
@@ -130,7 +137,7 @@ public static partial class OresStructuredParser
                 for (int at = body.BodyStart; at + 1 < body.BodyEnd; at++)
                 {
                     string next = source[at + 1].Text;
-                    if (next == "(" && actor.Helpers.TryGetValue(source[at].Text, out Method? helper)) work.Push(helper);
+                    if (next == "(" && helpers.TryGetValue(source[at].Text, out Method? helper)) work.Push(helper);
                     if (at > 0 && source[at - 1].Text == "." && (next is "=" or "<-" or "++" or "--" ||
                         source[Math.Min(at + 2, source.Count - 1)].Text == "=")) assigned.Add(source[at].Text);
                 }
@@ -348,10 +355,11 @@ public static partial class OresStructuredParser
 
         private void EmitMailVersion(LocalActor actor, string kind, string behavior)
         {
-            HashSet<string> replaced = StartMayAssign(actor);
+            HashSet<string> replaced = StartMayAssign(actor.Helpers, actor.Init, actor.Start);
             List<MailMigration> blocks = mailMigrations.GetValueOrDefault(actor.Key) ?? [];
             foreach (MailMigration block in blocks) EmitMailMigration(actor, block, replaced);
             string FieldCode(Field field, bool starts) => $"new(\"{field.Name}\", \"{Definition(field.Type)}\"{(starts ? ", true" : "")})";
+            string OwnField(Field field) => FieldCode(field, LiteralField(field) && !replaced.Contains(field.Name)) + (field.Rebind ? "" : " { Fixed = true }");
             string Blocks(bool reverse) => "[" + string.Join(", ", blocks.Where(block => block.Reverse == reverse).Select(block =>
                 $"new([{string.Join(", ", block.Header.Select(field => FieldCode(field, false)))}], {block.Identifier})")) + "]";
             string?[] messages = actor.Contracts.Keys.Select(MessageCode).ToArray();
@@ -367,7 +375,7 @@ public static partial class OresStructuredParser
             Line(1, $"internal static readonly SourceActorVersion {VersionIdentifier(actor.Key)} = new(\"{QualifiedName(actor.Key, actor.Unit)}\", {kind},");
             Line(2, $"{(actor.Serial ? "true" : "false")}, [{string.Join(", ", initial.Select(formal => $"\"{Definition(formal.Type)}\""))}],");
             Line(2, messages.Contains(null) ? "null," : $"[{string.Join(", ", messages)}],");
-            Line(2, $"[{string.Join(", ", (actor.State?.Fields ?? []).Select(field => FieldCode(field, LiteralField(field) && !replaced.Contains(field.Name))))}],");
+            Line(2, $"[{string.Join(", ", (actor.State?.Fields ?? []).Select(OwnField))}],");
             Line(2, "context =>");
             Line(2, "{");
             if (actor.State is { } storage)
@@ -412,11 +420,29 @@ public static partial class OresStructuredParser
 
         private void EmitMailVersions()
         {
-            if (mailActorKeys.Count == 0) return;
+            if (mailActorKeys.Count == 0 && httpActors.Count == 0) return;
             Line(0, "public static class ProgramActors");
             Line(0, "{");
             Line(1, $"public static IReadOnlyList<SourceActorVersion> Versions {{ get; }} = [{string.Join(", ", localActors.Values
                 .Where(actor => actor.Mail is not null).Select(actor => "NominalProgram." + VersionIdentifier(actor.Key)))}];");
+            if (httpActors.Count != 0)
+            {
+                Line(1, "public static IReadOnlyList<SourceHttpVersion> HttpVersions { get; } =");
+                Line(1, "[");
+                foreach (HttpActor actor in httpActors.Values)
+                {
+                    string name = "\"" + System.Text.Json.JsonEncodedText.Encode(actor.Key) + "\"";
+                    HashSet<string> replaced = StartMayAssign(actor.Helpers, actor.OnStart);
+                    SourceActorField[] known = [.. (actor.State?.Fields ?? []).Select(field =>
+                        new SourceActorField(field.Name, Definition(field.Type), !replaced.Contains(field.Name)))];
+                    string fields = string.Join(", ", known.Select(field => $"new(\"{field.Name}\", \"{field.Type}\"{(field.Starts ? ", true" : "")})"));
+                    actorContracts[actor.Key] = new(actor.Key, actor.Isolated ? ActorKind.Private : ActorKind.Shared, actor.Serial, [],
+                        SourceActorContract.Requests(actor.Unary), known, [], []);
+                    Line(2, $"new({name}, ActorKind.{(actor.Isolated ? "Private" : "Shared")}, {(actor.Serial ? "true" : "false")}, " +
+                        $"{(actor.Unary ? "true" : "false")}, [{fields}], static () => NominalProgram.BindHttpActor({name})),");
+                }
+                Line(1, "];");
+            }
             Line(0, "}");
         }
     }

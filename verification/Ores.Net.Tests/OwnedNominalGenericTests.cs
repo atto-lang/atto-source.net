@@ -22,7 +22,7 @@ internal static class OwnedNominalGenericTests
         fnc inc(int x): int { return x + 1; }
         fnc big(int x): bool { return x > 10; }
         fnc apply((fnc(int) => int) change, int x): int { return change(x); }
-        fnc compose<A, B, C>((fnc(B) => C) outer, (fnc(A) => B) inner): (fnc(A) => C) { return |A value| -> outer(inner(value)); }
+        fnc compose<A, B, C>(rebind (fnc(B) => C) outer, rebind (fnc(A) => B) inner): (fnc(A) => C) { return |A value| -> outer(inner(value)); }
         """;
 
     private static string Entry(string body) => "\npub fnc main(): int { " + body + " }";
@@ -126,7 +126,7 @@ internal static class OwnedNominalGenericTests
         Reject(Functions + Entry("return apply(inc, true);"), "TYPE");
         Reject(Functions + Entry("val f = inc; return f();"), "CALL");
         Reject("fnc eat(take! Array<int> a): int { return 0; }" + Entry("val f = eat; return 0;"), "FUNCTION");
-        Reject("susp fnc wait(): int { return 0; }" + Entry("val f = wait; return 0;"), "FUNCTION");
+        Reject("susp fnc wait(): int { return 0; }" + Entry("val f = wait; return f();"), "BORROW");
         Reject(Functions + Entry("val Channel<(fnc(int) => int)> c = Channel<(fnc(int) => int)>.bounded(1); return 0;"), "FUNCTION");
     }
 
@@ -136,16 +136,16 @@ internal static class OwnedNominalGenericTests
         Emit(Functions + Entry("val int by = 3; return apply(|x| -> x * by, 2) + apply(|x: int| -> x, 1) + apply(|int x| : int -> { return x; }, 1);"));
         Emit(Entry("val f = || -> 7; val g = |int a, int b| -> a + b; return f() + g(1, 2);"));
         Reject(Entry("val f = |x| -> x; return 0;"), "TYPE");
-        // A lambda copies a variable that it only reads. It cannot keep an object.
+        // A lambda copies a variable that it only reads. A lent lambda uses an object of its function.
         Has(Functions + Entry("let int by = 3; val (fnc(int) => int) f = |x| -> x * by; set by <- 4; return apply(f, 2);"), "Func<long, Func<long, long>>");
-        Reject(Functions + Entry("val Array<int> a = [1]; return apply(|x| -> x + a.size, 2);"), "CAPTURE");
+        Emit(Functions + Entry("val Array<int> a = [1]; return apply(|x| -> x + a.size, 2) + a.size;"));
         Reject("define class C as let int n = 1; pub make(): (fnc() => int) { return || -> self.n; } end" + Entry("return 0;"), "RECEIVER");
         Reject(Functions + Entry("return apply(|int x| -> x > 1, 2);"), "TYPE");
         Emit("fnc first(fnc(int, int) => (int, int) f): int { val (a, b) = f(1, 2); return a; }" + Entry("return first(|int a, int b| : (int, int) -> (b, a));"));
         // `(a, b)` is a tuple, and a tuple can be taken apart into fixed or changing names.
         Has(Entry("let (a, b) = (1, 2 * 3); a = a + b; val t = (true, false, true); return t[0] ? a : b;"), "new GuestTuple3<bool>(true, false, true)");
         Reject(Entry("val (a, b) = (1, 2); a = 3; return a;"), "OWNERSHIP");
-        Reject(Entry("val (a, b) = (1, true); return a;"), "TYPE");
+        Reject(Entry("val (a, b) = (1, true, 2); return a;"), "TYPE");
         Reject(Entry("val (a, b) = (1, 2, 3); return a;"), "TYPE");
     }
 
@@ -166,16 +166,16 @@ internal static class OwnedNominalGenericTests
         Reject(Entry("val f = |int n| : int -> { if n < 0 do return 1; fi }; return 0;"), "RETURN");
         Reject(Entry("for (let int i = 0; i < 2; i++) do val f = || : void -> { break; }; f(); done return 1;"), "FLOW");
         // Only one task may hold a function, because it may change what it keeps.
-        const string run = "define class Box as pub val (fnc(int) => int) f; pub constructor((fnc(int) => int) f) { self.f = f; } end\n" +
+        const string run = "define class Box as pub val (fnc(int) => int) f; pub constructor(rebind (fnc(int) => int) f) { self.f = take! f; } end\n" +
             "fnc inc(int x): int { return x + 1; }\nsusp fnc run((fnc(int) => int) f): int { await process.sleep_async(1); return f(1); }\n" +
             "susp fnc open(take! Box b): int { await process.sleep_async(1); return b.f(1); }\npub susp fnc main(): int { val g = inc; ";
         Emit(run + "return await run(g); }");
         Emit(run + "val t = task<int> { let int k = 1; val h = || : int -> { set k <- k + 1; return k; }; return h(); }; return await t; }");
         Reject(run + "val Future<int> a = run(g); return await a; }", "BORROW");
-        Reject(run + "val Future<int> a = open(new Box(g)); return await a; }", "BORROW");
+        Reject(run + "val Future<int> a = open(new Box(take! g)); return await a; }", "BORROW");
         Reject(run + "val t = task<int> { return g(1); }; return await t; }", "FUNCTION");
         Reject(run + "val t = task<Box> { return new Box(inc); }; val b = await t; return 1; }", "FUNCTION");
-        Reject(run + "val ch = Channel<Box>.bounded(1); writech ch, new Box(g); return 1; }", "FUNCTION");
+        Reject(run + "val ch = Channel<Box>.bounded(1); writech ch, new Box(take! g); return 1; }", "FUNCTION");
         Reject(run + "let int k = 1; val t = task<int> { val h = || : int -> { set k <- k + 1; return k; }; return h(); }; return await t; }", "OWNERSHIP");
     }
 
@@ -258,12 +258,12 @@ internal static class OwnedNominalGenericTests
             define type Place as Point;
             type Row = Array<Number>;
             fnc inc(int x): int { return x + 1; }
-            fnc keep(Change f): fnc(int) => int { return f; }
+            fnc keep(rebind Change f): fnc(int) => int { return take! f; }
             fnc hold<T>(T value): T { return value; }
             fnc first(Row row): Number { return row[0]; }
             define class Point as pub val Number x = 3; end
             """;
-        Emit(names + Entry("val Change f = keep(inc); val fnc(int) => int g = f; val Point p = new Place(); val Row r = [4]; return g(hold<Number>(1)) + p.x + first(r);"));
+        Emit(names + Entry("val Change f = keep(inc); val fnc(int) => int g <- f; val Point p = new Place(); val Row r = [4]; return g(hold<Number>(1)) + p.x + first(r);"));
         Reject(names + Entry("val Change f = |int x| -> x > 1; return 0;"), "TYPE");
         Reject("type A = B; type B = A;" + Entry("return 0;"), "TYPE");
         Reject("type A = Array<A>;" + Entry("return 0;"), "TYPE");

@@ -19,13 +19,85 @@ public static partial class OresStructuredParser
         private int taskCaptureScope = -1;
         private int parentTaskCaptureScope = -1;
         private List<(Binding Original, Binding Child)>? taskOwnedCaptures;
+        // Where the variables of the innermost task body begin.
+        private int taskBodyScope = -1;
+        // The callable starts a task or a pending read or write, or calls something that may.
+        private bool startsTasks;
+
+        private string TaskPayloadCode(NominalType payload) => payload.Void ? "bool" : TypeCode(payload);
+
+        private bool ContainsFuture(NominalType type, HashSet<string>? visited = null)
+        {
+            if (type.Future) return true;
+            if (type.Sendable) return false;
+            if (type.Argument is { } argument && ContainsFuture(argument, visited) ||
+                type.Error is { } error && ContainsFuture(error, visited)) return true;
+            if (!classes.TryGetValue(type.Name, out Class? declaration)) return false;
+            visited ??= new HashSet<string>(StringComparer.Ordinal);
+            return visited.Add(type.Name) && declaration.Fields.Any(field => ContainsFuture(field.Type, visited));
+        }
+
+        // A function that returns a Future, or can store one in an object of its caller,
+        // leaves its tasks to the scope of its caller. Its own scope would cancel them.
+        private bool HandsOutFutures(Method declaration) => ContainsFuture(declaration.Result) ||
+            declaration is { MutableReceiver: true, Owner: { } owner } && ContainsFuture(new NominalType(owner)) ||
+            declaration.Parameters.Any(parameter => parameter.Mode == ParameterMode.MutBorrow && ContainsFuture(parameter.Type));
+
+        // A task used as a Future gives up its handle and keeps its result and `cancel()`.
+        private Value TaskReceipt(Value value, NominalType type) =>
+            value.Mode == Access.Owned && value.Type.Name == "TaskFuture" && type.Name == "Future" && type.Argument == value.Type.Argument
+                ? value with { Type = type, Code = ReceiptCode(value.Code, type.Argument!) } : value;
+
+        private static string ReceiptCode(string handle, NominalType payload) => payload.Void
+            ? $"new Ores.Net.Runtime.Http.SourceVoidReady({handle}.GetReady())" : handle + ".GetReady()";
+
+        // The type that the first `return` of a lambda or a task gives it.
+        private void InferResult(NominalType result)
+        {
+            bool parks = parksForOutput.Contains(method!);
+            method = method! with { Result = result };
+            if (parks) parksForOutput.Add(method);
+        }
+
+        // A task owns the objects that it uses. They move into it when it starts, so
+        // whoever started it can no longer reach them.
+        private List<(Binding Original, Binding Child)> MoveIntoTask(int floor)
+        {
+            var moved = new List<(Binding Original, Binding Child)>();
+            for (int at = index, nested = 1; tokens[at].Text.Length != 0; at++)
+            {
+                string name = tokens[at].Text, prior = tokens[at - 1].Text, next = tokens[at + 1].Text;
+                if (name == "{") nested++;
+                else if (name == "}" && --nested == 0) break;
+                // `a.name`, `name: value` and `f(name = value)` are not uses of a variable.
+                if (prior == "." || next == ":" || next == "=" && prior is "(" or ",") continue;
+                Binding? binding = scopes.Take(scopes.Count - 1).Skip(Math.Max(0, floor))
+                    .Select(scope => scope.GetValueOrDefault(name)).FirstOrDefault(found => found is not null);
+                if (binding is null || !binding.Type.Owned || !binding.Live || ContainsNioOwner(binding.Type)) continue;
+                RequireUsedHere(binding);
+                RequireOneTask(binding.Type);
+                if (!binding.Owns)
+                    throw Error("OWNERSHIP", $"a task takes over the objects that it uses, and `{name}` is only lent here");
+                if (binding.MovedProjections.Count != 0) throw Error("MOVED", $"part of `{name}` has already moved");
+                if (HasConflictingLoan(BindingPlace(binding), mutable: true))
+                    throw Error("BORROW", $"a task cannot take over `{name}` while it is borrowed");
+                if (moved.Count == 16) throw Error("LIMIT", "a task can take over 16 objects");
+                borrowObserver?.Unavailable("a task that takes over objects requires its ownership graph");
+                binding.Live = false;
+                RecordExceptionalMove(binding);
+                var child = new Binding(name, binding.Type, owns: true, mutable: false, writable: binding.Writable, ordinal: nextBinding++);
+                scopes[^1].Add(name, child);
+                moved.Add((binding, child));
+            }
+            return moved;
+        }
 
         private Binding CaptureMovedTaskOwner(Binding binding, int lexicalScope)
         {
             if (guardMoveDepth == 0 || !binding.Owns || !IsMovableNio(binding.Type) ||
                 lexicalScope < parentTaskCaptureScope || scopes.Count != taskCaptureScope + 1 ||
                 binding.MovedProjections.Count != 0 || taskOwnedCaptures is null)
-                throw Error("OWNERSHIP", "task capture requires a fixed copied value or explicit affine TCP move");
+                throw Error("OWNERSHIP", $"`{binding.Name}` cannot move into this task: it needs an owned object, and a TCP capability also needs take!");
             binding.Live = false;
             RecordExceptionalMove(binding);
             var captured = new Binding(binding.Name, binding.Type, owns: true, mutable: false,
@@ -299,7 +371,7 @@ public static partial class OresStructuredParser
         }
 
         private bool IsLocalActorNativeType(NominalType type) => type.ActorReference || type == RequestErrorType ||
-            type == SendAckType || type == SendErrorType || type.Name == "TaskFuture" || InLocalActor && (type == ActorSelf || type.Name == "ActorMail");
+            type == SendAckType || type == SendErrorType || type.Future || InLocalActor && (type == ActorSelf || type.Name == "ActorMail");
 
         private Value LocalActorMember(Value receiver, string member)
         {
@@ -333,12 +405,21 @@ public static partial class OresStructuredParser
             if (receiver.Type == SendAckType && member == "sequence" || receiver.Type == SendErrorType && member is "code" or "message")
                 return new Value(member == "message" ? Text : Int, Access.Value,
                     receiver.Code + (member == "message" ? ".Message" : member == "code" ? ".Code" : ".Sequence"));
+            if (receiver.Type.Name == "Future")
+            {
+                if (member is "map" or "flat_map") return MapFuture(receiver, member == "flat_map");
+                EnsureReadable(receiver);
+                Expect("("); Expect(")");
+                if (member == "cancel") return new Value(Void, Access.Value, receiver.Code + ".Cancel()");
+                throw Error("TASK", "unknown Future operation " + member);
+            }
             if (receiver.Type.Name == "TaskFuture")
             {
+                if (member is "map" or "flat_map") return MapFuture(receiver, member == "flat_map");
                 Expect("("); Expect(")");
-                if (member == "cancel_task") return new Value(Void, Access.Value, receiver.Code + ".Cancel()");
+                if (member is "cancel_task" or "cancel") return new Value(Void, Access.Value, receiver.Code + ".Cancel()");
                 if (member == "get_ready") return new Value(new NominalType("Future", receiver.Type.Argument), Access.Owned,
-                    receiver.Code + ".GetReady()", Writable: true);
+                    ReceiptCode(receiver.Code, receiver.Type.Argument!), Writable: true);
                 throw Error("TASK", "unknown TaskFuture operation " + member);
             }
             if (receiver.Type == ActorSelf && InMailActor) return MailActorSelfMember(member);
@@ -373,6 +454,7 @@ public static partial class OresStructuredParser
         private Value CallLocalActorHelper(Method helper)
         {
             if (inStateGuard) throw Error("STATE", "actor helper cannot enter a state guard");
+            if (inActorTask && (helper.StateRead || helper.StateWrite)) throw Error("STATE", "a task cannot use the state of its actor");
             string args = Arguments(helper.Parameters);
             LocalActor actor = localActors[method!.ActorKey!];
             string state = actor.State is null ? "" : "actorState, ";
@@ -380,7 +462,7 @@ public static partial class OresStructuredParser
             string code = $"{CallableCode(helper)}({state}{args}{(args.Length == 0 ? "" : ", ")}{context})";
             if (actor.Mail is not null && (helper.Suspend || parksForOutput.Contains(helper)))
             {
-                if (HasActiveLocalLoans || callLoans.Count != 0)
+                if (HasActiveLocalLoans || HasCallLoans)
                     throw Error("BORROW", "suspending actor method cannot retain an active loan");
                 if (helper.Suspend)
                     return new Value(new NominalType("Future", helper.Result), Access.Owned,
@@ -439,13 +521,23 @@ public static partial class OresStructuredParser
 
         private Value ReadSourceTask(bool discard = false)
         {
-            if (!method!.Suspend || method.ActorKey is not null || inStateGuard || HasActiveLocalLoans || callLoans.Count != 0)
-                throw Error("EFFECT", "structured task requires a root suspension scope without active loans");
-            Expect("<"); NominalType payload = ReadType(); ValidateType(payload); Expect(">"); Expect("{");
-            if (ContainsNioOwner(payload))
-                throw Error("OWNERSHIP", "TCP capabilities must retire within the task that owns them");
-            RequireOneTask(payload);
+            if (method!.ActorKey is not null && !InMailActor || inStateGuard || HasActiveLocalLoans || HasCallLoans)
+                throw Error("EFFECT", "a task requires code without active loans, and in an actor only one that receives ActorMail");
+            if (!method.Suspend && !HandsOutFutures(method))
+                throw Error("EFFECT", "E_EFFECT: a task needs a susp function, which waits for its tasks when it ends");
+            // Without `<T>`, the type comes from what the task is used as, or from its first `return`.
+            NominalType? wanted = discard ? null : expectedExpression;
+            NominalType payload = wanted is { Future: true } ? wanted.Argument! : UnknownType;
+            if (Take("<"))
+            {
+                if (Take("void")) payload = Void; else payload = ReadType();
+                Expect(">");
+            }
+            if (payload != UnknownType) ValidateType(payload, allowVoid: true);
+            Expect("{");
+            startsTasks = true;
             Method priorMethod = method;
+            int priorBody = taskBodyScope;
             StringBuilder priorOutput = output;
             int priorCapture = taskCaptureScope;
             int priorParentCapture = parentTaskCaptureScope;
@@ -453,55 +545,78 @@ public static partial class OresStructuredParser
             var ownedCaptures = new List<(Binding Original, Binding Child)>();
             int priorLoopFloor = loopBreakFloor;
             loopBreakFloor = loops.Count;
+            var priorCleanup = (inFinally, cleanupSuspends, statementEnd, inActorTask);
+            (inFinally, cleanupSuspends, statementEnd) = (false, true, -1);
+            inActorTask |= InMailActor;
             output = new StringBuilder();
             taskCaptureScope = scopes.Count;
             parentTaskCaptureScope = priorCapture;
             taskOwnedCaptures = ownedCaptures;
-            method = method with { Result = payload, Owner = null, Constructor = false };
-            Method taskMethod = method;
-            bool inheritedParking = parksForOutput.Contains(priorMethod) && parksForOutput.Add(taskMethod);
+            method = method with { Result = payload, Owner = null, Constructor = false, Suspend = true, StateRead = false, StateWrite = false };
+            bool inheritedParking = parksForOutput.Contains(priorMethod) && parksForOutput.Add(method);
+            taskBodyScope = scopes.Count;
             scopes.Add(new Dictionary<string, Binding>(StringComparer.Ordinal));
+            List<(Binding Original, Binding Child)> moved;
             borrowObserver?.EnterChild();
             string body;
             try
             {
+                moved = MoveIntoTask(Math.Max(priorBody, lambdas.Count == 0 ? 0 : lambdas[^1].Scope));
                 bool returns = Statements(0, "}");
                 Expect("}");
-                if (!returns) throw Error("TASK", "task requires its declared return value");
+                if (method.Result == UnknownType) InferResult(Void);
+                payload = method.Result;
+                if (!returns && !payload.Void) throw Error("TASK", "task requires its declared return value");
+                if (ContainsNioOwner(payload))
+                    throw Error("OWNERSHIP", "TCP capabilities must retire within the task that owns them");
+                RequireOneTask(payload);
                 body = output.ToString();
             }
             finally
             {
-                if (inheritedParking) parksForOutput.Remove(taskMethod);
+                if (inheritedParking && method != priorMethod) parksForOutput.Remove(method);
+                taskBodyScope = priorBody;
                 LeaveScope(); borrowObserver?.LeaveChild(); method = priorMethod; output = priorOutput; taskCaptureScope = priorCapture;
                 parentTaskCaptureScope = priorParentCapture; taskOwnedCaptures = priorOwnedCaptures;
                 loopBreakFloor = priorLoopFloor;
+                (inFinally, cleanupSuspends, statementEnd, inActorTask) = priorCleanup;
             }
             string discardArgument = discard ? ", discard: true" : "";
-            string scopedBody = $"await using var __child_scope = SourceHttpEnvironment.OpenTaskScope();\n{body}";
+            // The handle of a task without a value carries an unused `true`.
+            if (payload.Void) body = $"await ((Func<Task>)(async () => {{\n{body}}}))();\nreturn true;\n";
+            (string before, string after) = OwnTasks("__child_scope");
+            string scopedBody = before + body + after;
             string code;
             if (ownedCaptures.Count == 0)
-                code = $"SourceHttpEnvironment.StartTask<{TypeCode(payload)}>(async () => {{\n{scopedBody}}}{discardArgument})";
+                code = $"SourceHttpEnvironment.StartTask<{TaskPayloadCode(payload)}>(async () => {{\n{scopedBody}}}{discardArgument})";
             else if (ownedCaptures.Count == 1)
             {
                 var capture = ownedCaptures[0];
-                code = $"GuestTcpTasks.Start<{TypeCode(capture.Child.Type)}, {TypeCode(payload)}>(" +
+                code = $"GuestTcpTasks.Start<{TypeCode(capture.Child.Type)}, {TaskPayloadCode(payload)}>(" +
                     $"OwnedMove.Take(ref {capture.Original.Code}), value => new ISourceTcpMove[] {{ value }}, " +
                     $"async {capture.Child.Code} => {{\n{scopedBody}}}{discardArgument})";
             }
             else
             {
                 string tupleType = "(" + string.Join(", ", ownedCaptures.Select(capture => TypeCode(capture.Child.Type))) + ")";
-                string moved = "(" + string.Join(", ", ownedCaptures.Select(capture => $"OwnedMove.Take(ref {capture.Original.Code})")) + ")";
+                string taken = "(" + string.Join(", ", ownedCaptures.Select(capture => $"OwnedMove.Take(ref {capture.Original.Code})")) + ")";
                 string handles = string.Join(", ", ownedCaptures.Select((_, at) => $"values.Item{at + 1}"));
                 string locals = string.Join("\n", ownedCaptures.Select((capture, at) =>
                     $"{TypeCode(capture.Child.Type)} {capture.Child.Code} = __owned.Item{at + 1};"));
-                code = $"GuestTcpTasks.Start<{tupleType}, {TypeCode(payload)}>({moved}, " +
+                code = $"GuestTcpTasks.Start<{tupleType}, {TaskPayloadCode(payload)}>({taken}, " +
                     $"values => new ISourceTcpMove[] {{ {handles} }}, async __owned => {{\n{locals}\n{scopedBody}}}{discardArgument})";
             }
+            if (moved.Count != 0)
+            {
+                string types = string.Join(", ", moved.Select(capture => TypeCode(capture.Child.Type)));
+                string names = string.Join(", ", moved.Select(capture => $"{TypeCode(capture.Child.Type)} {capture.Child.Code}"));
+                string values = string.Join(", ", moved.Select(capture => $"OwnedMove.Take(ref {capture.Original.Code})"));
+                code = $"((Func<{types}, SourceTaskHandle<{TaskPayloadCode(payload)}>>)(({names}) => {code}))({values})";
+            }
             var resultType = new NominalType("TaskFuture", payload);
-            return new Value(resultType, Access.Owned, code, Writable: true,
+            var task = new Value(resultType, Access.Owned, code, Writable: true,
                 ReportOwner: borrowObserver?.InitializeTemporary(resultType, Current.Offset) ?? 0);
+            return wanted is null || Current.Text == "." ? task : TaskReceipt(task, wanted);
         }
 
         private Value ReadTrapExpression()
@@ -511,7 +626,7 @@ public static partial class OresStructuredParser
             {
                 Expect("await");
                 Value future = Prefix(awaitOperand: true);
-                if (inStateGuard || !method.Suspend || !future.Type.Future || HasActiveLocalLoans || callLoans.Count != 0)
+                if (inStateGuard || !method.Suspend || !future.Type.Future || HasActiveLocalLoans || HasCallLoans)
                     throw Error("TRAP", "actor trap await requires an admitted suspension without active loans");
                 NominalType payload = future.Type.Argument!;
                 future = ConsumeIntrinsicReceiver(future);
@@ -530,6 +645,9 @@ public static partial class OresStructuredParser
             }
             Value operand = Prefix();
             RequireRetainableValue(operand);
+            // `trap! (await f())` and `trap! g(await f())` suspend too.
+            suspending |= method!.Suspend && (operand.Code.Contains("await ", StringComparison.Ordinal) ||
+                operand.Code.Contains(SavedAwaitMark));
             if (operand.Type.Void)
             {
                 string settled = suspending

@@ -50,6 +50,7 @@ internal sealed partial class GuestOption<T>
     internal static GuestOption<T> None() => new(false, default!);
     internal bool IsNone() => !present;
     internal bool IsSome() => present;
+    internal bool SomeIs(T other) => present && System.Collections.Generic.EqualityComparer<T>.Default.Equals(value, other);
     /// <summary>The value, left in place; only copyable values are read this way.</summary>
     internal GuestOption<T> Copy() => new(present, value);
     internal T Peek() => present ? value : throw new InvalidOperationException("None");
@@ -81,6 +82,8 @@ internal sealed partial class GuestResult<T, E>
     internal static GuestResult<T, E> Err(E error) => new(2, default!, error);
     internal bool IsErr() => tag == 2;
     internal bool IsOk() => tag == 1;
+    internal bool OkIs(T other) => tag == 1 && System.Collections.Generic.EqualityComparer<T>.Default.Equals(value, other);
+    internal bool ErrIs(Func<E, bool> test) => tag == 2 && test(error);
     internal GuestResult<T, E> Copy() => new(tag, value, error);
     internal T Peek() => tag == 1 ? value : throw new InvalidOperationException("Err or consumed Result");
     internal E PeekErr() => tag == 2 ? error : throw new InvalidOperationException("Ok or consumed Result");
@@ -353,7 +356,7 @@ internal static partial class NominalProgram
     internal static Func<long, bool> Call_u0_compose_of_int_int_bool(Func<long, bool> Local_outer_0, Func<long, long> Local_inner_1)
     {
         System.Runtime.CompilerServices.RuntimeHelpers.EnsureSufficientExecutionStack();
-        return ((Func<long, bool>)((long Local_value_2) => Local_outer_0(Local_inner_1(Local_value_2))));
+        return ((Func<Func<long, bool>, Func<long, long>, Func<long, bool>>)((Func<long, bool> Local_outer_3, Func<long, long> Local_inner_4) => ((Func<long, bool>)((long Local_value_2) => Local_outer_3(Local_inner_4(Local_value_2))))))(OwnedMove.Take(ref Local_outer_0), OwnedMove.Take(ref Local_inner_1));
     }
 }
 internal static partial class NominalProgram
@@ -361,6 +364,6 @@ internal static partial class NominalProgram
     internal static Func<long, long> Call_u0_compose_of_int_int_int(Func<long, long> Local_outer_0, Func<long, long> Local_inner_1)
     {
         System.Runtime.CompilerServices.RuntimeHelpers.EnsureSufficientExecutionStack();
-        return ((Func<long, long>)((long Local_value_2) => Local_outer_0(Local_inner_1(Local_value_2))));
+        return ((Func<Func<long, long>, Func<long, long>, Func<long, long>>)((Func<long, long> Local_outer_3, Func<long, long> Local_inner_4) => ((Func<long, long>)((long Local_value_2) => Local_outer_3(Local_inner_4(Local_value_2))))))(OwnedMove.Take(ref Local_outer_0), OwnedMove.Take(ref Local_inner_1));
     }
 }

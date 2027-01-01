@@ -93,7 +93,7 @@ internal static class SourceModuleLinkingSelfTest
             string identity = "@atto.core/" + name + ".atto";
             Require(sic.Sources.Count(unit => unit.Path == identity) == 1,
                 "core slice/iter/cmp module identity is canonical and unique: " + identity);
-            string sourceDirectory = name == "cmp" ? Path.Combine("library", "core") : "core";
+            string sourceDirectory = name == "cmp" ? Path.Combine("library", "core") : Path.Combine("library", "atto.core");
             byte[] sourceBytes = File.ReadAllBytes(Path.Combine(sourceDirectory, name + ".atto"));
             string expectedHash = Convert.ToHexStringLower(
                 System.Security.Cryptography.SHA256.HashData(sourceBytes));
@@ -664,6 +664,7 @@ internal static class SourceModuleLinkingSelfTest
                     "canonical numeric guest result mismatch: " + expression);
             }
             foreach (string alias in new[] {
+                "core.numeric",
                 "atto.core/numeric", "atto.core/numeric.atto",
                 "atto.core/numeric.ores", "ores.core/numeric",
                 "ores.core/numeric.atto", "ores.core/numeric.ores"
@@ -695,6 +696,7 @@ internal static class SourceModuleLinkingSelfTest
             foreach (string invalid in new[] {
                 "atto.core/numeric/", "atto.core/../numeric",
                 "atto.core/numeric//", "atto.core/unknown",
+                "core..numeric", "core.unknown", "core.numeric.", "core/numeric.x",
                 "atto.alloc/numeric", "atto.std/numeric",
                 "atto.runtime.actor/numeric"
             })

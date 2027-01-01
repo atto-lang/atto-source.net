@@ -2,7 +2,6 @@ name: Atto core slice iter cmp focused CIL
 on:
   pull_request:
     paths:
-      - 'core/{slice,iter,cmp}.atto'
       - 'core/tests/slice_iter_cmp_smoke.atto'
       - 'library/atto.core/**'
       - 'compiler/Ores.Net.Compiler.Core/**'

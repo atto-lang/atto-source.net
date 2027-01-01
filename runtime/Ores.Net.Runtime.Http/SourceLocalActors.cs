@@ -255,7 +255,8 @@ public sealed class SourceLocalActorRef
         }
     }
 
-    public Task GetDone() => _done.Task;
+    public Task GetDone() => SourceHttpEnvironment.UntilStopped(_done.Task);
+    internal Task Done => _done.Task;
 
     private async Task ObserveRetirementAsync(Task retirement)
     {

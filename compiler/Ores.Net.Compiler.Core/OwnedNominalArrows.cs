@@ -46,6 +46,8 @@ public static partial class OresStructuredParser
             RequireRetainableValue(value);
             Loan loan = ReturnedOrLexicalLoan(value, value.Binding!, false);
             loan.Borrower = local;
+            if (local.KeptByLambda)
+                throw Error("OWNERSHIP", $"a lambda keeps `{local.Name}` after the call, so it cannot borrow what the call can reach; use take! or copy!");
             if (loan.Root == local) throw Error("OWNERSHIP", $"`{local.Name}` cannot borrow from itself");
             string code = ReplaceLocal(place, value);
             local.Borrow(loan);

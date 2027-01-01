@@ -57,7 +57,7 @@ end
 - `receive` takes `ActorMail<int>`, assigns state in write guards, and ends with
   one `self.send(...)`. Messages are sent with `Enqueue(..., mail)`.
 - Expressions have constants, `+ - *`, comparisons, `and`/`or`/`not`, `if`, and
-  `Integer.div_trunc`, `rem`, `mod`, `bitAnd`, `bitOr` and `bitXor`.
+  `Integer.div_trunc`, `rem`, `mod`, `bit_and`, `bit_or` and `bit_xor`.
 - The keyed shard table refuses these versions: a shard move does not carry the
   values of unread messages yet.
 

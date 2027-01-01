@@ -165,7 +165,7 @@ public static partial class OresStructuredParser
         {
             bool all = false, returns = true;
             Dictionary<Binding, BindingLiveness>? joined = null;
-            if (Current.Text != "catch") Expect("catch");
+            if (Current.Text is not ("catch" or "finally")) Expect("catch");
             while (Take("catch"))
             {
                 if (all) throw Error("CATCH", "an earlier catch takes everything");

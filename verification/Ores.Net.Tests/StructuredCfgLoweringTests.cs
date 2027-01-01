@@ -1278,7 +1278,7 @@ internal static class StructuredCfgLoweringTests
             ("const int x=12 ^^ 10; return x;", 6),
             ("return 5+6 ^^ 4;", 15),
             ("return 11 ^^ 4 ^^ 7;", 8),
-            ("return Integer.bitXor(12,10);", 6),
+            ("return Integer.bit_xor(12,10);", 6),
             ("return (11 ^^ 4) eq 15 ? 42 : 0;", 42)
         })
             Check("fnc main():int{" + body + "}", expected, "canonical i64 XOR " + body);

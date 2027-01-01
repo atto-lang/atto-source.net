@@ -25,7 +25,10 @@ public enum AttoShardKeyStateV1 { Inactive, Active, Crashed, Lost }
 /// <summary>An isolate that can own shards, with this actor type's code linked into it.</summary>
 /// <param name="FirstActorId">The table numbers its actors here from this id up; nothing else may use them.</param>
 public sealed record AttoShardNodeV1(string Name, OresVmHost Host, OresVmHost.ActorScheduler Scheduler,
-    OresVmHost.IsolateHandle Isolate, ActorCodeGenerationV1 Code, ulong FirstActorId = 1);
+    OresVmHost.IsolateHandle Isolate, ActorCodeGenerationV1 Code, ulong FirstActorId = 1) : IAttoDurableNodeV1
+{
+    AttoDurableNodeV1 IAttoDurableNodeV1.DurableNode(string actorType) => new AttoDurableIntNodeV1(this, actorType);
+}
 
 public sealed record AttoShardPlacementV1(int Shard, string Owner, long Epoch, bool Moving);
 

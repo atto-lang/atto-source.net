@@ -28,10 +28,11 @@ concurrency:
 
 jobs:
   shared-source:
-    uses: atto-lang/atto-common-source/.github/workflows/shared-stdlib-admission.yml@f3a44e2ab4daa7e8f6672fc6da6d069c56bbf5cb
+    uses: atto-lang/atto-common-source/.github/workflows/shared-stdlib-admission.yml@bb9e95d45cb4ce9a75d9291cdcf899584f2e941f
     with:
-      tool_revision: 'f3a44e2ab4daa7e8f6672fc6da6d069c56bbf5cb'
+      tool_revision: 'bb9e95d45cb4ce9a75d9291cdcf899584f2e941f'
       require_lock: true
+      compare_base: true
   native-source-modules:
     timeout-minutes: 90
     strategy:

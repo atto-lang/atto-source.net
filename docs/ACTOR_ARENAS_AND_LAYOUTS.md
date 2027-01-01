@@ -96,7 +96,7 @@ Implemented in this slice:
 Still deliberately unsupported/fail-closed:
 
 - General Oreslang object/class allocation lowering into `ActorArena`.
-- Source `rt take`, `rt copy`, `rt share`, `rt borrow`, and
+- Source `rt take`, `rt copy`, `share!`, `rt borrow`, and
   `rt mut borrow` lowering.
 - Mutable loans across suspension.
 - `define inverted class` / `InvertedArray<T>` source lowering.

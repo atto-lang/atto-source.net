@@ -54,7 +54,7 @@ public static partial class OresStructuredParser
                 throw Error("EFFECT", "source file and database capabilities require root admission");
             if (module == FileModule && operation == "open_text_tail")
             {
-                if (!method.Suspend || HasActiveLocalLoans || callLoans.Count != 0)
+                if (!method.Suspend || HasActiveLocalLoans || HasCallLoans)
                     throw Error("EFFECT", "tail snapshot requires a suspended caller with no active loans");
                 string args = Arguments([new Parameter("path", Text, ParameterMode.Value),
                     new Parameter("window", Int, ParameterMode.Value)]);
@@ -188,7 +188,8 @@ public static partial class OresStructuredParser
 
         private Value ReadSelectExpression()
         {
-            if (!method!.Suspend || method.ActorKey is not null || inStateGuard || HasActiveLocalLoans || callLoans.Count != 0)
+            RequireWaitingCleanup();
+            if (!method!.Suspend || method.ActorKey is not null || inStateGuard || HasActiveLocalLoans || HasCallLoans)
                 throw Error("EFFECT", "selection requires an admitted suspended root without active loans");
             if (!Take("<"))
             {
@@ -201,7 +202,10 @@ public static partial class OresStructuredParser
             }
             NominalType result = ReadType();
             ValidateType(result);
-            Expect(">"); Expect("fair"); Expect("over");
+            Expect(">");
+            // `select<T> { when ... }` or `select<T> over when ... end`, also with `fair`.
+            string close = Take("{") ? "}" : "end";
+            if (close == "end") { Take("fair"); Expect("over"); }
             var cases = new List<string>();
             var arms = new List<string>();
             var bodies = new List<(int Start, int Next, NominalType Payload)>();
@@ -215,6 +219,7 @@ public static partial class OresStructuredParser
                 else
                 {
                     Expect("await");
+                    keptCallAt = index;
                     Value ready = Prefix();
                     if (ready.Type.Name != "Future" || ready.Type.Argument!.Void)
                         throw Error("SELECT", "select await requires a typed non-void Future receipt");
@@ -223,12 +228,12 @@ public static partial class OresStructuredParser
                 cases.Add(endpoint.Code);
                 Expect(":");
                 int body = index;
-                SkipSelectArm();
+                SkipSelectArm(close);
                 bool more = Take(",");
                 bodies.Add((body, index, endpoint.Payload));
-                if (!more) break;
+                if (!more && Current.Text != "when") break;
             }
-            Expect("end");
+            Expect(close);
             int afterSelection = index;
             var before = LiveBindings();
             Dictionary<Binding, BindingLiveness>? merged = null;
@@ -267,14 +272,15 @@ public static partial class OresStructuredParser
                 $"GuestProcessIo.MapValueSelection<{TypeCode(result)}>({call}, {string.Join(", ", arms)})", Writable: result.Owned);
         }
 
-        private void SkipSelectArm()
+        private void SkipSelectArm(string close)
         {
             int nested = 0;
             for (; Current.Text.Length != 0; index++)
             {
                 string token = Current.Text;
-                if (nested == 0 && (token == "end" ||
-                        token == "," && index + 1 < tokens.Count && tokens[index + 1].Text is ("when" or "end")))
+                // The comma between two arms can be left out.
+                if (nested == 0 && (token == close || token == "when" ||
+                        token == "," && index + 1 < tokens.Count && (tokens[index + 1].Text == "when" || tokens[index + 1].Text == close)))
                     return;
                 if (token is "(" or "[" or "{" or "match" or "over") nested++;
                 else if (token is ")" or "]" or "}" or "end") nested--;

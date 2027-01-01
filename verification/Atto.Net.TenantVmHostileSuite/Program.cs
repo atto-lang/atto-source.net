@@ -5,6 +5,10 @@ using System.Runtime.InteropServices;
 using Atto.Net.Tenancy;
 
 if (args is ["atto", _, _, _]) return AttoSuite.Run(Path.GetFullPath(args[1]), args[2], args[3]);
+if (args is ["files", _, _]) return FilesSuite.Run(Path.GetFullPath(args[1]), args[2]);
+if (args is ["http", _, _]) return HttpSuite.Run(Path.GetFullPath(args[1]), args[2]);
+if (args is ["upgrade", _, _]) return UpgradeSuite.Run(Path.GetFullPath(args[1]), args[2]);
+if (args is ["deploy", _, _]) return DeploySuite.Run(Path.GetFullPath(args[1]), Path.GetFullPath(args[2]));
 if (args.Length != 4)
 {
     Console.Error.WriteLine("usage: TENANT_VM_LIBRARY GUEST_LIBRARY SHA256 CASES_TSV\n       atto TENANT_VM_LIBRARY GUESTS_FOLDER ATTO_CASES_TSV");
@@ -106,6 +110,9 @@ internal sealed class Suite
         Throws<ArgumentOutOfRangeException>("no deadline", () => _host.Open("a", _guest, TimeSpan.Zero));
         Throws<InvalidOperationException>("a second core", () => new TenantVMHost(corePath + "2", 1, 1));
 
+        CheckCoreScheduling(corePath);
+        CheckPredictorFlush(corePath);
+
         // Disposing a tenant ends it, also while an actor is still held and its name can be used again.
         TenantVM vm = _host.Open("disposed", _guest, TimeSpan.FromSeconds(60));
         TenantActor held = vm.Spawn(0);
@@ -144,6 +151,61 @@ internal sealed class Suite
         NeighbourUnharmed("host checks");
     }
 
+    // The core's own test shows that it works. Here, that the question and the answer get through.
+    private void CheckCoreScheduling(string corePath)
+    {
+        if (_host.BesideGuests != BesideGuests.NotAsked) Fail("the host scheduled cores without being asked");
+        Throws<ArgumentOutOfRangeException>("an unknown mode", () => new TenantVMHost(corePath, 1, 1, (CoreScheduling)3));
+        using var host = new TenantVMHost(corePath, 2, 1, CoreScheduling.IfPossible);
+        Console.WriteLine($"  beside a guest: {host.BesideGuests}");
+        if (host.BesideGuests == BesideGuests.Unavailable)
+            Throws<InvalidOperationException>("required core scheduling", () => new TenantVMHost(corePath, 1, 1, CoreScheduling.Required));
+        else
+        {
+            using var required = new TenantVMHost(corePath, 1, 1, CoreScheduling.Required);
+            if (host.BesideGuests is not (BesideGuests.Nothing or BesideGuests.NotNeeded) || required.BesideGuests != host.BesideGuests)
+                Fail($"core scheduling: {host.BesideGuests} if possible, {required.BesideGuests} if required");
+        }
+        using TenantVM vm = host.Open("alone", _guest, TimeSpan.FromSeconds(5));
+        using TenantActor actor = vm.Spawn(0);
+        if (Turn(actor, 0, 5, 0, out long reply) != TenantVMStatus.Ok || reply != 5) Fail("no turn on a host that schedules cores");
+    }
+
+    // As for core scheduling.
+    private void CheckPredictorFlush(string corePath)
+    {
+        if (_host.Predictors != Predictors.NotAsked) Fail("the host flushed predictors without being asked");
+        Throws<ArgumentOutOfRangeException>("an unknown flush mode", () => new TenantVMHost(corePath, 1, 1, predictorFlush: (PredictorFlush)3));
+        Predictors predictors;
+        using (var host = new TenantVMHost(corePath, 1, 1, predictorFlush: PredictorFlush.IfPossible))
+        {
+            predictors = host.Predictors;
+            Console.WriteLine($"  branch predictors: {predictors}");
+            using TenantVM vm = host.Open("forgotten", _guest, TimeSpan.FromSeconds(5));
+            using TenantActor actor = vm.Spawn(0);
+            if (Turn(actor, 0, 5, 0, out long reply) != TenantVMStatus.Ok || reply != 5) Fail("no turn on a host that may flush predictors");
+        }
+        if (predictors == Predictors.Unavailable)
+        {
+            Throws<InvalidOperationException>("required predictor flush", () => new TenantVMHost(corePath, 1, 1, predictorFlush: PredictorFlush.Required));
+            return;
+        }
+        for (int i = 0; ; i++) // the core of the host above is free again some time later
+        {
+            try
+            {
+                using var required = new TenantVMHost(corePath, 1, 1, predictorFlush: PredictorFlush.Required);
+                if (predictors != Predictors.Flushed || required.Predictors != Predictors.Flushed)
+                    Fail($"predictor flush: {predictors} if possible, {required.Predictors} if required");
+                return;
+            }
+            catch (InvalidOperationException) when (i < 50)
+            {
+                Thread.Sleep(100);
+            }
+        }
+    }
+
     // That each limit and each number lands in the property with its name. What the limits do is tested in the core.
     private void CheckLimits()
     {
@@ -152,11 +214,12 @@ internal sealed class Suite
         {
             HeapBytes = 64 << 20, MaxQueuedBytes = 16 << 20, CpuBudgetMs = 0, MaxActors = 4096, MailboxCapacity = 64, MaxInflight = 65536,
             MaxParallelTurns = 4, MaxPayloadBytes = 65536, MaxReplyBytes = 65536, TurnDeadlineMs = 1000, RestartBudget = 3,
-            RestartWindowMs = 10000, RestartBackoffMs = 10
+            RestartWindowMs = 10000, RestartBackoffMs = 10, ActorStackBytes = 0
         };
         if (defaults != want) Fail($"the default limits are {defaults}");
         Refused(TenantVMStatus.InvalidArgument, () => _host.Open("a", _guest, default(TenantLimits)));
-        using TenantVM vm = _host.Open("limited", _guest, defaults with { MaxActors = 1, MaxPayloadBytes = 24 });
+        Refused(TenantVMStatus.InvalidArgument, () => _host.Open("a", _guest, defaults with { ActorStackBytes = 1000 }));
+        using TenantVM vm = _host.Open("limited", _guest, defaults with { ActorStackBytes = 320 << 10, MaxActors = 1, MaxPayloadBytes = 24 });
         using TenantActor actor = vm.Spawn(0);
         Refused(TenantVMStatus.ActorQuota, () => vm.Spawn(0));
         for (int i = 0; i < 3; ++i) Turn(actor, 0, 1, 0, out _);

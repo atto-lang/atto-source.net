@@ -22,7 +22,7 @@ This is intentional fail-closed behavior, not a parity claim. The .NET backend's
 
 ## Borrow-checking boundary
 
-The backend has no general typed affine/move/borrow/share HIR for arbitrary generic sums and containers. Its structured source preflight rejects `rt copy`, `rt take`, `rt borrow`, `rt share`, `rt mut borrow`, mutable sharing, and other operations which would need a verified owner/loan plan. It must not silently turn those operations into CLR object references or host-managed copies.
+The backend has no general typed affine/move/borrow/share HIR for arbitrary generic sums and containers. Its structured source preflight rejects `rt copy`, `rt take`, `rt borrow`, `share!`, `rt mut borrow`, mutable sharing, and other operations which would need a verified owner/loan plan. It must not silently turn those operations into CLR object references or host-managed copies.
 
 The only currently admitted `Option<int>` payload is an integer Copy scalar. `Option<Box>`, nested Option, and other affine payloads are rejected; no claim is made that the .NET backend can inspect a borrowed generic Option/Result or move its active payload. Result stays contract-only until ownership-aware tagged-sum lowering exists.
 

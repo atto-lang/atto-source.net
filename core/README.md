@@ -15,9 +15,8 @@ ordering. These are arithmetic policies, **not** validated memory borrows,
 owned arrays, `Slice<T>`, `Iterator<T>`, `Ord` or allocation-free runtime
 proofs.
 
-The unmodified full array/callback source programs are kept separately in
-`core/experimental/*_array.atto` and the prior high-level sample fixtures
-are intentionally not compiled by this scalar linker. Module import/source
+The shared `slice` and `iter` in atto-common-source also have functions for
+`Array<int>`. This scalar linker cannot compile those; the nominal compiler can. Module import/source
 identity and typed CIL guest execution are tested in
 `verification/Ores.Net.Tests/SourceModuleLinkingSelfTest.cs`. Check the
 exact-head workflow output; source presence alone is not parity evidence.

@@ -1,4 +1,3 @@
-using System.Security.Cryptography;
 using System.Text;
 
 namespace Ores.Net.Compiler;
@@ -17,27 +16,14 @@ public static partial class OresStructuredParser
             "map", "map_err", "and_then", "or_else", "unwrap_or", "unwrap_or_else", "ok", "ok_or", "ok_or_else", "flatten", "transpose",
         };
 
-        // Exact copies from atto-common-source 56e7d6e6, in stdlib/alloc. They are compiled
-        // only into a program that uses a member, as units of their own.
-        private static readonly ResolvedSourceUnit[] SharedMemberUnits =
-        [
-            SharedMemberUnit("option_with", "Atto.Lib.Alloc.OptionWith", "8987a2bbaf01e19a76a0f20be3468692e25c1dd4b052a66582b4dfa44c02ccdc"),
-            SharedMemberUnit("result_with", "Atto.Lib.Alloc.ResultWith", "eedcc2af1661f423e2a34ec5f1c6c80e933f0b345cf3cea0218657f91e62d038"),
-        ];
+        // They are compiled only into a program that uses a member, as units of their own.
+        private static readonly ResolvedSourceUnit[] SharedMemberUnits = [SharedMemberUnit("option_with"), SharedMemberUnit("result_with")];
 
-        private static ResolvedSourceUnit SharedMemberUnit(string name, string resource, string sha256)
-        {
-            using var stream = typeof(OresStructuredParser).Assembly.GetManifestResourceStream(resource)
-                ?? throw new InvalidOperationException("the compiler lacks its copy of " + name);
-            using var bytes = new MemoryStream();
-            stream.CopyTo(bytes);
-            if (Convert.ToHexStringLower(SHA256.HashData(bytes.ToArray())) != sha256)
-                throw new InvalidOperationException("the copy of " + name + " differs from atto-common-source");
-            return new ResolvedSourceUnit(SharedPrefix + name, Encoding.UTF8.GetString(bytes.ToArray()), false, null, []);
-        }
+        private static ResolvedSourceUnit SharedMemberUnit(string name) =>
+            new(SharedPrefix + name, Encoding.UTF8.GetString(SharedLibraryUnits.Read("alloc/" + name)), false, null, []);
 
         private static bool NeedsSharedMembers(IReadOnlyList<ResolvedSourceUnit> units, SourceScope[] scopes) =>
-            !units.Any(unit => unit.Identity.StartsWith(SharedPrefix, StringComparison.Ordinal)) &&
+            !units.Any(unit => SharedMemberUnits.Any(known => known.Identity == unit.Identity)) &&
             scopes.Any(scope => Enumerable.Range(0, Math.Max(0, scope.Tokens.Count - 2)).Any(at => scope.Tokens[at].Text == "." &&
                 scope.Tokens[at + 2].Text == "(" && SharedMembers.Contains(scope.Tokens[at + 1].Text)));
 

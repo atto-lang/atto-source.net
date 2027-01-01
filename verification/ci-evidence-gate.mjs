@@ -22,7 +22,7 @@ const requiredByWorkflow = {
       "Execute explicitly authorized CLR Abs and Max guests in Native AOT",
       "Negative test for managed sidecar rejection",
       "Execute compiled guest Integer.rem in Linux Native AOT",
-      "Execute compiled guest Integer.pow and bitXor in Linux Native AOT",
+      "Execute compiled guest Integer.pow and bit_xor in Linux Native AOT",
       "Record exact-head Native AOT execution receipt",
       "Upload Linux native executables and evidence"
     ]
@@ -59,7 +59,7 @@ const requiredByWorkflow = {
       "Execute shared five-backend native.add source in real Windows Native AOT",
       "Execute shared native.precedence in Windows Native AOT",
       "Execute typed Integer.rem guest in Windows Native AOT",
-      "Execute checked Integer.pow and bitXor in Windows Native AOT",
+      "Execute checked Integer.pow and bit_xor in Windows Native AOT",
       "Emit exact-head Windows Native AOT run receipt",
       "Upload exact-head Windows Native AOT receipt",
       "Upload signed64 remainder native executables",

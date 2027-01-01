@@ -30,6 +30,11 @@ if (args.Length == 2 && args[0] == "--electrical-dimensions-cil")
     return;
 }
 
+if (args is ["--event-sourced-actors"])
+{
+    EventSourcedActorTests.Run();
+    return;
+}
 if (args is ["--durable-keyed-actors"])
 {
     AttoDurableKeyedActorsChecks.Run();
@@ -80,6 +85,12 @@ if (args is ["--interfaces"])
     OwnedNominalGenericTests.Run();
     OwnedNominalErrorClassTests.Run();
     OwnedNominalNamespaceImportTests.Run();
+    SharedLibraryImportTests.Run();
+    return;
+}
+if (args is ["--lambdas"])
+{
+    OwnedNominalLambdaTests.Run();
     return;
 }
 if (args is ["--inverted"])
@@ -995,6 +1006,7 @@ SuiteLedger.Run("ActorCodeRouteV1Tests.Run", () => ActorCodeRouteV1Tests.Run());
 SuiteLedger.Run("ActorGenerationSourceEmitterTests.Run", () => ActorGenerationSourceEmitterTests.Run()); // hot upgrade between .atto versions linked ahead of time
 SuiteLedger.Run("ActorScalarSourceTests.Run", () => ActorScalarSourceTests.Run()); // migration blocks on the .atto files every backend shares
 SuiteLedger.Run("ActorUpgradeCheckV1Tests.Run", () => ActorUpgradeCheckV1Tests.Run()); // build-time upgrade verdict equals the live one (atto-cbc21 HU02)
+SuiteLedger.Run("EventSourcedActorTests.Run", () => EventSourcedActorTests.Run()); // the same programs as Java, Rust and Cranelift; running them needs the C++ runtime
 SuiteLedger.Run("ActorSealedStateTests.Run", () => ActorSealedStateTests.Run()); // every actor uses handle_state, serial ones included
 SuiteLedger.Run("AttoKeyedActorShardsV1Tests.Run", () => AttoKeyedActorShardsV1Tests.Run()); // one actor per key; shards move with state and unread mail
 SuiteLedger.Run("AttoDurableKeyedActorsChecks.Run", () => AttoDurableKeyedActorsChecks.Run()); // the same over SQLite: state survives the owning process
@@ -1594,7 +1606,7 @@ try
         ("5 + 6 ^^ 4", 15),
         ("11 ^^ 4 ^^ 7", 8),
         ("(12 ^^ 10) * 7", 42),
-        ("Integer.bitXor(12, 10)", 6)
+        ("Integer.bit_xor(12, 10)", 6)
     })
     {
         var xorAst = OresParser.Parse($"fnc main():int{{return {expression};}}");
@@ -1864,6 +1876,9 @@ SuiteLedger.Run("CfgCilStressTests.Run", () => CfgCilStressTests.Run());
 SuiteLedger.Run("NominalReceiverMethodSlotTests.Run", () => NominalReceiverMethodSlotTests.Run());
 SuiteLedger.Run("OwnedNominalCatchSelectTests.Run", () => OwnedNominalCatchSelectTests.Run());
 SuiteLedger.Run("OwnedNominalChannelImmediateTests.Run", () => OwnedNominalChannelImmediateTests.Run());
+SuiteLedger.Run("OwnedNominalTaskValueTests.Run", () => OwnedNominalTaskValueTests.Run());
+SuiteLedger.Run("OwnedNominalThreadTests.Run", () => OwnedNominalThreadTests.Run());
+SuiteLedger.Run("OwnedNominalLambdaTests.Run", () => OwnedNominalLambdaTests.Run());
 SuiteLedger.Run("GeneralActorMigrationBlockTests.Run", () => GeneralActorMigrationBlockTests.Run());
 SuiteLedger.Run("OwnedNominalSuspendingLoanTests.Run", () => OwnedNominalSuspendingLoanTests.Run());
 SuiteLedger.Run("OwnedNominalControlMoveTests.Run", () => OwnedNominalControlMoveTests.Run());
@@ -1875,6 +1890,7 @@ SuiteLedger.Run("OwnedNominalErrorClassTests.Run", () => OwnedNominalErrorClassT
 SuiteLedger.Run("OwnedNominalArrowTests.Run", () => OwnedNominalArrowTests.Run());
 SuiteLedger.Run("OwnedNominalCallSiteOwnershipTests.Run", () => OwnedNominalCallSiteOwnershipTests.Run());
 SuiteLedger.Run("OwnedNominalNamespaceImportTests.Run", () => OwnedNominalNamespaceImportTests.Run());
+SuiteLedger.Run("SharedLibraryImportTests.Run", () => SharedLibraryImportTests.Run());
 SuiteLedger.Run("OwnedNominalLifetimeTests.Run", () => OwnedNominalLifetimeTests.Run());
 SuiteLedger.Run("OwnedNominalBorrowReportTests.Run", () => OwnedNominalBorrowReportTests.Run());
 SuiteLedger.Run("OwnedNominalTcpSourceTests.Run", () => OwnedNominalTcpSourceTests.Run());

@@ -60,6 +60,8 @@ internal static class OwnedNominalCallSiteOwnershipTests
         Modules();
         Generics();
         SameAsTheOldSpelling();
+        ReturnedOwners();
+        TakenValues();
     }
 
     private static void KeepingNeedsATransfer()
@@ -246,6 +248,58 @@ internal static class OwnedNominalCallSiteOwnershipTests
         Emit(Cell("look(item)", "item.x"));
         Reject(Cell("put(item)", "1"), "OWNERSHIP", "keeps parameter next");
         Reject(Cell("put(take! item)", "item.x"), "MOVED");
+    }
+
+    // `return p` is `return take! p`, also as the payload of Some, Ok or Err and as
+    // an arm of a conditional or a match: both spellings give the same code.
+    private static void ReturnedOwners()
+    {
+        static string Give(string type, string value) => $$"""
+            define class Item as pub let int x; end
+            fnc give(bool first, rebind Item a, rebind Item b): {{type}} { return {{value}}; }
+            pub fnc main(): int { return 0; }
+            """;
+        foreach ((string type, string value) in new[]
+        {
+            ("Item", "{0}"), ("Item", "({0})"), ("Option<Item>", "Some({0})"), ("Result<Item, String>", "Ok({0})"),
+            ("Result<int, Item>", "Err({0})"), ("Result<Option<Item>, String>", "Ok(Some({0}))"),
+            ("Item", "first ? {0} : {1}"), ("Option<Item>", "first ? Some({0}) : None"), ("Option<Item>", "Some(first ? {0} : {1})"),
+            ("Item", "if first then {0} else {1} fi"), ("Item", "if first then {0} elif a.x eq 2 then {1} else new Item(3) fi"),
+            ("Item", "match first over on true -> {0} on false -> {1} end"),
+            ("Option<Item>", "match first over on true -> Some({0}) on false -> None end"),
+        })
+        {
+            string plain = Emit(Give(type, string.Format(value, "a", "b")));
+            if (plain != Emit(Give(type, string.Format(value, "take! a", "take! b"))))
+                throw new Exception("return with and without take! gave different code: " + value);
+        }
+        foreach (string value in new[] { "Some(a).is_some() ? None : None", "(Some(a)).is_some() ? None : None" })
+            Reject(Give("Option<Item>", value), "OWNERSHIP");
+        Reject(Give("Option<Item>", "Some(a)").Replace("rebind Item a", "Item a"), "OWNERSHIP", "consuming position");
+    }
+
+    // `take!` of a value that can be copied ends the use of the name and nothing else.
+    private static void TakenValues()
+    {
+        static string Body(string type, string value, string statements) => $$"""
+            define enum Level { Low, High { by: int } }
+            fnc keep({{type}} v): int { return 1; }
+            pub fnc main(): int { let {{type}} a = {{value}}; {{statements}} return 0; }
+            """;
+        foreach ((string type, string value) in new[]
+            { ("int", "1"), ("bool", "true"), ("String", "\"x\""), ("Level", "Level.Low"), ("Level", "Level.High { by: 1 }") })
+        {
+            Emit(Body(type, value, "val b = a; val c = take! a; keep(b); keep(c);"));
+            Emit(Body(type, value, $"keep(take! a); a = {value}; keep(a);"));
+            foreach (string use in new[]
+            {
+                "val b = take! a; keep(a);", "keep(take! a); keep(take! a);", "if true do keep(take! a); fi keep(a);",
+            })
+                Reject(Body(type, value, use), "MOVED");
+            string loop = "let int i = 0; while i < 2 do keep(take! a);{0} set i++; done";
+            Reject(Body(type, value, string.Format(loop, "")), "OWNERSHIP", "repeating loop");
+            Emit(Body(type, value, string.Format(loop, $" a = {value};")));
+        }
     }
 
     // The parameter's spelling changes what the checker allows, not the code.

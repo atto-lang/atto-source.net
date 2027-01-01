@@ -18,7 +18,7 @@ internal static class ActorScalarSignatureWitness
         "int","let","match","mtd","mut","namespace","null","pub","private","receive",
         "recover","return","routine","rt","select","self","share","state","struct",
         "suspends","take","then","trait","true","type","use","val","void","while",
-        "panic","raise","throw","trap","init","send","endWithCleanup","tear_down",
+        "panic","raise","throw","trap","init","send","end_with_cleanup","tear_down",
         "handle_state","on_panic","on_throw","on_throws","on_raise","on_recover",
         "on_start","on_stop","on_restart","unsafe","and","or","xor","in","dyn",
         "set","drop","pin","susp","io","stdio","process","spawn","module",

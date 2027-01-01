@@ -83,11 +83,15 @@ public static class GuestResults
     /// <summary>The error in what a guest catch clause takes: a thrown value or a failed checked operation.</summary>
     public static GuestError Caught(Exception failure) => failure switch
     {
-        GuestThrowSignal signal => signal.Error,
+        GuestSignal signal => signal.Error,
         OverflowException => FromOverflow().Error!,
         DivideByZeroException => FromDivisionByZero().Error!,
         _ => throw new ArgumentException("not an ordinary guest throw", nameof(failure)),
     };
+    /// <summary>Whether this is an error of the source: thrown, raised or of a checked operation.</summary>
+    public static bool IsOrdinary(Exception failure) => failure is GuestThrowSignal or GuestRaiseSignal or OverflowException or DivideByZeroException;
+    /// <summary>What an error becomes that leaves a `defer`. Nothing can catch it there.</summary>
+    public static Exception Escaped(Exception failure) => Panic(Caught(failure));
     public static Exception Throw(GuestError error) => new GuestThrowSignal(error);
     public static Exception Panic(GuestError error) => new GuestPanicSignal(error);
     public static Exception Raise(GuestError error) => new GuestRaiseSignal(error);

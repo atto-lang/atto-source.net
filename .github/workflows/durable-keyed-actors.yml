@@ -7,6 +7,12 @@ on:
       - 'verification/AttoDurableKeyedActorsChecks.cs'
       - 'verification/Ores.Net.DurableKeyedActors/**'
       - 'verification/fixtures/actor-migration-v1/**'
+      - 'runtime/Ores.Net.Runtime.Http/AttoDurableActorRuntimeV1.cs'
+      - 'runtime/Ores.Net.Runtime.Http/SourceMailActors.cs'
+      - 'compiler/Ores.Net.Compiler.Core/OwnedNominalMailActors.cs'
+      - 'verification/Ores.Net.DurableGeneralActors/**'
+      - 'verification/fixtures/durable-general-actors-v1/**'
+      - 'ci/test-durable-general-actors.sh'
       - '.github/workflows/durable-keyed-actors.yml'
   workflow_dispatch:
 permissions:
@@ -36,3 +42,5 @@ jobs:
           set -euo pipefail
           "$RUNNER_TEMP/checks/Ores.Net.DurableKeyedActors" 100 | tee "$RUNNER_TEMP/log"
           grep -Fx 'PASS AttoDurableKeyedActorsChecks kills=100' "$RUNNER_TEMP/log"
+      - name: Check saved general actors on the CLR and as a native binary, with 100 kills
+        run: bash ci/test-durable-general-actors.sh 100 native

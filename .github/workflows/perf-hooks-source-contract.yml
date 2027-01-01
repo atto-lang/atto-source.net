@@ -3,7 +3,7 @@ on:
   pull_request:
     paths:
       - 'stdlib/perf.atto'
-      - 'core/perf_policy.atto'
+      - 'stdlib/core/perf_policy.atto'
       - 'tests/perf_policy_source.test.mjs'
       - 'tests/perf_policy_guest.test.mjs'
       - 'stdlib/perf_ids.atto'
@@ -15,7 +15,7 @@ on:
   push:
     paths:
       - 'stdlib/perf.atto'
-      - 'core/perf_policy.atto'
+      - 'stdlib/core/perf_policy.atto'
       - 'tests/perf_policy_source.test.mjs'
       - 'tests/perf_policy_guest.test.mjs'
       - 'stdlib/perf_ids.atto'

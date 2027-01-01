@@ -1,7 +1,8 @@
 // Upgrades live general actors of a running program to other compiled versions.
 //
 //   Ores.Net.ActorUpgradeProbe IMAGES [NAME]  runs every scenario, or those with this name
-//   Ores.Net.ActorUpgradeProbe child PROGRAM SOCKET [CONTROL_SOCKET DRAIN_MS]
+//   Ores.Net.ActorUpgradeProbe pause IMAGES ROUNDS   measures how long an upgrade takes, see Pause.cs
+//   Ores.Net.ActorUpgradeProbe child PROGRAM SOCKET [CONTROL_SOCKET DRAIN_MS [STORE CONFIRM_MS]]
 //
 // The child runs one compiled program. The program owns stdin and stdout, so the
 // scenario talks to its operator over a socket.
@@ -14,8 +15,10 @@ using System.Runtime.Loader;
 using System.Security.Cryptography;
 using Ores.Net.Runtime.Http;
 
-if (args is ["child", var guest, var socket, .. { Length: 0 or 2 } control])
-    return await Child.RunAsync(guest, socket, control.FirstOrDefault(), control.Length == 0 ? 0 : int.Parse(control[1]));
+if (args is ["child", var guest, var socket, .. { Length: 0 or 2 or 4 } control])
+    return await Child.RunAsync(guest, socket, control.FirstOrDefault(), control.Length == 0 ? 0 : int.Parse(control[1]),
+        control.Length == 4 ? control[2] : null, control.Length == 4 ? int.Parse(control[3]) : 1);
+if (args is ["pause", var measured, var rounds]) return await Pause.RunAsync(Path.GetFullPath(measured), int.Parse(rounds));
 if (args is not [var images, .. { Length: <= 1 } name]) { Console.Error.WriteLine("usage: Ores.Net.ActorUpgradeProbe IMAGES [NAME]"); return 2; }
 return await Scenarios.RunAsync(Path.GetFullPath(images), name.FirstOrDefault(""));
 
@@ -25,10 +28,11 @@ internal static class Child
     private static readonly ConcurrentDictionary<int, SourceActorImage> Images = new();
     private static int s_last = 1;
 
-    internal static async Task<int> RunAsync(string path, string socket, string? control, int drain)
+    internal static async Task<int> RunAsync(string path, string socket, string? control, int drain, string? store, int confirm)
     {
         Assembly program = Assembly.LoadFrom(path);
         var own = (IReadOnlyList<SourceActorVersion>)program.GetType("Oreslang.Generated.ProgramActors")!.GetProperty("Versions")!.GetValue(null)!;
+        var http = program.GetType("Oreslang.Generated.ProgramActors")!.GetProperty("HttpVersions")?.GetValue(null) as IReadOnlyList<SourceHttpVersion> ?? [];
         var run = (Func<Task<long>>)program.GetType("Oreslang.Generated.NominalProgram")!.GetMethod("RunAsync")!.CreateDelegate(typeof(Func<Task<long>>));
         // A path, or "service:NAME:DIRECTORY".
         string[] service = control is not null && control.StartsWith("service:", StringComparison.Ordinal) ? control.Split(':', 3) : [];
@@ -36,8 +40,8 @@ internal static class Child
         TimeSpan limit = TimeSpan.FromMilliseconds(drain);
         var actorOperator = new SourceActorOperator
         {
-            Deploy = control is null ? null : service.Length != 0 ? SourceActorDeploy.ForService(service[1], own, SourceActorImage.LoadAsync, limit)
-                : new SourceActorDeploy(control, own, SourceActorImage.LoadAsync) { Drain = limit }
+            Deploy = control is null ? null : service.Length != 0 ? SourceActorDeploy.ForService(service[1], own, SourceActorImage.LoadAsync, limit, http)
+                : new SourceActorDeploy(control, own, SourceActorImage.LoadAsync) { Drain = limit, Http = http, Store = store, Confirm = TimeSpan.FromMilliseconds(confirm) }
         };
         actorOperator.Deploy?.Add("Broken", "Broken", new BrokenTarget());
         _ = Task.Run(() => ServeAsync(socket, actorOperator, own));
@@ -128,20 +132,18 @@ internal sealed class App : IAsyncDisposable
 
     private App(Process process, Socket listener, string path) { _process = process; _listener = listener; _path = path; }
 
-    private static ProcessStartInfo Command(params string[] arguments)
-    {
-        var start = new ProcessStartInfo(Environment.ProcessPath!) { RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true };
-        // `dotnet probe.dll` and the program's own launcher both work.
-        if (Path.GetFileNameWithoutExtension(Environment.ProcessPath!) == "dotnet") start.ArgumentList.Add(typeof(App).Assembly.Location);
-        foreach (string argument in arguments) start.ArgumentList.Add(argument);
-        return start;
-    }
+    /// <summary>This program with other arguments. `dotnet probe.dll` and its own launcher both work.</summary>
+    internal static string[] Self(params string[] arguments) =>
+        [Environment.ProcessPath!, .. Path.GetFileNameWithoutExtension(Environment.ProcessPath!) == "dotnet" ? new[] { typeof(App).Assembly.Location } : [], .. arguments];
+
+    private static ProcessStartInfo Command(params string[] words) =>
+        new(words[0], words[1..]) { RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true };
 
     /// <summary>What a program says that does not start with this control socket.</summary>
-    internal static async Task<string> FailedStart(string program, string control)
+    internal static async Task<string> FailedStart(string program, string control, string? store = null)
     {
         string unused = Path.Combine(Path.GetTempPath(), "atto-none");
-        using Process process = Process.Start(Command("child", program, unused, control, "0"))!;
+        using Process process = Process.Start(Command(Self(["child", program, unused, control, "0", .. store is null ? [] : new[] { store, "1000" }])))!;
         Task<string> output = process.StandardOutput.ReadToEndAsync(), errors = process.StandardError.ReadToEndAsync();
         await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(60));
         if (process.ExitCode == 0 || await output != "") throw new Failed($"started with {control}: {await output}");
@@ -151,14 +153,15 @@ internal sealed class App : IAsyncDisposable
     internal int Id => _process.Id;
     internal async Task Kill() { _process.Kill(); await _process.WaitForExitAsync(); }
 
-    internal static async Task<App> StartAsync(string program, string? control = null, int drain = 0)
+    /// <param name="under">A command that runs the program and keeps its process.</param>
+    internal static async Task<App> StartAsync(string program, string? control = null, int drain = 0, string? store = null, int confirm = 0, string[]? under = null)
     {
         string path = Path.Combine(Path.GetTempPath(), "atto-" + Guid.NewGuid().ToString("N")[..12]);
         var listener = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
         listener.Bind(new UnixDomainSocketEndPoint(path));
         listener.Listen(1);
-        string[] deploy = control is null ? [] : [control, drain.ToString()];
-        var app = new App(Process.Start(Command(["child", program, path, .. deploy]))!, listener, path);
+        string[] deploy = control is null ? [] : [control, drain.ToString(), .. store is null ? [] : new[] { store, confirm.ToString() }];
+        var app = new App(Process.Start(Command([.. under ?? [], .. Self(["child", program, path, .. deploy])]))!, listener, path);
         app._process.OutputDataReceived += (_, line) => app.Add(app._lines, line.Data);
         app._process.ErrorDataReceived += (_, line) => app.Add(app._errors, line.Data);
         app._process.BeginOutputReadLine();
@@ -222,11 +225,10 @@ internal sealed class App : IAsyncDisposable
         return await answer.Task.WaitAsync(TimeSpan.FromSeconds(60));
     }
 
-    internal async Task<(long Id, long Generation, bool Upgrading)> Actor(string name)
-    {
-        string[] actor = (await Ask("actors")).Split(';').Select(text => text.Split(' ')).Single(known => known[1] == name);
-        return (long.Parse(actor[0]), long.Parse(actor[2]), bool.Parse(actor[3]));
-    }
+    internal async Task<(long Id, long Generation, bool Upgrading)> Actor(string name) => (await Actors(name)).Single();
+    internal async Task<(long Id, long Generation, bool Upgrading)[]> Actors(string name) =>
+        [.. (await Ask("actors")).Split(';').Select(text => text.Split(' ')).Where(known => known[1] == name)
+            .Select(actor => (long.Parse(actor[0]), long.Parse(actor[2]), bool.Parse(actor[3])))];
 
     internal Task Queued(string name, int count) => Queue(name, queued => queued >= count, "never had " + count);
     // Programs here ignore it when their own mailbox is full, so a test must not overrun it.
@@ -426,6 +428,20 @@ internal static class Scenarios
             app.Send("x"); await app.Line("one v1 8 42");
             await app.Finish();
         }),
+        // The new program has array classes of its own, so the elements are copied.
+        ("arrays in the state", "lists", async (app, image) =>
+        {
+            app.Send("x", "x"); await app.Line("one 1 -10"); await app.Line("one 1 2 -11 +20");
+            long lists = (await app.Actor("Lists")).Id;
+            Same(await app.Publish(lists, await app.Load(image("lists-next")), 0), "Committed 1", "upgrade");
+            app.Send("x"); await app.Line("two 1 2 3 -12 +20 -30");
+            app.Send("fail", "x"); await app.Line("two 1 2 3 4 -13 +20 -30 +40");
+            Contains(await app.Publish(lists, await app.Load(image("lists-row")), 1), "Refused 1 E_UPGRADE_MIGRATE_MISSING: actor Lists: field 'rows' changed its type");
+            Contains(await app.Publish(lists, await app.Load(image("lists-more")), 1), "Refused 1 E_UPGRADE_FIELD_UNSOURCED: actor Lists: new field 'extra'");
+            Same(await app.Publish(lists, "1", 1), "Committed 2", "back");
+            app.Send("x"); await app.Line("one 1 2 3 4 5 -14 +20 -30 +40 -50");
+            await app.Finish();
+        }),
         // The sender still makes pairs, so code for triples must never get one.
         ("the length of a tuple in a message counts", "pair2", async (app, image) =>
         {
@@ -445,6 +461,29 @@ internal static class Scenarios
             Contains(await app.Publish(counter, await app.Load(image("level-inplace")), 0), "Refused 0 E_UPGRADE_MIGRATE_MISSING: actor Counter: field 'level' changed its type");
             Same(await app.Publish(counter, await app.Load(image("level2")), 0), "Committed 1", "upgrade");
             app.Send("x"); await app.Line("two peak6/0 7");
+            await app.Finish();
+        }),
+        // The enum stores the number of the actor, which no program changes.
+        ("an enum in the state holds an ActorRef", "mesh1", async (app, image) =>
+        {
+            app.Send("x"); await app.Line("hub1 nobody x");
+            app.Send("left", "a"); await app.Line("log1 left hub1 L a");
+            string next = await app.Load(image("mesh2")), route = await app.Load(image("mesh-route"));
+            long hub = (await app.Actor("Hub")).Id;
+            // A queued message brings another reference to the new code.
+            app.Send("wait", "right", "b"); await app.Line("hub1 waits"); await app.Queued("Hub", 2);
+            Same(await app.Publish(hub, next, 0), "Committed 1", "hub");
+            await app.Line("log1 right hub2 R b");
+            foreach (var (log, _, _) in await app.Actors("Log")) Same(await app.Publish(log, next, 0), "Committed 1", "log");
+            app.Send("c"); await app.Line("log2 right hub2 R c");
+            // Blocks move the reference to another enum and back.
+            Same(await app.Publish(hub, route, 1), "Committed 2", "route");
+            app.Send("d"); await app.Line("log2 right hub3 R d");
+            app.Send("left", "fail", "e"); await app.Line("log2 left hub3 L! e");
+            Same(await app.Publish(hub, next, 2), "Committed 3", "route back");
+            app.Send("f"); await app.Line("log2 left hub2 L f");
+            Contains(await app.Publish(hub, await app.Load(image("mesh-journal")), 3), "Refused 3 E_UPGRADE_MIGRATE_MISSING: actor Hub: field 'link' changed its type");
+            app.Send("g"); await app.Line("log2 left hub2 L g");
             await app.Finish();
         }),
         // What both versions know runs on the new code, as the same variant with
@@ -644,7 +683,11 @@ internal static class Scenarios
         {
             await using App app = await App.StartAsync(Image(scenario.Program));
             await scenario.Run(app, Image);
-        }))).Concat(DeployScenarios.Each.Select(scenario => (scenario.Name, (Func<Task>)(async () =>
+        }))).Concat(RuleScenarios.Each.Select(scenario => (scenario.Name, (Func<Task>)(async () =>
+        {
+            await using App app = await App.StartAsync(Image(scenario.Program));
+            await scenario.Run(app, Image, images);
+        })))).Concat(DeployScenarios.Each.Concat(WebScenarios.Each).Select(scenario => (scenario.Name, (Func<Task>)(async () =>
         {
             await using Operator app = await Operator.StartAsync(scenario.Program, Image, scenario.Drain);
             await scenario.Run(app);

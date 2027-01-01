@@ -36,6 +36,10 @@ public sealed record AttoDurableWaitingMessagesV1(long Messages, byte[] Greatest
 public interface IAttoDurableActorStoreV1
 {
     bool Exists(AttoDurableAddressV1 address);
+    /// <summary>Keep the fields of a state schema, for a later version that converts it. No change if it is already there.</summary>
+    void DescribeState(string schema, string descriptor);
+    /// <summary>What <see cref="DescribeState"/> kept, or null.</summary>
+    string? StateDescription(string schema);
     /// <summary>Save a key's first state. False if it has state already, which then stands.</summary>
     bool Bootstrap(AttoDurableAddressV1 address, string schema, byte[] state);
     /// <summary>False for a repeat. The same id with other contents throws ArgumentException.</summary>
@@ -120,6 +124,8 @@ public sealed unsafe partial class AttoSqliteActorStoreV1 : IAttoDurableActorSto
                 + $"{actor})");
             Execute("CREATE INDEX IF NOT EXISTS durable_outbox_pending "
                 + "ON durable_outbox(tenant, workflow, run, node, sequence) WHERE receipt_id IS NULL");
+            Execute("CREATE TABLE IF NOT EXISTS durable_state_schemas ( "
+                + "code_generation TEXT PRIMARY KEY, descriptor TEXT NOT NULL)");
         }
         catch {
             Dispose();
@@ -130,6 +136,15 @@ public sealed unsafe partial class AttoSqliteActorStoreV1 : IAttoDurableActorSto
     public bool Exists(AttoDurableAddressV1 a)
     {
         lock (_gate) return Query($"SELECT 1 FROM durable_actors WHERE {Key}", At(a), _ => true).Count == 1;
+    }
+
+    public void DescribeState(string schema, string descriptor) => Transaction(() =>
+        Change("INSERT OR IGNORE INTO durable_state_schemas (code_generation,descriptor) VALUES (?1,?2)", [schema, descriptor]));
+
+    public string? StateDescription(string schema)
+    {
+        lock (_gate)
+            return Query("SELECT descriptor FROM durable_state_schemas WHERE code_generation=?1", [schema], row => row.Text(0)).SingleOrDefault();
     }
 
     public bool Bootstrap(AttoDurableAddressV1 a, string schema, byte[] state) => Transaction(() =>

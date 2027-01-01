@@ -13,17 +13,60 @@ with the same guarantees, the same SQLite tables and the same bytes. That page
 explains the guarantees, what happens in a crash, changing owner, and what
 happens to saved state when the code changes.
 
+## Two kinds of actor code
+
+A table takes its versions as `IAttoDurableNodeV1`. There are two kinds, and one
+table can only change between versions of the same kind:
+
+| | `AttoShardNodeV1` | `AttoDurableActorRuntimeV1.Node` |
+|---|---|---|
+| Declared with | a receive that takes an `int` | `receive(ActorMail<T> mail)`, a general actor |
+| Messages | `int` | `int`, `bool`, `String`; `T` can also be a union of them |
+| State | 1 to 16 fields of `int` and `bool` | fields of `int`, `bool` and `String`, enums of these, and arrays |
+| Outputs of a message | its reply | every `self.send(value)`, up to 4,096 |
+| `await` inside a receive | No | Yes |
+| `init` and `on_start` | No | Once in a key's life |
+| Calls | `Tell`, `DispatchNext`, `ConvertIdle` | `TellAsync`, `DispatchNextAsync`, `ConvertIdleAsync` |
+| `atto-deploy` | Yes | Not yet |
+
+```csharp
+await using var actors = await AttoDurableActorRuntimeV1.StartAsync();
+var order = ProgramActors.Versions.Single(version => version.Name == "Order");
+using var table = new AttoDurableKeyedActorsV1(store, "tenant", "shop", "Order", 64,
+    [actors.Node("v1", order)], (key, id, value) => Publish(key, id, value));
+await table.TellAsync("order-7", "message-1", "add two apples");
+await table.DispatchNextAsync(table.ShardOf("order-7"));   // in a loop, for each shard
+```
+
+`Move` answers `Busy` if the shard is running a message. `MoveAsync` waits for that
+message, without holding a thread. Both work for both kinds.
+
+For a general actor:
+
+- State, outputs and the message that caused them are saved in one step. Output `i`
+  of message `m` has the ID `m/i`, and the sink may see it again after a crash.
+- A failure in a receive saves nothing. The key stops, and its message waits.
+- A takeover does not wait for a receive that is waiting. What that receive still
+  does is not saved, and the message runs again on the new owner.
+- `tear_down` does not run when an owner lets go of a key, because the key lives on.
+- `init` cannot have parameters, because a key has no values for them.
+- `self.send` is a compile error in an actor that Atto code spawns itself
+  (`ACTOR`), in `on_start` and other lifecycle hooks (`ACTOR`), inside
+  `handle_state` (`EFFECT`), and for other types than the three above (`TYPE`).
+
 ## Differences from Java
+
+The .NET column is for general actors.
 
 | | Java | .NET |
 |---|---|---|
-| Who runs messages | The executor given to the table | The caller of `DispatchNext(shard)`; the table has no thread |
+| Who runs messages | The executor given to the table | The caller of `DispatchNext(shard)`, or the carriers of `AttoDurableActorRuntimeV1`; the table has no thread |
 | Order | One message at a time per key | One message at a time per shard; keys take turns |
 | Storage calls | On the executor | On the caller's thread, also in `Tell` |
-| Messages and replies | `int`, `double`, `bool`, `String` | `int` |
-| State fields | `int`, `bool`, `String` | `int`, `bool`, 1 to 16 of them |
-| State that an `upgrade from` or `downgrade to` block converts | `int`, `bool`, `String` | `int` |
-| Waiting inside a receive | Yes | No |
+| Messages and outputs | `int`, `double`, `bool`, `String` | `int`, `bool`, `String` |
+| State fields | `int`, `bool`, `String`, enums of these | The same, and arrays |
+| State that an `upgrade from` or `downgrade to` block converts | `int`, `bool`, `String`, enums | The same. `int` only for the other kind |
+| A receive that waits | Holds no thread, and its key waits | Holds no thread, and its shard waits |
 
 A message or state of a kind that .NET does not support stops the key. Nothing is
 overwritten, and Java can still run it.
@@ -36,10 +79,13 @@ stop on. It only reads, so the current version can keep running. It also sees wh
 Java stored. It compares schemas and types, not the values of each actor: a block
 can still fail on some of them.
 
+An enum whose cases changed is another type. Keep the old enum, give the new one
+another name, and convert the field in an `upgrade from` block.
+
 Trying a version on some shards first, the automatic rollout
 (`AttoDurableCanaryV1`) and `ConvertIdle` for keys that get no messages work as in
-Java. One difference: `Tick` moves shards itself, so it can wait for a message that
-another carrier is running, at most the table's drain deadline.
+Java. `Tick` never waits: a shard that is running a message starts no other one for a
+moment, and the next `Tick` moves it.
 
 ## Changing the versions of a running table
 
@@ -88,10 +134,26 @@ atto-deploy canary --cohort orders --steps 1,10,50,100 --samples 500 --step-time
   a few actors at a time. Then its image is unloaded. If that cannot finish,
   `Problem` says why, and it is tried again every 30 seconds.
 
-**A restarted process runs the version it was built with.** A promoted version is
-not stored. Before the next restart, build it into the program, or pass it as
-`newer` if it has a `downgrade to` block. Otherwise the actors that it saved stop,
-with their data unchanged.
+**After a restart** the process continues on the promoted version if the endpoint
+has a store. Restore it before the first message, `DispatchNext` or `Resume`:
+
+```csharp
+endpoint.TryAdd("orders", "Order", new AttoDurableDeployTargetV1(table, nodes, ActorImageV1.LoadAsync, open, close));
+await endpoint.RestoreAsync("/var/lib/shop/deploy", buildCommit, confirmMilliseconds: 10_000);
+endpoint.Start();
+```
+
+- The stored version gets all shards before the first actor runs, also if several
+  deploys lie between it and the built-in version. The built-in nodes then leave.
+- If the table was used before, or the stored version would stop more actors than
+  the built-in one, the built-in one runs, and the endpoint reports it.
+- Files, counted starts and damaged records: see
+  [After a restart](GENERAL_ACTOR_UPGRADE_V1.md#after-a-restart).
+
+Without a store, and after a new build, the process runs the version it was built
+with. So build the promoted version into the next program, or pass it as `newer` if
+it has a `downgrade to` block. Otherwise the actors that it saved stop, with their
+data unchanged.
 
 ## One file, both backends
 
@@ -101,13 +163,33 @@ they are `let` or `val`. If their versions differ, the state is converted. Use t
 same tenant, domain and actor type on both sides. Close one owner before starting
 the other. If both run, the store still stops the earlier one from saving.
 
+`Array<T>` of `int`, `bool` or an enum without payloads, and `InvertedArray<T>` of a
+class with such fields, can be saved on .NET only, because Java does not have them in
+actor state yet. Each message saves the whole array again. A new version carries an
+array of the same type; a migration block cannot change one yet. A column starts with
+a letter for its type, so `String` and `double` columns can follow later.
+
+An enum is saved as the name of its case and its payload. The backends give an enum
+the same schema unless it is declared in a named module or writes its own numbers
+(`Low = 5`). Then a key that the other backend saved stops, with its data kept.
+
+The table `durable_state_schemas` holds the fields and types of every state schema
+that was saved, with a fingerprint for each enum. A conversion needs it, because the
+saved bytes do not say what an enum's cases were. State with an enum that was saved
+before this table existed can be converted once the version that saved it has run
+again.
+
 ## Limits
 
-- All messages are stored as an `int`. If the next version gives that `int` another
+- An `int` message has no other type than `int`. If the next version gives it another
   meaning, nothing notices. A value for a version whose messages carry none stops
   the key.
 - The sink runs under the shard's lock, so it must be short.
-- A key's actor stays in memory once started.
+- A key's actor stays in memory once started. One `AttoDurableActorRuntimeV1` holds at
+  most 65,536.
+- The state of one key is at most 1 MiB, which is about 131,000 `int` elements. A message
+  that makes it larger stops the key and changes nothing.
+- A message needs one save to arrive and one to finish, and each waits for the drive.
 - Needs the system's `sqlite3` library.
 
 ## Evidence
@@ -126,5 +208,10 @@ order:
 dotnet run --project verification/Ores.Net.DurableKeyedActors -c Release -- 100
 ```
 
-The workflow `durable-keyed-actors.yml` does this with a NativeAOT binary on
+`ci/test-durable-general-actors.sh 100 native` does both for general actors. It
+compiles several versions of `ledger.atto`, `gauge.atto` (enums) and `shelf.atto`
+(arrays) from `verification/fixtures/durable-general-actors-v1`. Java runs the first
+two unchanged, and both check the same schema, state and message bytes.
+
+The workflow `durable-keyed-actors.yml` runs all of this with NativeAOT binaries on
 Linux. SIGKILL does not show what a power loss would do.

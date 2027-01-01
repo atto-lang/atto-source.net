@@ -1,9 +1,11 @@
+using System.Security.Cryptography;
 using Ores.Net.Runtime.Deploy;
 
 namespace Ores.Net.Runtime.Http;
 
 /// <summary>Lets <c>atto-deploy</c> change a running program through a Unix
-/// socket. Each of its general actor types is a cohort with the type's name.</summary>
+/// socket. Each of its general actor types, and each of its HTTP
+/// actors if it gives <see cref="Http"/>, is a cohort with the type's name.</summary>
 /// <param name="socketPath">An unused absolute path in a directory that only this user can enter.</param>
 /// <param name="versions">The program's own <c>ProgramActors.Versions</c>.</param>
 /// <param name="load">Usually <see cref="SourceActorImage.LoadAsync"/>.</param>
@@ -14,16 +16,40 @@ public sealed class SourceActorDeploy(string socketPath, IReadOnlyList<SourceAct
 
     /// <summary>For processes that <c>atto-deploy --service NAME</c> finds by
     /// the name of their service, without a path.</summary>
-    public static SourceActorDeploy ForService(string service, IReadOnlyList<SourceActorVersion> versions, Func<string, string, Task<SourceActorImage>> load, TimeSpan? drain = null) =>
-        new(service, versions, load) { _service = true, Drain = drain ?? TimeSpan.FromSeconds(30) };
+    public static SourceActorDeploy ForService(string service, IReadOnlyList<SourceActorVersion> versions, Func<string, string, Task<SourceActorImage>> load, TimeSpan? drain = null,
+        IReadOnlyList<SourceHttpVersion>? http = null) =>
+        new(service, versions, load) { _service = true, Drain = drain ?? TimeSpan.FromSeconds(30), Http = http ?? [] };
 
     private readonly List<(string Name, string Type, IAttoDeployTargetV1 Target)> _others = [];
     // Read under the lock of the program's actor list.
     private Dictionary<string, SourceActorCohort> _cohorts = [];
+    // Complete before the program starts.
+    private volatile Dictionary<string, SourceHttpCohort> _httpCohorts = [];
+
+    /// <summary>The program's own <c>ProgramActors.HttpVersions</c>.</summary>
+    public IReadOnlyList<SourceHttpVersion> Http { get; init; } = [];
 
     /// <summary>How long the suspended receives and old mail of one actor may
     /// take before it gives up and keeps its code.</summary>
     public TimeSpan Drain { get; init; } = TimeSpan.FromSeconds(30);
+
+    /// <summary>Where promoted versions are kept, so that the next process of this
+    /// build starts on them: an absolute path that only this user can enter, for one
+    /// process at a time. Without it a restarted program runs the versions it was
+    /// built with.</summary>
+    public string? Store { get; init; }
+
+    /// <summary>A start with stored versions is a good one once the program has run
+    /// for this long or has returned 0. After three others in a row the program runs
+    /// the version it was built with.</summary>
+    public TimeSpan Confirm { get; init; } = TimeSpan.FromSeconds(10);
+
+    /// <summary>Another build of the program or of its runtime has another name.</summary>
+    private string Build()
+    {
+        var modules = versions.Select(version => version.Resume.Method.Module).Concat(Http.Select(version => version.Module)).Append(typeof(SourceActorDeploy).Module).Append(typeof(AttoDeployEndpointV1).Module);
+        return Convert.ToHexStringLower(SHA256.HashData([.. modules.Distinct().SelectMany(module => module.ModuleVersionId.ToByteArray())]));
+    }
 
     /// <summary>Offers actors of another kind on the same socket.</summary>
     public void Add(string cohort, string actorType, IAttoDeployTargetV1 target) => _others.Add((cohort, actorType, target));
@@ -34,13 +60,27 @@ public sealed class SourceActorDeploy(string socketPath, IReadOnlyList<SourceAct
         var endpoint = await (_service ? AttoDeployEndpointV1.OpenServiceAsync(socketPath, reactor, scheduler, report)
             : AttoDeployEndpointV1.OpenAsync(socketPath, reactor, scheduler, report)).ConfigureAwait(false);
         var cohorts = versions.ToDictionary(version => version.Name, version => new SourceActorCohort(environment, version, load, Drain), StringComparer.Ordinal);
-        foreach (var (name, type, target) in cohorts.Select(known => (known.Key, known.Key, (IAttoDeployTargetV1)known.Value)).Concat(_others))
+        var http = Http.ToDictionary(version => version.Name, version => new SourceHttpCohort(environment, version, load, Drain), StringComparer.Ordinal);
+        foreach (var (name, type, target) in cohorts.Select(known => (known.Key, known.Key, (IAttoDeployTargetV1)known.Value))
+            .Concat(http.Select(known => (known.Key, known.Key, (IAttoDeployTargetV1)known.Value))).Concat(_others))
             if (!endpoint.TryAdd(name, type, target))
                 report($"actor {name} cannot be deployed to: {AttoDeployEndpointV1.MaximumTargets} types at most, with names of up to 63 letters, digits, dots and _");
+        try
+        {
+            if (Store is not null) await endpoint.RestoreAsync(Store, Build(), (int)Math.Clamp(Confirm.TotalMilliseconds, 1, int.MaxValue)).ConfigureAwait(false);
+        }
+        catch
+        {
+            await endpoint.DisposeAsync().ConfigureAwait(false);
+            throw;
+        }
         lock (environment.MailActorList) _cohorts = cohorts;
+        _httpCohorts = http;
         endpoint.Start();
         return endpoint;
     }
+
+    internal SourceHttpCohort? HttpCohort(string name) => _httpCohorts.GetValueOrDefault(name);
 
     /// <summary>The code for a new actor, or null if its type was never rolled out.</summary>
     internal (SourceActorVersion Version, TimeSpan Drain)? Choose(string type, long id, Func<int, ulong?>? arguments) =>
@@ -51,7 +91,7 @@ public sealed class SourceActorDeploy(string socketPath, IReadOnlyList<SourceAct
 /// Changes come from the endpoint, one at a time. Whatever a new actor must see
 /// changes under the lock of the program's actor list.</summary>
 internal sealed class SourceActorCohort(SourceHttpEnvironment environment, SourceActorVersion own,
-    Func<string, string, Task<SourceActorImage>> load, TimeSpan drain) : IAttoDeployTargetV1
+    Func<string, string, Task<SourceActorImage>> load, TimeSpan drain) : IAttoRestartDeployTargetV1
 {
     private sealed record Loaded(SourceActorImage Image, SourceActorVersion Version, ulong Salt)
     {
@@ -70,7 +110,7 @@ internal sealed class SourceActorCohort(SourceHttpEnvironment environment, Sourc
         internal long Samples => Tally.Completed - CompletedBefore;
     }
 
-    // Images are numbered only for the shared routing rules. 1 is the program's own.
+    // Images are numbered only for the shared routing rules. 1 is what the process began with.
     private readonly AttoCohortRoutingV1 _routing = AttoCohortRoutingV1.Open(1);
     private long _lastImage = 1;
     private Loaded? _stable, _candidate;
@@ -108,14 +148,19 @@ internal sealed class SourceActorCohort(SourceHttpEnvironment environment, Sourc
         throw new InvalidDataException("E_UPGRADE_ACTOR_REMOVED: actor " + own.Name + ": not defined by this version");
     }
 
+    public bool TryBegin(object image)
+    {
+        var loaded = (Loaded)image;
+        if (!own.StartsAs(loaded.Version)) return false;
+        lock (Gate) (_stable, _routed) = (loaded, true);
+        return true;
+    }
+
     public bool Retire(object image)
     {
         var loaded = (Loaded)image;
         // An actor of this code may have started others of its program.
-        bool Uses(SourceActorVersion? version) => version is not null && loaded.Image.Versions.Any(known => ReferenceEquals(known, version));
-        lock (Gate)
-            foreach (SourceMailActorRef actor in environment.MailActorList)
-                if (actor.Observe() is { } state && (Uses(state.Version) || Uses(state.Next))) return false;
+        if (environment.Runs(loaded.Image)) return false;
         loaded.Version.Tally = null;
         loaded.Image.Unload();
         return true;

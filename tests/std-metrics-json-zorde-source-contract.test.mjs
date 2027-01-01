@@ -205,8 +205,8 @@ test("histogram snapshot has one explicit detachment boundary (source only)", ()
   const snapshot = m.slice(start, m.indexOf("  pub fnc counter(", start));
   assert.ok(snapshot.includes("new HistogramSnapshot(self.thresholds, self.counts,"));
   assert.ok(!snapshot.includes("new Array<int>()"));
-  assert.ok(m.includes("self.finite_bounds = detached_bounds;"));
-  assert.ok(m.includes("self.per_bucket = detached_counts;"));
+  assert.ok(m.includes("self.finite_bounds = take! detached_bounds;"));
+  assert.ok(m.includes("self.per_bucket = take! detached_counts;"));
   // Compiler ownership and actual allocation counts are separate guest gates.
 });
 
@@ -220,7 +220,7 @@ test("JSON only allocates decoded string scratch for object keys (source only)",
   assert.equal((reader.match(/new Array<int>\(\)/g) || []).length, 1);
   for (const line of reader.split("\n").filter(l => l.includes("self.decoded.add(")))
     assert.ok(line.includes("if capture; do"), "value string must not capture");
-  assert.ok(j.includes("keys.add(detached)"), "key storage must stay independent");
+  assert.ok(j.includes("keys.add(take! detached)"), "key storage must stay independent");
   assert.ok(j.includes("read_string(false)"));
   assert.ok(j.includes("read_string(true)"));
 });

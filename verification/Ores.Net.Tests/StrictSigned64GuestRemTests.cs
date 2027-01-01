@@ -258,10 +258,10 @@ internal static class StrictSigned64GuestRemTests
             string operation = item.GetProperty("operation").GetString()!;
             if (operation is not ("pow" or "bit_xor")) continue;
             admitted++;
-            // Integer.pow is a closed runtime MemberRef call; Integer.bitXor is
+            // Integer.pow is a closed runtime MemberRef call; Integer.bit_xor is
             // main's verified IrOpcode.BitXor lowered to inline CIL xor.
             bool isPow = operation == "pow";
-            string guestName = isPow ? "pow" : "bitXor";
+            string guestName = isPow ? "pow" : "bit_xor";
             string cilName = "Pow";
             IrOpcode opcode = isPow ? IrOpcode.StrictPow : IrOpcode.BitXor;
             string id = item.GetProperty("id").GetString()!;
@@ -340,8 +340,8 @@ internal static class StrictSigned64GuestRemTests
         // MethodRef resolution when several intrinsics share one IL body.
         foreach (var (source, expected) in new (string, long)[]
         {
-            ("Integer.bitXor(Integer.mod(-9, 4), Integer.pow(2, 3))", 11),
-            ("Integer.rem(Integer.bitXor(5, 3), Integer.pow(2, 2))", 2),
+            ("Integer.bit_xor(Integer.mod(-9, 4), Integer.pow(2, 3))", 11),
+            ("Integer.rem(Integer.bit_xor(5, 3), Integer.pow(2, 2))", 2),
             ("Integer.pow(Integer.rem(-9, 4) + 3, 3)", 8),
             ("Integer.mod(Integer.pow(-2, 3), 5)", 2)
         })
@@ -452,8 +452,8 @@ internal static class StrictSigned64GuestRemTests
                 "Integer.mod(1, 2, 3)", "Integer.mod(true, 2)",
                 "Integer.mod(1, false)", "Integer.pow(1)",
                 "Integer.pow(1, 2, 3)", "Integer.pow(true, 2)",
-                "Integer.pow(1, false)", "Integer.bitXor(1)",
-                "Integer.bitXor(1, 2, 3)", "Integer.bitXor(true, 2)",
+                "Integer.pow(1, false)", "Integer.bit_xor(1)",
+                "Integer.bit_xor(1, 2, 3)", "Integer.bit_xor(true, 2)",
                 "Other.rem(1, 2)", "Integer.rem(1, 2).x",
                 "Integer.rem(1, 2) % 0",
                 "Integer.rem(1, 2) % Integer.rem(1, 2)"

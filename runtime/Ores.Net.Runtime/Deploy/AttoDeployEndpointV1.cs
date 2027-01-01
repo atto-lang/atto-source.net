@@ -23,6 +23,8 @@ namespace Ores.Net.Runtime.Deploy;
 public sealed partial class AttoDeployEndpointV1 : IAsyncDisposable
 {
     public const int MaximumTargets = 64, MaximumRequest = 4096, IoMilliseconds = 2000, TickMilliseconds = 50;
+    /// <summary>After this many starts without a good one, a stored version is not used.</summary>
+    public const int MaximumStarts = 3;
     private const string Protocol = "atto-deploy-control/1";
     private const int MaximumFields = 9, ReceiptCapacity = 32, WriteChunk = 16 * 1024;
     private static readonly UTF8Encoding Utf8 = new(false, throwOnInvalidBytes: true);
@@ -36,8 +38,14 @@ public sealed partial class AttoDeployEndpointV1 : IAsyncDisposable
     // Requests and ticks run on different carriers, one at a time.
     private readonly object _work = new();
     private readonly List<Entry> _entries = [];
-    private Task _serving = Task.CompletedTask, _ticking = Task.CompletedTask;
+    private Task _serving = Task.CompletedTask, _ticking = Task.CompletedTask, _confirming = Task.CompletedTask;
     private bool _ticks;
+    private AttoDeployStoreV1? _store;
+    private string _build = "";
+    private int _confirmMilliseconds;
+    private readonly SemaphoreSlim _storing = new(1, 1);
+    private bool _storeChanged; // a version was promoted, or an image is not used any more
+    private string? _staging; // its copy is stored, but no target has it yet
 
     private sealed class Entry(string name, string type, IAttoDeployTargetV1 target)
     {
@@ -48,7 +56,14 @@ public sealed partial class AttoDeployEndpointV1 : IAsyncDisposable
         // Another process or an earlier run never has this number.
         internal ulong Namespace { get; } = BitConverter.ToUInt64(RandomNumberGenerator.GetBytes(sizeof(ulong))) | 1;
         internal long Issued, High;
-        internal string? Fault; // what its last failed tick said
+        internal string? Fault, StoreFault; // what its last failed tick or write said
+        // Only for a target that can start on a stored version.
+        internal object? Stable;
+        internal bool Unsaved; // it was promoted and is not recorded yet
+        internal string? Saved; // what the record names
+        internal bool Damaged;
+        internal ulong Starts;
+        internal bool Restarts => Target is IAttoRestartDeployTargetV1;
         internal Receipt?[] Receipts { get; } = new Receipt?[ReceiptCapacity];
     }
 
@@ -153,6 +168,7 @@ public sealed partial class AttoDeployEndpointV1 : IAsyncDisposable
         catch (Exception failure) when (failure is SocketException or ArgumentException or IOException or UnauthorizedAccessException) { throw Unusable(failure); }
     }
 
+    internal static bool Private(string directory) => Private(directory, UserId(), follow: true);
     private static bool Private(string directory, uint user, bool follow) =>
         FileOf(directory, follow) is (FileKind.Directory, var owner, var access) && owner == user && (access & 0x3F) == 0;
 
@@ -197,15 +213,135 @@ public sealed partial class AttoDeployEndpointV1 : IAsyncDisposable
     public bool TryAdd(string name, string actorType, IAttoDeployTargetV1 target)
     {
         ArgumentNullException.ThrowIfNull(target);
-        static bool Plain(string text, int most, string extra) => text.Length >= 1 && text.Length <= most &&
-            text.All(letter => char.IsAsciiLetterOrDigit(letter) || extra.Contains(letter));
         if (!Plain(name, 63, "._-") || !Plain(actorType, 127, "._") || _entries.Count == MaximumTargets ||
             _entries.Any(known => known.Name == name)) return false;
         _entries.Add(new Entry(name, actorType, target));
         return true;
     }
 
-    public void Start() => _serving = _scheduler.Run(ServeAsync);
+    private static bool Plain(string text, int most, string extra) => text.Length >= 1 && text.Length <= most &&
+        text.All(letter => char.IsAsciiLetterOrDigit(letter) || extra.Contains(letter));
+
+    /// <summary>Keeps promoted versions in a directory, and starts the targets on
+    /// those that an earlier process of the same build promoted. Call it after the
+    /// last <see cref="TryAdd"/> and before <see cref="Start"/>. A version that
+    /// cannot be used is reported, and its target starts as it was built.</summary>
+    /// <param name="directory">An absolute path that only this user can enter. One process uses it at a time.</param>
+    /// <param name="build">Identifies the program without what was deployed to it: up to 127 letters, digits, dots, dashes and underscores.</param>
+    /// <param name="confirmMilliseconds">A start is a good one after this time, or when <see cref="ConfirmStartAsync"/> says so.</param>
+    /// <exception cref="InvalidOperationException">The directory cannot be used.</exception>
+    public async Task RestoreAsync(string directory, string build, int confirmMilliseconds)
+    {
+        ArgumentNullException.ThrowIfNull(build);
+        ArgumentOutOfRangeException.ThrowIfLessThan(confirmMilliseconds, 1);
+        if (!Plain(build, 127, "._-")) throw new ArgumentException("not a name for a build", nameof(build));
+        if (_store is not null) throw new InvalidOperationException("there is a store already");
+        AttoDeployStoreV1 store = _store = AttoDeployStoreV1.Open(directory);
+        (_build, _confirmMilliseconds) = (build, confirmMilliseconds);
+        try { await store.ForgetOtherBuildsAsync(build).ConfigureAwait(false); }
+        catch (Exception failure) when (Unwritable(failure)) { throw new InvalidOperationException("the store for promoted versions cannot be written: " + directory, failure); }
+        foreach (Entry entry in _entries)
+        {
+            if (entry.Target is not IAttoRestartDeployTargetV1 target) continue;
+            try
+            {
+                if (await store.ReadAsync(entry.Name).ConfigureAwait(false) is not { } record) continue;
+                (entry.Saved, entry.Starts) = (record.Sha256, record.Starts);
+                if (record.Starts >= MaximumStarts) throw new InvalidDataException($"none of its last {MaximumStarts} starts with the stored version was a good one");
+                if (record.Type != entry.Type) throw new InvalidDataException("the stored version is one of " + record.Type);
+                // Counted before any code of the image runs.
+                record = record with { Starts = ++entry.Starts };
+                await store.WriteAsync(entry.Name, record).ConfigureAwait(false);
+                object image = await target.LoadAsync(store.ImagePath(record.Sha256), record.Sha256).ConfigureAwait(false);
+                entry.Images.Add(image, record.Sha256);
+                if (!target.TryBegin(image)) throw new InvalidDataException("the stored version does not fit this program");
+                entry.Stable = image;
+            }
+            catch (Exception failure)
+            {
+                entry.Damaged = entry.Saved is null;
+                _report?.Invoke($"actor {entry.Name} starts on the program's own version: {OneLine(failure.Message)}");
+            }
+        }
+        _storeChanged = true; // images that a crash left
+        await StoreAsync().ConfigureAwait(false);
+    }
+
+    /// <summary>The program runs well, so the next process may start on the same versions.</summary>
+    public async Task ConfirmStartAsync()
+    {
+        if (_store is not { } store) return;
+        await _storing.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            foreach (Entry entry in _entries)
+            {
+                lock (_work) if (entry.Starts == 0 || entry.Stable is null || entry.Images[entry.Stable] != entry.Saved) continue;
+                await SaveAsync(store, entry, entry.Saved!).ConfigureAwait(false);
+            }
+        }
+        finally { _storing.Release(); }
+    }
+
+    private async Task ConfirmLaterAsync()
+    {
+        await PauseAsync(_confirmMilliseconds);
+        if (!_stop.IsCancellationRequested) await ConfirmStartAsync();
+    }
+
+    /// <summary>Records what was promoted, and removes the copies that nobody needs.
+    /// What could not be recorded is tried again at every request.</summary>
+    private async Task StoreAsync()
+    {
+        if (_store is not { } store) return;
+        await _storing.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            bool sweep;
+            lock (_work) (sweep, _storeChanged) = (_storeChanged, false);
+            foreach (Entry entry in _entries)
+            {
+                string promoted;
+                lock (_work)
+                {
+                    if (!entry.Unsaved) continue;
+                    promoted = entry.Images[entry.Stable!];
+                }
+                sweep |= await SaveAsync(store, entry, promoted).ConfigureAwait(false);
+            }
+            if (!sweep) return;
+            HashSet<string> used;
+            lock (_work) used = [.. _entries.SelectMany(entry => entry.Images.Values), .. _staging is { } staging ? new[] { staging } : []];
+            try { await store.SweepAsync(used).ConfigureAwait(false); }
+            catch (Exception failure) when (Unwritable(failure)) { } // the next one removes them
+        }
+        finally { _storing.Release(); }
+    }
+
+    private async Task<bool> SaveAsync(AttoDeployStoreV1 store, Entry entry, string sha256)
+    {
+        try { await store.WriteAsync(entry.Name, new(_build, entry.Type, sha256, 0)).ConfigureAwait(false); }
+        catch (Exception failure) when (Unwritable(failure))
+        {
+            if (entry.StoreFault != failure.Message) _report?.Invoke($"the promoted version of {entry.Name} could not be stored: {OneLine(entry.StoreFault = failure.Message)}");
+            return false;
+        }
+        lock (_work)
+        {
+            (entry.Saved, entry.Starts, entry.Damaged, entry.StoreFault) = (sha256, 0, false, null);
+            // Another one may have been promoted meanwhile.
+            if (entry.Images[entry.Stable!] == sha256) entry.Unsaved = false;
+        }
+        return true;
+    }
+
+    private static bool Unwritable(Exception failure) => failure is IOException or UnauthorizedAccessException;
+
+    public void Start()
+    {
+        _serving = _scheduler.Run(ServeAsync);
+        if (_store is not null) _confirming = _scheduler.Run(ConfirmLaterAsync);
+    }
 
     /// <summary>Stops serving and removes the socket. Running canaries stop where they are.</summary>
     public async ValueTask DisposeAsync()
@@ -217,11 +353,15 @@ public sealed partial class AttoDeployEndpointV1 : IAsyncDisposable
             Task ticking;
             lock (_work) ticking = _ticking;
             await ticking.ConfigureAwait(false);
+            await _confirming.ConfigureAwait(false);
+            await StoreAsync().ConfigureAwait(false);
         }
         finally
         {
             _listener.Dispose(); // also removes its file
             _alive?.Dispose();
+            _store?.Dispose();
+            _storing.Dispose();
             _stop.Dispose();
         }
     }
@@ -250,6 +390,7 @@ public sealed partial class AttoDeployEndpointV1 : IAsyncDisposable
     private async Task ServeAsync(Socket client)
     {
         if (await ReadRequestAsync(client) is not { } request) return;
+        await StoreAsync(); // a canary may have promoted its version since
         byte[] reply = Utf8.GetBytes(await AnswerAsync(request.Split('\t')) + "end\n"); // without this line it was cut short
         long deadline = Environment.TickCount64 + IoMilliseconds;
         for (int sent = 0; sent < reply.Length;)
@@ -309,6 +450,7 @@ public sealed partial class AttoDeployEndpointV1 : IAsyncDisposable
         while (true)
         {
             await PauseAsync(TickMilliseconds);
+            await StoreAsync();
             lock (_work)
                 if (_stop.IsCancellationRequested || !TickLocked()) { _ticks = false; return; }
         }
@@ -321,7 +463,7 @@ public sealed partial class AttoDeployEndpointV1 : IAsyncDisposable
         _ticking = _scheduler.Run(TickLaterAsync);
     }
 
-    /// <summary>True while a target has more to do or an old image is still in use.</summary>
+    /// <summary>True while a target or the store has more to do, or an old image is still in use.</summary>
     private bool TickLocked()
     {
         bool more = false;
@@ -333,18 +475,25 @@ public sealed partial class AttoDeployEndpointV1 : IAsyncDisposable
                 more = true;
                 if (entry.Fault != failure.Message) _report?.Invoke($"the rollout of {entry.Name} failed: {OneLine(entry.Fault = failure.Message)}");
             }
-        return more;
+        return more || _storeChanged;
     }
 
-    private static bool Tick(Entry entry)
+    private bool Tick(Entry entry)
     {
         bool more = entry.Target.Tick(Environment.TickCount64);
         if (entry.Images.Count == 0) return more;
         AttoDeployStateV1 state = entry.Target.State();
+        if (_store is not null && entry.Restarts && !ReferenceEquals(state.Stable, entry.Stable))
+        {
+            entry.Stable = state.Stable;
+            entry.Unsaved = _storeChanged = true;
+        }
         foreach (object image in entry.Images.Keys.ToArray())
         {
             if (ReferenceEquals(image, state.Stable) || ReferenceEquals(image, state.Candidate)) continue;
-            if (entry.Target.Retire(image)) entry.Images.Remove(image); else more = true;
+            if (!entry.Target.Retire(image)) { more = true; continue; }
+            entry.Images.Remove(image);
+            _storeChanged |= _store is not null;
         }
         return more;
     }
@@ -384,7 +533,7 @@ public sealed partial class AttoDeployEndpointV1 : IAsyncDisposable
                     var refused => Nothing(Refusal(refused))
                 };
         if (verb == "canary-cancel" && fields.Length == 5)
-            lock (_work) return SubmitLocked(entry, own, sequence, verb, verb, new AttoDeployChangeV1.CancelCanary(), 0);
+            lock (_work) return SubmitLocked(entry, own, sequence, verb, verb, new AttoDeployChangeV1.CancelCanary(), 0)();
         if (fields.Length < 6 || !Number(fields[5], out ulong number)) return malformed;
         long epoch = (long)Math.Min(number, long.MaxValue);
         // The path is not part of what identifies a request, as in the native endpoint.
@@ -402,7 +551,11 @@ public sealed partial class AttoDeployEndpointV1 : IAsyncDisposable
             _ => null
         };
         if (change is null) return malformed;
-        lock (_work) return SubmitLocked(entry, own, sequence, string.Join('\t', fields.Skip(5).Prepend(verb)), verb, change, epoch);
+        Func<string> answer;
+        lock (_work) answer = SubmitLocked(entry, own, sequence, string.Join('\t', fields.Skip(5).Prepend(verb)), verb, change, epoch);
+        // The answer says what a restart would run.
+        if (verb == "promote") await StoreAsync();
+        lock (_work) return answer();
     }
 
     private async Task<string> StageAsync(Entry entry, bool own, long sequence, long epoch, string sha256, string path, ulong argument)
@@ -412,27 +565,41 @@ public sealed partial class AttoDeployEndpointV1 : IAsyncDisposable
         {
             // A request that is known or bound to be refused loads nothing.
             if (Admit(entry, own, sequence, request) != AttoDeployReceiptV1.Run)
-                return SubmitLocked(entry, own, sequence, request, "stage", null!, epoch);
+                return SubmitLocked(entry, own, sequence, request, "stage", null!, epoch)();
             if (entry.Target.State().Epoch != epoch) return Nothing(AttoDeployRouteV1.StaleEpoch);
+        }
+        if (_store is { } store && entry.Restarts)
+        {
+            lock (_work) _staging = sha256;
+            try { path = await store.KeepAsync(path, sha256); }
+            catch (Exception failure)
+            {
+                lock (_work) _staging = null;
+                return Nothing(failure is InvalidDataException ? AttoDeployRouteV1.InvalidArtifact : AttoDeployRouteV1.ResourceLimit,
+                    failure is InvalidDataException ? failure.Message : "the version could not be stored: " + failure.Message);
+            }
         }
         object image;
         try { image = await entry.Target.LoadAsync(path, sha256); }
         catch (Exception failure)
         {
+            lock (_work) (_staging, _storeChanged) = (null, _store is not null);
             return Nothing(failure is OutOfMemoryException ? AttoDeployRouteV1.ResourceLimit : AttoDeployRouteV1.InvalidArtifact, failure.Message);
         }
         lock (_work)
         {
             entry.Images.Add(image, sha256);
-            return SubmitLocked(entry, own, sequence, request, "stage", new AttoDeployChangeV1.Stage(image, argument), epoch);
+            _staging = null;
+            return SubmitLocked(entry, own, sequence, request, "stage", new AttoDeployChangeV1.Stage(image, argument), epoch)();
         }
     }
 
-    private string SubmitLocked(Entry entry, bool own, long sequence, string request, string kind, AttoDeployChangeV1 change, long epoch)
+    /// <summary>Returns what makes the answer, under the lock.</summary>
+    private Func<string> SubmitLocked(Entry entry, bool own, long sequence, string request, string kind, AttoDeployChangeV1 change, long epoch)
     {
         int admitted = Admit(entry, own, sequence, request);
-        if (admitted == AttoDeployReceiptV1.Replay) return Text(entry, KeptLocked(entry, sequence)!, replayed: true);
-        if (admitted != AttoDeployReceiptV1.Run) return Nothing(Refusal(admitted));
+        if (admitted == AttoDeployReceiptV1.Replay) return () => Text(entry, KeptLocked(entry, sequence)!, replayed: true);
+        if (admitted != AttoDeployReceiptV1.Run) return () => Nothing(Refusal(admitted));
         entry.High = sequence; // first: whatever happens now, this ID is used up
         AttoDeployOutcomeV1 outcome;
         try { outcome = entry.Target.Run(change, epoch); }
@@ -441,9 +608,8 @@ public sealed partial class AttoDeployEndpointV1 : IAsyncDisposable
         // It must not keep a retired image alive.
         receipt = receipt with { After = receipt.After with { Stable = null, Candidate = null } };
         entry.Receipts[AttoDeployReceiptV1.Slot(sequence, ReceiptCapacity)] = receipt;
-        string reply = Text(entry, receipt, replayed: false);
         AfterRequestLocked();
-        return reply;
+        return () => Text(entry, receipt, replayed: false);
     }
 
     /// <param name="request">Null matches any.</param>
@@ -472,11 +638,13 @@ public sealed partial class AttoDeployEndpointV1 : IAsyncDisposable
             $"epoch\t{after.Epoch}\ncandidate_bps\t{after.CandidateBps}\nmembers\t{after.StableMembers + after.CandidateMembers}\non_candidate\t{after.CandidateMembers}\n" +
             $"moved_to_candidate\t{outcome.MovedToCandidate}\nmoved_to_stable\t{outcome.MovedToStable}\n";
         if (outcome.Reason is { } reason) text += "reason\t" + OneLine(reason) + "\n";
-        return receipt.Kind == "promote" ? text + $"stable\t{ImageName(entry, entry.Target.State().Stable, "host")}\n{AfterRestart}" : text;
+        return receipt.Kind == "promote" ? text + $"stable\t{ImageName(entry, entry.Target.State().Stable, "host")}\n{AfterRestart(entry)}" : text;
     }
 
-    // Nothing is stored, so the next process runs the version it is built with.
-    private const string AfterRestart = "after_restart\thost\n";
+    /// <summary>What the next process would run.</summary>
+    private static string AfterRestart(Entry entry) =>
+        $"after_restart\t{(entry.Damaged ? "unknown" : entry.Starts < MaximumStarts && entry.Saved is { } saved ? saved : "host")}\n" +
+        (entry.Starts == 0 ? "" : $"unconfirmed_starts\t{entry.Starts}\n");
 
     private static string ImageName(Entry entry, object? image, string none) =>
         image is null ? none : entry.Images.TryGetValue(image, out string? sha256) ? sha256 : "unknown";
@@ -504,7 +672,7 @@ public sealed partial class AttoDeployEndpointV1 : IAsyncDisposable
             Put("stable", ImageName(entry, state.Stable, "host"));
             Put("candidate", ImageName(entry, state.Candidate, "none"));
             if (state.Candidate is not null && state.KeyArgument != 0) Put("key", $"argument:{state.KeyArgument}");
-            text.Append(AfterRestart);
+            text.Append(AfterRestart(entry));
             if (state.Canary is not { } canary) continue;
             Put("canary", canary.Phase switch
             {
@@ -530,7 +698,7 @@ public sealed partial class AttoDeployEndpointV1 : IAsyncDisposable
         argument = 0;
         return text.StartsWith(prefix, StringComparison.Ordinal) && Number(text[prefix.Length..], out argument) && argument != 0;
     }
-    private static bool Digest(string text) => text.Length == 64 && text.All(char.IsAsciiHexDigitLower);
+    internal static bool Digest(string text) => text.Length == 64 && text.All(char.IsAsciiHexDigitLower);
 
     /// <summary><c>100,1000,10000</c> and <c>samples,milliseconds,failures</c>, then <c>,held</c> if wanted.</summary>
     private static AttoDeployCanaryPolicyV1? Policy(string steps, string limits)
@@ -577,16 +745,16 @@ public sealed partial class AttoDeployEndpointV1 : IAsyncDisposable
     // layout of the status is that of .NET 10; if another version changes it,
     // the directory no longer looks private and the endpoint refuses to open.
 
-    private enum FileKind { Other, Directory, Socket }
+    internal enum FileKind { Other, Directory, Socket, Regular }
 
-    private static (FileKind Kind, uint Owner, int Access)? FileOf(string path, bool follow = false)
+    internal static (FileKind Kind, uint Owner, int Access)? FileOf(string path, bool follow = false)
     {
         Span<byte> status = stackalloc byte[512];
         status.Clear();
         ref byte first = ref MemoryMarshal.GetReference(status);
         if ((follow ? Stat(path, ref first) : LStat(path, ref first)) != 0) return null;
         int mode = MemoryMarshal.Read<int>(status[4..]);
-        return ((mode & 0xF000) switch { 0x4000 => FileKind.Directory, 0xC000 => FileKind.Socket, _ => FileKind.Other },
+        return ((mode & 0xF000) switch { 0x4000 => FileKind.Directory, 0xC000 => FileKind.Socket, 0x8000 => FileKind.Regular, _ => FileKind.Other },
             MemoryMarshal.Read<uint>(status[8..]), mode & 0x1FF);
     }
 

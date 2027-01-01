@@ -71,7 +71,11 @@ public static class SourceActorFrame
     internal static void Schedule(object place, Action continuation)
     {
         if (place is MailWait wait) { wait.Mail.ScheduleAwait(wait.Task, continuation); return; }
-        if (place is SourceFrameBlock { Output: true }) SourceMailActorRef.HoldCurrentTurn();
+        if (place is SourceFrameBlock { Output: true })
+        {
+            SourceMailActorRef.HoldCurrentTurn(TaskOf(place), continuation);
+            return;
+        }
         TaskOf(place).GetAwaiter().UnsafeOnCompleted(continuation);
     }
 

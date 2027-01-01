@@ -15,7 +15,7 @@ internal sealed record ScalarPatternApply(IReadOnlyList<Expression> Roots,
     IReadOnlyList<int> Slots, Expression Body) : Expression;
 // Eager closed i64 projection, not an owned aggregate or host tuple.
 public sealed record EntryScalarProjection(Expression First, Expression Second, bool SelectKey) : Expression;
-// Canonical integer ^^ and the named Integer.bitXor intrinsic share this AST.
+// Canonical integer ^^ and the named Integer.bit_xor intrinsic share this AST.
 public sealed record NamedBitXor(Expression Left, Expression Right) : Expression;
 // Named signed-64 Integer.rem/mod/pow (Java StrictIntegerArithmetic parity):
 // truncating remainder, Euclidean modulus, checked nonnegative power.
@@ -954,7 +954,7 @@ public static partial class OresParser
                     return new Token("^^", start);
                 }
                 throw new FormatException(
-                    $"Reserved AttoLang operator '^'; use ^^ or Integer.bitXor(a, b) at offset {start}");
+                    $"Reserved AttoLang operator '^'; use ^^ or Integer.bit_xor(a, b) at offset {start}");
             }
             throw new FormatException($"Invalid character at offset {start}");
         }
@@ -2011,7 +2011,7 @@ public static partial class OresParser
             {
                 Expect(".");
                 string operation = Current.Text;
-                if (operation is not ("bitXor" or "rem" or "mod" or "pow"))
+                if (operation is not ("bit_xor" or "rem" or "mod" or "pow"))
                     throw new FormatException(
                         $"Unsupported Integer intrinsic at offset {Current.Offset}");
                 _index++;
@@ -2022,7 +2022,7 @@ public static partial class OresParser
                 Expect(")");
                 return operation switch
                 {
-                    "bitXor" => new NamedBitXor(left, right),
+                    "bit_xor" => new NamedBitXor(left, right),
                     "rem" => new NamedIntegerRem(left, right),
                     "mod" => new NamedIntegerMod(left, right),
                     _ => new NamedIntegerPow(left, right)

@@ -50,6 +50,8 @@ internal static partial class AttoDurableKeyedActorsChecks
         }
 
         public bool Exists(AttoDurableAddressV1 a) => real.Exists(a);
+        public void DescribeState(string schema, string descriptor) => real.DescribeState(schema, descriptor);
+        public string? StateDescription(string schema) => real.StateDescription(schema);
         public bool Bootstrap(AttoDurableAddressV1 a, string schema, byte[] state) => real.Bootstrap(a, schema, state);
         public bool Enqueue(AttoDurableAddressV1 a, AttoDurableRecordV1 message) => real.Enqueue(a, message);
         public AttoDurableActivationV1 Activate(AttoDurableAddressV1 a) => real.Activate(a);
@@ -92,6 +94,9 @@ internal static partial class AttoDurableKeyedActorsChecks
         public readonly AttoDurableKeyedActorsV1 Table;
         public readonly List<(string Key, string Output)> Out = new();
         public Action<string, string>? OnOutput;
+
+        public AttoDurableMoveV1 MoveAndWait(int shard, string to, long epoch) =>
+            Task.Run(async () => await Table.MoveAsync(shard, to, epoch)).GetAwaiter().GetResult();
 
         public Host(string file, ActorCodeGenerationV1? code = null, int shards = 4, TimeSpan? deadline = null,
             ActorCodeGenerationV1? newer = null, ActorCodeGenerationV1? codeOfB = null)
@@ -211,7 +216,8 @@ internal static partial class AttoDurableKeyedActorsChecks
         Require(entered.Wait(30_000), "running");
         Volatile.Write(ref hang.Value, false);
         Equal(Durable.Busy, h.Table.DispatchNext(0).Status, "one message at a time");
-        Equal(new(Durable.Busy, 1), h.Table.Move(0, "b", 1), "a move waits, and gives up");
+        Equal(new(Durable.Busy, 1), h.Table.Move(0, "b", 1), "a move does not wait");
+        Equal(new(Durable.Busy, 1), h.MoveAndWait(0, "b", 1), "MoveAsync waits, and gives up");
         Equal(new(Durable.Ok, 2), h.Table.TakeOver(0, "b", 1), "a takeover does not wait");
         // On the new owner, while the old one is still in its handler.
         Equal(new(Durable.Ok, "k"), h.Table.DispatchNext(0), "the message runs again");
@@ -536,7 +542,7 @@ internal static partial class AttoDurableKeyedActorsChecks
         var mover = Task.Run(() => {
             for (var i = 0; !Volatile.Read(ref stop); i++) {
                 var at = h.Table.Placement(i % 4);
-                try { _ = i % 2 == 0 ? h.Table.Move(at.Shard, at.Owner == "c" ? "a" : "c", at.Epoch) : h.Table.TakeOver(at.Shard, at.Owner == "c" ? "a" : "c", at.Epoch); }
+                try { _ = i % 2 == 0 ? h.MoveAndWait(at.Shard, at.Owner == "c" ? "a" : "c", at.Epoch) : h.Table.TakeOver(at.Shard, at.Owner == "c" ? "a" : "c", at.Epoch); }
                 catch (ArgumentException) { } // c is gone at the moment
             }
         });
@@ -588,6 +594,73 @@ internal static partial class AttoDurableKeyedActorsChecks
             }
         }
         public void Dispose() => H.Dispose();
+    }
+
+    /// <summary>What an endpoint with a store does at the start of the next process.</summary>
+    private static void ARestartContinuesOnThePromotedVersion()
+    {
+        var file = NewFile();
+        string[] keys;
+        using (var d = new Deployed(new Host(file, shards: 8))) {
+            keys = AKeyPerShard(d.H);
+            foreach (var key in keys) d.H.Table.Tell(key, "m1", 4);
+            d.H.RunAll();
+            Equal(AttoDeployRouteV1.Ok, d.Stage("v2").Status, "stage");
+            d.Traffic(10_000);
+            d.H.Table.Tell(keys[0], "m2", 2); // the others are still saved by the old version
+            d.H.RunAll();
+            Equal(AttoDeployRouteV1.Ok, d.Do(new AttoDeployChangeV1.Promote()).Status, "promote");
+        }
+        using (var d = new Deployed(new Host(file, shards: 8))) {
+            var v2 = d.Load("v2");
+            Require(d.Target.TryBegin(v2), "it starts on the promoted version");
+            Equal(new(1, 0, v2, null, 8, 0, 0, 0, null), d.Target.State(), "which is the stable one");
+            Equal(8, d.New(), "on every shard");
+            foreach (var key in keys[1..]) d.H.Table.Tell(key, "m2", 2);
+            d.H.RunAll();
+            foreach (var key in keys[1..]) Equal("m2/0=6024", d.H.Of(key)[^1], "a state of the built-in version");
+            foreach (var key in keys) d.H.Table.Tell(key, "m3", 1);
+            d.H.RunAll();
+            foreach (var key in keys) Equal("m3/0=7034", d.H.Of(key)[^1], "and of the promoted one");
+            d.Settle();
+            Require(d.Closed.SequenceEqual(["a", "b"]) && d.H.Table.Nodes.Count == 2, "the built-in version has left");
+        }
+        // In use already, and states that only the built-in version can read.
+        using (var d = new Deployed(new Host(file, Counter_M2.Generation, shards: 8))) {
+            Require(!d.Target.TryBegin(d.Load("one-way")), "the stored version would stop every actor");
+            Equal(0, d.New(), "so the built-in one stays");
+            d.H.Table.Tell(keys[0], "m4", 1);
+            var again = d.Load("v2");
+            Refused<InvalidOperationException>(() => d.Target.TryBegin(again), "the table is in use");
+            Require(d.Target.Retire(again) && d.Closed.Count == 2, "its nodes are closed, its code can go");
+            d.H.RunAll();
+            Equal("m4/0=8044", d.H.Of(keys[0])[^1], "the built-in version goes on");
+            Equal("a,b", string.Join(',', d.H.Table.Nodes.Order()), "alone");
+        }
+    }
+
+    /// <summary>The first version cannot go to this one and back. That does not matter if nothing ran on it here.</summary>
+    private static void ATableCanStartOnAVersionWithoutAWayBack()
+    {
+        var file = NewFile();
+        using (var h = new Host(file)) {
+            h.Table.Tell("k", "m1", 4);
+            h.RunAll();
+        }
+        using (var h = new Host(file)) {
+            AttoShardNodeV1 c = h.Node("c", Counter_M3.Generation), d = h.Node("d", Counter_M3.Generation);
+            Refused<ArgumentException>(() => h.Table.AddNode(c), "no way back");
+            Refused<ArgumentException>(() => h.Table.StartOn([c, h.Node("a", Counter_M3.Generation)]), "a name that is taken");
+            Refused<ArgumentException>(() => h.Table.StartOn([c, h.Node("e", Counter)]), "two versions");
+            Equal(2, h.Table.Nodes.Count, "without any effect");
+            Require(h.Table.StartOn([c, d]), "it starts there");
+            for (var shard = 0; shard < 4; shard++) Equal(shard % 2 == 0 ? "c" : "d", h.Table.Placement(shard).Owner, "owner of shard " + shard);
+            h.Table.Tell("k", "m2", 1);
+            h.RunAll();
+            Equal(1, h.Of("k").Length, "the actor goes on");
+            Equal(1L, h.Table.Stats("c").Converted + h.Table.Stats("d").Converted, "from a converted state");
+            Require(!h.Table.StartOn([h.Node("f", Counter_M3.Generation)]), "the table is in use");
+        }
     }
 
     private static void AnOperatorChangesTheVersionByHand()
@@ -1073,7 +1146,7 @@ internal static partial class AttoDurableKeyedActorsChecks
         var moves = 0;
         for (var i = 0; !Done(); i++) {
             var epoch = h.Table.Placement(i % 4).Epoch;
-            var move = i % 3 == 0 ? h.Table.TakeOver(i % 4, h.Other(i % 4), epoch) : h.Table.Move(i % 4, h.Other(i % 4), epoch);
+            var move = i % 3 == 0 ? h.Table.TakeOver(i % 4, h.Other(i % 4), epoch) : h.MoveAndWait(i % 4, h.Other(i % 4), epoch);
             if (move.Status == Durable.Ok) moves++;
             Thread.Sleep(1);
         }
@@ -1093,30 +1166,33 @@ internal static partial class AttoDurableKeyedActorsChecks
     private static void KilledAtRandomMomentsNoMessageIsLostOrAppliedTwice(int kills, int seed)
     {
         const int messages = 300;
-        var (file, log) = (NewFile(), Path.Combine(_folder, "replies.log"));
-        var random = new Random(seed);
-        var killed = 0;
-        for (var run = 0; ; run++) {
-            Require(run < kills + 1, "the child finishes, seed " + seed);
-            var start = new ProcessStartInfo(Environment.ProcessPath!) { RedirectStandardOutput = true };
-            foreach (var argument in new[] { ChildFlag, file, log, messages.ToString(), new[] { "old", "both", "new", "both" }[run % 4] }) start.ArgumentList.Add(argument);
-            using var child = Process.Start(start)!;
-            if (killed < kills) {
-                Equal("ready", child.StandardOutput.ReadLine(), "child starts");
-                if (!child.WaitForExit(random.Next(5, 60))) { child.Kill(); killed++; } // SIGKILL
+        var (random, killed, lives) = (new Random(seed), 0, 0);
+        // A fast machine finishes the messages before the last kill. It then starts again with a new file.
+        for (; killed < kills; lives++) OneLife();
+
+        void OneLife() {
+            var (file, log) = (NewFile(), Path.Combine(_folder, $"replies{lives}.log"));
+            for (var run = 0; ; run++) {
+                Require(run < kills + 1, "the child finishes, seed " + seed);
+                var start = new ProcessStartInfo(Environment.ProcessPath!) { RedirectStandardOutput = true };
+                foreach (var argument in new[] { ChildFlag, file, log, messages.ToString(), new[] { "old", "both", "new", "both" }[run % 4] }) start.ArgumentList.Add(argument);
+                using var child = Process.Start(start)!;
+                if (killed < kills) {
+                    Equal("ready", child.StandardOutput.ReadLine(), "child starts");
+                    if (!child.WaitForExit(random.Next(5, 60))) { child.Kill(); killed++; } // SIGKILL
+                }
+                Require(child.WaitForExit(120_000), "child ends");
+                if (child.ExitCode == 0) break;
+                Equal(137, child.ExitCode, "killed, not failed");
             }
-            Require(child.WaitForExit(60_000), "child ends");
-            if (child.ExitCode == 0) break;
-            Equal(137, child.ExitCode, "killed, not failed");
+            var model = Replies(Enumerable.Range(1, messages).Select(n => ("m" + n, (long)n)).ToArray());
+            // A kill can cut a line short; the reply is then delivered again in full.
+            var seen = File.ReadAllLines(log).Where(line => line.EndsWith(';')).Select(line => line[..^1]).ToArray();
+            foreach (var key in new[] { "x", "y" }) {
+                var replies = seen.Where(line => line.StartsWith(key + " ")).Select(line => line[2..]).ToArray();
+                Require(replies.Distinct().SequenceEqual(model), $"{key} after {killed} kills, seed {seed}");
+            }
         }
-        var model = Replies(Enumerable.Range(1, messages).Select(n => ("m" + n, (long)n)).ToArray());
-        // A kill can cut a line short; the reply is then delivered again in full.
-        var seen = File.ReadAllLines(log).Where(line => line.EndsWith(';')).Select(line => line[..^1]).ToArray();
-        foreach (var key in new[] { "x", "y" }) {
-            var replies = seen.Where(line => line.StartsWith(key + " ")).Select(line => line[2..]).ToArray();
-            Require(replies.Distinct().SequenceEqual(model), $"{key} after {killed} kills, seed {seed}");
-        }
-        Equal(kills, killed, "kills before the work was done, seed " + seed);
     }
 
     /// <summary>The process that gets killed.</summary>
@@ -1172,6 +1248,8 @@ internal static partial class AttoDurableKeyedActorsChecks
             ANodeStaysWhileAMessageRunsOnIt();
             RemovingANodeWhileShardsMoveToItIsSafe();
             AnOperatorChangesTheVersionByHand();
+            ARestartContinuesOnThePromotedVersion();
+            ATableCanStartOnAVersionWithoutAWayBack();
             AVersionThatWouldStopSavedActorsIsNotStaged();
             ABusyShardMovesLaterAndGoesBackAtOnce();
             TheProcessRunsACanary();

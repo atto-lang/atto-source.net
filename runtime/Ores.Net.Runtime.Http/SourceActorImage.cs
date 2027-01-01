@@ -6,7 +6,7 @@ using System.Security.Cryptography;
 
 namespace Ores.Net.Runtime.Http;
 
-/// <summary>The general actors of a second compiled program, loaded into this
+/// <summary>The general actors and HTTP actors of a second compiled program, loaded into this
 /// process. It is trusted code: the digest proves which file it is, not that it
 /// is safe. The host needs a JIT, so a NativeAOT host cannot load one.</summary>
 public sealed class SourceActorImage
@@ -14,13 +14,15 @@ public sealed class SourceActorImage
     private const int MaximumBytes = 64 * 1024 * 1024;
     private readonly Dictionary<string, SourceActorVersion> _versions;
     private readonly AssemblyLoadContext _context;
-    private SourceActorImage(AssemblyLoadContext context, IReadOnlyList<SourceActorVersion> versions)
+    private SourceActorImage(AssemblyLoadContext context, IReadOnlyList<SourceActorVersion> versions, IReadOnlyList<SourceHttpVersion> http)
     {
+        HttpVersions = http;
         _context = context;
         _versions = versions.ToDictionary(version => version.Name, StringComparer.Ordinal);
     }
 
     public IReadOnlyCollection<SourceActorVersion> Versions => _versions.Values;
+    public IReadOnlyList<SourceHttpVersion> HttpVersions { get; }
     public SourceActorVersion this[string actor] => _versions[actor];
 
     /// <summary>Loads exactly the bytes that have this SHA-256 (in hexadecimal).</summary>
@@ -48,10 +50,11 @@ public sealed class SourceActorImage
         {
             using var stream = new MemoryStream(bytes, writable: false);
             Assembly program = context.LoadFromStream(stream);
-            object? versions = program.GetType("Oreslang.Generated.ProgramActors")
-                ?.GetProperty("Versions", BindingFlags.Public | BindingFlags.Static)?.GetValue(null);
-            return new SourceActorImage(context, versions as IReadOnlyList<SourceActorVersion> ??
-                throw new InvalidDataException("E_UPGRADE_IMAGE: the file has no general actors for this runtime"));
+            Type? actors = program.GetType("Oreslang.Generated.ProgramActors");
+            object? Known(string list) => actors?.GetProperty(list, BindingFlags.Public | BindingFlags.Static)?.GetValue(null);
+            return new SourceActorImage(context, Known("Versions") as IReadOnlyList<SourceActorVersion> ??
+                throw new InvalidDataException("E_UPGRADE_IMAGE: the file has no general actors or HTTP actors for this runtime"),
+                Known("HttpVersions") as IReadOnlyList<SourceHttpVersion> ?? []);
         }
         catch (BadImageFormatException)
         {

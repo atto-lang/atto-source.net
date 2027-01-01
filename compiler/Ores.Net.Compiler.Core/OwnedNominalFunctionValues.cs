@@ -10,12 +10,17 @@ public static partial class OresStructuredParser
         private const string FunctionTypeName = "Fnc", ParameterListName = "$Parameters";
 
         // The result is Argument; the parameters are a linked list in Error.
-        private static NominalType FunctionType(NominalType result, IReadOnlyList<NominalType> parameters)
+        // Arity is 1 for a function that may suspend, `susp fnc(A) => B`, and 2 for `Sendable<fnc(A) -> B>`.
+        private static NominalType FunctionType(NominalType result, IReadOnlyList<NominalType> parameters, bool suspends = false, bool sendable = false)
         {
             NominalType? list = null;
             for (int at = parameters.Count - 1; at >= 0; at--) list = new NominalType(ParameterListName, parameters[at], list);
-            return new NominalType(FunctionTypeName, result, list);
+            return new NominalType(FunctionTypeName, result, list, sendable ? 2 : suspends ? 1 : 0);
         }
+
+        private static bool SuspendWord(string word) => word is "susp" or "suspends" or "async";
+        private static bool AtLambda(List<Token> at, int start) => at[start].Text is "|" or "||" ||
+            SuspendWord(at[start].Text) && at[start + 1].Text is "|" or "||";
 
         private static IReadOnlyList<NominalType> ParameterTypes(NominalType function)
         {
@@ -27,19 +32,22 @@ public static partial class OresStructuredParser
         private string FunctionTypeCode(NominalType function)
         {
             string[] parameters = [.. ParameterTypes(function).Select(TypeCode)];
+            if (function.Suspends || function.Sendable)
+                return $"Func<{string.Join(", ", parameters.Append(function.Argument!.Void ? "Task" : $"Task<{TypeCode(function.Argument)}>"))}>";
             return function.Argument!.Void
                 ? parameters.Length == 0 ? "Action" : $"Action<{string.Join(", ", parameters)}>"
                 : $"Func<{string.Join(", ", parameters.Append(TypeCode(function.Argument)))}>";
         }
 
-        private static string DescribeFunctionType(NominalType function) =>
-            $"fnc({string.Join(", ", ParameterTypes(function).Select(DescribeType))}) => {DescribeType(function.Argument!)}";
+        private static string DescribeFunctionType(NominalType function) => function.Sendable
+            ? $"Sendable<{DescribeFunctionType(function with { Arity = 0 })}>" : $"{(function.Suspends ? "susp " : "")}fnc({string.Join(", ", ParameterTypes(function).Select(DescribeType))}) => {DescribeType(function.Argument!)}";
 
         // The type about to be read follows a callable's `:`.
         private bool afterResult;
 
         private bool AtFunctionType() => Current.Text is "(" or "fnc" or "|" or "||" ||
-            Current.Text == FunctionTypeName && index + 1 < tokens.Count && tokens[index + 1].Text == "<";
+            SuspendWord(Current.Text) && tokens[index + 1].Text == "fnc" ||
+            Current.Text is FunctionTypeName or "Sendable" && index + 1 < tokens.Count && tokens[index + 1].Text == "<";
 
         private bool TakeTypeArrow(bool thin)
         {
@@ -65,12 +73,23 @@ public static partial class OresStructuredParser
         private bool TryReadFunctionType(bool resultPosition, out NominalType type)
         {
             type = Void;
+            if (Current.Text == "Sendable" && tokens[index + 1].Text == "<")
+            {
+                index += 2;
+                type = ReadSingleType();
+                if (!type.Function || type.Suspends) throw Error("TYPE", "Sendable<...> as a type is for functions: Sendable<fnc(A) -> B>");
+                type = type with { Arity = 2 };
+                Expect(">");
+                return true;
+            }
+            bool suspends = SuspendWord(Current.Text) && tokens[index + 1].Text == "fnc";
+            if (suspends) index++;
             if (Take("fnc"))
             {
                 Expect("(");
                 List<NominalType> parameters = TypesUntil(")");
                 if (!TakeTypeArrow(thin: true)) throw Error("SYNTAX", "a function type needs `=>` and its result");
-                type = FunctionType(ReadSingleType(), parameters);
+                type = FunctionType(ReadSingleType(), parameters, suspends);
                 return true;
             }
             if (Current.Text is "|" or "||")
@@ -123,7 +142,7 @@ public static partial class OresStructuredParser
                 return true;
             }
             // `(fnc(int) => int)` is the same type in brackets.
-            if (!(tokens[start + 1].Text is "fnc" or "(" or "|" or "||" or FunctionTypeName)) return false;
+            if (!(SuspendWord(tokens[start + 1].Text) || tokens[start + 1].Text is "fnc" or "(" or "|" or "||" or FunctionTypeName)) return false;
             Expect("(");
             type = ReadSingleType();
             if (type.Function && Take(")")) return true;
@@ -139,9 +158,27 @@ public static partial class OresStructuredParser
         {
             if (inStateGuard) throw Error("EFFECT", "a function value cannot run under a state guard");
             EnsureReadable(function);
-            string arguments = Arguments(FunctionParameters(function.Type));
+            string arguments = Arguments(FunctionParameters(function.Type), out _, retainsTemporaryLoan: function.Type.Suspends);
             evaluatedEffects++;
             NominalType result = function.Type.Argument!;
+            if (function.Type.Sendable)
+            {
+                // It may wait, so the call waits for it and gives the value.
+                if (!method!.Suspend)
+                    throw Error("EFFECT", "E_SUSP_REQUIRED: a Sendable function may wait, so its caller is a susp fnc or a task");
+                if (method.ActorKey is not null) throw Error("EFFECT", "a Sendable function cannot be called inside an actor yet");
+                string running = $"{function.Code}({arguments})";
+                return AwaitValue(new Value(new NominalType("Future", result), Access.Owned,
+                    result.Void ? running : FutureExpression(result, running), Writable: true));
+            }
+            startsTasks |= ContainsFuture(result);
+            if (function.Type.Suspends)
+            {
+                // The call borrows the function until it finishes, so it has to be awaited here.
+                string started = $"{function.Code}({arguments})";
+                return new Value(new NominalType("Future", result), Access.Owned, result.Void ? started : FutureExpression(result, started),
+                    Writable: true, RequiresImmediateAwait: true, StartedCall: true);
+            }
             return new Value(result, result.Owned ? Access.Owned : Access.Value, $"{function.Code}({arguments})",
                 Writable: result.Owned && !result.Shared);
         }
@@ -151,25 +188,52 @@ public static partial class OresStructuredParser
         {
             RefuseInMigration();
             borrowObserver?.Unavailable("function value requires its call graph");
-            if (target.Suspend || target.Routine || parksForOutput.Contains(target) || target.NamedLifetime is not null || target.FieldLoan is not null ||
+            // Printing may wait, which a Sendable function may do.
+            bool parks = parksForOutput.Contains(target);
+            if (target.Routine || parks && expectedExpression is not { Sendable: true } || target.NamedLifetime is not null || target.FieldLoan is not null ||
                 target.Parameters.Any(parameter => parameter.Mode is not (ParameterMode.Value or ParameterMode.Borrow)))
-                throw Error("FUNCTION", $"{target.Name} cannot be used as a value: it suspends, or keeps or writes a parameter");
-            NominalType type = FunctionType(target.Result, [.. target.Parameters.Select(parameter => parameter.Type)]);
-            return new Value(type, Access.Value, $"new {FunctionTypeCode(type)}(NominalProgram.{CallableCode(target)})");
+                throw Error("FUNCTION", $"{target.Name} cannot be used as a value: it keeps or writes a parameter, or waits for output");
+            if (expectedExpression is { Sendable: true } sendable)
+            {
+                // A function that gives a Future of the value is waited for, one layer deep.
+                bool future = target.Result.Name == "Future" && target.Result != sendable.Argument && target.Result.Argument == sendable.Argument;
+                NominalType sent = FunctionType(future ? target.Result.Argument! : target.Result, [.. target.Parameters.Select(parameter => parameter.Type)], sendable: true);
+                string names = string.Join(", ", target.Parameters.Select((_, at) => "_" + at));
+                string called = $"NominalProgram.{CallableCode(target)}({names}{(parks ? names.Length == 0 ? "null" : ", null" : "")})";
+                bool waits = target.Suspend || parks;
+                string code = waits && future ? $"await (await {called})" : waits || future ? $"await {called}" : called;
+                return new Value(sent, Access.Value, $"(({FunctionTypeCode(sent)})(async ({names}) => {code}{(future && !sent.Argument!.Void ? ".TakeAsync()" : "")}))");
+            }
+            NominalType type = FunctionType(target.Result, [.. target.Parameters.Select(parameter => parameter.Type)], target.Suspend);
+            return new Value(type, Access.Owned, $"new {FunctionTypeCode(type)}(NominalProgram.{CallableCode(target)})");
         }
 
         // A lambda whose body is being read.
-        private sealed class LambdaFrame(int scope, int taskScope, HashSet<string> changes)
+        private sealed class LambdaFrame(int scope, int taskScope, HashSet<string> changes, bool lent, bool trial, bool sendable)
         {
+            /// <summary>Several tasks may call it at once, so it keeps only copies.</summary>
+            internal bool Sendable { get; } = sendable;
             internal int Scope { get; } = scope;
+            /// <summary>The callee only borrows the lambda, so the lambda only borrows what it uses.</summary>
+            internal bool Lent { get; } = lent;
+            /// <summary>Only the type of the lambda is wanted. Whether it keeps objects is not known yet.</summary>
+            internal bool Trial { get; } = trial;
             /// <summary>Variables below this scope belong to the code around the task that makes the lambda.</summary>
             internal int TaskScope { get; } = taskScope;
             internal HashSet<string> Changes { get; } = changes;
             internal List<(Binding Original, Binding Kept)> Copies { get; } = [];
             internal List<Binding> Taken { get; } = [];
+            internal List<(Binding Original, Binding Kept)> Objects { get; } = [];
+            internal List<Loan> Loans { get; } = [];
         }
 
         private readonly List<LambdaFrame> lambdas = [];
+        // The next lambda is an argument for a parameter that only borrows it.
+        private bool lentLambda;
+        // Loans that exist around the suspending lambda whose body is being read.
+        private List<Loan> hiddenLoans = [];
+        // The code being read is read again later; only its type is used.
+        private bool onlyTheType;
         // The parameter types that the next lambda can leave out; null where one is not known.
         private NominalType?[]? lambdaParameters;
         // A lambda's result before its first `return`.
@@ -179,7 +243,8 @@ public static partial class OresStructuredParser
         // it changes moves into the lambda, so its maker cannot see it change later.
         private Binding CaptureInLambda(Binding binding, int lexicalScope)
         {
-            if (!binding.Type.Copy || binding.Mutable && binding.Type.Targets)
+            if (binding.Type.Owned) return CaptureObject(binding, lexicalScope);
+            if (binding.Mutable && binding.Type.Targets)
                 throw Error("CAPTURE", $"a lambda cannot keep `{binding.Name}`: it may keep only copyable values");
             foreach (LambdaFrame frame in lambdas)
             {
@@ -187,12 +252,13 @@ public static partial class OresStructuredParser
                 if (lexicalScope < frame.TaskScope)
                 {
                     RequireOneTask(binding.Type);
-                    if (binding.Mutable) throw Error("OWNERSHIP", "task capture requires a fixed copied value or explicit affine TCP move");
+                    if (binding.Mutable) throw Error("OWNERSHIP", $"a task cannot use `{binding.Name}`, which can change outside it: give the task a `val` copy");
                 }
                 if (!binding.Mutable) continue;
                 Binding kept;
                 if (frame.Changes.Contains(binding.Name))
                 {
+                    if (frame.Sendable) throw Error("CAPTURE", $"E_TASK_CAPTURE: a Sendable function cannot change `{binding.Name}`, because several tasks may call it at once");
                     kept = new Binding(binding.Name, binding.Type, owns: false, mutable: true, writable: false, ordinal: binding.Ordinal);
                     frame.Taken.Add(binding);
                 }
@@ -205,6 +271,61 @@ public static partial class OresStructuredParser
                 binding = kept;
             }
             return binding;
+        }
+
+        // An object that a lambda uses: atto-spec decisions/2027-01-01-objects-in-lambdas.md.
+        // A lambda that is only lent borrows it. Any other lambda takes it over, and its
+        // body can only lend it, because the lambda may be called again.
+        private Binding CaptureObject(Binding binding, int lexicalScope)
+        {
+            string name = binding.Name;
+            foreach (LambdaFrame frame in lambdas)
+            {
+                if (frame.Scope <= lexicalScope) continue;
+                if (frame.Sendable)
+                    throw Error("CAPTURE", $"E_TASK_CAPTURE: a Sendable function cannot keep `{name}`, because several tasks may call it at once: create the object inside it");
+                if (lexicalScope < frame.TaskScope)
+                    throw Error("OWNERSHIP", $"a lambda cannot use `{name}`, which is outside its task");
+                if (HasConflictingLoan(BindingPlace(binding), mutable: !frame.Lent && !frame.Trial))
+                    throw Error("BORROW", $"a lambda cannot use `{name}` while it is borrowed");
+                Binding kept;
+                if (frame.Lent || frame.Trial)
+                {
+                    kept = new Binding(name, binding.Type, owns: false, mutable: false, writable: frame.Trial && binding.Writable, ordinal: binding.Ordinal);
+                    frame.Loans.Add(new Loan(binding, "", mutable: false));
+                }
+                else
+                {
+                    if (binding.KeptByLambda)
+                        throw Error("OWNERSHIP", $"a lambda can be called again, so it cannot give `{name}` to a lambda inside it");
+                    if (!binding.Owns)
+                        throw Error("OWNERSHIP", $"a lambda takes over the objects that it keeps, and `{name}` is only lent here");
+                    if (binding.MovedProjections.Count != 0) throw Error("MOVED", $"part of `{name}` has already moved");
+                    if (!StaysInManagedMemory(binding.Type))
+                        throw Error("CAPTURE", $"a lambda cannot keep `{name}`: a {DescribeType(binding.Type)} has to be closed by its owner");
+                    kept = new Binding(name, binding.Type, owns: frame.Changes.Contains(name), mutable: binding.Mutable, writable: binding.Writable, ordinal: nextBinding++) { KeptByLambda = true };
+                    frame.Objects.Add((binding, kept));
+                }
+                scopes[frame.Scope].Add(name, kept);
+                binding = kept;
+            }
+            return binding;
+        }
+
+        // Nothing has to be closed or released when the last reference goes away.
+        private bool StaysInManagedMemory(NominalType type, HashSet<NominalType>? seen = null)
+        {
+            if (type.Copy || type.Void || type.Function || type == BytesType || type == ErrorValue || type.Inverted) return true;
+            seen ??= [];
+            if (!seen.Add(type)) return true;
+            // The scope of a task ends the task, not its Future.
+            if (type.Shared || type.Array || type.Option || type.Name == "Future" && !type.Argument!.Void) return StaysInManagedMemory(type.Argument!, seen);
+            if (type.Product) return type.Elements.All(element => StaysInManagedMemory(element, seen));
+            if (type.Result) return StaysInManagedMemory(type.Argument!, seen) && StaysInManagedMemory(type.Error!, seen);
+            return classes.TryGetValue(type.Name, out Class? declaration) && !declaration.ActorState && (declaration.Interface
+                ? classes.Values.Where(owner => !owner.Interface && Implements(new NominalType(owner.Name), type)).ToArray()
+                    .All(owner => StaysInManagedMemory(new NominalType(owner.Name), seen))
+                : declaration.Fields.All(field => StaysInManagedMemory(field.Type, seen)));
         }
 
         // The names assigned in the lambda body that starts here, also by lambdas in it.
@@ -228,24 +349,45 @@ public static partial class OresStructuredParser
             return names;
         }
 
-        // `|int x, y| -> expression` or `|int x, y| -> { statements }`.
+        // `|int x, y| -> expression` or `|int x, y| -> { statements }`, with `susp` in
+        // front if the body waits.
         private Value ReadLambda()
         {
             RefuseInMigration();
+            bool suspends = SuspendWord(Current.Text);
+            if (suspends) index++;
+            if (suspends && method!.ActorKey is not null)
+                throw Error("EFFECT", "a suspending lambda cannot be made inside an actor");
             borrowObserver?.Unavailable("lambda requires its capture graph");
             if (inStateGuard) throw Error("STATE", "a lambda cannot be made under a state guard");
-            NominalType?[]? expected = lambdaParameters ?? (expectedExpression is { Function: true } wanted ? [.. ParameterTypes(wanted)] : null);
-            NominalType? result = lambdaParameters is null && expectedExpression is { Function: true } ? expectedExpression.Argument : null;
+            NominalType?[]? expected = lambdaParameters ?? (expectedExpression is { Callable: true } wanted ? [.. ParameterTypes(wanted)] : null);
+            NominalType? result = lambdaParameters is null && expectedExpression is { Callable: true } ? expectedExpression.Argument : null;
+            bool sendable = lambdaParameters is null && expectedExpression is { Sendable: true };
             lambdaParameters = null;
+            bool lent = lentLambda;
+            lentLambda = false;
             Method prior = method!;
             Binding? priorSelf = selfBinding;
             StringBuilder priorOutput = output;
             int priorCapture = taskCaptureScope, priorFloor = loopBreakFloor;
+            var priorCleanup = (inFinally, cleanupSuspends, statementEnd);
+            (inFinally, cleanupSuspends, statementEnd) = (false, true, -1);
             var priorStatement = (conditionalDepth, hoistedEffects, statementIndentation, statementStart);
+            // The body runs later, so the loans around the lambda do not stop it from
+            // waiting, and its waits do not end them. They still decide what it may use.
+            List<Loan> priorHidden = hiddenLoans;
+            bool priorTasks = startsTasks;
+            Dictionary<Binding, BindingLiveness>? around = null;
+            if (suspends)
+            {
+                hiddenLoans = [.. hiddenLoans, .. callLoans, .. ActiveLocalLoans];
+                startsTasks = false;
+                around = LiveBindings();
+            }
             var types = new List<NominalType>();
             var binders = new List<string>();
             scopes.Add(new Dictionary<string, Binding>(StringComparer.Ordinal));
-            method = prior with { Suspend = false, Routine = false, Owner = null, Constructor = false };
+            method = prior with { Suspend = suspends, Routine = false, Owner = null, Constructor = false };
             conditionalDepth++;
             LambdaFrame? frame = null;
             string code;
@@ -277,7 +419,7 @@ public static partial class OresStructuredParser
                 // As after a callable's `:`, `(A, B) ->` is a tuple and then the body.
                 if (afterResult = Take(":") || TakeTypeArrow(thin: false)) result = ReadSingleType();
                 Expect("->");
-                frame = new LambdaFrame(scopes.Count - 1, lambdas.Count == 0 ? priorCapture : lambdas[^1].TaskScope, ChangedNames());
+                frame = new LambdaFrame(scopes.Count - 1, taskBodyScope, ChangedNames(), lent, onlyTheType, sendable);
                 lambdas.Add(frame);
                 taskCaptureScope = frame.Scope;
                 if (Take("{"))
@@ -290,12 +432,19 @@ public static partial class OresStructuredParser
                     Expect("}");
                     result = method.Result == UnknownType ? Void : method.Result;
                     if (!returns && !result.Void) throw Error("RETURN", "the lambda can end without returning a value");
-                    code = "{\n" + output + "}";
+                    (string before, string after) = suspends && startsTasks && !ContainsFuture(result) && !frame.Objects.Any(kept => ContainsFuture(kept.Original.Type))
+                        ? OwnTasks("__task_scope") : ("", "");
+                    code = "{\n" + before + output + after + "}";
                 }
                 else
                 {
                     Value value = Expression(expected: result);
                     result ??= value.Type;
+                    if (sendable && value.Type.Future && value.Type.Argument == result)
+                    {
+                        method = method with { Suspend = true };
+                        value = AwaitValue(value);
+                    }
                     code = CheckArgument(value, result, result.Copy || result.Void ? ParameterMode.Value : ParameterMode.ImplicitTake).Code;
                 }
             }
@@ -307,32 +456,53 @@ public static partial class OresStructuredParser
                 output = priorOutput;
                 taskCaptureScope = priorCapture;
                 loopBreakFloor = priorFloor;
+                (inFinally, cleanupSuspends, statementEnd) = priorCleanup;
                 (conditionalDepth, hoistedEffects, statementIndentation, statementStart) = priorStatement;
                 if (frame is not null) lambdas.Remove(frame);
+                hiddenLoans = priorHidden;
+                if (around is not null)
+                {
+                    startsTasks = priorTasks;
+                    Restore(around);
+                }
             }
-            NominalType function = FunctionType(result, types);
-            code = $"(({FunctionTypeCode(function)})(({string.Join(", ", binders)}) => {code}))";
+            NominalType function = FunctionType(result, types, suspends, sendable);
+            if ((suspends || sendable) && typeArguments is not null && types.Append(result).FirstOrDefault(type => !type.Void && !IsSendable(type)) is { } unsafeType)
+                throw Error("GENERIC", $"E_GENERIC_BOUND: a generic lambda that may wait needs Sendable values, and {DescribeType(unsafeType)} is not");
+            code = $"(({FunctionTypeCode(function)})({(suspends || sendable ? "async " : "")}({string.Join(", ", binders)}) => {code}))";
             foreach (Binding taken in frame.Taken)
             {
                 taken.Live = false;
                 taken.TakenByLambda = true;
                 RecordExceptionalMove(taken);
             }
-            if (frame.Copies.Count > 16) throw Error("LIMIT", "a lambda can copy 16 variables that change");
-            if (frame.Copies.Count != 0)
+            foreach (var (original, _) in frame.Objects)
             {
-                string from = string.Join(", ", frame.Copies.Select(copy => TypeCode(copy.Original.Type)));
-                string kept = string.Join(", ", frame.Copies.Select(copy => $"{TypeCode(copy.Kept.Type)} {copy.Kept.Code}"));
-                code = $"((Func<{from}, {FunctionTypeCode(function)}>)(({kept}) => {code}))({string.Join(", ", frame.Copies.Select(copy => copy.Original.Code))})";
+                original.Live = false;
+                original.MovedIntoLambda = true;
+                RecordExceptionalMove(original);
             }
-            return new Value(function, Access.Value, code);
+            (Binding Original, Binding Kept)[] passed = [.. frame.Copies, .. frame.Objects];
+            if (passed.Length > 16) throw Error("LIMIT", "a lambda can keep 16 objects and variables that change");
+            if (passed.Length != 0)
+            {
+                string from = string.Join(", ", passed.Select(pair => TypeCode(pair.Original.Type)));
+                string kept = string.Join(", ", passed.Select(pair => $"{TypeCode(pair.Kept.Type)} {pair.Kept.Code}"));
+                string values = string.Join(", ", frame.Copies.Select(copy => copy.Original.Code)
+                    .Concat(frame.Objects.Select(taken => $"OwnedMove.Take(ref {taken.Original.Code})")));
+                code = $"((Func<{from}, {FunctionTypeCode(function)}>)(({kept}) => {code}))({values})";
+            }
+            return new Value(function, sendable ? Access.Value : Access.Owned, code, LambdaLoans: lent ? frame.Loans : null);
         }
 
         private bool ContainsFunction(NominalType type, HashSet<string>? visited = null)
         {
             if (type.Function) return true;
+            if (type.Sendable) return false;
             if (type.Argument is { } argument && ContainsFunction(argument, visited) ||
                 type.Error is { } error && ContainsFunction(error, visited)) return true;
+            if (type.OwningEnum)
+                return (visited ??= new HashSet<string>(StringComparer.Ordinal)).Add(type.Name) && EnumFields(type).Any(field => ContainsFunction(field, visited));
             if (!classes.TryGetValue(type.Name, out Class? declaration)) return false;
             visited ??= new HashSet<string>(StringComparer.Ordinal);
             if (!visited.Add(type.Name)) return false;

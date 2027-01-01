@@ -10,11 +10,11 @@ function git(args){
  assert.ifError(p.error);assert.equal(p.status,0,p.stderr);return p.stdout.trim();
 }
 assert.equal(git(['rev-parse','HEAD']),process.env.EXPECTED_HEAD);
-const policy='core/perf_policy.atto';
+const policy='stdlib/core/perf_policy.atto';
 const src=readFileSync(policy,'utf8');
 const blob=git(['rev-parse','HEAD:'+policy]);
 assert.equal(git(['hash-object',policy]),blob);
-const declared=src.replace(/^[\s\S]*?define module core as\s*/,'').replace(/\s*end\s*$/,'');
+const declared=src.replace(/^[\s\S]*?define module perf_policy as\s*/,'').replace(/\s*end\s*$/,'');
 assert.notEqual(declared,src);
 const funcs=new Map([...declared.matchAll(/^[ \t]*pub fnc ([a-z_]+)\([^\n]*\{\n[\s\S]*?^[ \t]*\}/gm)].map(m=>[m[1],m[0]]));
 assert.equal(funcs.size,5);

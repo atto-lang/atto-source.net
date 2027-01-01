@@ -109,7 +109,7 @@ public static partial class OresStructuredParser
             // token scan counts every remaining occurrence of the binding name;
             // active lexical locals cannot be shadowed.
             if (scopes.Count != 1 || nonRetiringFlowDepth != 0 || inStateGuard ||
-                method!.ActorKey is not null || taskCaptureScope >= 0 || callLoans.Count != 0)
+                method!.ActorKey is not null || taskCaptureScope >= 0 || HasCallLoans)
                 return;
             Loan[] active = ActiveLocalLoans.Where(loan => loan.ReturnedRead && !loan.Mutable &&
                 loan.Borrower is not null).ToArray();

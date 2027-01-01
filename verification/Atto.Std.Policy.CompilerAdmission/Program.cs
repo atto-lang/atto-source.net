@@ -22,9 +22,9 @@ internal static class Program
                 "define module Telemetry as pub fnc value(int n):int{return 999;} end");
             string main = Path.Combine(root, "main.atto");
             string[] reserved = [
-                "std/path", "std/path.atto", "std/sync",
+                "std/path", "std/path.atto",
                 "std/telemetry", "std/unknown", "atto.std/path",
-                "atto.std/sync.atto", "ores.std/telemetry",
+                "ores.std/sync", "ores.std/telemetry",
                 "ores.std/path.atto"
             ];
             foreach (string specifier in reserved)

@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Compile several versions of the programs in
 # verification/fixtures/general-actor-upgrade-v1 and switch live actors between them.
+# Uses the real atto-deploy if ATTO_DEPLOY names it. If ATTO_DEPLOY_CRASH names atto-deploy-crash, every
+# moment at which the process or the power can fail while the store is written is tested as well.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 work="${1:-$(mktemp -d)}"
@@ -39,7 +41,14 @@ start numbers-text counter "$waits" 's/ActorMail<int>/ActorMail<String>/' 's/val
 # new and the others moved.
 next='s/desk1/desk2/; s/till1/till2/'
 start desk desk
-start desk-variants desk "$next" 's/^define enum Step .*/define enum Step { Fresh { a: String, b: int, c: String }, Quiet, Add { by: int, note: String }, Sale { ms: int, text: String }, Wait { ms: int } }/' '/ on Old {/d' 's/ on Quiet ->/ on Fresh { a, b, c } -> { stdio.println(a + c + to_string(b)); }\n     &/' 's/Step.Old { text: text }/Step.Quiet/'
+# For the shared rules: the same desk with one more field, and one that is not serial.
+more='s/^  val ActorRef<Till> till;/&\n  let int extra = 4;/' free='s/define serial actor Desk/define actor Desk/'
+variants=("$next" 's/^define enum Step .*/define enum Step { Fresh { a: String, b: int, c: String }, Quiet, Add { by: int, note: String }, Sale { ms: int, text: String }, Wait { ms: int } }/' '/ on Old {/d' 's/ on Quiet ->/ on Fresh { a, b, c } -> { stdio.println(a + c + to_string(b)); }\n     &/' 's/Step.Old { text: text }/Step.Quiet/')
+start desk-variants desk "${variants[@]}"
+start desk-variants-state desk "${variants[@]}" "$more"
+start free desk "$free"
+start free-variants desk "${variants[@]}" "$free"
+start free-variants-state desk "${variants[@]}" "$free" "$more"
 start desk-payload desk "$next" 's/Add { by: int, note: String }/Add { by: int, note: bool }/' 's/to_string(by) + note/to_string(by) + (note ? "yes" : "no")/' 's/note: "!"/note: true/'
 start desk-name desk "$next" 's/Step/Phase/g'
 start till-field desk "$next" 's/int scale;/int digits;/' 's/cost\.scale/cost.digits/'
@@ -52,6 +61,11 @@ start pair2-next counter "$pair" 's/ActorMail<int>/ActorMail<Step>/' 's/val by =
 start pair3 counter "$pair" 's/(int, int) by/(int, int, int) by/' 's/ActorMail<int>/ActorMail<Step>/' 's/val by = mail.value;/val by = mail.value.by[2];/' 's/counter.send(1)/counter.send(new Step(tuple(1, 2, 3)))/'
 start counter-init counter 's/init(int first)/init(int first, bool again)/' 's/Counter(5)/Counter(5, true)/'
 start counter-serial counter 's/define actor/define serial actor/'
+start lists lists
+start lists-next lists 's/"one"/"two"/'
+# The columns are other ones now, so the old elements do not fit.
+start lists-row lists 's/pub let bool even;/pub let bool odd;/; s/self\.even/self.odd/; s/row\.even/row.odd/'
+start lists-more lists 's/^  let Array<int> seen.*/&\n  let Array<int> extra = new Array<int>();/'
 start counter-retyped counter "s/$label/let int label = 1;/" 's/+ label +/+ to_string(label) +/'
 start counter-renamed counter 's/label/title/g'
 start counter-wrong-block counter 's/label/title/g' 's/  init(int first)/  upgrade from (int count, String name) as |old, s| -> { s.title = old.name; }\n&/'
@@ -63,6 +77,15 @@ start level1 counter "s/^define actor Counter/$level\n&/" "s/$label/let Level le
 start level-inplace counter "s/^define actor Counter/define enum Level { Low, Mid, High { size: int } }\n&/" "s/$label/let Level level = Level.Low;/" 's/val label = .*/val level = self.handle_state(critical-read |s| -> s.level);/' 's/+ label +/+ (match level over on Level.Low -> "low", on Level.Mid -> "mid", on Level.High { size } -> "high" + to_string(size) end) +/'
 # The old enum stays as it was, and the block converts to a new one.
 start level2 counter "s/^define actor Counter/$level\ndefine enum Height { Flat, Peak { size: int, rest: int } }\n&/" "s/$label/let Height height = Height.Flat;/" 's/  init(int first)/  upgrade from (int count, Level level) as |old, s| -> { s.height = match old.level over on Level.Low -> Height.Flat, on Level.High { size } -> Height.Peak { size: size, rest: 0 } end; }\n&/' 's/val label = .*/val height = self.handle_state(critical-read |s| -> s.height);/' 's/"one " + label +/"two " + (match height over on Height.Flat -> "flat", on Height.Peak { size, rest } -> "peak" + to_string(size) + "\/" + to_string(rest) end) +/'
+# An enum that holds an ActorRef: the same one, another one, and one that names another actor.
+start mesh1 mesh
+start mesh2 mesh 's/hub1/hub2/g; s/log1/log2/'
+peer='on Link.Nobody -> Route.Nowhere, on Link.Peer { to, name } -> Route.Direct { urgent: false, to: to, name: name }'
+back='on Route.Nowhere -> Link.Nobody, on Route.Direct { urgent, to, name } -> Link.Peer { to: to, name: name }'
+start mesh-route mesh 's/hub1/hub3/g' 's/^define enum Order/define enum Route { Nowhere, Direct { urgent: bool, to: ActorRef<Log>, name: String } }\n&/' \
+  "s/  let Link link = Link.Nobody;/  let Route route = Route.Nowhere;\n  upgrade from (Link link) as |old, s| -> { s.route = match old.link over $peer end; }\n  downgrade to (Link link) as |cur, s| -> { s.link = match cur.route over $back end; }/" \
+  's/set s\.link <- Link\.Peer { to/set s.route <- Route.Direct { urgent: true, to/; s/s\.link)/s.route)/; s/on Nobody/on Nowhere/; s/on Peer { to, name }/on Direct { urgent, to, name }/; s/name + " " + text/name + (urgent ? "! " : " ") + text/'
+start mesh-journal mesh 's/Log/Journal/g'
 # For atto-deploy: eight workers, and another type with no actor yet.
 start crew crew
 start crew-v2 crew 's/"v1 /"v2 /'
@@ -71,6 +94,7 @@ jobs=('s/"v1 worker/"v2 worker/' 's/s\.jobs/s.done/g')
 up='upgrade from (int jobs) as |old, s| -> { s.done = old.jobs; }'
 down='downgrade to (int jobs) as |cur, s| -> { s.jobs = cur.done; }'
 start crew-state crew "${jobs[@]}" "s/let int jobs = 0;/let int done = 0; $up $down/"
+start crew-state4 crew "${jobs[@]}" 's/"v2 worker/"v4 worker/' "s/let int jobs = 0;/let int done = 0;/"
 start crew-one-way crew "${jobs[@]}" "s/let int jobs = 0;/let int done = 0; $up/"
 start crew-fails crew "${jobs[@]}" "s/let int jobs = 0;/let int done = 0; ${up/old.jobs;/Integer.div_trunc(old.jobs, old.jobs - old.jobs);} $down/"
 # Takes over from crew-fails, but not from crew.
@@ -83,6 +107,21 @@ start shop-v2 shop 's/"v1 /"v2 /'
 up='upgrade from (int asked, String customer) as |old, s| -> { s.total = old.asked; s.customer = old.customer; }'
 down='downgrade to (int asked, String customer) as |cur, s| -> { s.asked = cur.total; s.customer = cur.customer; }'
 start shop-state shop 's/"v1 /"v2 /; s/set s\.asked <- s\.asked/set s.total <- s.total/; s/to_string(s\.asked)/to_string(s.total)/' "s/let int asked = 0;/let int total = 0; $up $down/"
+# HTTP actors. The field of web-more has a literal, and that of web-started gets its value from on_start.
+start web web
+start web-v2 web 's/"v1 /"v2 /'
+start web-broken web 's|if target eq "/count/broken" do|if count > 0 do|; s/"v1 /"v2 /'
+start web-panics web 's/    val String target = request.target;/&\n    if count > 0 do panic! new Error("asked to fail"); fi/'
+start web-more web 's/"v1 /"v3 /; s/let String name = "none";/& let int extra = 41;/; s/to_string(count) + " " + name/& + " " + to_string(self.handle_state(critical-read |s| -> s.extra))/'
+start web-started web 's/let String name = "none";/& let int extra = 41;/; s/set s.name <- "started";/& set s.extra <- 42;/'
+start web-renamed web '/^define actor Counter/,/^end/s/count\([ ;)]\)/number\1/g'
+start web-unary web '/^define actor Fresh/,/^end/c\
+define unary http actor Fresh receives HttpRequest sends HttpResponse as\
+  susp receive(ActorMail<HttpRequest> mail): HttpResponse {\
+    return http.response(200, "text/plain", "v2 fresh");\
+  }\
+end'
+start web-serial web 's/define isolated actor Solo/define serial actor Solo/'
 for pid in "${pids[@]}"; do wait "$pid"; done
 # What the compiler says before an upgrade. The probe compares it with the live answer.
 check() { # OLDER NEWER EXPECTED_STATUS
@@ -93,12 +132,20 @@ check() { # OLDER NEWER EXPECTED_STATUS
 }
 pids=()
 for name in init serial retyped renamed wrong-block started; do check counter "counter-$name" 1 & pids+=($!); done
+for name in renamed started serial; do check web "web-$name" 1 & pids+=($!); done
+check web web-more 0 & pids+=($!)
 check counter counter-more 0 & pids+=($!)
 check desk desk-variants 0 & pids+=($!)
 check desk till-field 0 & pids+=($!)
 check counter relay1 1 & pids+=($!)
 for pid in "${pids[@]}"; do wait "$pid"; done
 echo "E_UPGRADE_ACTOR_REMOVED: actor Counter: not defined by this version" | diff - "$work/relay1.refused"
+echo "E_UPGRADE_SEAM_INCOMPATIBLE: actor Solo: the actor kind changed" | diff - "$work/web-serial.refused"
+diff - "$work/web-more.allowed" <<'END'
+actor Counter: can be upgraded while it runs
+actor Solo: can be upgraded while it runs
+actor Fresh: can be upgraded while it runs
+END
 diff - "$work/desk-variants.allowed" <<'END'
 actor Till: can be upgraded while it runs
 actor Desk: can be upgraded while it runs
@@ -111,4 +158,13 @@ actor Till: the old code finishes queued Entry messages; later ones are refused 
 actor Till: Entry messages are refused until it has switched, so upgrade it before their senders
 actor Desk: can be upgraded while it runs
 END
+# The shared rules, compiled by this compiler, give the published answers.
+vectors=contracts/atto-hot-deploy-v1/upgrade-wait-vectors-v1.txt
+cp "$vectors" "$work/"
+mkdir -p "$work/source/rules"
+cat contracts/atto-hot-deploy-v1/deploy_upgrade.atto "$fixtures/wait-rules.atto" > "$work/source/rules/program.atto"
+sh scripts/compile-shared-program.sh "$work/compiler" "$work/probe" "$work/source/rules/program.atto" "$work/rules"
+"$work/rules" > "$work/rules.answers"
+{ grep -v "^#" "$vectors"; echo 0; } | diff - "$work/rules.answers" > /dev/null ||
+  { echo "the compiled upgrade rules differ from $vectors" >&2; exit 1; }
 dotnet "$work/probe/Ores.Net.ActorUpgradeProbe.dll" "$work"

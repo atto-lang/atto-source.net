@@ -4,35 +4,39 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {runInNewContext} from 'node:vm';
+import {classic_form} from './classic_form.mjs';
 
-const library = readFileSync(new URL('../stdlib/net/udp_stream_budget.atto',import.meta.url),'utf8');
+// The module's contents, without its `define module … end`.
+const library = classic_form(readFileSync(new URL('../stdlib/net/udp_stream_budget.atto',import.meta.url),'utf8'));
 const guest = readFileSync(new URL('./fixtures/udp-stream-budget-main.atto',import.meta.url),'utf8');
 
 function asJavaScript(source) {
   const unannotated=source.replace(/\/\/[^\n]*/g,'');
   const result=unannotated
-    .replace(/\bdefine module UdpStream as\b/g,'const UdpStream = (() => {')
     .replace(/\bdefine pub class Budget as\b/g,'class Budget {')
-    .replace(/\bmut int (\w+) =/g,'$1 =')
+    .replace(/\b(?:let )?(?:mut )?int (\w+) =/g,'$1 =')
     .replace(/\bconstructor\(([^)]*)\)/g,(_,s)=>'constructor('+argumentsOf(s)+')')
     .replace(/\bpub fnc budget\(([^)]*)\): Budget \{/g,(_,s)=>'function budget('+argumentsOf(s)+') {')
     .replace(/\bpub fnc main\(\): int \{/g,'function main() {')
     .replace(/\bpub (\w+)\(([^)]*)\): (?:bool|int|void) \{/g,(_,name,s)=>name+'('+argumentsOf(s)+') {')
-    .replace(/\bif ([^\n]+?) (?:do|then) return ([^\n]+?); fi/g,(_,cond,val)=>'if ('+cond+') { return '+val+'; }')
-    .replace(/\bif ([^\n]+?) (?:do|then)/g,(_,cond)=>'if ('+cond+') {')
+    .replace(/\bif ([^\n]+?) then return ([^\n]+?); fi/g,(_,cond,val)=>'if ('+cond+') { return '+val+'; }')
+    .replace(/\bif ([^\n]+?) then/g,(_,cond)=>'if ('+cond+') {')
     .replace(/^\s*fi\b/gm,'}')
     .replace(/^\s*end\b/gm,'}')
     .replace(/\bself\b/g,'this')
     .replace(/(?<![A-Za-z_])([0-9]+)(?![A-Za-z_])/g,'$1n');
-  if (/\b(?:define|fnc|fi|then|do|self|mut int)\b/.test(result))
+  if (/\b(?:define|fnc|fi|then|self|mut int)\b/.test(result))
     throw new Error('unsupported Atto syntax in stateful model');
   return result;
 }
 function argumentsOf(parameters) {
   return parameters.split(',').map(s=>s.trim().split(/\s+/).at(-1)).filter(Boolean).join(',');
 }
+function asModule(source) {
+  return 'const UdpStream = (() => {'+asJavaScript(source)+'\nreturn {budget};\n})();';
+}
 function load(source) {
-  const converted=asJavaScript(source).replace(/\n\}\s*$/,'\nreturn {budget};\n})();');
+  const converted=asModule(source);
   const env=Object.create(null);
   runInNewContext(converted+'\nthis.exposed_UdpStream = UdpStream;',env,{timeout:2000});
   return env.exposed_UdpStream;
@@ -64,7 +68,7 @@ class Reference {
 
 test('29 source-model stateful guest fixture checks return 42',()=>{
   const sandbox=Object.create(null);
-  runInNewContext(asJavaScript(library).replace(/\n\}\s*$/,'\nreturn {budget};\n})();')+
+  runInNewContext(asModule(library)+
      '\n'+asJavaScript(guest),sandbox,{timeout:2000});
   assert.equal((guest.match(/\bif /g)??[]).length,29);
   assert.equal(sandbox.main(),42n);
@@ -98,9 +102,9 @@ test('512 deterministic state traces agree with independent queue oracle',()=>{
 });
 
 test('negative mutation proves full-queue admission is detected',()=>{
-  const token='if self.packets >= self.max_packets do';
+  const token='if self.packets >= self.max_packets then';
   assert.ok(library.includes(token));
-  const changed=library.replace(token,'if self.packets < 0 do');
+  const changed=library.replace(token,'if self.packets < 0 then');
   const safe=load(library).budget(1n,1n);
   const unsafe=load(changed).budget(1n,1n);
   assert.equal(safe.try_admit(0n),true);

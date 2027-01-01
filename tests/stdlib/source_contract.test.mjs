@@ -149,7 +149,7 @@ test("boundary source audit rejects five deliberate incomplete or corrupted vari
 
 
 test("source audit rejects a removed Atto remainder operator on any backend", () => {
-  const original = "n - (n / 2) * 2";
+  const original = "Integer.rem(n, 2)";
   assert.ok(sources.compute.includes(original), "must mutate the actual owned Atto expression");
   const corrupted = {...sources, compute: sources.compute.replace(original, "n % 2")};
   assert.notEqual(corrupted.compute, sources.compute, "negative mutation must alter source");

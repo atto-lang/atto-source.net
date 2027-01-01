@@ -11,43 +11,14 @@ root="$(cd "$(dirname "$0")/.." && pwd -P)"
 source=$1 output=$2
 shift 2
 [[ ! -e "$output" ]] || { echo "refusing to replace $output" >&2; exit 2; }
-
-case "$(uname -s)-$(uname -m)" in
-  Darwin-arm64) rid=osx-arm64 ;;
-  Darwin-x86_64) rid=osx-x64 ;;
-  Linux-x86_64) rid=linux-x64 ;;
-  Linux-aarch64) rid=linux-arm64 ;;
-  *) echo "no actor image support for $(uname -sm)" >&2; exit 2 ;;
-esac
-version=10.0.15
-ilc="${NUGET_PACKAGES:-$HOME/.nuget/packages}/runtime.$rid.microsoft.dotnet.ilcompiler/$version/tools/ilc"
-[[ -x "$ilc" ]] || {
-  echo "missing the .NET native compiler $version; get it with:" >&2
-  echo "  dotnet restore verification/Ores.Net.ActorImageProbe -r $rid" >&2
-  exit 2
-}
-sdk="$(cd "$root" && dotnet --version)"
-sdks="$(dotnet --list-sdks | awk -v want="$sdk" '$1 == want { sub(/^[^[]*\[/, ""); sub(/\]$/, ""); print; exit }')"
-csc="$sdks/$sdk/Roslyn/bincore/csc.dll"
-[[ -f "$csc" ]] || { echo "missing the C# compiler: $csc" >&2; exit 2; }
+. "$root/scripts/native-image-tools.sh"
 
 work="$(mktemp -d)"
 trap 'rm -rf -- "$work"' EXIT
-case "${ORESNET:-}" in
-  '') oresnet=(dotnet run --project "$root/compiler/Ores.Net.Compiler" -c Release --) ;;
-  *.dll) oresnet=(dotnet "$ORESNET") ;;
-  *) oresnet=("$ORESNET") ;;
-esac
 "${oresnet[@]}" emit-actor-image-csharp "$source" --out "$work/Actor.cs" "$@" >&2
 
-# Expected warnings: an actor without arithmetic, and one that compares a field with itself.
-# Fixed names, because the compilers and the linker record them in their output.
-cp "$root/native/actor-image/System.cs" "$root/native/actor-image/runtime-stubs.c" "$work/"
 cd "$work"
-dotnet "$csc" -nologo -noconfig -nostdlib -unsafe -nowarn:CS0219,CS1718 -optimize -target:library -deterministic \
-  -pathmap:"$PWD=/image" -runtimemetadataversion:v4.0.30319 -out:image.dll System.cs Actor.cs >&2
-"$ilc" image.dll --systemmodule image --nativelib -O --noscan -o image.o \
-  --exportsfile exports.txt --export-unmanaged-entrypoints --generateunmanagedentrypoints:image >&2
+native_object
 if [[ $rid == osx-* ]]; then
   cc -O2 -dynamiclib -o image image.o runtime-stubs.c -install_name @rpath/atto-actor-image \
     -Wl,-exported_symbols_list,exports.txt -Wl,-dead_strip -Wl,-x

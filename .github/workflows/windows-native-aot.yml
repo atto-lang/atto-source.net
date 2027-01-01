@@ -575,7 +575,7 @@ jobs:
           }
           $global:LASTEXITCODE = 0
           Write-Host 'WINDOWS_NET_NATIVE_AOT_STRICT_REM_MOD_GUEST_EXECUTED_42_MIN_ZERO'
-      - name: Execute checked Integer.pow and bitXor in Windows Native AOT
+      - name: Execute checked Integer.pow and bit_xor in Windows Native AOT
         shell: pwsh
         run: |
           $PSNativeCommandUseErrorActionPreference = $false

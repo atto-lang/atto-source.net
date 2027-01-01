@@ -101,11 +101,10 @@ public sealed class AttoDurableCanaryV1
         // At least one shard, and every shard at 10000.
         var target = (int)(((long)_table.ShardCount * _policy.StepsBps[_step] + AttoDeployRouteV1.Buckets - 1) / AttoDeployRouteV1.Buckets);
         adopted = true;
-        var until = Environment.TickCount64 + AttoDurableDeployTargetV1.WaitMilliseconds;
         for (var shard = 0; shard < target; shard++) {
             if (_moved.ContainsKey(shard)) continue;
             var from = _table.Placement(shard);
-            switch (_table.Move(shard, _candidates[shard % _candidates.Length], from.Epoch, AttoDurableDeployTargetV1.Left(until)).Status) {
+            switch (_table.Move(shard, _candidates[shard % _candidates.Length], from.Epoch).Status) {
                 case AttoDurableStatusV1.Ok: _moved.Add(shard, from.Owner); break;
                 case AttoDurableStatusV1.Busy: adopted = false; break; // the next tick tries again
                 default: return false;

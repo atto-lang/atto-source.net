@@ -551,6 +551,8 @@ public sealed class ActorRuntime : IDisposable, IAsyncDisposable
         internal ActorSpawnQuotaGate.Permit SpawnPermit;
         internal ActorSpawnQuotaGate? SpawnQuota;
         internal ActorWorkersSupervisor? Workers;
+        // Set if this actor does not run in the pool of its kind.
+        internal ActorDispatchDomains.OwnPool? OwnPool;
 
         internal ActorCell(ActorRuntime owner, ActorKind kind,
             ActorMailbox mailbox, ActorArena arena, ActorMessageHandler? handler,
@@ -815,20 +817,21 @@ public sealed class ActorRuntime : IDisposable, IAsyncDisposable
     }
 
     internal ActorRef SpawnUnderWorkers(ActorWorkersSupervisor supervisor, ActorKind kind,
-        ActorMessageHandler handler, int mailboxMessages = 0)
+        ActorMessageHandler handler, int mailboxMessages = 0, string? ownPool = null)
     {
         RequireHostPubSubAuthority("select source workers supervisor");
         ArgumentNullException.ThrowIfNull(supervisor);
-        return SpawnCore(kind, handler, null, workers: supervisor, mailboxMessages: mailboxMessages);
+        return SpawnCore(kind, handler, null, workers: supervisor, mailboxMessages: mailboxMessages, ownPool: ownPool);
     }
 
     /// <summary>Spawns for source code running on one of this runtime's own
     /// physical turns. The caller supplies the parent's supervisor.</summary>
-    internal ActorRef SpawnFromTurn(ActorWorkersSupervisor? supervisor, ActorKind kind, ActorMessageHandler handler)
+    internal ActorRef SpawnFromTurn(ActorWorkersSupervisor? supervisor, ActorKind kind, ActorMessageHandler handler,
+        string? ownPool = null)
     {
         if (!ReferenceEquals(s_currentRuntime, this))
             throw new System.Security.SecurityException("nested spawn requires a running actor turn");
-        return SpawnCore(kind, handler, null, workers: supervisor);
+        return SpawnCore(kind, handler, null, workers: supervisor, ownPool: ownPool);
     }
 
     internal ActorRef SpawnWithMailboxLimit(ActorKind kind, ActorMessageHandler handler, int mailboxMessages)
@@ -839,6 +842,11 @@ public sealed class ActorRuntime : IDisposable, IAsyncDisposable
 
     public ActorRef Spawn(ActorKind kind, ActorMessageHandler handler) =>
         SpawnCore(kind, handler, null);
+
+    /// <summary>Spawns an actor whose turns run on a carrier of its own, which
+    /// runs nothing else. <paramref name="name"/> names the thread.</summary>
+    internal ActorRef SpawnInOwnPool(ActorKind kind, string name, ActorMessageHandler handler) =>
+        SpawnCore(kind, handler, null, ownPool: name);
 
     // Explicit restricted native profile; the existing retainable API is unchanged.
     public ActorRef SpawnBorrowed(ActorKind kind, ActorBorrowedMessageHandler handler)
@@ -851,7 +859,7 @@ public sealed class ActorRuntime : IDisposable, IAsyncDisposable
 
     private ActorRef SpawnCore(ActorKind kind, ActorMessageHandler? handler,
         ActorIoReadyHandler? ioReadyHandler, ActorBorrowedMessageHandler? borrowedHandler = null,
-        ActorWorkersSupervisor? workers = null, int mailboxMessages = 0)
+        ActorWorkersSupervisor? workers = null, int mailboxMessages = 0, string? ownPool = null)
     {
         if (borrowedHandler is null) ArgumentNullException.ThrowIfNull(handler);
         Delegate selected = (Delegate?)borrowedHandler ?? handler!;
@@ -890,6 +898,7 @@ public sealed class ActorRuntime : IDisposable, IAsyncDisposable
             ActorSpawnQuotaGate.InitLease? init = null;
             ActorArena? arena = null;
             ActorMailbox? mailbox = null;
+            ActorDispatchDomains.OwnPool? own = null;
             try
             {
                 init = quota?.BeginInit(permit);
@@ -922,6 +931,7 @@ public sealed class ActorRuntime : IDisposable, IAsyncDisposable
                     cell.SpawnQuota = quota;
                     cell.Workers = workers;
                 }
+                if (ownPool is not null) own = cell.OwnPool = new(_domains, ownPool);
                 _actors.Add(candidateId, cell);
                 try
                 {
@@ -940,6 +950,7 @@ public sealed class ActorRuntime : IDisposable, IAsyncDisposable
             catch
             {
                 // Rollback must refund the native queued slab AND actor arena.
+                own?.Retire();
                 arena?.Dispose();
                 mailbox?.Dispose();
                 if (quota != null)
@@ -1256,6 +1267,9 @@ public sealed class ActorRuntime : IDisposable, IAsyncDisposable
 
     internal SocketReadinessReactor TimerReactor(ActorKind kind) => _domains.TimerReactor(kind);
 
+    /// <summary>Null for an actor that shares its carriers.</summary>
+    internal SocketReadinessReactor? OwnTimerReactor(ActorRef actor) => Lookup(actor).OwnPool?.TimerReactor;
+
     internal void RecordHttpActorWake(ActorContext context)
     {
         context.ValidateActiveTurn();
@@ -1371,7 +1385,8 @@ public sealed class ActorRuntime : IDisposable, IAsyncDisposable
         cell.Scheduled = 1;
         try
         {
-            if (_domains.TryDispatch(cell.Kind, cell.DispatchAction, cell.HomeLane, out _))
+            if (cell.OwnPool is { } own ? own.TryDispatch(cell.DispatchAction)
+                    : _domains.TryDispatch(cell.Kind, cell.DispatchAction, cell.HomeLane, out _))
                 return true;
         }
         catch
@@ -1680,6 +1695,7 @@ public sealed class ActorRuntime : IDisposable, IAsyncDisposable
                 _actors.Remove(cell.Reference.Id);
             TrackQuicRetirementLocked(cell.NativeQuic.Retired);
         }
+        cell.OwnPool?.Retire();
         // Logical retirement frees the registry slot. External owners may
         // still hold the native arena, so gate the terminal outcome on its
         // exact reclamation without blocking a carrier.

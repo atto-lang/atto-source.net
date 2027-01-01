@@ -19,11 +19,11 @@ test('standalone explanations do not fail raw-operation source checks',()=>{
 
 test('Box requires explicit ownership transfer and forbids raw handle forging',()=>{
  const b=sourceLines(source('box'));
- assert.match(b,/boxed<T>\(take! T value\)/);
+ assert.match(b,/boxed<T>\(rebind T value\)/);
  assert.match(b,/boxed_copy<T>\(T value\)/);
  assert.match(b,/replace_copy\(T next\)/);
  assert.match(b,/self\.slot = Some\(copy! next\)/);
- assert.match(b,/replace\(take! T next\)/);
+ assert.match(b,/replace\(rebind T next\)/);
  assert.match(b,/let Option<T> previous = take! self\.slot/);
  assert.match(b,/self\.slot = None/);
  assert.doesNotMatch(b,forbiddenRaw);

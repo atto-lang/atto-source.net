@@ -2,6 +2,7 @@
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <!-- Only the ordinary CLR host suite seeds the private u64 counter.
          The linked trimmed NativeAOT probe excludes that reflection test. -->
     <DefineConstants>$(DefineConstants);ENSEMBLE_SEQUENCE_BOUNDARY_HOST_TEST</DefineConstants>
@@ -34,9 +35,11 @@
     <Compile Include="../fixtures/actor-upgrade-v1/*.g.cs" LinkBase="actor-upgrade-v1" />
     <Compile Include="../fixtures/owned-generics-v1/*.g.cs" LinkBase="owned-generics-v1" />
     <Compile Include="../fixtures/owned-inverted-v1/*.g.cs" LinkBase="owned-inverted-v1" />
+    <Compile Include="../fixtures/event-sourced-actor-v1/*.g.cs" LinkBase="event-sourced-actor-v1" />
     <Content Include="../fixtures/owned-generics-v1/*" LinkBase="owned-generics-v1" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="../fixtures/owned-inverted-v1/*" LinkBase="owned-inverted-v1" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="../fixtures/actor-upgrade-v1/*" LinkBase="actor-upgrade-v1" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="../fixtures/event-sourced-actor-v1/*" LinkBase="event-sourced-actor-v1" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="../fixtures/actor-migration-v1/**/*" LinkBase="actor-migration-v1" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="GeneratedOverflowCounterActor.g.cs" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../elm-composition-rejections.json" Link="elm-composition-rejections.json"

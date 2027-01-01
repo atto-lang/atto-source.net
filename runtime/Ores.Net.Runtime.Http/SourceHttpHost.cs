@@ -29,18 +29,43 @@ public sealed class SourceHttpEnvironment
     private readonly object _inputGate = new();
     private SourceLineInput? _stdin;
     private readonly List<IDisposable> _processResources = [];
-    private readonly Dictionary<(long Site, long Task), SourceSelectPlan> _staticSelections = [];
+    private readonly Dictionary<(long Site, long Task), SourceSelectCursor> _staticSelections = [];
     private readonly List<SourceLocalActorRef> _localActors = [];
     private readonly List<SourceStageActorRef> _stageActors = [];
     private readonly List<SourceMailActorRef> _mailActors = [];
     private SourceActorDeploy? _deploy;
+    private volatile bool _succeeded; // main returned 0
     internal List<SourceMailActorRef> MailActorList => _mailActors;
+    /// <summary>The cohort of a compiled HTTP actor of the current program, if it can be deployed to.</summary>
+    internal static SourceHttpCohort? HttpCohort(string? name) => name is null ? null : CurrentEnvironment.Value?._deploy?.HttpCohort(name);
+
+    /// <summary>Whether a general actor runs code of this image, or is about to.</summary>
+    internal bool Runs(SourceActorImage image)
+    {
+        bool Uses(SourceActorVersion? version) => version is not null && image.Versions.Any(known => ReferenceEquals(known, version));
+        lock (_mailActors)
+            return _mailActors.Any(actor => actor.Observe() is { } state && (Uses(state.Version) || Uses(state.Next)));
+    }
     private readonly SourceMailQuiescence _mailQuiescence = new();
     private long _nextMailActor;
     private readonly List<ISourceChildTask> _childTasks = [];
     internal static readonly AsyncLocal<CancellationToken> TaskCancellation = new();
     internal static readonly AsyncLocal<long> TaskIdentity = new();
     internal static readonly AsyncLocal<SourceTaskScope?> TaskScope = new();
+    /// <summary>Whether cleanup runs, whose waits end with <see cref="CleanupCancellation"/>.</summary>
+    internal static readonly AsyncLocal<bool> Cleaning = new();
+    private static readonly TimeSpan CleanupTime = TimeSpan.FromSeconds(5);
+    private readonly CancellationTokenSource _cleanup = new();
+    private SocketReadinessReactor.Watch? _cleanupLimit;
+    private void LimitCleanup()
+    {
+        _cleanupLimit = _reactor.TryTimer(CleanupTime, _ => _cleanup.Cancel());
+        if (_cleanupLimit is null) _cleanup.CancelAfter(CleanupTime);
+    }
+    private readonly SourceThreads _threads = new(ReadCount("ATTO_THREADS", 0, SourceThreads.MaximumLimit) ?? 0);
+    internal static SourceThreads Threads => CurrentProcess()._threads;
+    internal static CancellationToken? CleanupCancellation => CurrentEnvironment.Value?._cleanup.Token;
+    internal static void ReportLine(string text) => _ = CurrentEnvironment.Value?._stderr?.WriteLineAsync(text, default);
     private long _nextTaskIdentity;
     private readonly List<SourceHttpListener> _listeners = [];
     private readonly object _listenerGate = new();
@@ -54,6 +79,37 @@ public sealed class SourceHttpEnvironment
         _workers = runtime.CreateWorkersSupervisor(SourceWorkersPolicy.ChildLimit());
         _stdout = stdout; _stderr = stderr; _scheduler = scheduler;
         _reactor = reactor; _rootCancellation = rootCancellation; _client = client; _tcp = tcp;
+    }
+
+    /// <summary>Runs actors for a host that saves their state, until <paramref name="main"/> ends.
+    /// The process stays the host's: a termination signal is left to it.</summary>
+    internal static async Task RunDurableActorsAsync(Func<SourceHttpEnvironment, Task> main) =>
+        await RunCoreAsync(() => main(CurrentProcess()), processIo: true, sourceErrors: true, durable: true).ConfigureAwait(false);
+
+    // Those whose retirement has not been seen yet. Unlike other actors they
+    // come and go with their keys, so the host keeps none that has ended.
+    private readonly HashSet<SourceMailActorRef> _durableActors = [];
+
+    internal SourceMailActorRef SpawnDurableActor(SourceActorVersion version, Func<SourceLocalActorContext, Task<SourceMailActorBehavior>> factory)
+    {
+        // Under the lock, so that its retirement cannot be reported first.
+        lock (_durableActors)
+        {
+            var actor = SourceMailActorRef.SpawnDurable(_runtime, _scheduler, version,
+                message => _ = _stderr?.WriteLineAsync(message, default), InProcessContext, factory,
+                ended => { lock (_durableActors) _durableActors.Remove(ended); });
+            _durableActors.Add(actor);
+            return actor;
+        }
+    }
+
+    private async Task RetireDurableActorsAsync()
+    {
+        SourceMailActorRef[] actors;
+        lock (_durableActors) actors = [.. _durableActors];
+        foreach (SourceMailActorRef actor in actors) actor.Abandon();
+        // How each one ended was reported to the host that saved it.
+        foreach (SourceMailActorRef actor in actors) await Task.WhenAny(actor.Done);
     }
 
     public static Task RunAsync(Func<Task> main) => RunCoreAsync(main, processIo: false);
@@ -90,13 +146,20 @@ public sealed class SourceHttpEnvironment
             bool terminated = await RunCoreAsync(async () =>
             {
                 try { result = await main(); }
-                catch (GuestThrowSignal failure)
+                catch (GuestSignal failure) when (failure is not GuestPanicSignal)
                 {
                     await ErrorLineAsync(failure.Error.Message);
                     result = 2;
                 }
+                if (CurrentEnvironment.Value is { } environment) environment._succeeded = result == 0;
             }, processIo, outboundHttp, tcpNetwork, sourceErrors: true);
             return terminated ? 143L : result;
+        }
+        // A panic does not count as a program that completed.
+        catch (GuestPanicSignal failure)
+        {
+            await Console.Error.WriteLineAsync(failure.Error.Message).ConfigureAwait(false);
+            return 2;
         }
         catch (SourceActorFailureException failure)
         {
@@ -114,7 +177,7 @@ public sealed class SourceHttpEnvironment
     }
 
     private static async Task<bool> RunCoreAsync(Func<Task> main, bool processIo, bool outboundHttp = false,
-        bool tcpNetwork = false, bool sourceErrors = false)
+        bool tcpNetwork = false, bool sourceErrors = false, bool durable = false)
     {
         ArgumentNullException.ThrowIfNull(main);
         var defaults = new ActorDispatcherOptions();
@@ -136,7 +199,7 @@ public sealed class SourceHttpEnvironment
         {
             runtime = new ActorRuntime(new ActorRuntimeOptions
             {
-                MaxActors = 4096,
+                MaxActors = durable ? 65_536 : 4096,
                 // A limit, not a reservation: a heap grows with use. LLVM and
                 // Cranelift give an actor the same 64 MiB.
                 ActorPersistentBytes = ActorArena.MaxArenaBytes - 64 * 1024,
@@ -147,9 +210,10 @@ public sealed class SourceHttpEnvironment
                     ControlWorkers = control,
                     SharedWorkers = shared ?? legacy ?? defaults.SharedWorkers,
                     PrivateWorkers = isolated ?? legacy ?? defaults.PrivateWorkers,
+                    OwnPools = ReadCount("ATTO_ISOLATED_ACTORS", 0, ActorDispatcherOptions.MaxOwnPools) ?? defaults.OwnPools,
                     CaptureTopology = receiptPath is not null,
                     SharedReactor = reactor,
-                    QueueCapacityPerDomain = 8192
+                    QueueCapacityPerDomain = durable ? 65_536 : 8192
                 }
             });
         }
@@ -180,7 +244,7 @@ public sealed class SourceHttpEnvironment
                     await SourceSchedulerReceipt.ReportFailureAsync("startup capture", failure).ConfigureAwait(false);
                 }
             }
-            terminated = await RunHostedAsync(main, processIo, outboundHttp, tcpNetwork, sourceErrors, runtime, reactor).ConfigureAwait(false);
+            terminated = await RunHostedAsync(main, processIo, outboundHttp, tcpNetwork, sourceErrors, durable, runtime, reactor).ConfigureAwait(false);
             completed = true;
         }
         catch (Exception failure) { guestFailure = ExceptionDispatchInfo.Capture(failure); }
@@ -235,7 +299,7 @@ public sealed class SourceHttpEnvironment
     internal const int MaximumSourceTasks = 4096;
 
     private static async Task<bool> RunHostedAsync(Func<Task> main, bool processIo, bool outboundHttp,
-        bool tcpNetwork, bool sourceErrors, ActorRuntime runtime, SocketReadinessReactor reactor)
+        bool tcpNetwork, bool sourceErrors, bool durable, ActorRuntime runtime, SocketReadinessReactor reactor)
     {
         // Every admitted source task can become ready in the same turn, next
         // to its scope's own completion. A smaller reservation would refuse a
@@ -267,10 +331,11 @@ public sealed class SourceHttpEnvironment
         // The OS signal publisher only publishes an event. The root
         // supervisor's carrier continuation owns listener cancellation and
         // physical retirement, just as it does for normal source shutdown.
-        using var terminate = PosixSignalRegistration.Create(PosixSignal.SIGTERM, context =>
+        using var terminate = durable ? null : PosixSignalRegistration.Create(PosixSignal.SIGTERM, context =>
         {
             context.Cancel = true;
             Volatile.Write(ref terminated, 1);
+            environment._interrupted = true;
             signal.TrySetResult();
         });
         Task mainTask = scheduler.Run(async () =>
@@ -293,7 +358,12 @@ public sealed class SourceHttpEnvironment
                 try { await environment.StopListenersAsync(); }
                 finally
                 {
-                    try { await environment.RetireSourceChildrenAsync(); }
+                    try
+                    {
+                        try { await environment.RetireSourceChildrenAsync(); }
+                        // Only a program that is told to stop leaves its threads behind.
+                        finally { await Task.WhenAny(environment._threads.WhenIdle(), signal.Task); }
+                    }
                     finally
                     {
                         try
@@ -312,14 +382,25 @@ public sealed class SourceHttpEnvironment
                 ? await Task.WhenAny(mainTask, signal.Task, stdout.Completion)
                 : await Task.WhenAny(mainTask, signal.Task, stdout.Completion, stderr.Completion);
             if (outcome != mainTask)
+            {
+                environment._interrupted = true;
+                environment.LimitCleanup();
                 await environment.StopListenersAsync();
+                environment.EndActorsIfInterrupted();
+            }
         });
-        try { await mainTask.ConfigureAwait(false); }
+        try
+        {
+            await mainTask.ConfigureAwait(false);
+            if (deployEndpoint is not null && environment._succeeded && Volatile.Read(ref terminated) == 0)
+                await deployEndpoint.ConfirmStartAsync().ConfigureAwait(false);
+        }
         finally
         {
             try { await monitor.ConfigureAwait(false); }
             finally
             {
+                if (environment._cleanupLimit is { } limit) reactor.Cancel(limit);
                 ExceptionDispatchInfo? failure = null;
                 IDisposable[] resources;
                 lock (environment._processResources)
@@ -342,16 +423,39 @@ public sealed class SourceHttpEnvironment
         return Volatile.Read(ref terminated) != 0;
     }
 
-    private static int? ReadConfiguredCarriers(string variable)
+    private static int? ReadConfiguredCarriers(string variable) =>
+        ReadCount(variable, 1, ActorDispatcherOptions.MaxWorkersPerDomain);
+
+    private static int? ReadCount(string variable, int minimum, int maximum)
     {
         string? configured = Environment.GetEnvironmentVariable(variable);
         if (configured is null)
             return null;
         if (!int.TryParse(configured, NumberStyles.None, CultureInfo.InvariantCulture, out int count) ||
-            count < 1 || count > ActorDispatcherOptions.MaxWorkersPerDomain)
-            throw new InvalidOperationException($"{variable} must be an integer between 1 and {ActorDispatcherOptions.MaxWorkersPerDomain}");
+            count < minimum || count > maximum)
+            throw new InvalidOperationException($"{variable} must be an integer between {minimum} and {maximum}");
         return count;
     }
+
+    // Set when the program ends because of a signal or a broken output.
+    private volatile bool _interrupted;
+
+    // Actors are interrupted once main has ended, whichever comes last.
+    private bool _endingActors;
+    private void EndActorsIfInterrupted(bool ending = false)
+    {
+        SourceMailActorRef[] actors;
+        lock (_mailActors)
+        {
+            _endingActors |= ending;
+            if (!_endingActors || !_interrupted) return;
+            actors = _mailActors.ToArray();
+        }
+        foreach (SourceMailActorRef actor in actors) actor.Interrupt();
+    }
+
+    internal static Task UntilStopped(Task task) => task.IsCompleted || CurrentEnvironment.Value is null ? task
+        : task.WaitAsync(CurrentSourceCancellation());
 
     private async Task StopListenersAsync()
     {
@@ -372,7 +476,14 @@ public sealed class SourceHttpEnvironment
     // generated code. A root call resolves its scheduler-owned context.
     public static Task PrintAsync(string text, SourceHttpMail? mail = null) =>
         (mail?.Output ?? CurrentEnvironment.Value?._stdout ??
-            throw new InvalidOperationException("stdout requires a source execution context")).WriteLineAsync(text, mail?.OutputCancellation ?? TaskCancellation.Value);
+            throw new InvalidOperationException("stdout requires a source execution context")).WriteLineAsync(text, mail?.OutputCancellation ?? OutputCancellation());
+
+    // Output is not a wait of the source, so a cancelled task still prints. A
+    // program or an actor that was told to end does so only while it cleans up.
+    private static CancellationToken OutputCancellation() => CurrentEnvironment.Value is not { } environment ? TaskCancellation.Value
+        : Cleaning.Value ? environment._cleanup.Token
+        : SourceMailActorRef.Running is { } actor ? actor.Ending
+        : ReferenceEquals(TaskScheduler.Current, environment._scheduler) ? environment._rootCancellation.Token : TaskCancellation.Value;
 
     public static Task WriteStreamTextAsync(string text) => WriteStreamTextAsync(text, CurrentSourceCancellation());
 
@@ -444,16 +555,14 @@ public sealed class SourceHttpEnvironment
     private static SourceSelectPlan StaticSelection(long site, SourceSelectCase[] cases)
     {
         SourceHttpEnvironment environment = CurrentProcess();
+        // Only whose turn it is outlives one run of the select. Its endpoints can be
+        // others the next time, as in a function that is called for several channels.
         lock (environment._staticSelections)
         {
             var key = (site, TaskIdentity.Value);
-            if (!environment._staticSelections.TryGetValue(key, out SourceSelectPlan? plan))
-            {
-                plan = CreateSelectPlan(cases);
-                environment._staticSelections.Add(key, plan);
-            }
-            else if (!plan.Matches(cases)) throw new InvalidOperationException("Static selection endpoint identity changed");
-            return plan;
+            if (!environment._staticSelections.TryGetValue(key, out SourceSelectCursor? cursor))
+                environment._staticSelections.Add(key, cursor = new SourceSelectCursor());
+            return SourceSelectPlan.ForOneRun(cases, cursor);
         }
     }
 
@@ -467,14 +576,30 @@ public sealed class SourceHttpEnvironment
 
     public static SourceChannel<T> CreateChannel<T>(long capacity)
     {
-        SourceHttpEnvironment environment = CurrentProcess();
-        var channel = new SourceChannel<T>(checked((int)capacity), retired =>
-        {
-            lock (environment._processResources) environment._processResources.Remove(retired);
-        });
-        lock (environment._processResources) environment._processResources.Add(channel);
-        return channel;
+        // Nothing to release at the end: every wait on a channel ends with its task.
+        _ = CurrentProcess();
+        return new SourceChannel<T>(checked((int)capacity));
     }
+
+    /// <summary>Starts a read or a write before returning. The enclosing task
+    /// scope owns it, and cancels it if it is still pending at the end.</summary>
+    internal static SourceTaskReady<T> StartPending<T>(Func<CancellationToken, Task<T>> operation)
+    {
+        SourceHttpEnvironment environment = CurrentProcess();
+        SourcePendingOperation<T> Create() => new(operation, CurrentSourceCancellation());
+        if (TaskScope.Value is { } scope) return scope.Admit(Create).Receipt;
+        lock (environment._childTasks)
+        {
+            environment._childTasks.RemoveAll(task => task.TryRetireJoined());
+            if (environment._childTasks.Count >= MaximumSourceTasks)
+                throw new InvalidOperationException("Source structured task scope exceeded its quota");
+            SourcePendingOperation<T> pending = Create();
+            environment._childTasks.Add(pending);
+            return pending.Receipt;
+        }
+    }
+
+
 
     public static async Task<SourceOperation<SourceTextTail, SourceIoError>> OpenTextTailAsync(string path, long window)
     {
@@ -543,13 +668,13 @@ public sealed class SourceHttpEnvironment
         {
             if (Volatile.Read(ref environment._stopping) == 0)
             {
-                environment._localActors.RemoveAll(child => environment.RetiredChild(child.GetDone()));
+                environment._localActors.RemoveAll(child => environment.RetiredChild(child.Done));
                 environment._localActors.Add(actor);
                 return actor;
             }
         }
         actor.Stop();
-        await actor.GetDone();
+        await actor.Done;
         throw new OperationCanceledException("Source root stopped during actor admission");
     }
 
@@ -598,7 +723,7 @@ public sealed class SourceHttpEnvironment
         lock (environment._mailActors)
         {
             if (Volatile.Read(ref environment._stopping) != 0) throw new OperationCanceledException("Source root stopped");
-            environment._mailActors.RemoveAll(child => environment.RetiredChild(child.GetDone()));
+            environment._mailActors.RemoveAll(child => environment.RetiredChild(child.Done));
             try
             {
                 long id = ++environment._nextMailActor;
@@ -696,6 +821,7 @@ public sealed class SourceHttpEnvironment
     public static SourceTaskHandle<T> StartTask<T>(Func<Task<T>> body, bool discard = false) =>
         StartOwnedTask([], body, discard);
 
+
     public static SourceTaskHandle<T> StartOwnedTask<T>(IReadOnlyList<ISourceTcpMove> moves,
         Func<Task<T>> body, bool discard = false)
     {
@@ -724,7 +850,7 @@ public sealed class SourceHttpEnvironment
                         move.MoveTo(owner, identity);
                         ++transferred;
                     }
-                    return new SourceTaskHandle<T>(environment._scheduler, body, CurrentSourceCancellation(), identity,
+                    return new SourceTaskHandle<T>(SourceMailActorRef.CurrentScheduler ?? environment._scheduler, body, CurrentSourceCancellation(), identity,
                         environment._tcp is null ? null : environment._tcp.RetireOwnerAsync, discard);
                 }
                 if (TaskScope.Value is { } scope) return scope.Admit(Create);
@@ -747,6 +873,14 @@ public sealed class SourceHttpEnvironment
         return new SourceTaskScope();
     }
 
+    /// <summary>For `task scope { }`: a failed task stops the code inside.</summary>
+    public static SourceTaskScope OpenStoppingScope()
+    {
+        CancellationToken outer = CurrentSourceCancellation();
+        outer.ThrowIfCancellationRequested();
+        return new SourceTaskScope(outer);
+    }
+
     private async Task RetireSourceChildrenAsync()
     {
         ISourceChildTask[] tasks;
@@ -760,6 +894,8 @@ public sealed class SourceHttpEnvironment
         foreach (ISourceChildTask task in tasks) task.Cancel();
         foreach (SourceStageActorRef stage in stages) stage.Stop();
         foreach (SourceLocalActorRef actor in actors) actor.Stop();
+        await RetireDurableActorsAsync();
+        EndActorsIfInterrupted(ending: true);
         try
         {
             // Reverse registration order: a child ends before the actor that
@@ -767,10 +903,10 @@ public sealed class SourceHttpEnvironment
             foreach (SourceMailActorRef actor in mailActors.Reverse())
             {
                 actor.Stop();
-                await Task.WhenAny(actor.GetDone());
+                await Task.WhenAny(actor.Done);
             }
-            await Task.WhenAll(actors.Select(actor => actor.GetDone()).Concat(stages.Select(stage => stage.GetDone()))
-                .Concat(mailActors.Select(actor => actor.GetDone())));
+            await Task.WhenAll(actors.Select(actor => actor.Done).Concat(stages.Select(stage => stage.GetDone()))
+                .Concat(mailActors.Select(actor => actor.Done)));
         }
         finally
         {
@@ -797,7 +933,7 @@ public sealed class SourceHttpEnvironment
     public static async Task CooperateAsync()
     {
         SourceHttpEnvironment environment = CurrentProcess();
-        if (!ReferenceEquals(TaskScheduler.Current, environment._scheduler))
+        if (!ReferenceEquals(TaskScheduler.Current, environment._scheduler) && SourceMailActorRef.Running is null)
             throw new InvalidOperationException("Cooperation requires the owning root scheduler");
         CancellationToken cancellation = CurrentSourceCancellation();
         cancellation.ThrowIfCancellationRequested();
@@ -814,7 +950,7 @@ public sealed class SourceHttpEnvironment
         cancellation.ThrowIfCancellationRequested();
         var completion = new TaskCompletionSource<SocketReadiness>(TaskCreationOptions.RunContinuationsAsynchronously);
         var reactor = TaskScheduler.Current is SourceStageActorRef.OperationScheduler helper
-            ? helper.TimerReactor : environment._reactor;
+            ? helper.TimerReactor : SourceMailActorRef.Current?.OwnTimerReactor ?? environment._reactor;
         var timer = reactor.TryTimer(TimeSpan.FromMilliseconds(milliseconds),
             state => completion.TrySetResult(state)) ??
             throw GuestResults.Throw(new GuestError("ResourceLimitError", "Source timer admission exhausted"));
@@ -1309,13 +1445,20 @@ public sealed class SourceHttpExchange
 public sealed class SourceHttpHandler
 {
     internal ActorHttpEndpoint Endpoint { get; }
+    /// <summary>Chooses the code of its actors, if the program can be deployed to.</summary>
+    internal SourceHttpCohort? Cohort { get; }
     internal int PoolSize { get; private set; }
     private long _created, _reused;
     private readonly object _poolGate = new();
     private SourceHttpActorPool? _pool;
     private ActorHttpServer? _poolOwner;
 
-    public SourceHttpHandler(ActorHttpEndpoint endpoint) => Endpoint = endpoint;
+    public SourceHttpHandler(ActorHttpEndpoint endpoint)
+    {
+        Endpoint = endpoint;
+        Cohort = SourceHttpEnvironment.HttpCohort(endpoint.SourceName);
+    }
+
     public bool Isolated => Endpoint.Kind == ActorKind.Private;
     public long Created => Interlocked.Read(ref _created);
     public long Reused => Interlocked.Read(ref _reused);

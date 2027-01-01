@@ -47,7 +47,7 @@ namespace System
 
     public class ParamArrayAttribute : Attribute { }
 
-    /// <summary>Only what a <c>"..."u8</c> constant needs. The array constructors are never called.</summary>
+    /// <summary>Only what a <c>"..."u8</c> constant and <c>fixed</c> need. The array constructors are never called.</summary>
     public readonly unsafe ref struct ReadOnlySpan<T>
     {
         private readonly void* _pointer;
@@ -57,6 +57,7 @@ namespace System
         public ReadOnlySpan(T[] array, int start, int length) { _pointer = null; _length = 0; }
         public int Length => _length;
         public byte* Pointer => (byte*)_pointer;
+        public ref readonly T GetPinnableReference() => ref *(T*)_pointer;
     }
 }
 
@@ -67,6 +68,8 @@ namespace System.Runtime.InteropServices
         public string EntryPoint;
         public Type[] CallConvs;
     }
+
+    public sealed class InAttribute : Attribute { }
 
     public enum LayoutKind { Sequential = 0 }
 

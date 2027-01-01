@@ -1,3 +1,5 @@
+using Ores.Net.Runtime.Deploy;
+
 namespace Ores.Net.Runtime.Http;
 
 /// <summary>A message type an actor receives, by definition. Two programs that
@@ -40,8 +42,10 @@ public sealed record SourceActorVersion(string Name, ActorKind Kind, bool Serial
     Func<SourceLocalActorContext, SourceMailActorBehavior> Resume,
     Func<SourceLocalActorContext, Task<SourceMailActorBehavior>> Restart,
     IReadOnlyList<SourceActorMigration> UpgradesFrom, IReadOnlyList<SourceActorMigration> DowngradesTo,
-    Func<string, Func<SourceLocalActorContext, Task<SourceMailActorBehavior>>>? Create = null)
+    Func<string, Func<SourceLocalActorContext, Task<SourceMailActorBehavior>>>? Create = null) : IAttoDurableCodeV1
 {
+    AttoDurableCodeV1 IAttoDurableCodeV1.DurableCode(string actorType) => new AttoDurableActorRuntimeV1.DurableCode(this, actorType);
+
     /// <summary>The names of the <c>init</c> parameters, for an operator.</summary>
     public IReadOnlyList<string>? InitialNames { get; init; }
     /// <summary><c>customer:String,count:int</c>, or <c>none</c>. A rollout can use an <c>int</c> or a <c>String</c>.</summary>

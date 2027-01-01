@@ -41,7 +41,7 @@ public sealed record ActorCodeGenerationV1(
     OresVmHost.ActorStateField[] Fields,
     IReadOnlySet<string> ConstantInitialized,
     IReadOnlyList<ActorStateBlockV1>? UpgradesFrom = null,
-    IReadOnlyList<ActorStateBlockV1>? DowngradesTo = null)
+    IReadOnlyList<ActorStateBlockV1>? DowngradesTo = null) : IAttoDurableCodeV1
 {
     /// <summary>LLVM-equal state_schema_id.</summary>
     public ulong StateSchemaId => ActorCodeRouteV1.Fnv1a64(StateDescriptor);
@@ -49,6 +49,8 @@ public sealed record ActorCodeGenerationV1(
     public ulong ProtocolId => ActorCodeRouteV1.Fnv1a64(ProtocolCanonical);
     /// <summary>LLVM-equal CONTROL contract id.</summary>
     public ulong ControlId => ActorCodeRouteV1.Fnv1a64(ControlCanonical);
+
+    AttoDurableCodeV1 IAttoDurableCodeV1.DurableCode(string actorType) => new AttoDurableIntCodeV1(this, actorType);
 }
 
 /// <summary>Result of one upgrade request; <see cref="Retired"/> is set only on Ok.</summary>

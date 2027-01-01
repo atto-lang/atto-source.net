@@ -26,6 +26,12 @@ internal sealed class SourceHttpActorPool : IAsyncDisposable
         internal ActorRef Actor;
         internal Task Termination = Task.CompletedTask;
         internal ActorHttpEndpoint? Incarnation;
+        /// <summary>What it runs. The version is null if the program cannot change it.</summary>
+        internal required ActorHttpEndpoint Code;
+        internal SourceHttpVersion? Version;
+        /// <summary>Gets no new requests, so that it can change to this version.</summary>
+        internal SourceHttpVersion? Next;
+        internal long DrainSince, NotBefore;
         internal HashSet<Invocation> Active { get; } = [];
         internal Dictionary<Guid, Delivery> Tokens { get; } = [];
         internal bool Retiring;
@@ -37,6 +43,8 @@ internal sealed class SourceHttpActorPool : IAsyncDisposable
     {
         internal Slot Slot { get; } = slot;
         internal HttpExchangeLease Lease { get; } = lease;
+        /// <summary>The worker keeps its code for as long as it has a request.</summary>
+        internal ActorHttpEndpoint Code { get; } = slot.Code;
         internal HttpExchangeTicket Ticket { get; } = ticket;
         internal Guid Initial { get; } = Guid.NewGuid();
         internal Guid Response { get; } = Guid.NewGuid();
@@ -86,7 +94,11 @@ internal sealed class SourceHttpActorPool : IAsyncDisposable
     private readonly object _gate = new();
     private readonly ActorRuntime _runtime;
     private readonly HostContinuationScheduler _scheduler;
+    private const int RetryMilliseconds = 1000;
     private readonly SourceHttpHandler _handler;
+    private readonly SourceHttpVersion? _version;
+    private readonly SourceHttpCohort? _cohort;
+    private int _credit;
     private readonly bool _ephemeral;
     private readonly SemaphoreSlim _permits;
     private readonly int _size, _logicalLimit;
@@ -96,8 +108,11 @@ internal sealed class SourceHttpActorPool : IAsyncDisposable
     private bool _closed;
 
     internal SourceHttpActorPool(ActorRuntime runtime, HostContinuationScheduler scheduler,
-        SourceHttpHandler handler, int size, bool ephemeral = false)
+        SourceHttpHandler handler, int size, bool ephemeral = false, SourceHttpVersion? version = null)
     {
+        // The one actor of an ephemeral pool has its version already.
+        _version = version;
+        _cohort = ephemeral ? null : handler.Cohort;
         _runtime = runtime;
         _scheduler = scheduler;
         _ephemeral = ephemeral;
@@ -107,6 +122,7 @@ internal sealed class SourceHttpActorPool : IAsyncDisposable
         _size = size;
         _logicalLimit = ephemeral || handler.Endpoint.SourceSerial ? 1 : 64;
         _permits = new SemaphoreSlim(checked(size * _logicalLimit), checked(size * _logicalLimit));
+        _cohort?.Add(this);
     }
 
     internal async Task DispatchAsync(HttpExchangeLease lease, CancellationToken cancellation)
@@ -119,7 +135,7 @@ internal sealed class SourceHttpActorPool : IAsyncDisposable
             invocation = await AcquireAsync(lease, cancellation);
             _runtime.PostHostMessage(invocation.Slot.Actor, invocation.Initial.ToByteArray());
             await lease.Completion.WaitAsync(cancellation);
-            if (_handler.Endpoint.SourceGeneralAsync)
+            if (invocation.Code.SourceGeneralAsync)
             {
                 await invocation.Finished.Task.WaitAsync(cancellation);
                 bool ended = invocation.Mail?.EndRequested ?? false;
@@ -141,7 +157,7 @@ internal sealed class SourceHttpActorPool : IAsyncDisposable
                 }
                 _runtime.PostHostMessage(invocation.Slot.Actor, invocation.Response.ToByteArray());
                 await invocation.Finished.Task.WaitAsync(cancellation);
-                retain = !_handler.Endpoint.SourceEndsAfterResponse;
+                retain = !invocation.Code.SourceEndsAfterResponse;
             }
         }
         finally
@@ -172,6 +188,7 @@ internal sealed class SourceHttpActorPool : IAsyncDisposable
                 {
                     HttpExchangeTicket ticket = lease.Admit(slot.Actor);
                     var invocation = new Invocation(this, slot, lease, ticket);
+                    lease.SourceVersion = slot.Version;
                     lease.BindSourceReceive(invocation);
                     slot.Active.Add(invocation);
                     slot.Tokens.Add(invocation.Initial, new Delivery(invocation, Phase.Initial));
@@ -189,8 +206,9 @@ internal sealed class SourceHttpActorPool : IAsyncDisposable
     {
         if (_slots.Count < _size)
         {
-            var slot = new Slot();
-            slot.Actor = _runtime.Spawn(_handler.Endpoint.Kind, (context, bytes) => Receive(slot, context, bytes));
+            SourceHttpVersion? version = _cohort is null ? _version : ChooseNew(_cohort);
+            var slot = new Slot { Code = version?.Endpoint ?? _handler.Endpoint, Version = version };
+            slot.Actor = _runtime.Spawn(slot.Code.Kind, (context, bytes) => Receive(slot, context, bytes));
             slot.Termination = _runtime.ObserveTermination(slot.Actor);
             _slots.Add(slot);
             _handler.RecordCreation();
@@ -200,12 +218,84 @@ internal sealed class SourceHttpActorPool : IAsyncDisposable
         {
             int index = (_nextSlot + offset) % _slots.Count;
             Slot slot = _slots[index];
-            if (slot.Retiring || slot.Active.Count >= _logicalLimit) continue;
+            if (slot.Retiring || slot.Next is not null || slot.Active.Count >= _logicalLimit) continue;
             _nextSlot = (index + 1) % _slots.Count;
             _handler.RecordReuse();
             return slot;
         }
         return null;
+    }
+
+    // ---- Changing the code of the workers. ----
+
+    // Caller holds _gate. The version of a new worker, so that a full pool has
+    // the right number of each. Workers that end after each request never fill
+    // the pool, and so the same share of them gets the candidate.
+    private SourceHttpVersion ChooseNew(SourceHttpCohort cohort)
+    {
+        SourceHttpRollout rollout = cohort.Rollout;
+        if (rollout.Candidate is not { } candidate || rollout.Bps == 0 || cohort.Failing) return rollout.Stable;
+        int share = rollout.Share(_size), live = 0, running = 0;
+        foreach (Slot slot in _slots)
+        {
+            if (slot.Retiring) continue;
+            ++live;
+            if (ReferenceEquals(slot.Next ?? slot.Version, candidate)) ++running;
+        }
+        if (running >= share) return rollout.Stable;
+        return live - running >= _size - share || SourceHttpCohort.Due(ref _credit, rollout.Bps) ? candidate : rollout.Stable;
+    }
+
+    internal SourceHttpMembers Settle() { lock (_gate) return SettleLocked(); }
+
+    internal bool Runs(SourceHttpVersion version)
+    {
+        lock (_gate) return _slots.Any(slot => ReferenceEquals(slot.Version, version) || ReferenceEquals(slot.Next, version));
+    }
+
+    // Caller holds _gate. Idle workers switch at once. Busy ones take turns to
+    // refuse new requests, until they are idle or have had enough time.
+    private SourceHttpMembers SettleLocked()
+    {
+        if (_cohort is not { } cohort) return default;
+        SourceHttpRollout rollout = cohort.Rollout;
+        SourceHttpVersion? candidate = rollout.Candidate;
+        Slot[] live = [.. _slots.Where(slot => !slot.Retiring)];
+        bool On(Slot slot) => candidate is not null && ReferenceEquals(slot.Version, candidate);
+        int share = rollout.Share(_size);
+        share = Math.Clamp(live.Count(On), Math.Max(0, live.Length - (_size - share)), share);
+        // Those that run the candidate keep it first, then those on the way to it, then idle ones.
+        Slot[] order = [.. live.OrderBy(slot => On(slot) ? slot.Active.Count != 0 ? 0 : 1 :
+            candidate is not null && ReferenceEquals(slot.Next, candidate) ? 2 : slot.Active.Count == 0 ? 3 : 4)];
+        long now = Environment.TickCount64;
+        bool changed = false;
+        int onStable = 0, onCandidate = 0;
+        for (int at = 0; at < order.Length; ++at)
+        {
+            Slot slot = order[at];
+            SourceHttpVersion right = at < share ? candidate! : rollout.Stable;
+            if (slot.Next is not null && !ReferenceEquals(slot.Next, right)) (slot.Next, changed) = (null, true);
+            // No further worker tries a version that has failed already.
+            if (!ReferenceEquals(slot.Version, right) && slot.Active.Count == 0 && !(at < share && cohort.Failing))
+            {
+                if (slot.Incarnation is { } worker) slot.Incarnation = slot.Version!.Move(right, worker);
+                (slot.Version, slot.Code, slot.Next, changed) = (right, right.Endpoint, null, true);
+            }
+            if (ReferenceEquals(slot.Version, right)) { if (at < share) ++onCandidate; else ++onStable; }
+            else if (slot.Next is not null && now - slot.DrainSince >= (long)cohort.Drain.TotalMilliseconds)
+                (slot.Next, slot.NotBefore, changed) = (null, now + RetryMilliseconds, true);
+        }
+        if (onStable + onCandidate != order.Length && !order.Any(slot => slot.Next is not null))
+            for (int at = 0; at < order.Length; ++at)
+            {
+                Slot slot = order[at];
+                SourceHttpVersion right = at < share ? candidate! : rollout.Stable;
+                if (ReferenceEquals(slot.Version, right) || now < slot.NotBefore || at < share && cohort.Failing) continue;
+                (slot.Next, slot.DrainSince) = (right, now);
+                break;
+            }
+        if (changed) SignalChanged();
+        return new(live.Length - share, share, live.Length - share - onStable, share - onCandidate);
     }
 
     private void Receive(Slot slot, ActorContext context, ReadOnlyMemory<byte> bytes)
@@ -231,7 +321,7 @@ internal sealed class SourceHttpActorPool : IAsyncDisposable
                     if (invocation.Delivered) throw new InvalidOperationException("Duplicate HTTP receive");
                     invocation.Delivered = true;
                     invocation.Claimed = ActorHttpExchange.Claim(context, invocation.Ticket);
-                    slot.Incarnation ??= _handler.Endpoint.CreateSourceIncarnation?.Invoke() ?? _handler.Endpoint;
+                    slot.Incarnation ??= slot.Code.CreateSourceIncarnation?.Invoke(null) ?? slot.Code;
                     slot.Incarnation.Handle(context, invocation.Claimed);
                     break;
                 case Phase.Timer:
@@ -255,7 +345,7 @@ internal sealed class SourceHttpActorPool : IAsyncDisposable
                             new InvalidOperationException("Pooled receive continuation failed")));
                     break;
             }
-            if (_handler.Endpoint.SourceGeneralAsync)
+            if (invocation.Code.SourceGeneralAsync)
                 CheckLogicalCompletion(invocation, context);
         }
         catch (Exception failure)
@@ -445,6 +535,7 @@ internal sealed class SourceHttpActorPool : IAsyncDisposable
         lock (_gate)
         {
             invocation.Slot.Active.Remove(invocation);
+            if (invocation.Slot is { Next: not null, Active.Count: 0 }) SettleLocked();
             SignalChanged();
         }
     }
@@ -512,6 +603,7 @@ internal sealed class SourceHttpActorPool : IAsyncDisposable
             slots = _slots.ToArray();
             SignalChanged();
         }
+        _cohort?.Remove(this);
         await Task.WhenAll(slots.Select(RetireSlotAsync));
         _permits.Dispose();
     }

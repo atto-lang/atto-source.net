@@ -30,7 +30,8 @@ function check(inputs, guest) {
   const exports = {};
   for (const name of names) {
     const src = inputs[name];
-    if (!src.includes(`define module ${name} as`))
+    // The shared library names its module in lower case; the guest picks its own import name.
+    if (!src.includes(`define module ${name.toLowerCase()} as`))
       fail("module identity mismatch " + name);
     if (/java:|do-java|csharp:|\bReflection\.Emit\b/.test(src))
       fail("host island in " + name);

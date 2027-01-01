@@ -603,9 +603,9 @@ public static partial class OresParser
                     "div_trunc" => "DivTrunc",
                     "rem" => "Rem",
                     "mod" => "Mod",
-                    "bitAnd" => "&",
-                    "bitOr" => "|",
-                    "bitXor" => "^",
+                    "bit_and" => "&",
+                    "bit_or" => "|",
+                    "bit_xor" => "^",
                     _ => throw NotArithmetic(),
                 };
                 _at += 3;

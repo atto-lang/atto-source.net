@@ -21,6 +21,9 @@ public abstract class SourceActorState
     private bool _dirty, _released;
     private readonly SourceActorTargets?[] _targets;
     private readonly object?[]? _stored;
+    // The elements of an array field are objects of the program, as in any
+    // receive. The cell only says that the field has an array.
+    private readonly SourceStateArray?[] _arrays, _committedArrays;
 
     /// <summary>The stored values of a failed incarnation are already in place.</summary>
     public bool Restarted { get; }
@@ -39,6 +42,8 @@ public abstract class SourceActorState
         _text = new ActorArenaHandle?[fields * 2];
         _textWritten = new bool[fields];
         _targets = new SourceActorTargets?[fields];
+        _arrays = new SourceStateArray?[fields];
+        _committedArrays = new SourceStateArray?[fields];
         _stored = context.Stored;
         Restarted = context.Restarted;
     }
@@ -70,6 +75,13 @@ public abstract class SourceActorState
         if (!_dirty) return;
         _dirty = false;
         Array.Clear(_textWritten);
+        for (int field = 0; field < _count; ++field)
+        {
+            SourceStateArray? now = _arrays[field], before = _committedArrays[field];
+            if (!ReferenceEquals(now, before)) before?.Detach();
+            _committedArrays[field] = now;
+            now?.Commit();
+        }
     }
 
     internal void Rollback(ActorContext turn)
@@ -77,6 +89,13 @@ public abstract class SourceActorState
         if (!_dirty) return;
         Copy(turn, _undo, _cells);
         Array.Clear(_targets);
+        for (int field = 0; field < _count; ++field)
+        {
+            SourceStateArray? now = _arrays[field], before = _committedArrays[field];
+            if (!ReferenceEquals(now, before)) now?.Detach();
+            _arrays[field] = before;
+            before?.Rollback();
+        }
         Commit();
     }
 
@@ -108,6 +127,27 @@ public abstract class SourceActorState
         WriteText(field, value.Encode());
         _targets[field] = value;
     }
+
+    // Loops read the field for each element, so this does not go to the arena.
+    protected SourceStateArray ReadArray(int field)
+    {
+        _ = Turn;
+        return _arrays[field] ?? throw new InvalidOperationException("State read before initialization");
+    }
+
+    /// <summary>The state becomes the owner of <paramref name="value"/>. The array
+    /// it replaces stays until the turn commits.</summary>
+    protected void WriteArray(int field, SourceStateArray value)
+    {
+        ArgumentNullException.ThrowIfNull(value);
+        value.Attach(this);
+        WriteInt(field, 0);
+        SourceStateArray? old = _arrays[field];
+        if (!ReferenceEquals(old, _committedArrays[field])) old?.Detach();
+        _arrays[field] = value;
+    }
+
+    internal void ChangingArray() => BeforeWrite();
 
     protected string ReadText(int field)
     {
@@ -156,7 +196,7 @@ public abstract class SourceActorState
         {
             var values = new object?[_count];
             for (int field = 0; field < _count; ++field)
-                values[field] = IsText(field) ? ReadText(field) : ReadInt(field);
+                values[field] = _arrays[field] is not null ? StoreArray(field) : IsText(field) ? ReadText(field) : ReadInt(field);
             return values;
         }
         finally { Exit(); }
@@ -172,6 +212,7 @@ public abstract class SourceActorState
             for (int field = 0; field < _count; ++field)
                 if (values[field] is string text) WriteText(field, text);
                 else if (values[field] is long value) WriteInt(field, value);
+                else if (values[field] is long[][] columns) LoadArray(field, columns);
             Commit();
         }
         finally { Exit(); }
@@ -184,11 +225,18 @@ public abstract class SourceActorState
         _released = true;
         for (int i = _text.Length - 1; i >= 0; --i)
             if (_text[i] is { } text) { turn.ReleasePersistent(text); _text[i] = null; }
+        Array.Clear(_arrays);
+        Array.Clear(_committedArrays);
         turn.ReleasePersistent(_undo);
         turn.ReleasePersistent(_cells);
     }
 
     protected abstract bool IsText(int field);
+
+    /// <summary>The elements of an array field as numbers, one array per column.
+    /// A new version of the program has array types of its own.</summary>
+    protected virtual long[][] StoreArray(int field) => throw new InvalidOperationException("The field is no array");
+    protected virtual void LoadArray(int field, long[][] columns) => throw new InvalidOperationException("The field is no array");
 
     private ActorContext Turn => _turn ??
         throw new InvalidOperationException("Actor state is accessible only inside its owning state guard");

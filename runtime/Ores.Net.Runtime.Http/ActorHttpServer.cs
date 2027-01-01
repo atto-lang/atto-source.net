@@ -12,8 +12,14 @@ public sealed record ActorHttpEndpoint(ActorKind Kind, Action<ActorContext, Acto
     /// <summary>Source self.end retires a reused handler after its successful response.</summary>
     public bool SourceEndsAfterResponse { get; init; }
     /// <summary>Optional compiled incarnation constructor. It executes on
-    /// the owning actor's first physical turn and binds private state.</summary>
-    public Func<ActorHttpEndpoint>? CreateSourceIncarnation { get; init; }
+    /// the owning actor's first physical turn and binds private state. An actor
+    /// that changes its code gives its stored values, in the order of the new
+    /// version's fields, and does not start again.</summary>
+    public Func<object?[]?, ActorHttpEndpoint>? CreateSourceIncarnation { get; init; }
+    /// <summary>The values of an incarnation's state fields, in their order.</summary>
+    public Func<object?[]>? SourceState { get; init; }
+    /// <summary>The name of the compiled actor.</summary>
+    public string? SourceName { get; init; }
     public bool SourceSerial { get; init; }
     public bool SourceGeneralAsync { get; init; }
 
@@ -353,6 +359,7 @@ public sealed class ActorHttpServer : IAsyncDisposable
         HttpExchangeLease? lease = null; ActorRef actor = default; byte[]? body = null;
         SourceHttpExchange? sourceExchange = null;
         SourceHttpHandler? sourceHandler = null;
+        SourceHttpVersion? fresh = null;
         Task rootTermination = Task.CompletedTask;
         Task responseContinuation = Task.CompletedTask;
         lock (_retirementGate) _requestAdmissions.Add(http, null);
@@ -387,6 +394,8 @@ public sealed class ActorHttpServer : IAsyncDisposable
                 endpoint = sourceHandler.Endpoint;
                 if (sourceHandler.PoolSize != 0)
                     lock (_retirementGate) _sourcePools.Add(sourceHandler);
+                else if (sourceHandler.Cohort is { } cohort)
+                    endpoint = (fresh = cohort.EnterFresh()).Endpoint;
             }
             else endpoint = _resolve!(http.Method, http.Path);
             ArgumentNullException.ThrowIfNull(endpoint);
@@ -394,18 +403,20 @@ public sealed class ActorHttpServer : IAsyncDisposable
             if (endpoint.Kind is not (ActorKind.Private or ActorKind.Shared))
                 throw new ArgumentException("HTTP route requires a shared or isolated actor");
             lease = new HttpExchangeLease(_actors, _scheduler, http, body, _options.MaxResponseBytes, timeout.Token,
-                transportReady, metadata);
+                transportReady, metadata) { SourceVersion = fresh };
             lock (_retirementGate) _requestAdmissions[http] = lease;
             body = null;
             if (sourceHandler?.PoolSize > 0)
             {
                 await sourceHandler.GetPool(_actors, _scheduler, this).DispatchAsync(lease, timeout.Token);
+                Answered(null);
                 return;
             }
             if (sourceHandler is not null && endpoint.SourceGeneralAsync)
             {
-                await using var fresh = new SourceHttpActorPool(_actors, _scheduler, sourceHandler, 1, ephemeral: true);
-                await fresh.DispatchAsync(lease, timeout.Token);
+                await using var single = new SourceHttpActorPool(_actors, _scheduler, sourceHandler, 1, ephemeral: true, fresh);
+                await single.DispatchAsync(lease, timeout.Token);
+                Answered(null);
                 return;
             }
             HttpExchangeTicket? ticket = null;
@@ -430,7 +441,7 @@ public sealed class ActorHttpServer : IAsyncDisposable
                 dispatched = true;
                 try
                 {
-                    incarnation = endpoint.CreateSourceIncarnation?.Invoke() ?? endpoint;
+                    incarnation = endpoint.CreateSourceIncarnation?.Invoke(null) ?? endpoint;
                     incarnation.Handle(context, ActorHttpExchange.Claim(context, ticket!));
                 }
                 catch (Exception failure) { lease.Fail(failure); throw; }
@@ -442,6 +453,7 @@ public sealed class ActorHttpServer : IAsyncDisposable
             if (responseTicket is not null)
                 responseContinuation = EnqueueResponseContinuationAsync(lease, actor, responseTicket, timeout.Token);
             await lease.Completion.WaitAsync(timeout.Token);
+            Answered(null);
         }
         catch (HttpFramingException failure)
         {
@@ -451,11 +463,13 @@ public sealed class ActorHttpServer : IAsyncDisposable
         catch (EndOfStreamException failure) { http.ForceClose(); sourceExchange?.CompleteDirect(failure); }
         catch (OperationCanceledException failure)
         {
+            Answered(failure);
             sourceExchange?.CompleteDirect(failure);
             await ErrorAsync(http, lease is null ? 408 : 504);
         }
         catch (Exception failure)
         {
+            Answered(failure);
             sourceExchange?.CompleteDirect(failure);
             await ErrorAsync(http, 500);
         }
@@ -477,10 +491,23 @@ public sealed class ActorHttpServer : IAsyncDisposable
                 // released the socket for a new exchange. Keep this request's
                 // admission until both actor generations physically retire.
                 transportReady.TrySetResult(http.CanReuse);
+                fresh?.Leave();
                 await RetireAsync(sourceHandler is not null && (sourceHandler.PoolSize > 0 ||
-                    sourceHandler.Endpoint.SourceGeneralAsync) ? null : lease, actor,
+                    (fresh?.Endpoint ?? sourceHandler.Endpoint).SourceGeneralAsync) ? null : lease, actor,
                     rootTermination, responseContinuation, timeout, http);
             }
+        }
+
+        // For a canary. An answer below 500 is a good one. A client that left,
+        // and a server that stops, say nothing about the code.
+        void Answered(Exception? failure)
+        {
+            if (lease?.SourceVersion is not { } version || sourceHandler?.Cohort is not { } cohort) return;
+            // An actor may stay after its answer until the deadline.
+            Exception? first = lease.Completion.Exception?.InnerException ??
+                (failure is OperationCanceledException && lease.Completion.IsCompletedSuccessfully ? null : failure);
+            if (first is IOException or System.Net.Sockets.SocketException || _stopping.IsCancellationRequested) return;
+            cohort.Answered(version, first is null && lease.ResponseStatus < 500);
         }
     }
 

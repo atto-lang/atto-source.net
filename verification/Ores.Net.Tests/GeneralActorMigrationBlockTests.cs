@@ -13,6 +13,7 @@ internal static class GeneralActorMigrationBlockTests
     private static string Program(string state, string blocks) => $$"""
         define enum Mode { Idle, Busy }
         define enum Shape { Dot, Named { name: String, size: int } }
+        define enum Link { Nobody, To { sink: ActorRef<Sink>, tries: int } }
         define actor Sink as
           receive(ActorMail<int> mail): void { return; }
         end
@@ -23,6 +24,8 @@ internal static class GeneralActorMigrationBlockTests
         end
         fnc helper(int value) -> int { return value; }
         fnc same<T>(T value): T { return value; }
+        susp fnc later(int value): int { await process.sleep_async(1); return value; }
+        susp fnc ready(): bool { return true; }
         pub susp fnc main(): int { return 0; }
         """;
 
@@ -80,6 +83,27 @@ internal static class GeneralActorMigrationBlockTests
             }
             """), "built[1] = values[1];", "built[2] = values[3];", "built[2] = values[2];");
 
+        // An ActorRef moves into an enum, and from one enum to another.
+        Accepted("let Link link = Link.Nobody;", """
+            upgrade from (ActorRef<Sink> sink, int tries) as |old, s| -> {
+              s.link = Link.To { sink: old.sink, tries: old.tries };
+            }
+            """);
+        Accepted("let Link link = Link.Nobody; let int tries = 0;", """
+            upgrade from (Link link) as |old, s| -> {
+              s.tries = match old.link over on Link.Nobody -> 0, on Link.To { sink, tries } -> tries end;
+            }
+            """);
+
+        // No literal names an actor, and only a general actor has a number to store.
+        Refused("let Link link = Link.To { sink: 1, tries: 1 };", "", "NET_NOMINAL_INIT");
+        foreach (string actor in new[] { "", "define isolated actor Old receives int as receive(int value): void { return; } end" })
+        {
+            try { OresStructuredParser.EmitOwnedNominalCSharp(actor + " define enum Link { To { one: ActorRef<Old> } } pub fnc main(): int { return 0; }"); }
+            catch (FormatException failure) when (failure.Message.Contains("ActorRef of a general actor", StringComparison.Ordinal)) { continue; }
+            throw new Exception("accepted an enum with the address of: " + actor);
+        }
+
         // A literal counts only while no start hook replaces it.
         static string Started(string body) => $$"""
             let int total = 0; let int origin = -7; let bool open = true; let String label = "a";
@@ -113,6 +137,11 @@ internal static class GeneralActorMigrationBlockTests
             (Full, "s.total = old.label.length();", "E_UPGRADE_MIGRATE_IMPURE"),
             (Full, "s.total = self.total;", "E_UPGRADE_MIGRATE_IMPURE"),
             (Full, "s.total = old;", "E_UPGRADE_MIGRATE_IMPURE"),
+            // A block runs between two turns, so nothing in it may wait.
+            (Full, "s.total = await later(old.count);", "E_UPGRADE_MIGRATE_IMPURE"),
+            (Full, "s.total = if await ready() then old.count else 0 fi;", "E_UPGRADE_MIGRATE_IMPURE"),
+            (Full, "await process.sleep_async(1);", "E_UPGRADE_MIGRATE_IMPURE"),
+            (Full, "drop! old.count; await process.sleep_async(1);", "E_UPGRADE_MIGRATE_IMPURE"),
             (Full, "s.total = old.count |> helper();", "E_UPGRADE_MIGRATE_IMPURE"),
             (Full, "s.total = (helper)(old.count);", "E_UPGRADE_MIGRATE_IMPURE"),
             (Full, "s.total = same<int>(old.count);", "E_UPGRADE_MIGRATE_IMPURE"),

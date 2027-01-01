@@ -43,7 +43,7 @@ const jobs = {total_count:2,jobs:[
       "Execute shared five-backend native.add source in real Windows Native AOT",
       "Execute shared native.precedence in Windows Native AOT",
       "Execute typed Integer.rem guest in Windows Native AOT",
-      "Execute checked Integer.pow and bitXor in Windows Native AOT",
+      "Execute checked Integer.pow and bit_xor in Windows Native AOT",
       "Emit exact-head Windows Native AOT run receipt",
       "Upload exact-head Windows Native AOT receipt",
       "Upload signed64 remainder native executables",
@@ -193,7 +193,7 @@ test("current Windows native guest and artifact stages are mandatory",()=> {
     "Execute authorized CLR Abs and Max through Windows Native AOT",
     "Execute canonical .atto signed relational source in Windows Native AOT",
     "Execute typed Integer.rem guest in Windows Native AOT",
-    "Execute checked Integer.pow and bitXor in Windows Native AOT",
+    "Execute checked Integer.pow and bit_xor in Windows Native AOT",
     "Upload signed64 remainder native executables"
   ]) {
     const sample=copy(jobs);

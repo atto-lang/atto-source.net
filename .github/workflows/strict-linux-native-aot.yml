@@ -322,7 +322,7 @@ jobs:
           test "$mod_status" -eq 70
           test "$mod_output" = "Oreslang division by zero"
           echo 'LINUX_NET_NATIVE_AOT_STRICT_REM_MOD_GUEST_EXECUTED_42_MIN_ZERO'
-      - name: Execute compiled guest Integer.pow and bitXor in Linux Native AOT
+      - name: Execute compiled guest Integer.pow and bit_xor in Linux Native AOT
         shell: bash
         run: |
           set -euo pipefail

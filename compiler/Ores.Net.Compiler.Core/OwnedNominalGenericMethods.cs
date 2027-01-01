@@ -12,13 +12,15 @@ public static partial class OresStructuredParser
         private void ReadGenericMethod(Class owner, bool isPublic, bool isStatic, bool suspend)
         {
             string name = Name();
-            if (!TryReadTypeParameters(out string[] parameters, out HashSet<string> comparable))
+            if (!TryReadTypeParameters(out string[] parameters, out Dictionary<string, string> limits))
                 throw Error("LIFETIME", "a method cannot have a named lifetime");
+            if (limits.ContainsValue("Sendable"))
+                throw Error("GENERIC", $"only a function can limit a type parameter to Sendable: calls of {name} are checked instead");
             if (parameters.FirstOrDefault(parameter => owner.TypeArguments?.ContainsKey(parameter) == true) is { } outer)
                 throw Error("GENERIC", $"{name} cannot use {outer} again, because it is a type parameter of the class");
             var template = new Template(TemplateKind.Function, currentScope, index, parameters, isPublic, suspend)
             {
-                Comparable = comparable, Owner = owner, Static = isStatic,
+                Limits = limits, Owner = owner, Static = isStatic,
             };
             SkipCallable();
             template.End = index;

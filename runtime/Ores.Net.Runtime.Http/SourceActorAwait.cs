@@ -60,11 +60,7 @@ public readonly struct SourceActorCooperate(SourceHttpMail mail)
 /// root scheduler as their TaskScheduler. Neither path blocks a carrier.</summary>
 internal static class SourceImplicitAwait
 {
-    internal static T Unowned<T>(T task) where T : Task
-    {
-        SourceMailActorRef.HoldCurrentTurn();
-        return task;
-    }
+    internal static void Unowned(Task task, Action continuation) => SourceMailActorRef.HoldCurrentTurn(task, continuation);
 }
 
 public readonly struct SourceContextAwait(Task task, SourceHttpMail? mail)
@@ -77,12 +73,12 @@ public readonly struct SourceContextAwait(Task task, SourceHttpMail? mail)
         public void GetResult() => GuestAwaitResults.ObserveCompleted(task);
         public void OnCompleted(Action continuation)
         {
-            if (mail is null) SourceImplicitAwait.Unowned(task).GetAwaiter().OnCompleted(continuation);
+            if (mail is null) SourceImplicitAwait.Unowned(task, continuation);
             else mail.ScheduleAwait(task, continuation);
         }
         public void UnsafeOnCompleted(Action continuation)
         {
-            if (mail is null) SourceImplicitAwait.Unowned(task).GetAwaiter().UnsafeOnCompleted(continuation);
+            if (mail is null) SourceImplicitAwait.Unowned(task, continuation);
             else mail.ScheduleAwait(task, continuation);
         }
     }
@@ -98,12 +94,12 @@ public readonly struct SourceContextAwait<T>(Task<T> task, SourceHttpMail? mail)
         public T GetResult() => GuestAwaitResults.ReadCompleted(task);
         public void OnCompleted(Action continuation)
         {
-            if (mail is null) SourceImplicitAwait.Unowned(task).GetAwaiter().OnCompleted(continuation);
+            if (mail is null) SourceImplicitAwait.Unowned(task, continuation);
             else mail.ScheduleAwait(task, continuation);
         }
         public void UnsafeOnCompleted(Action continuation)
         {
-            if (mail is null) SourceImplicitAwait.Unowned(task).GetAwaiter().UnsafeOnCompleted(continuation);
+            if (mail is null) SourceImplicitAwait.Unowned(task, continuation);
             else mail.ScheduleAwait(task, continuation);
         }
     }

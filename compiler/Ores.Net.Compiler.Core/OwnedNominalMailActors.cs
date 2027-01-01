@@ -12,6 +12,7 @@ public static partial class OresStructuredParser
         private static readonly NominalType SendAckType = new("$SendAck");
         private static readonly NominalType SendErrorType = new("$SendError");
         private readonly HashSet<string> mailActorKeys = new(StringComparer.Ordinal);
+        private bool HasActors => localActors.Count != 0 || httpActors.Count != 0 || mailActorKeys.Count != 0;
         private readonly Dictionary<string, (SourceScope Scope, int At)> forwardActors = new(StringComparer.Ordinal);
         private readonly Dictionary<string, Dictionary<string, Method>> mailHelpers = new(StringComparer.Ordinal);
         private readonly Dictionary<string, Class> attachedStates = new(StringComparer.Ordinal);
@@ -28,6 +29,9 @@ public static partial class OresStructuredParser
         // loop, so the list is completed at the end of the function.
         private readonly List<(string Code, string Type, string Kind)[]> savedAwaits = [];
         private readonly HashSet<string> capturedLocals = new(StringComparer.Ordinal);
+
+        // Stands for an `await` until the locals to save around it are known.
+        private const char SavedAwaitMark = '\u0001';
 
         private string SavedAwait(string save, string arguments)
         {
@@ -240,8 +244,11 @@ public static partial class OresStructuredParser
             bool mutable = Take("let");
             if (!mutable) Expect("val");
             NominalType type = ReadType();
-            if (!MailStateType(type))
-                throw Error("STATE", "actor state supports int, bool, String, enum, ActorRef and ActorTargets fields in this version");
+            bool array = StateArrayType(type);
+            if (!array && (type.Array || type.Inverted))
+                throw Error("STATE", "an array in actor state holds int, bool or a plain enum, or is an InvertedArray of such fields");
+            if (!array && !MailStateType(type))
+                throw Error("STATE", "actor state supports int, bool, String, enum, ActorRef, ActorTargets, Array and InvertedArray fields in this version");
             if (type.Targets && mutable) throw Error("STATE", "an ActorTargets field is val");
             string field = Name();
             string initial;
@@ -253,7 +260,9 @@ public static partial class OresStructuredParser
             else initial = "default!";
             Expect(";");
             if (state.Fields.Any(existing => existing.Name == field)) throw Error("DUPLICATE", "state field " + field);
-            state.Fields.Add(new Field(field, type, true, mutable, false, initial));
+            state.Fields.Add(new Field(field, type, true, mutable, array && mutable, initial));
+            if (type.Inverted) stateStores.Add(type.Argument!.Name);
+            else stateArrays |= array;
         }
 
         private bool IsMailActorReference(NominalType type) =>
@@ -346,6 +355,8 @@ public static partial class OresStructuredParser
                     if (state.Fields.Any(field => actor.Helpers.ContainsKey(field.Name)))
                         throw Error("DUPLICATE", "actor state field and method share a name");
                 }
+                foreach (Field field in actor.State?.Fields ?? [])
+                    if (field.Type.Inverted) RequireStateStore(field);
                 ValidateMailMigrations(actor);
                 SwitchScope(sourceByIdentity[actor.Unit], actor.Receive.BodyStart);
                 foreach (NominalType message in actor.Contracts.Keys)
@@ -364,6 +375,7 @@ public static partial class OresStructuredParser
         private Value ReadMailSpawn(LocalActor actor, bool awaitOperand)
         {
             if (inStateGuard) throw Error("EFFECT", "actor spawn cannot run under a state guard");
+            RequireNoOutput(actor);
             spawnArguments = true;
             string args = Arguments(actor.Init?.Parameters ?? []);
             var options = ReadSpawnOptions(stage: false);
@@ -407,12 +419,40 @@ public static partial class OresStructuredParser
             LocalActor actor = localActors[method!.ActorKey!];
             if (member == "handle_state") return StateGuard();
             if (actor.Helpers.TryGetValue(member, out Method? helper)) return CallLocalActorHelper(helper);
+            if (member == "send") return SendOutput();
             if (actor.State?.Fields.Find(field => field.Name == member) is { } sealedField)
             {
                 if (sealedField.Type.Targets) return Broadcast(actor, sealedField);
                 throw Error("SEALED", "actor state is accessible only through self.handle_state: " + member);
             }
             throw Error("ACTOR", "unknown actor member " + member);
+        }
+
+        // An output goes to the host that runs the actor, not to another actor.
+        private Value SendOutput()
+        {
+            if (inStateGuard) throw Error("EFFECT", "self.send cannot run under a state guard");
+            if (method!.ActorHook) throw Error("ACTOR", "self.send belongs to receive; a lifecycle hook has no output");
+            Expect("(");
+            Value output = Expression();
+            if (!output.Type.Scalar) throw Error("TYPE", "self.send supports int, bool and String in this version");
+            output = CheckArgument(output, output.Type, ParameterMode.Value);
+            Expect(")");
+            evaluatedEffects++;
+            return new Value(Void, Access.Value, $"SourceMailActorRef.Output({output.Code})");
+        }
+
+        // Only a host can take outputs, so a program must not start such an actor itself.
+        private void RequireNoOutput(LocalActor actor)
+        {
+            if (actor.Helpers.ContainsKey("send")) return;
+            foreach (Method member in actor.Helpers.Values.Append(actor.Receive))
+            {
+                List<Token> source = sourceByIdentity[member.Unit].Tokens;
+                for (int at = member.BodyStart; at + 3 < member.BodyEnd; at++)
+                    if (source[at].Text == "self" && source[at + 1].Text == "." && source[at + 2].Text == "send" && source[at + 3].Text == "(")
+                        throw Error("ACTOR", "nothing would take the output of self.send: only a host can run this actor, as a saved actor");
+            }
         }
 
         // Plain assignments are accepted in actor code, as chapter 05 writes them.
@@ -459,6 +499,7 @@ public static partial class OresStructuredParser
                 NominalType payload = ok ? outcome.Type.Argument! : option ? Void : outcome.Type.Error!;
                 string? binder = null;
                 if (Take("(")) { if (!Take("_")) binder = Name(); Expect(")"); }
+                if (binder is null && MustUse(payload) is { } unused) throw Error("THREAD", unused);
                 if (binder is not null && payload.Void) throw Error("MATCH", "this arm has no value to bind");
                 Expect("->"); Expect("{");
                 Line(indentation, $"{(variants.Count == 1 ? "if" : "else if")} ({result}.Is{(ok ? first : second)}())");
@@ -514,9 +555,15 @@ public static partial class OresStructuredParser
                         : $"get => {TypeCode(fieldType)}.Decode(ReadText({at})); set => WriteText({at}, value.Encode()); }}"));
                     continue;
                 }
+                if (StateArrayType(fieldType))
+                {
+                    Line(1, $"internal {TypeCode(fieldType)} {FieldIdentifier(state.Fields[at].Name)} {{ get => ({TypeCode(fieldType)})ReadArray({at}); set => WriteArray({at}, value); }}");
+                    continue;
+                }
                 string kind = fieldType.Targets ? "Targets" : fieldType == Int ? "Int" : fieldType == Bool ? "Bool" : fieldType == Text ? "Text" : "Actor";
                 Line(1, $"internal {TypeCode(fieldType)} {FieldIdentifier(state.Fields[at].Name)} {{ get => Read{kind}({at}); set => Write{kind}({at}, value); }}");
             }
+            EmitStateArrayCopies(state);
             Line(0, "}");
         }
 

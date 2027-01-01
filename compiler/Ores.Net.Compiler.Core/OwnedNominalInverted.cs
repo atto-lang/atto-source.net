@@ -292,6 +292,7 @@ public static partial class OresStructuredParser
         {
             string name = row.RowOf!, type = TypeIdentifier(row.Name), columns = StoreIdentifier(name), item = TypeIdentifier(name);
             Field[] fields = [.. row.Fields];
+            bool kept = stateStores.Contains(name);
             string Column(Field field) => ColumnIdentifier(field.Name);
             string Each(string separator, Func<Field, string> text) => string.Join(separator, fields.Select(text));
             Line(0, $"internal sealed partial class {item}");
@@ -314,11 +315,12 @@ public static partial class OresStructuredParser
             foreach (Field field in fields)
             {
                 Line(1, $"internal {TypeCode(field.Type)} {FieldIdentifier(field.Name)} => store.{Column(field)}[at];");
-                if (field.Rebind) Line(1, $"internal void Set_{field.Name}({TypeCode(field.Type)} value) => store.{Column(field)}[at] = value;");
+                if (field.Rebind)
+                    Line(1, $"internal void Set_{field.Name}({TypeCode(field.Type)} value)" + (kept ? $" {{ store.Writing(); store.{Column(field)}[at] = value; }}" : $" => store.{Column(field)}[at] = value;"));
             }
             Line(1, $"internal {item} Snapshot() => new(store, at, 0);");
             Line(0, "}");
-            Line(0, $"internal sealed class {columns}");
+            Line(0, $"internal sealed class {columns}" + (kept ? " : SourceStateArray" : ""));
             Line(0, "{");
             Line(1, "private int count;");
             foreach (Field field in fields) Line(1, $"internal {TypeCode(field.Type)}[] {Column(field)} = [];");
@@ -339,14 +341,16 @@ public static partial class OresStructuredParser
             Line(1, $"internal void Add({Each(", ", field => $"{TypeCode(field.Type)} {BindingIdentifier(field.Name)}")})");
             Line(1, "{");
             Line(2, "int at = count;");
+            if (kept) Line(2, "Growing(at);");
             Line(2, $"if (at == {Column(fields[0])}.Length) Grow();");
             foreach (Field field in fields) Line(2, $"{Column(field)}[at] = {BindingIdentifier(field.Name)};");
             Line(2, "count = at + 1;");
             Line(1, "}");
-            Line(1, $"internal void Put(long index, {item} row) => row.PutInto(this, Checked(index));");
+            Line(1, $"internal void Put(long index, {item} row)" + (kept ? " { Writing(); row.PutInto(this, Checked(index)); }" : " => row.PutInto(this, Checked(index));"));
             Line(1, "internal void EraseSwap(long index)");
             Line(1, "{");
             Line(2, "int at = Checked(index), last = count - 1;");
+            if (kept) Line(2, "Writing();");
             foreach (Field field in fields) Line(2, $"{Column(field)}[at] = {Column(field)}[last];");
             foreach (Field field in fields.Where(field => field.Type == Text)) Line(2, $"{Column(field)}[last] = null!;");
             Line(2, "count = last;");
@@ -360,6 +364,7 @@ public static partial class OresStructuredParser
             Line(2, "public bool MoveNext() => ++at < store.count;");
             Line(2, $"public readonly {type} Current => new(store, at);");
             Line(1, "}");
+            if (kept) EmitStateStore(columns, fields);
             Line(0, "}");
         }
     }

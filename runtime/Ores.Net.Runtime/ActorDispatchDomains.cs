@@ -34,6 +34,9 @@ public sealed class ActorDispatcherOptions
     public int PrivateWorkers { get; init; } = DefaultPrivateWorkers();
     public int SharedWorkers { get; init; } = DefaultSharedWorkers();
     public int UntrustedWorkers { get; init; } = DefaultUntrustedWorkers();
+    /// <summary>How many actors may have a pool of their own at once.</summary>
+    public int OwnPools { get; init; } = 64;
+    public const int MaxOwnPools = 1024;
     public int QueueCapacityPerDomain { get; init; } = 16_384;
 
     /// <summary>Optional trusted host readiness source polled by existing
@@ -59,6 +62,8 @@ public sealed class ActorDispatcherOptions
             throw new ArgumentOutOfRangeException(nameof(SharedWorkers));
         if (UntrustedWorkers <= 0 || UntrustedWorkers > MaxWorkersPerDomain)
             throw new ArgumentOutOfRangeException(nameof(UntrustedWorkers));
+        if (OwnPools is < 0 or > MaxOwnPools)
+            throw new ArgumentOutOfRangeException(nameof(OwnPools));
         if (QueueCapacityPerDomain <= 0 ||
             QueueCapacityPerDomain > MaxQueueCapacityPerDomain)
             throw new ArgumentOutOfRangeException(nameof(QueueCapacityPerDomain));
@@ -100,6 +105,8 @@ public sealed record ActorDispatchTopology(ActorPoolSnapshot? Control, ActorPool
     ActorPoolSnapshot Isolated, ActorPoolSnapshot Untrusted)
 {
     public bool DetailedMetricsCaptured => Shared.DetailedMetricsCaptured;
+    /// <summary>The pools that belong to one isolated actor each.</summary>
+    public int OwnPools { get; init; }
 }
 
 /// <summary>
@@ -113,6 +120,12 @@ public sealed class ActorDispatchDomains : IDisposable
     private readonly ActorDispatchPool _private;
     private readonly ActorDispatchPool _shared;
     private readonly ActorDispatchPool _untrusted;
+    // Pools of one isolated actor each. A pool leaves _own when its carrier
+    // ends, and stops counting as live when its actor ends.
+    private readonly HashSet<ActorDispatchPool> _own = [];
+    private readonly int _ownLimit, _ownQueueCapacity;
+    private int _ownLive;
+    private long _ownCompleted, _ownFaulted;
     // A second Dispose must not return while another caller still joins live
     // carrier threads. Disposers serialize on this plain join gate rather
     // than blocking on an event, which the async-only runtime audit forbids.
@@ -124,6 +137,8 @@ public sealed class ActorDispatchDomains : IDisposable
     {
         options ??= new ActorDispatcherOptions();
         options.Validate();
+        _ownLimit = options.OwnPools;
+        _ownQueueCapacity = options.QueueCapacityPerDomain;
 
         if (options.ControlWorkers is { } controlWorkers)
             _control = new ActorDispatchPool("ores-net-control-", controlWorkers,
@@ -151,17 +166,73 @@ public sealed class ActorDispatchDomains : IDisposable
     public int SharedStartedWorkers => _shared.StartedWorkers;
     public int UntrustedStartedWorkers => _untrusted.StartedWorkers;
     public int TotalStartedWorkers =>
-        ControlStartedWorkers + PrivateStartedWorkers + SharedStartedWorkers + UntrustedStartedWorkers;
+        ControlStartedWorkers + PrivateStartedWorkers + SharedStartedWorkers + UntrustedStartedWorkers +
+        OwnPools().Sum(pool => pool.StartedWorkers);
+
+    /// <summary>A pool with one carrier that runs the turns of one isolated
+    /// actor and nothing else. Its carrier starts with the first turn and ends
+    /// after <see cref="OwnPool.Retire"/>.</summary>
+    internal sealed class OwnPool
+    {
+        private readonly ActorDispatchDomains _domains;
+        private readonly ActorDispatchPool _pool;
+        private int _retired;
+        internal OwnPool(ActorDispatchDomains domains, string name)
+        {
+            _domains = domains;
+            _pool = new ActorDispatchPool("own:" + name, 1, domains._ownQueueCapacity, -1, ended: domains.OwnEnded);
+            lock (domains._own)
+            {
+                if (Volatile.Read(ref domains._closed) != 0) throw new ObjectDisposedException(nameof(ActorDispatchDomains));
+                if (domains._ownLive >= domains._ownLimit)
+                    throw new InvalidOperationException("E_SPAWN_QUOTA: isolated actor limit, see ATTO_ISOLATED_ACTORS");
+                ++domains._ownLive;
+                domains._own.Add(_pool);
+            }
+        }
+
+        internal bool TryDispatch(Action work) => _pool.TryEnqueue(work, -1, out _);
+        /// <summary>Timers of the actor, which its own carrier serves. Without
+        /// them a busy shared carrier would delay an isolated actor.</summary>
+        internal SocketReadinessReactor TimerReactor => _pool.IsCurrentWorker ? _pool.EnsureTimerReactor()
+            : throw new InvalidOperationException("Actor timer requires the carrier of its actor");
+
+        /// <summary>Takes no more work. It may be called on the pool's own
+        /// carrier, which ends once what is queued has run.</summary>
+        internal void Retire()
+        {
+            if (Interlocked.Exchange(ref _retired, 1) != 0) return;
+            lock (_domains._own) --_domains._ownLive;
+            _pool.Close();
+        }
+    }
+
+    private ActorDispatchPool[] OwnPools() { lock (_own) return [.. _own]; }
+
+    private void OwnEnded(ActorDispatchPool pool)
+    {
+        lock (_own)
+        {
+            if (!_own.Remove(pool)) return;
+            _ownCompleted += pool.CompletedWorkItems;
+            _ownFaulted += pool.FaultedWorkItems;
+        }
+    }
 
     public long CompletedWorkItems =>
         (_control?.CompletedWorkItems ?? 0) + _private.CompletedWorkItems +
         _shared.CompletedWorkItems +
-        _untrusted.CompletedWorkItems;
+        _untrusted.CompletedWorkItems + OwnTotal(static pool => pool.CompletedWorkItems, in _ownCompleted);
 
     public long FaultedWorkItems =>
         (_control?.FaultedWorkItems ?? 0) + _private.FaultedWorkItems +
         _shared.FaultedWorkItems +
-        _untrusted.FaultedWorkItems;
+        _untrusted.FaultedWorkItems + OwnTotal(static pool => pool.FaultedWorkItems, in _ownFaulted);
+
+    private long OwnTotal(Func<ActorDispatchPool, long> count, in long ended)
+    {
+        lock (_own) return ended + _own.Sum(count);
+    }
 
     /// <summary>Fatal host reactor failure, if readiness polling was disabled.
     /// Already admitted actor turns remain drainable. The host provider must
@@ -169,7 +240,8 @@ public sealed class ActorDispatchDomains : IDisposable
     public Exception? SharedReactorFailure => HostPool.ReactorFailure;
 
     public ActorDispatchTopology CaptureTopology() => new(
-        _control?.Snapshot(), _shared.Snapshot(), _private.Snapshot(), _untrusted.Snapshot());
+        _control?.Snapshot(), _shared.Snapshot(), _private.Snapshot(), _untrusted.Snapshot())
+    { OwnPools = OwnPools().Length };
 
     internal SocketReadinessReactor TimerReactor(ActorKind kind)
     {
@@ -223,7 +295,8 @@ public sealed class ActorDispatchDomains : IDisposable
     public long Steals => (_control?.Steals ?? 0) + _private.Steals + _shared.Steals + _untrusted.Steals;
 
     /// <summary>Accepted turns not yet claimed, across all domains.</summary>
-    public int QueuedTurns => (_control?.QueuedTurns ?? 0) + _private.QueuedTurns + _shared.QueuedTurns + _untrusted.QueuedTurns;
+    public int QueuedTurns => (_control?.QueuedTurns ?? 0) + _private.QueuedTurns + _shared.QueuedTurns + _untrusted.QueuedTurns +
+        OwnPools().Sum(pool => pool.QueuedTurns);
 
     public void Dispose()
     {
@@ -231,7 +304,7 @@ public sealed class ActorDispatchDomains : IDisposable
         // never wait on its own termination: that would deadlock shutdown.
         if (_control?.IsCurrentWorker == true || _private.IsCurrentWorker ||
             _shared.IsCurrentWorker ||
-            _untrusted.IsCurrentWorker)
+            _untrusted.IsCurrentWorker || OwnPools().Any(pool => pool.IsCurrentWorker))
             throw new InvalidOperationException(
                 "ActorDispatchDomains.Dispose cannot join its current carrier");
 
@@ -248,6 +321,8 @@ public sealed class ActorDispatchDomains : IDisposable
 
             try
             {
+                // Closed above, so no pool is added to this list any more.
+                foreach (ActorDispatchPool own in OwnPools()) own.Dispose();
                 _private.Dispose();
                 _shared.Dispose();
                 _untrusted.Dispose();
@@ -312,13 +387,17 @@ public sealed class ActorDispatchDomains : IDisposable
         private int _workerSequence;
         private int _workerStartFailures;
         private readonly bool _captureTopology;
+        // Set for the pool of one actor, which nobody joins while the program
+        // runs: its carrier cleans up as it ends.
+        private readonly Action<ActorDispatchPool>? _ended;
         private int _running, _peakRunning;
         private long _polls, _rejected, _hostCompleted, _actorCompleted, _httpActorWakeSegments;
 
         internal ActorDispatchPool(string threadPrefix, int maxWorkers,
             int queueCapacity, int stealGraceMicroseconds, SharedReactorPool.IReactor? reactor = null,
-            bool captureTopology = false)
+            bool captureTopology = false, Action<ActorDispatchPool>? ended = null)
         {
+            _ended = ended;
             _reactor = reactor;
             _captureTopology = captureTopology;
             _threadPrefix = threadPrefix;
@@ -528,13 +607,14 @@ public sealed class ActorDispatchDomains : IDisposable
             return null;
         }
 
-        public void Dispose()
+        /// <summary>Refuses further work. Carriers end once their queues are empty.</summary>
+        internal Thread?[]? Close()
         {
             Thread?[] workers;
             lock (_gate)
             {
                 if (_closed)
-                    return;
+                    return null;
                 _closed = true;
                 workers = new Thread?[_startedLanes];
                 for (int i = 0; i < _startedLanes; ++i)
@@ -543,6 +623,35 @@ public sealed class ActorDispatchDomains : IDisposable
                     workers[i] = _lanes[i].Worker;
                 }
             }
+            if (workers.Length == 0) End();
+            else if (_ended is not null) WakeReactor();
+            return workers;
+        }
+
+        private void End()
+        {
+            if (_ended is null) return;
+            if (_ownedTimerReactor is { } timers)
+            {
+                timers.Close();
+                while (timers.PendingCount != 0) timers.Poll(false);
+                timers.Dispose();
+            }
+            foreach (Lane lane in _lanes) lane.Queue.Dispose();
+            _ended(this);
+        }
+
+        public void Dispose()
+        {
+            Thread?[]? workers = Close();
+            if (_ended is not null)
+            {
+                // The actor may have closed it already, and its carrier may
+                // still be running.
+                _lanes[0].Worker?.Join();
+                return;
+            }
+            if (workers is null) return;
 
             WakeReactor();
             foreach (Thread? worker in workers)
@@ -564,10 +673,13 @@ public sealed class ActorDispatchDomains : IDisposable
             var worker = new Thread(() => WorkerLoop(lane))
             {
                 IsBackground = true,
-                Name = _threadPrefix + sequence
+                Name = _ended is null ? _threadPrefix + sequence : _threadPrefix
             };
             lane.Worker = worker;
-            worker.Start(); // throws before the lane counts as started
+            // Both throw before the lane counts as started. The carrier of one
+            // actor does not keep the context of whoever spawned it.
+            if (_ended is null) worker.Start();
+            else worker.UnsafeStart();
             ++_startedLanes;
             return lane;
         }
@@ -609,7 +721,11 @@ public sealed class ActorDispatchDomains : IDisposable
                         item.Execute(lane);
                 }
             }
-            finally { t_currentLane = null; }
+            finally
+            {
+                t_currentLane = null;
+                End();
+            }
         }
 
         private bool PollReactor(bool mayWait)

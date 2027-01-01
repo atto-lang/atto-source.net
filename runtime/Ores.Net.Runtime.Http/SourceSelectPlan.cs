@@ -8,10 +8,12 @@ public sealed class SourceSelectCase
     internal Func<CancellationToken, Task<ISourceSelectionReservation>> Reserve { get; }
     internal SourceSelectCase(ISourceLineEndpoint endpoint)
     { Identity = endpoint; Reserve = cancellation => ReserveLine(endpoint, cancellation); }
+    /// <summary>One select can wait for the same channel in two arms.</summary>
+    internal bool Repeatable { get; private init; }
     private SourceSelectCase(object identity, Func<CancellationToken, Task<ISourceSelectionReservation>> reserve)
     { Identity = identity; Reserve = reserve; }
     public static SourceSelectCase ReadTail(SourceTextTail tail) => new(tail);
-    public static SourceSelectCase ReadChannel<T>(SourceChannel<T> channel) => new(channel, channel.SelectReadAsync);
+    public static SourceSelectCase ReadChannel<T>(SourceChannel<T> channel) => new(channel, channel.SelectReadAsync) { Repeatable = true };
     public static SourceSelectCase AwaitTask<T>(SourceTaskReady<T> task) => new(task, task.ReserveAsync);
 
     private static async Task<ISourceSelectionReservation> ReserveLine(ISourceLineEndpoint endpoint, CancellationToken cancellation)
@@ -56,29 +58,37 @@ internal sealed class SourceSelectionReservation(Func<object> commit, Action rel
     public void Dispose() { if (Interlocked.Exchange(ref _released, 1) == 0) release(); }
 }
 
+/// <summary>The arm that a select looks at first. Every run moves it past the winner.</summary>
+internal sealed class SourceSelectCursor
+{
+    internal int Next;
+}
+
 /// <summary>Stable fair read plan. A fresh invocation admits one lease per
 /// distinct endpoint. Only its chosen reservation commits a record, and all
 /// other admitted reservations are retired before the invocation returns.</summary>
 public sealed class SourceSelectPlan : IDisposable
 {
     private readonly SourceSelectCase[] _endpoints;
-    private int _cursor, _selecting;
+    private readonly SourceSelectCursor _cursor;
+    private int _selecting;
     private bool _closed;
 
-    private SourceSelectPlan(SourceSelectCase[] endpoints) => _endpoints = endpoints;
+    private SourceSelectPlan(SourceSelectCase[] endpoints, SourceSelectCursor cursor)
+    { _endpoints = endpoints; _cursor = cursor; }
 
-    public static SourceSelectPlan FromList(params SourceSelectCase[] cases)
+    public static SourceSelectPlan FromList(params SourceSelectCase[] cases) => ForOneRun(cases, new SourceSelectCursor());
+
+    internal static SourceSelectPlan ForOneRun(SourceSelectCase[] cases, SourceSelectCursor cursor)
     {
         ArgumentNullException.ThrowIfNull(cases);
         if (cases.Length is < 1 or > 32 || cases.Any(one => one is null))
             throw new ArgumentException("Invalid source select plan");
-        if (cases.Select(one => one.Identity).Distinct(ReferenceEqualityComparer.Instance).Count() != cases.Length)
+        object[] single = [.. cases.Where(one => !one.Repeatable).Select(one => one.Identity)];
+        if (single.Distinct(ReferenceEqualityComparer.Instance).Count() != single.Length)
             throw new ArgumentException("Duplicate endpoint in source read plan");
-        return new SourceSelectPlan(cases.ToArray());
+        return new SourceSelectPlan(cases.ToArray(), cursor);
     }
-
-    internal bool Matches(SourceSelectCase[] cases) => cases.Length == _endpoints.Length &&
-        cases.Select(one => one.Identity).SequenceEqual(_endpoints.Select(one => one.Identity), ReferenceEqualityComparer.Instance);
 
     internal async Task<SourceSelectedLine> SelectAsync(CancellationToken cancellation)
     {
@@ -100,13 +110,13 @@ public sealed class SourceSelectPlan : IDisposable
             await Task.WhenAny(tasks);
             for (int offset = 0; offset < tasks.Length; offset++)
             {
-                int candidate = (_cursor + offset) % tasks.Length;
+                int candidate = (_cursor.Next + offset) % tasks.Length;
                 if (!tasks[candidate].IsCompleted) continue;
                 winner = candidate;
                 break;
             }
             if (winner < 0) throw new InvalidOperationException("Source selection lost ready outcome");
-            _cursor = (winner + 1) % tasks.Length;
+            _cursor.Next = (winner + 1) % tasks.Length;
             for (int index = 0; index < tasks.Length; index++)
                 if (index != winner) tokens[index].Cancel();
             using ISourceSelectionReservation reservation = await tasks[winner];

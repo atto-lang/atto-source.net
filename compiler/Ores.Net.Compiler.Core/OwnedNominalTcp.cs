@@ -22,6 +22,8 @@ public static partial class OresStructuredParser
             if (IsNioType(type)) return true;
             if (type.Argument is { } argument && ContainsNioOwner(argument, visited)) return true;
             if (type.Error is { } error && ContainsNioOwner(error, visited)) return true;
+            if (type.OwningEnum)
+                return (visited ??= new HashSet<string>(StringComparer.Ordinal)).Add(type.Name) && EnumFields(type).Any(field => ContainsNioOwner(field, visited));
             if (!classes.TryGetValue(type.Name, out Class? declaration)) return false;
             visited ??= new HashSet<string>(StringComparer.Ordinal);
             if (!visited.Add(type.Name)) return false;
@@ -194,6 +196,11 @@ public static partial class OresStructuredParser
                 Binding writer = Bind(names[1], NioWriter, owner: true, mutable: false, writable: true);
                 Line(indentation, $"SourceNioReader {reader.Code} = {temporary}.TakeReader();");
                 Line(indentation, $"SourceNioWriter {writer.Code} = {temporary}.TakeWriter();");
+                return;
+            }
+            if (tuple.Type.Product)
+            {
+                DestructureProduct(tuple, names, mutable, indentation);
                 return;
             }
             if (!tuple.Type.Tuple || names.Count != tuple.Type.Arity)

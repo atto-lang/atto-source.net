@@ -46,6 +46,48 @@ configures four carriers in each shared and private actor domain (1–256).
 Unset it to use the processor-derived defaults. Root continuations and socket
 readiness use shared carriers in this legacy mode.
 
+An `isolated` general actor does not use those carriers. It has a pool of its
+own with one carrier, which runs its turns and serves its timers, and nothing
+else. The thread is named `own:` and the name of the actor, starts with the actor
+and ends with it. `ATTO_ISOLATED_ACTORS` limits how many may live at once: 64
+by default, 0 to 1024. A spawn past the limit fails with `E_SPAWN_QUOTA`, which
+`trap!` can take. Isolated HTTP actors, and actors whose state is saved by key,
+still share the isolated pool.
+
+A general actor may start tasks and use `task scope { }`. Its tasks run on the same
+pool as its turns: the shared one for a shared actor, its own for an `isolated`
+one. They end with the actor, and it may have 128 of them at once. A task cannot
+read the state of the actor or keep `self`; it gets what it needs when it starts.
+
+When a child of a `task scope` fails, its siblings are cancelled and the body stops
+at its next wait. `catch` and `trap!` in the body do not see that failure, unless
+the body awaits the failed child itself.
+
+`defer` and `finally` run on every way out, also when a task is cancelled, and may
+wait if they are written in a `susp` function. They do not run after a panic inside
+an actor. An error that leaves a `defer` is a panic.
+
+A program can also start threads of its own, for long computation that should not
+occupy a pool:
+
+```atto
+let handle = thread.create(count_primes, 1000000) with { name = "primes"; }.run();
+let count = await handle.join();
+```
+
+`ATTO_THREADS` says how many may run at once. Without it there are none, and `run`
+fails. `name` has 1 to 15 bytes, and `stack_size` 256 KiB to 1 GiB. A thread that is
+not run, or a handle that is not joined, does not compile. The function takes one
+argument, does not suspend, and does not print. If the wait for a thread is
+cancelled, the thread runs to its end and its result is dropped. The program ends
+after its threads, except when it is told to stop.
+
+When the program gets SIGTERM, waits in `main`, in tasks and in general actors are
+cancelled. Mail that an actor had not begun is dropped, and its `tear_down` runs.
+After the signal, cleanup has five seconds for its own waits. Then those are cancelled too.
+
+`ci/test-shared-programs.sh` runs programs that the other compilers run too.
+
 The experimental split launcher accepts the complete triple
 `ATTO_CONTROL_CARRIERS=2 ATTO_SHARED_CARRIERS=3 ATTO_ISOLATED_CARRIERS=4`.
 All three counts must be positive integers with a combined maximum of 64.
@@ -148,7 +190,8 @@ cargo run -q --manifest-path "$T" -- --compiler . check --upstream ../atto-commo
 cargo run -q --manifest-path "$T" -- --compiler . ratio --list 20   # shared fraction and largest local files
 ```
 
-Pinned at atto-common-source `f3a44e2a`: 40 shared units, 50.3% of library code lines.
+Programs can import every file in the lock by its name in atto-common-source, for example
+`import module deque from "atto.alloc/deque";` or `import class Deque from "atto.alloc/deque";`.
 For extensions, variants and the lock format, see
 [shared core, alloc and std source](https://github.com/atto-lang/atto-common-source/blob/main/docs/SHARED_STDLIB.md).
 <!-- shared-stdlib:end -->

@@ -25,6 +25,15 @@ def saved_locals(n):
 SAVED_LOCALS = {saved_locals(n) for n in range(1, 9)}
 # name: (exit code, lines in order, or a set when actors may interleave)
 EXPECTED = {
+    "array-state": (0, ["100021", "300105", "600314", "rows 3"]),
+    "array-state-columns-wait": (0, ["20: 3 1040 21240", "100: 23260 1200 22200", "200: 24300 1400 23400"]),
+    "array-state-in-place": (0, ["0 71234", "2 71234", "4 71234", "6 71234", "7 71268", "9 71369"]),
+    "array-state-interleaved": (0, ["20: 300 150 20 200", "150: 301 151 21 201 1500", "300: 301 151 21 201 1500 3000"]),
+    "array-state-kinds": (0, ["x t 3 +202 -103", "xx t f 3 3 +202 -103 +204 -105",
+                              "xxx t f f 3 3 3 +202 -103 +204 -105 +206 -107"]),
+    "array-state-limit": (0, ["5", "11", "12"]),
+    "array-state-private": (0, {"4103", "7101", "4202"}),
+    "array-state-restart": (0, ["1 40 2", "12 80 4", "125 120 9"]),
     "receive-frames": (0, ["all kept their locals"]),
     "recursion-limit": (0, {"1 depth 300", "2 depth 300", "other 1"}),
     "await-steps": (0, {"1: 99", "2: 99", "3: 99", "4: 99", "5: 99", "6: 100", "7: 100", "printing is not an await"}),
@@ -107,6 +116,9 @@ return 71;
 """
 STDIN = {"stage-failed-turn-send": "a\nthrow\n"}
 REJECTED = {
+    "array-state-escape": "STATE", "array-state-grown-in-loop": "BORROW", "array-state-migration": "STATE",
+    "array-state-moved-out": "OWNERSHIP", "array-state-replaced-in-loop": "BORROW", "array-state-text": "STATE",
+    "array-state-text-rows": "STATE", "array-state-write-in-read": "BORROW",
     "class-mail-changed": "BORROW", "class-mail-assigned": "OWNERSHIP",
     "actor-message-mismatch": "TYPE", "actor-ref-state-access": "PRIVATE", "bare-receive-type": "",
     "critical-read-mutation": "OWNERSHIP", "critical-state-escape": "STATE", "critical-suspension": "STATE",

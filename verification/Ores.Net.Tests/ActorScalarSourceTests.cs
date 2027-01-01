@@ -38,7 +38,7 @@ internal static class ActorScalarSourceTests
         }
 
         var refused = Directory.GetFiles(Path.Combine(Root, "refused"), "*.atto");
-        Require(refused.Length == 18, $"{refused.Length} refused files");
+        Require(refused.Length == 19, $"{refused.Length} refused files");
         foreach (var file in refused)
         {
             var source = File.ReadAllText(file);
@@ -106,7 +106,7 @@ internal static class ActorScalarSourceTests
         var edges = ActorGenerationSourceEmitter.EmitCSharp(OresParser.InspectScalarActor(Actor(
             "self.handle_state(critical-write |s| -> { s.a = -9223372036854775808; s.b = if not (s.a < -1) || 1 eq 1 then -(3) else 4 fi; }); " +
             "self.send(self.handle_state(critical-read |s| -> Integer.mod(s.a, 7)) + 1);",
-            "self.handle_state(critical-write |s| -> { s.b = Integer.bitXor(5, 1) * 2 - 1; });")), "X");
+            "self.handle_state(critical-write |s| -> { s.b = Integer.bit_xor(5, 1) * 2 - 1; });")), "X");
         foreach (var part in new[] { "f0 = long.MinValue;", "f1 = (((!(f0 < (-1L))) || (1L == 1L)) ? Int64.Neg(3L) : 4L);",
             "long reply = Int64.Add(Int64.Mod(f0, 7L), 1L);", "Int64Default: 7L" })
             Require(edges.Contains(part, StringComparison.Ordinal), $"missing {part} in\n{edges}");

@@ -33,6 +33,16 @@ public interface IAttoDeployTargetV1
     bool Tick(long milliseconds);
 }
 
+/// <summary>A target whose next process can start on a version that this one
+/// promoted. The endpoint keeps the version if it has a store.</summary>
+public interface IAttoRestartDeployTargetV1 : IAttoDeployTargetV1
+{
+    /// <summary>Makes a loaded image the stable one, as if it had been promoted.
+    /// Called at most once, before there is any actor and before any other change.
+    /// False, without any effect, if it does not fit this program.</summary>
+    bool TryBegin(object image);
+}
+
 public abstract record AttoDeployChangeV1
 {
     private AttoDeployChangeV1() { }

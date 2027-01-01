@@ -14,12 +14,17 @@ public static partial class OresStructuredParser
         /// their types, then puts everything back, so the call is compiled as if it named them.
         /// </summary>
         /// <remarks>For a member such as <c>option.map(f)</c>, <paramref name="receiver"/> is the first argument.</remarks>
-        private NominalType[] InferTypeArguments(string name, Template template, NominalType? receiver = null)
+        private NominalType[] InferTypeArguments(string name, Template template, NominalType? receiver = null) =>
+            InferTypeArguments(name, template, Formals(template), receiver);
+
+        /// <param name="names">The fields of an enum variant, whose <c>{</c> or <c>(</c> is next instead.</param>
+        /// <param name="given">The type arguments that the source names.</param>
+        private NominalType[] InferTypeArguments(string name, Template template, List<(int From, int To)> formals, NominalType? receiver = null,
+            string[]? names = null, IReadOnlyDictionary<string, NominalType>? given = null)
         {
             var key = (currentScope, index, typeArguments);
             if (inferred.TryGetValue(key, out NominalType[]? known)) return known;
-            var found = new Dictionary<string, NominalType>(StringComparer.Ordinal);
-            List<(int From, int To)> formals = Formals(template);
+            var found = new Dictionary<string, NominalType>(given ?? new Dictionary<string, NominalType>(), StringComparer.Ordinal);
             List<(int From, int To)> actuals = Slices(tokens, index);
             if (receiver is not null)
             {
@@ -34,19 +39,13 @@ public static partial class OresStructuredParser
                 int slot = at;
                 if (tokens[from + 1].Text is ":" or "=" && tokens[from].Text != "||")
                 {
-                    slot = formals.FindIndex(formal => template.Scope.Tokens[formal.To - 1].Text == tokens[from].Text);
+                    slot = names is not null ? Array.IndexOf(names, tokens[from].Text)
+                        : formals.FindIndex(formal => template.Scope.Tokens[formal.To - 1].Text == tokens[from].Text);
                     if (slot < 0) throw Error("CALL", "unknown named argument " + tokens[from].Text);
                     from += 2;
                 }
-                // It says nothing about a type parameter, or has no type of its own.
-                if (!Mentions(formals[slot])) continue;
-                if (!HasOwnType(from, to))
-                {
-                    if (tokens[from].Text is "|" or "||") functions.Add((formals[slot].From, from));
-                    continue;
-                }
-                index = from;
-                Unify(formals[slot].From, TypeOfExpression());
+                // It may say nothing about a type parameter.
+                if (Mentions(formals[slot])) Argument(formals[slot].From, from, to);
             }
             // A lambda can leave out the parameter types that the other arguments give.
             foreach (var (formal, from) in functions)
@@ -60,8 +59,26 @@ public static partial class OresStructuredParser
             }
             index = start;
             if (template.Parameters.FirstOrDefault(parameter => !found.ContainsKey(parameter)) is { } missing)
-                throw Error("GENERIC", $"the arguments do not say what {missing} is; write {PlainName(name)}<{string.Join(", ", template.Parameters)}>");
+                throw Error("GENERIC", $"the {(names is null ? "arguments" : "fields")} do not say what {missing} is; write {PlainName(name)}<{string.Join(", ", template.Parameters)}>");
             return inferred[key] = [.. template.Parameters.Select(parameter => found[parameter])];
+
+            void Argument(int formal, int from, int to)
+            {
+                List<Token> types = template.Scope.Tokens;
+                while (types[formal].Text is "take!" or "borrow!" or "share!" or "copy!" or "mut" or "rebind") formal++;
+                if (tokens[from].Text == "[" && types[formal].Text is "List" or "Array" && types[formal + 1].Text == "<")
+                {
+                    // The elements of a list say what its element type is.
+                    foreach (var (first, end) in Slices(tokens, from)) Argument(formal + 2, first, end);
+                    return;
+                }
+                if (HasOwnType(from, to))
+                {
+                    index = from;
+                    Unify(formal, TypeOfExpression());
+                }
+                else if (AtLambda(tokens, from)) functions.Add((formal, from));
+            }
 
             bool Mentions((int From, int To) formal) =>
                 template.Scope.Tokens[formal.From..(formal.To - 1)].Any(token => template.Parameters.Contains(token.Text));
@@ -70,7 +87,9 @@ public static partial class OresStructuredParser
             (int[] Parameters, int Result)? FunctionFormal(int at)
             {
                 List<Token> types = template.Scope.Tokens;
-                while (types[at].Text == "(" && types[at + 1].Text is "fnc" or "(") at++;
+                while (types[at].Text == "Sendable" && types[at + 1].Text == "<") at += 2;
+                while (types[at].Text == "(" && (types[at + 1].Text is "fnc" or "(" || SuspendWord(types[at + 1].Text))) at++;
+                if (SuspendWord(types[at].Text)) at++;
                 if (types[at].Text == "fnc") at++;
                 if (types[at].Text != "(") return null;
                 int[] parameters = [.. Slices(types, at, signature: true).Select(slice => slice.From)];
@@ -107,7 +126,7 @@ public static partial class OresStructuredParser
             void Unify(int at, NominalType actual)
             {
                 List<Token> types = template.Scope.Tokens;
-                if (actual.Function && FunctionFormal(at) is { } signature)
+                if (actual.Callable && FunctionFormal(at) is { } signature)
                 {
                     foreach (var (parameter, type) in signature.Parameters.Zip(ParameterTypes(actual))) Unify(parameter, type);
                     Unify(signature.Result, actual.Argument!);
@@ -122,12 +141,13 @@ public static partial class OresStructuredParser
                 }
                 while (types[at + 1].Text == ".") word = types[at += 2].Text;
                 if (types[at + 1].Text != "<") return;
-                NominalType?[] parts = word == actual.Name ? [actual.Argument, actual.Error]
+                NominalType?[] known = word == actual.Name ? [actual.Argument, actual.Error]
+                    : actual.Enum || actual.OwningEnum ? EnumOf(actual) is { TypeArguments: { } parts } declared && PlainName(instanceOf[declared.Key]) == word ? [.. parts.Values] : []
                     : classes.TryGetValue(actual.Name, out Class? owner) && owner.TypeArguments is { } own &&
                       PlainName(instanceOf[actual.Name]) == word ? [.. own.Values] : [];
                 int next = 0;
                 foreach (var (from, _) in Slices(types, at + 1, signature: true))
-                    if (next < parts.Length && parts[next++] is { } part) Unify(from, part);
+                    if (next < known.Length && known[next++] is { } part) Unify(from, part);
             }
         }
 
@@ -139,10 +159,11 @@ public static partial class OresStructuredParser
             for (int at = open; source[at].Text.Length != 0; at++)
             {
                 string text = source[at].Text;
-                // The commas between the parameters of a lambda.
-                if (!signature && text == "|" && at == from)
+                // The commas between the parameters of a lambda, and in its result type.
+                if (!signature && text is ("|" or "||") && (at == from || at == from + 1 && SuspendWord(source[from].Text)))
                 {
-                    at = source.FindIndex(at + 1, token => token.Text is "|" or "");
+                    if (text == "|") at = source.FindIndex(at + 1, token => token.Text is "|" or "");
+                    if (source[at].Text.Length != 0 && source[at + 1].Text == ":") at = source.FindIndex(at + 1, token => token.Text is "->" or "");
                     if (source[at].Text.Length == 0) break;
                     continue;
                 }
@@ -158,16 +179,18 @@ public static partial class OresStructuredParser
             throw new FormatException("NET_NOMINAL_CALL: unterminated argument list");
         }
 
-        // The `>` of a type list such as `<int, Array<String>>` at `at`, or 0. In a call only `name<...>(` has one; otherwise it is a comparison.
+        // The `>` of a type list such as `<int, Array<String>>` at `at`, or 0. In a call only `name<...>(`,
+        // `Name<...>.Variant` and `with <...>` have one; otherwise it is a comparison.
         private static int TypeListEnd(List<Token> source, int at, bool signature)
         {
             if (source[at].Text != "<") return 0;
+            bool trailing = at > 0 && source[at - 1].Text == "with";
             for (int depth = 0; ; at++)
             {
                 string text = source[at].Text;
                 depth += text == "<" ? 1 : text == ">" ? -1 : 0;
-                if (depth == 0) return signature || source[at + 1].Text == "(" ? at : 0;
-                if (text is not ("<" or ">" or "," or "." or "(" or ")" or "=>") && !char.IsAsciiLetter(text.FirstOrDefault())) return 0;
+                if (depth == 0) return signature || trailing || source[at + 1].Text is "(" or "." ? at : 0;
+                if (text is not ("<" or ">" or "," or "." or "(" or ")" or "=>" or "->") && !(trailing && text == "=") && !char.IsAsciiLetter(text.FirstOrDefault())) return 0;
             }
         }
 
@@ -175,9 +198,11 @@ public static partial class OresStructuredParser
         // statements, so they are not read twice.
         private bool HasOwnType(int from, int to)
         {
-            if (tokens[from].Text is "|" or "||" or "None" or "Ok" or "Err" or "[" or "fnc") return false;
+            if (AtLambda(tokens, from) || tokens[from].Text is "None" or "Ok" or "Err" or "[" or "fnc" || LeavesArgumentsOpen(from, to)) return false;
             for (int at = from; at < to; at++)
-                if (tokens[at].Text is "await" or "{" or "|" or "spawn" or "select" or "match" or "trap" or "trap!" or "nb" or "->") return false;
+                // The fields of a variant are not a block: `Poll.Ready { value: 4 }`.
+                if (!(tokens[at].Text == "{" && at - 2 > from && tokens[at - 2].Text == ".") &&
+                    tokens[at].Text is "await" or "{" or "|" or "spawn" or "select" or "match" or "trap" or "trap!" or "nb" or "->") return false;
             return true;
         }
 
@@ -187,7 +212,11 @@ public static partial class OresStructuredParser
             Dictionary<Binding, BindingLiveness>[] flows = [.. exceptionalFlows.Select(flow => new Dictionary<Binding, BindingLiveness>(flow))];
             var (observer, effects, temporaries) = (borrowObserver, evaluatedEffects, callTemporaries.Count);
             borrowObserver = null;
-            NominalType type = ElementOf(Expression().Type);
+            bool priorTrial = onlyTheType;
+            onlyTheType = true;
+            NominalType type;
+            try { type = ElementOf(Expression().Type); }
+            finally { onlyTheType = priorTrial; }
             borrowObserver = observer;
             evaluatedEffects = effects;
             callTemporaries.RemoveRange(temporaries, callTemporaries.Count - temporaries);

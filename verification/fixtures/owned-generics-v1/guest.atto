@@ -16,7 +16,7 @@ define class Bag<T> as
   pub drain(mut self)(): Array<T> { let Array<T> old = take! self.items; self.items = new Array<T>(); return old; }
   pub swap(mut self)(take! T next): Option<T> { let Option<T> old = take! self.last; self.last = Some(take! next); return old; }
 end
-fnc compose<A, B, C>((fnc(B) => C) outer, (fnc(A) => B) inner): (fnc(A) => C) { return |A value| -> outer(inner(value)); }
+fnc compose<A, B, C>(rebind (fnc(B) => C) outer, rebind (fnc(A) => B) inner): (fnc(A) => C) { return |A value| -> outer(inner(value)); }
 fnc fold<T, R>(Array<T> from, R start, (fnc(R, T) => R) step): R { let R sum = start; for (let int i = 0; i < from.size; set i <- i + 1) { set sum <- step(sum, from.get(i)); } return sum; }
 fnc measure(Chunk c): int { return c.size; }
 fnc inc(int x): int { return x + 1; }

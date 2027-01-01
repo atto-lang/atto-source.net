@@ -642,6 +642,9 @@ internal static class DotnetHostImportTests
             (prefix + "pub fnc main():int{try{return Math.Abs(-9223372036854775808);" + handler, 73L),
             (prefix + "fnc inner(int x):int{return Math.Abs(x);} fnc outer(int x):int{return inner(x);} pub fnc main():int{try{return outer(-9223372036854775808);" + handler, 73L),
             ("fnc add(int x):int{return x+1;} pub fnc main():int{try{return add(9223372036854775807);" + handler, 73L),
+            ("pub fnc main():int{try{return 9223372036854775807+1;" + handler.Replace("return 73;", "return -91;"), -91L),
+            ("pub fnc main():int{try{return 9223372036854775807+1;" + handler.Replace("return 73;", "return -9223372036854775808;"), long.MinValue),
+            ("pub fnc main():int{try{return 9223372036854775807+1;}catch(err){return -91;}finally{}}", -91L),
         };
         foreach (var (source, expected) in guests)
         {
@@ -663,6 +666,18 @@ internal static class DotnetHostImportTests
                 .GetMethod("Run")!.Invoke(null, null);
             Check(result is long value && value == expected, "executed guest overflow result");
         }
+
+        // A handler returns one signed literal. It is not an expression.
+        foreach (string invalid in new[] { "1+2", "-(1+2)", "--1", "-(-9223372036854775808)", "9223372036854775808" })
+            Reject(() => OresStructuredCfgLowering.LowerModule(
+                "pub fnc main():int{try{return 1+2;" + handler.Replace("return 73;", "return " + invalid + ";"), grant),
+                "handler return is not one signed literal: " + invalid);
+
+        // The other branch has to throw the caught error again.
+        foreach (string wrong in new[] { "return 99;", "return -99;", "throw! other;" })
+            Reject(() => OresStructuredCfgLowering.LowerModule(
+                "pub fnc main():int{try{return 1+2;" + handler.Replace("throw! err;", wrong), grant),
+                "a handler for one error type has to rethrow the others: " + wrong);
 
         // A typed overflow catch must not consume a different CLR exception.
         var differentError = OresStructuredCfgLowering.LowerModule(

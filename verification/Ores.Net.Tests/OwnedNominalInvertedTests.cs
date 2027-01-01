@@ -122,9 +122,10 @@ internal static class OwnedNominalInvertedTests
         Reject(Points("val b = keep(ps[0]); return b.p.x;", "define class Box as pub val Point p; end fnc keep(mut Point p): Box { return new Box(take! p); }"), "INVERTED");
         Reject(Points("ps.pop(); return 0;"), "INVERTED");
         Reject(Points("return f(ps[0]);", "define interface Has as total(): int; end fnc f(Has h): int { return h.total(); }"), "INVERTED");
-        // A lambda keeps neither a row nor the store.
-        Reject(Points("const p = ps[0]; val g = |int n| : int -> { return n + p.x; }; return g(4);"), "CAPTURE");
-        Reject(Points("val g = || : int -> { ps.push(new Point(5, 5)); return ps.size; }; return g();"), "CAPTURE");
+        // A lambda can take over the store, but not a row, which is only borrowed.
+        Reject(Points("const p = ps[0]; val g = |int n| : int -> { return n + p.x; }; return g(4);"), "OWNERSHIP");
+        OresStructuredParser.EmitOwnedNominalCSharp(Points("val g = || : int -> { ps.push(new Point(5, 5)); return ps.size; }; return g();"));
+        Reject(Points("val g = || : int -> { ps.push(new Point(5, 5)); return ps.size; }; return g() + ps.size;"), "MOVED");
         Reject(Points("val g = |Point p| : int -> { return p.x * 2; }; return g(ps[0]);"), "INVERTED");
         // Only `let` fields change.
         Reject(Points("ps[0].id = 4; return 0;"), "OWNERSHIP");

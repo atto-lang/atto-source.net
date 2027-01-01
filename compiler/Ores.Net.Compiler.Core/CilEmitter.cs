@@ -460,7 +460,7 @@ public static class CilEmitter
         // Named signed-64 Integer.rem/mod/pow: closed static calls into the
         // runtime the AOT host already statically references. One AssemblyRef
         // and TypeRef per module; never reflection or dynamic code loading.
-        // Integer.bitXor stays main's inline CIL xor (IrOpcode.BitXor).
+        // Integer.bit_xor stays main's inline CIL xor (IrOpcode.BitXor).
         MemberReferenceHandle strictRem = default;
         MemberReferenceHandle strictMod = default;
         MemberReferenceHandle strictPow = default;

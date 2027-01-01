@@ -6,6 +6,7 @@ using System.Diagnostics;
 using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
+using Atto.Generated;
 using Ores.Net.Runtime;
 using Ores.Net.Runtime.Deploy;
 using Durable = Ores.Net.Runtime.Deploy.AttoDurableStatusV1;
@@ -18,8 +19,15 @@ internal static partial class AttoDurableKeyedActorsChecks
     public static void Deploy(string images)
     {
         _folder = Directory.CreateTempSubdirectory("atto-dur-").FullName; // private to this user, as the socket needs
-        try { Deploy(images, Path.Combine(_folder, "ctl")).GetAwaiter().GetResult(); }
-        finally { Directory.Delete(_folder, recursive: true); }
+        var store = Directory.CreateTempSubdirectory("atto-dur-store-").FullName; // also private
+        try {
+            Deploy(images, Path.Combine(_folder, "ctl")).GetAwaiter().GetResult();
+            Restart(images, Path.Combine(_folder, "ctl2"), store).GetAwaiter().GetResult();
+        }
+        finally {
+            Directory.Delete(_folder, recursive: true);
+            Directory.Delete(store, recursive: true);
+        }
         Console.WriteLine($"PASS atto-deploy of saved actors, {(Environment.GetEnvironmentVariable("ATTO_DEPLOY") is { Length: > 0 } ? "real command" : "protocol only")}");
     }
 
@@ -134,6 +142,70 @@ internal static partial class AttoDurableKeyedActorsChecks
         Read();
         Require(keys.All(key => answered[key].Count == sent && h.Table.KeyStatus(key).Reason.Length == 0), "every message ran once, in order");
         Console.WriteLine($"{sent * DeployKeys} messages to {DeployKeys} actors");
+    }
+
+    /// <summary>A process promotes a version, and the next ones start on it from the store.</summary>
+    private static async Task Restart(string images, string socket, string store)
+    {
+        var file = NewFile();
+        // The store keeps its own copy.
+        var (v2, image) = (Path.Combine(images, "v2"), Path.Combine(_folder, "v2"));
+        File.Copy(v2, image);
+        var sha = Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(image)));
+        string[] keys = [];
+
+        async Task Process(string build, ActorCodeGenerationV1? newer, bool early, Func<Host, AttoDurableDeployTargetV1, List<string>, Task> run)
+        {
+            using var h = new Host(file, shards: DeployShards, newer: newer);
+            var (opened, reports) = (0, new List<string>());
+            var target = new AttoDurableDeployTargetV1(h.Table, h.Nodes, (path, sha256) => ActorImageV1.LoadAsync(path, sha256),
+                code => [h.Node("new" + opened++, code), h.Node("new" + opened++, code)], _ => { });
+            using var reactor = new SocketReadinessReactor(64);
+            using var runtime = new ActorRuntime(new ActorRuntimeOptions { Dispatcher = new ActorDispatcherOptions { SharedReactor = reactor } });
+            using var scheduler = runtime.CreateHostContinuationScheduler(4);
+            await using var endpoint = await AttoDeployEndpointV1.OpenAsync(socket, reactor, scheduler, reports.Add);
+            Require(endpoint.TryAdd("counters", "Counter", target), "added");
+            if (keys.Length == 0) keys = Enumerable.Range(0, DeployKeys).Select(i => "key-" + i).ToArray();
+            if (early) h.Table.DispatchNext(0);
+            await endpoint.RestoreAsync(store, build, 60_000);
+            endpoint.Start();
+            await run(h, target, reports);
+        }
+        void Ran(Host h, int n, int digit)
+        {
+            foreach (var key in keys) h.Table.Tell(key, "m" + n, 1);
+            h.RunAll();
+            foreach (var key in keys) Equal($"m{n}/0={n * 101}{digit}", h.Of(key)[^1], key);
+        }
+        int New(Host h) => Enumerable.Range(0, DeployShards).Count(s => h.Table.Placement(s).Owner.StartsWith("new", StringComparison.Ordinal));
+
+        await Process("build-1", null, false, async (h, _, _) => {
+            Ran(h, 1, 7);
+            await Operate(socket, 0, "stage", "--image", image, "--sha256", sha);
+            await Operate(socket, 0, "traffic", "--percent", "100");
+            Equal(sha, Field(await Operate(socket, 0, "promote"), "after_restart"), "a restart runs it");
+        });
+        File.Delete(image);
+        await Process("build-1", null, false, async (h, target, reports) => {
+            Equal(DeployShards, New(h), "shards on the promoted version from the first message on");
+            var now = await Ask(socket, "inspect");
+            Require(Field(now, "stable") == sha && Field(now, "after_restart") == sha && Field(now, "stable_unhealthy") == "0", now);
+            Ran(h, 2, 1); // the built-in version had saved them all
+            for (var clock = Stopwatch.StartNew(); h.Table.Nodes.Count != 2; await Task.Delay(10))
+                Require(clock.Elapsed < TimeSpan.FromSeconds(60), "the built-in version leaves: " + target.Problem);
+            Ran(h, 3, 1);
+            Equal(0, reports.Count, "reports");
+        });
+        await Process("build-1", null, true, async (h, _, reports) => {
+            Equal(0, New(h), "a table in use stays on its version");
+            Require(reports is [var report] && report.Contains("the actors are in use already"), string.Join('|', reports));
+            Equal("host", Field(await Ask(socket, "inspect"), "stable"), "and says so");
+        });
+        await Process("build-2", Counter_M2.Generation, false, async (h, _, _) => {
+            Equal("host", Field(await Ask(socket, "inspect"), "stable"), "another build runs its own version");
+            Ran(h, 4, 5);
+        });
+        Console.WriteLine("PASS saved actors start on the promoted version");
     }
 
     private static async Task<string> Ask(string socket, params string[] fields)
