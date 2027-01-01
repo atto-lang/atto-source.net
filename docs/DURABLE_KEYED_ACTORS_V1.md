@@ -233,12 +233,14 @@ while (running) {
 - **A key that stopped** is stopped only in the process where it did. When its shard moves, the
   next process tries it again.
 - **Code.** Each process has its own nodes and its own deploys. A process with an older version
-  cannot continue keys that a newer one saved, unless it was given the newer one. They stop
-  there.
+  cannot continue keys that a newer one saved, unless it was given the newer one.
+  They stop there. A canary counts only the messages of its own process: if the shards that try
+  the new version are in other processes, it ends without evidence and goes back.
 
 SQLite lets one process write at a time. A process that stands still in the middle of a
 write, for instance in a debugger, blocks all others until it goes on or ends. After 30
-seconds their calls fail, and the keys that they were saving stop.
+seconds their calls fail, and the keys that they were saving stop. While one stands
+still in a read, the file's log (`-wal`) cannot be reset and grows with every message.
 
 The tables are `durable_processes` and `durable_shards`. A table without `share` does not
 look at them, so do not use both kinds on one file at the same time.
