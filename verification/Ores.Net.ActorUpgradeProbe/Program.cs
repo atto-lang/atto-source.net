@@ -3,7 +3,8 @@
 //   Ores.Net.ActorUpgradeProbe IMAGES [NAME]  runs every scenario, or those with this name
 //   Ores.Net.ActorUpgradeProbe pause IMAGES ROUNDS   measures how long an upgrade takes, see Pause.cs
 //   Ores.Net.ActorUpgradeProbe child PROGRAM SOCKET [CONTROL_SOCKET DRAIN_MS [STORE CONFIRM_MS]]
-//     PROBE_TRUSTED_KEYS names the file with the keys that may sign images.
+//     PROBE_TRUSTED_KEYS names the file with the keys that may sign images, and
+//     PROBE_DRAIN_POLICY is "cancel" if actors that are late give way.
 //
 // The child runs one compiled program. The program owns stdin and stdout, so the
 // scenario talks to its operator over a socket.
@@ -14,6 +15,7 @@ using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.Loader;
 using System.Security.Cryptography;
+using Ores.Net.Runtime.Deploy;
 using Ores.Net.Runtime.Http;
 
 if (args is ["child", var guest, var socket, .. { Length: 0 or 2 or 4 } control])
@@ -39,10 +41,11 @@ internal static class Child
         string[] service = control is not null && control.StartsWith("service:", StringComparison.Ordinal) ? control.Split(':', 3) : [];
         if (service.Length != 0) Environment.SetEnvironmentVariable("ATTO_DEPLOY_DIR", service[2]);
         TimeSpan limit = TimeSpan.FromMilliseconds(drain);
+        var policy = Environment.GetEnvironmentVariable("PROBE_DRAIN_POLICY") == "cancel" ? AttoDeployDrainV1.Cancel : AttoDeployDrainV1.Default;
         var actorOperator = new SourceActorOperator
         {
-            Deploy = control is null ? null : service.Length != 0 ? SourceActorDeploy.ForService(service[1], own, SourceActorImage.LoadAsync, limit, http)
-                : new SourceActorDeploy(control, own, SourceActorImage.LoadAsync) { Drain = limit, Http = http, Store = store, Confirm = TimeSpan.FromMilliseconds(confirm),
+            Deploy = control is null ? null : service.Length != 0 ? SourceActorDeploy.ForService(service[1], own, SourceActorImage.LoadAsync, limit, http, policy)
+                : new SourceActorDeploy(control, own, SourceActorImage.LoadAsync) { Drain = limit, Http = http, DrainPolicy = policy, Store = store, Confirm = TimeSpan.FromMilliseconds(confirm),
                     TrustedKeys = Environment.GetEnvironmentVariable("PROBE_TRUSTED_KEYS") }
         };
         actorOperator.Deploy?.Add("Broken", "Broken", new BrokenTarget());
@@ -79,11 +82,11 @@ internal static class Child
                 return string.Join(';', actorOperator.Actors().Select(actor => $"{actor.Id} {actor.Name} {actor.Generation} {actor.Upgrading} {actor.Queued}"));
             case ["load", var sha256, var path]:
                 return await LoadAsync(path, sha256);
-            case ["publish", var id, var image, var generation, var drain]:
+            case ["publish", var id, var image, var generation, var drain, var late]:
             {
                 string name = actorOperator.Actors().First(actor => actor.Id == long.Parse(id)).Name;
                 SourceActorVersion version = image == "1" ? own.First(known => known.Name == name) : Images[int.Parse(image)][name];
-                var result = await actorOperator.UpgradeAsync(long.Parse(id), version, long.Parse(generation), TimeSpan.FromMilliseconds(int.Parse(drain)));
+                var result = await actorOperator.UpgradeAsync(long.Parse(id), version, long.Parse(generation), TimeSpan.FromMilliseconds(int.Parse(drain)), late == "cancel");
                 return $"{result.Outcome} {result.Generation} {string.Join("; ", result.Reasons)}".TrimEnd();
             }
             case ["unload", var image]:
@@ -158,7 +161,7 @@ internal sealed class App : IAsyncDisposable
     internal async Task Kill() { _process.Kill(); await _process.WaitForExitAsync(); }
 
     /// <param name="under">A command that runs the program and keeps its process.</param>
-    internal static async Task<App> StartAsync(string program, string? control = null, int drain = 0, string? store = null, int confirm = 0, string[]? under = null, string? trust = null)
+    internal static async Task<App> StartAsync(string program, string? control = null, int drain = 0, string? store = null, int confirm = 0, string[]? under = null, string? trust = null, string? policy = null)
     {
         string path = Path.Combine(Path.GetTempPath(), "atto-" + Guid.NewGuid().ToString("N")[..12]);
         var listener = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
@@ -167,6 +170,7 @@ internal sealed class App : IAsyncDisposable
         string[] deploy = control is null ? [] : [control, drain.ToString(), .. store is null ? [] : new[] { store, confirm.ToString() }];
         ProcessStartInfo start = Command([.. under ?? [], .. Self(["child", program, path, .. deploy])]);
         if (trust is not null) start.Environment["PROBE_TRUSTED_KEYS"] = trust;
+        if (policy is not null) start.Environment["PROBE_DRAIN_POLICY"] = policy;
         var app = new App(Process.Start(start)!, listener, path);
         app._process.OutputDataReceived += (_, line) => app.Add(app._lines, line.Data);
         app._process.ErrorDataReceived += (_, line) => app.Add(app._errors, line.Data);
@@ -257,13 +261,19 @@ internal sealed class App : IAsyncDisposable
         return int.TryParse(answer, out _) ? answer : throw new Failed("load: " + answer);
     }
 
-    internal Task<string> Publish(long actor, string image, long generation, int drain = 30000) => Ask($"publish {actor} {image} {generation} {drain}");
+    internal Task<string> Publish(long actor, string image, long generation, int drain = 30000, bool cancel = false) =>
+        Ask($"publish {actor} {image} {generation} {drain} {(cancel ? "cancel" : "keep")}");
 
     internal async Task Finish()
     {
         Send("end");
+        Scenarios.Same(await Ended(), 0, "exit code\n" + Text());
+    }
+
+    internal async Task<int> Ended()
+    {
         await _process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(60));
-        Scenarios.Same(_process.ExitCode, 0, "exit code\n" + Text());
+        return _process.ExitCode;
     }
 
     public async ValueTask DisposeAsync()
@@ -577,7 +587,9 @@ internal static class Scenarios
         {
             string next = await app.Load(image("numbers-text"));
             long counter = (await app.Actor("Counter")).Id;
-            app.Send("x", "x", "x"); await app.Queued("Counter", 2);
+            app.Send("x", "x", "x");
+            // By then main has sent all three. Two queued ones could be the first two.
+            await app.Line("one v1 6"); await app.Queued("Counter", 1);
             Same(await app.Publish(counter, next, 0), "Committed 1", "upgrade");
             await app.Line("one v1 8");
             Same(string.Join('|', app.Lines), "ready|one v1 6|one v1 7|one v1 8", "lines");
@@ -685,7 +697,7 @@ internal static class Scenarios
     internal static async Task<int> RunAsync(string images, string name)
     {
         string Image(string name) => Path.Combine(images, name + ".net", "Program.dll");
-        (string Name, Func<Task> Run)[] chosen = [.. All.Select(scenario => (scenario.Name, (Func<Task>)(async () =>
+        (string Name, Func<Task> Run)[] chosen = [.. All.Concat(DrainScenarios.Each).Select(scenario => (scenario.Name, (Func<Task>)(async () =>
         {
             await using App app = await App.StartAsync(Image(scenario.Program));
             await scenario.Run(app, Image);
@@ -696,6 +708,10 @@ internal static class Scenarios
         })))).Concat(DeployScenarios.Each.Concat(WebScenarios.Each).Select(scenario => (scenario.Name, (Func<Task>)(async () =>
         {
             await using Operator app = await Operator.StartAsync(scenario.Program, Image, scenario.Drain);
+            await scenario.Run(app);
+        })))).Concat(DrainScenarios.Deploys.Select(scenario => (scenario.Name, (Func<Task>)(async () =>
+        {
+            await using Operator app = await Operator.StartAsync(scenario.Program, Image, scenario.Drain, policy: scenario.Policy);
             await scenario.Run(app);
         })))).Where(scenario => scenario.Name.Contains(name, StringComparison.Ordinal))];
         int failed = chosen.Length == 0 ? 1 : 0;

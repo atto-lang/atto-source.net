@@ -25,12 +25,15 @@ public sealed class SourceTaskScope : IAsyncDisposable
     // Only a `task scope` has one.
     private readonly CancellationTokenSource? _stop;
     private readonly CancellationToken _prior;
+    private readonly SourceHttpEnvironment? _main;
     private Exception? _failure, _thrown;
     private bool _closed;
 
-    internal SourceTaskScope(CancellationToken? stoppedBy = null)
+    internal SourceTaskScope(CancellationToken? stoppedBy = null, SourceHttpEnvironment? main = null)
     {
         _parent = SourceHttpEnvironment.TaskScope.Value;
+        // Code may call main too, which ends nothing.
+        if (_parent is null) _main = main;
         SourceHttpEnvironment.TaskScope.Value = this;
         if (stoppedBy is not { } outer) return;
         _prior = SourceHttpEnvironment.TaskCancellation.Value;
@@ -84,6 +87,7 @@ public sealed class SourceTaskScope : IAsyncDisposable
         if (_closed) return ValueTask.CompletedTask;
         ISourceChildTask[] children = End();
         if (ReferenceEquals(SourceHttpEnvironment.TaskScope.Value, this)) SourceHttpEnvironment.TaskScope.Value = _parent;
+        if (_thrown is not (null or OperationCanceledException)) _main?.FailMain();
         foreach (ISourceChildTask child in children) child.Cancel();
         return Abandoned || children.Length == 0 ? ValueTask.CompletedTask : new ValueTask(RetireAsync(children));
     }

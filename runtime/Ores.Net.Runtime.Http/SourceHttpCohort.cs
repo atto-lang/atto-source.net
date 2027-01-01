@@ -159,6 +159,7 @@ internal sealed class SourceHttpCohort(SourceHttpEnvironment environment, Source
         return change switch
         {
             AttoDeployChangeV1.Stage { KeyArgument: not 0 } => new(AttoDeployRouteV1.InvalidArgument, Reason: $"actor {own.Name} handles requests and has no start arguments"),
+            AttoDeployChangeV1.Stage { Drain: not AttoDeployDrainV1.Default } => new(AttoDeployRouteV1.InvalidArgument, Reason: $"actor {own.Name} handles requests, and a deploy never cancels those, so it takes no drain policy"),
             AttoDeployChangeV1.Stage stage => Stage((Loaded)stage.Image),
             AttoDeployChangeV1.SetTraffic traffic => Route(traffic.Bps),
             AttoDeployChangeV1.Promote => Promote(),

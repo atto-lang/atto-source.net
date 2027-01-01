@@ -28,6 +28,9 @@ public sealed record AttoDurableSavedStatesV1(string Schema, long Actors, byte[]
 /// </summary>
 public sealed record AttoDurableWaitingMessagesV1(long Messages, byte[] Greatest);
 
+/// <summary>A pass over old messages: it goes on after one message number, up to the last one.</summary>
+public readonly record struct AttoDurableReceiptPassV1(long After, long Last);
+
 /// <summary>
 /// Storage for <see cref="AttoDurableKeyedActorsV1"/>. Every call is one
 /// transaction and blocks until it is on disk. Calls fail with
@@ -59,6 +62,16 @@ public interface IAttoDurableActorStoreV1
     IReadOnlyList<string> SavedByOthers(string tenant, string domain, string actorType, string schema, string after, int limit);
     /// <summary>Replace the state by the same state in another schema, without consuming a message. Otherwise like Commit.</summary>
     void Convert(AttoDurableAddressV1 address, long epoch, AttoDurableSnapshotV1 next, string convertedFrom);
+    /// <summary>
+    /// Note the time, in Unix milliseconds, and begin a pass over the messages accepted until
+    /// <paramref name="acceptedUntil"/>. Their age is only known between two notes.
+    /// </summary>
+    AttoDurableReceiptPassV1 BeginReceiptPass(long now, long acceptedUntil);
+    /// <summary>
+    /// Look at the next <paramref name="limit"/> messages. Remove the receipts of those that have run and
+    /// whose outputs were delivered, with these outputs. Returns the rest of the pass, or null at its end.
+    /// </summary>
+    AttoDurableReceiptPassV1? ForgetReceipts(string tenant, string domain, string actorType, AttoDurableReceiptPassV1 pass, int limit);
 }
 
 /// <summary>
@@ -69,7 +82,8 @@ public interface IAttoDurableActorStoreV1
 /// by the stored epoch.
 ///
 /// <para>A payload is dropped once its message is consumed or its output is
-/// acknowledged. The id and digest stay: they are what recognizes a repeat.</para>
+/// acknowledged. The id and digest stay, as they are what recognizes a repeat,
+/// until <see cref="ForgetReceipts"/>.</para>
 ///
 /// <para>Trusted host code only; the host chooses the file. It needs the
 /// system's SQLite library.</para>
@@ -124,6 +138,8 @@ public sealed unsafe partial class AttoSqliteActorStoreV1 : IAttoDurableActorSto
                 + $"{actor})");
             Execute("CREATE INDEX IF NOT EXISTS durable_outbox_pending "
                 + "ON durable_outbox(tenant, workflow, run, node, sequence) WHERE receipt_id IS NULL");
+            // At this time the newest message had this number. So numbers tell how old a message is.
+            Execute("CREATE TABLE IF NOT EXISTS durable_inbox_times ( at_ms INTEGER PRIMARY KEY, sequence INTEGER NOT NULL)");
             Execute("CREATE TABLE IF NOT EXISTS durable_state_schemas ( "
                 + "code_generation TEXT PRIMARY KEY, descriptor TEXT NOT NULL)");
         }
@@ -246,6 +262,34 @@ public sealed unsafe partial class AttoSqliteActorStoreV1 : IAttoDurableActorSto
                 + "AND code_generation<>?5 ORDER BY node LIMIT ?6",
                 [tenant, domain, actorType, after, schema, (long)limit], row => row.Text(0));
     }
+
+    public AttoDurableReceiptPassV1 BeginReceiptPass(long now, long acceptedUntil) => Transaction(() => {
+        Change("INSERT OR REPLACE INTO durable_inbox_times (at_ms,sequence) "
+            + "SELECT ?1, coalesce((SELECT seq FROM sqlite_sequence WHERE name='durable_inbox'),0)", [now]);
+        return new AttoDurableReceiptPassV1(0, Query("SELECT coalesce(max(sequence),0) FROM durable_inbox_times WHERE at_ms<=?1",
+            [acceptedUntil], row => row.Int(0)).Single());
+    });
+
+    public AttoDurableReceiptPassV1? ForgetReceipts(string tenant, string domain, string actorType,
+        AttoDurableReceiptPassV1 pass, int limit) => Transaction<AttoDurableReceiptPassV1?>(() => {
+        var seen = Query("SELECT coalesce(max(sequence),0) FROM (SELECT sequence FROM durable_inbox "
+            + "WHERE sequence>?1 AND sequence<=?2 ORDER BY sequence LIMIT ?3)",
+            [pass.After, pass.Last, (long)limit], row => row.Int(0)).Single();
+        if (seen == 0) return null;
+        var old = Query("SELECT sequence,node,delivery_id FROM durable_inbox WHERE sequence>?1 AND sequence<=?2 AND consumed=1 "
+            + "AND tenant=?3 AND workflow=?4 AND run=?5",
+            [pass.After, seen, tenant, domain, actorType], row => (Sequence: row.Int(0), Key: row.Text(1), Id: row.Text(2)));
+        // Outputs are {ID}/0, {ID}/1 and so on. `0` comes after `/`. This may find those of a
+        // message {ID}/..., which only matter as long as they wait, too.
+        const string outputs = $"FROM durable_outbox WHERE {Key} AND intent_id>?5 AND intent_id<?6";
+        foreach (var (sequence, key, id) in old) {
+            var range = At(new(tenant, domain, actorType, key), id + "/", id + "0");
+            if (Query($"SELECT 1 {outputs} AND receipt_id IS NULL LIMIT 1", range, _ => true).Count == 1) continue;
+            Change($"DELETE {outputs}", range);
+            Change("DELETE FROM durable_inbox WHERE sequence=?1", [sequence]);
+        }
+        return pass with { After = seen };
+    });
 
     private void RequireOwner(AttoDurableAddressV1 a, long epoch)
     {
