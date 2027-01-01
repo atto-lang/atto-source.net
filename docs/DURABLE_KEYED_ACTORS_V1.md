@@ -22,7 +22,7 @@ table can only change between versions of the same kind:
 |---|---|---|
 | Declared with | a receive that takes an `int` | `receive(ActorMail<T> mail)`, a general actor |
 | Messages | `int` | `int`, `bool`, `String`; `T` can also be a union of them |
-| State | 1 to 16 fields of `int` and `bool` | fields of `int`, `bool` and `String` |
+| State | 1 to 16 fields of `int` and `bool` | fields of `int`, `bool` and `String`, enums of these, and arrays |
 | Outputs of a message | its reply | every `self.send(value)`, up to 4,096 |
 | `await` inside a receive | No | Yes |
 | `init` and `on_start` | No | Once in a key's life |
@@ -64,8 +64,8 @@ The .NET column is for general actors.
 | Order | One message at a time per key | One message at a time per shard; keys take turns |
 | Storage calls | On the executor | On the caller's thread, also in `Tell` |
 | Messages and outputs | `int`, `double`, `bool`, `String` | `int`, `bool`, `String` |
-| State fields | `int`, `bool`, `String` | The same |
-| State that an `upgrade from` or `downgrade to` block converts | `int`, `bool`, `String` | The same. `int` only for the other kind |
+| State fields | `int`, `bool`, `String`, enums of these | The same, and arrays |
+| State that an `upgrade from` or `downgrade to` block converts | `int`, `bool`, `String`, enums | The same. `int` only for the other kind |
 | A receive that waits | Holds no thread, and its key waits | Holds no thread, and its shard waits |
 
 A message or state of a kind that .NET does not support stops the key. Nothing is
@@ -78,6 +78,9 @@ of actors, and every type of waiting message, and says which of them a version w
 stop on. It only reads, so the current version can keep running. It also sees what
 Java stored. It compares schemas and types, not the values of each actor: a block
 can still fail on some of them.
+
+An enum whose cases changed is another type. Keep the old enum, give the new one
+another name, and convert the field in an `upgrade from` block.
 
 Trying a version on some shards first, the automatic rollout
 (`AttoDurableCanaryV1`) and `ConvertIdle` for keys that get no messages work as in
@@ -160,6 +163,22 @@ they are `let` or `val`. If their versions differ, the state is converted. Use t
 same tenant, domain and actor type on both sides. Close one owner before starting
 the other. If both run, the store still stops the earlier one from saving.
 
+`Array<T>` of `int`, `bool` or an enum without payloads, and `InvertedArray<T>` of a
+class with such fields, can be saved on .NET only, because Java does not have them in
+actor state yet. Each message saves the whole array again. A new version carries an
+array of the same type; a migration block cannot change one yet. A column starts with
+a letter for its type, so `String` and `double` columns can follow later.
+
+An enum is saved as the name of its case and its payload. The backends give an enum
+the same schema unless it is declared in a named module or writes its own numbers
+(`Low = 5`). Then a key that the other backend saved stops, with its data kept.
+
+The table `durable_state_schemas` holds the fields and types of every state schema
+that was saved, with a fingerprint for each enum. A conversion needs it, because the
+saved bytes do not say what an enum's cases were. State with an enum that was saved
+before this table existed can be converted once the version that saved it has run
+again.
+
 ## Limits
 
 - An `int` message has no other type than `int`. If the next version gives it another
@@ -168,7 +187,8 @@ the other. If both run, the store still stops the earlier one from saving.
 - The sink runs under the shard's lock, so it must be short.
 - A key's actor stays in memory once started. One `AttoDurableActorRuntimeV1` holds at
   most 65,536.
-- The state of one key is at most 1 MiB.
+- The state of one key is at most 1 MiB, which is about 131,000 `int` elements. A message
+  that makes it larger stops the key and changes nothing.
 - A message needs one save to arrive and one to finish, and each waits for the drive.
 - Needs the system's `sqlite3` library.
 
@@ -189,9 +209,9 @@ dotnet run --project verification/Ores.Net.DurableKeyedActors -c Release -- 100
 ```
 
 `ci/test-durable-general-actors.sh 100 native` does both for general actors. It
-compiles eight versions of `verification/fixtures/durable-general-actors-v1/ledger.atto`.
-Java runs the same file unchanged, and both check the same schema, state and message
-bytes.
+compiles several versions of `ledger.atto`, `gauge.atto` (enums) and `shelf.atto`
+(arrays) from `verification/fixtures/durable-general-actors-v1`. Java runs the first
+two unchanged, and both check the same schema, state and message bytes.
 
 The workflow `durable-keyed-actors.yml` runs all of this with NativeAOT binaries on
 Linux. SIGKILL does not show what a power loss would do.

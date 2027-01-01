@@ -124,7 +124,11 @@ public sealed class EventSourcedProgramV1<TState, TCommand, TEffect>(
 /// <param name="Detail">The reason of a refusal, or a code for what went wrong.</param>
 public sealed record EventSourcedReplyV1<TState>(
     EventSourcedStatusV1 Status, long Version, bool Duplicate,
-    [property: MemberNotNullWhen(true, nameof(EventSourcedReplyV1<>.State))] bool HasState, TState? State, string Detail);
+    [property: MemberNotNullWhen(true, nameof(EventSourcedReplyV1<>.State))] bool HasState, TState? State, string Detail)
+{
+    internal EventSourcedReplyV1(EventSourcedReplyV1 reply, EventSourcedTypeV1<TState> type) : this(reply.Status, reply.Version, reply.Duplicate,
+        reply.State is not null, reply.State is null ? default : type.Decode(reply.State), reply.Detail) { }
+}
 
 /// <summary>Something to send. It is on disk already.</summary>
 public sealed record EventSourcedEffectV1<TEffect> : EventSourcedEffectV1
@@ -148,12 +152,8 @@ public class EventSourcedActorV1<TState, TCommand>(EventSourcedStoreV1 store, Ev
 
     /// <inheritdoc cref="EventSourcedActorV1.SubmitEncoded"/>
     /// <param name="command">The command. Send an equal one to retry.</param>
-    public EventSourcedReplyV1<TState> Submit(string operation, TCommand command)
-    {
-        var reply = SubmitEncoded(operation, program.Command.Encode(command));
-        return new(reply.Status, reply.Version, reply.Duplicate, reply.State is not null,
-            reply.State is null ? default : program.State.Decode(reply.State), reply.Detail);
-    }
+    public EventSourcedReplyV1<TState> Submit(string operation, TCommand command) =>
+        new(SubmitEncoded(operation, program.Command.Encode(command)), program.State);
 }
 
 /// <summary>An <see cref="EventSourcedActorV1"/> with its own C# types, which sends effects.</summary>

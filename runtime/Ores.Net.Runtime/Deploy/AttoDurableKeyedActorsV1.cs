@@ -191,6 +191,8 @@ public sealed class AttoDurableKeyedActorsV1 : IDisposable
     private readonly bool _waits;
     /// <summary>One of each version that may have saved a key: those of the nodes, and <c>newer</c>.</summary>
     private volatile AttoDurableCodeV1[] _versions = [];
+    /// <summary>The versions whose state schemas the store has descriptions of.</summary>
+    private volatile AttoDurableCodeV1[] _described = [];
     /// <summary>Something was asked of a shard. Set under <see cref="_membership"/>.</summary>
     private volatile bool _used;
     private volatile bool _closed;
@@ -333,7 +335,7 @@ public sealed class AttoDurableKeyedActorsV1 : IDisposable
                 if (!rest.Any(node.Code.SameAs)) {
                     var versions = _versions.Where(version => !node.Code.SameAs(version)).ToArray();
                     foreach (var saved in _store.SavedStates(_tenant, _domain, _actorType).Where(saved => saved.Schema == node.Schema))
-                        if (rest.Any(other => !Continues(saved, other, versions)))
+                        if (rest.Any(other => !Continues(Saved(_store, saved.Schema, saved.Sample), other, versions)))
                             return new(AttoDurableStatusV1.Busy, $"{saved.Actors} saved actors still need its downgrade block", saved.Actors);
                     _versions = versions;
                 }
@@ -366,9 +368,11 @@ public sealed class AttoDurableKeyedActorsV1 : IDisposable
             var descriptor = "";
             string? problem;
             try {
-                var fields = AttoDurableBytesV1.DecodeState(saved.Sample);
-                descriptor = AttoDurableBytesV1.Describe(actorType, fields);
-                problem = code.StateProblem(saved.Schema, fields, versions);
+                var state = Saved(store, saved.Schema, saved.Sample);
+                descriptor = AttoDurableBytesV1.Describe(actorType, state.Fields(code));
+                problem = code.StateProblem(state, versions);
+                // One of these actors is read, so that damage shows.
+                if (problem is null) code.Read(state, versions);
             }
             catch (InvalidOperationException unreadable) { problem = unreadable.Message; }
             return new AttoDurableSavedVersionV1(descriptor, saved.Actors, problem);
@@ -394,9 +398,27 @@ public sealed class AttoDurableKeyedActorsV1 : IDisposable
     public AttoDurableUpgradeCheckV1 Check(IAttoDurableCodeV1 version) =>
         Check(_store, _tenant, _domain, _actorType, version, _versions);
 
-    private static bool Continues(AttoDurableSavedStatesV1 saved, AttoDurableCodeV1 version, IReadOnlyList<AttoDurableCodeV1> versions)
+    private AttoDurableActivationV1 Activate(string key)
     {
-        try { return version.StateProblem(saved.Schema, AttoDurableBytesV1.DecodeState(saved.Sample), versions) is null; }
+        Describe();
+        return _store.Activate(At(key));
+    }
+
+    /// <summary>Before state of a schema is saved, so that no state lacks its description.</summary>
+    private void Describe()
+    {
+        var versions = _versions;
+        if (_described == versions) return;
+        foreach (var version in versions) _store.DescribeState(version.Schema, version.Descriptor);
+        _described = versions;
+    }
+
+    private static AttoDurableSavedV1 Saved(IAttoDurableActorStoreV1 store, string schema, byte[] state) =>
+        new(schema, state, store.StateDescription(schema));
+
+    private static bool Continues(AttoDurableSavedV1 saved, AttoDurableCodeV1 version, IReadOnlyList<AttoDurableCodeV1> versions)
+    {
+        try { return version.StateProblem(saved, versions) is null; }
         catch (InvalidOperationException) { return false; } // unreadable
     }
 
@@ -449,7 +471,10 @@ public sealed class AttoDurableKeyedActorsV1 : IDisposable
             lock (s) {
                 if (_closed) return AttoDurableStatusV1.Closed;
                 // If another call or another owner was first, its state stands.
-                if (!_store.Exists(At(key))) _store.Bootstrap(At(key), first.Maker.Schema, state);
+                if (!_store.Exists(At(key))) {
+                    Describe();
+                    _store.Bootstrap(At(key), first.Maker.Schema, state);
+                }
                 return Accept(s, key, message);
             }
         }
@@ -571,7 +596,7 @@ public sealed class AttoDurableKeyedActorsV1 : IDisposable
     /// </summary>
     private Active? Activate(Shard s, Tenure tenure, string key)
     {
-        var saved = _store.Activate(At(key));
+        var saved = Activate(key);
         var active = new Active(saved);
         tenure.Active.Add(key, active); // first, so a message the sink sends to this key is seen
         foreach (var output in saved.Outbox) Deliver(key, saved.Epoch, output);
@@ -589,9 +614,10 @@ public sealed class AttoDurableKeyedActorsV1 : IDisposable
     {
         if (a.Unstarted is not { } saved) return true;
         var owner = tenure.Owner;
-        var fields = AttoDurableBytesV1.DecodeState(saved.State);
-        if (owner.Code.StateProblem(saved.Schema, fields, _versions) is { } problem) throw new InvalidOperationException(problem);
-        var actor = await owner.At.Start(saved.Schema, fields, _versions).ConfigureAwait(false);
+        // A version knows its own fields, so only a conversion needs the description.
+        var state = saved.Schema == owner.Schema ? new AttoDurableSavedV1(saved.Schema, saved.State, null) : Saved(_store, saved.Schema, saved.State);
+        if (owner.Code.StateProblem(state, _versions) is { } problem) throw new InvalidOperationException(problem);
+        var actor = await owner.At.Start(state, _versions).ConfigureAwait(false);
         lock (s) {
             if (Replaced(s, tenure) is not null) {
                 Retire(owner.At, actor, faulted: false);
@@ -647,7 +673,7 @@ public sealed class AttoDurableKeyedActorsV1 : IDisposable
         lock (s) {
             if (_closed) return AttoDurableStatusV1.Closed;
             if (how == AttoDurableResumeV1.Discard && s.Stopped.ContainsKey(key)) {
-                var saved = _store.Activate(At(key));
+                var saved = Activate(key);
                 if (saved.Inbox is [var oldest, ..])
                     _store.Commit(At(key), saved.Epoch, oldest.Id, saved.Snapshot with { Version = saved.Snapshot.Version + 1 }, []);
             }
@@ -821,7 +847,7 @@ public sealed class AttoDurableKeyedActorsV1 : IDisposable
             if (s.Stopped.ContainsKey(key)) return Outcome.Stopped;
             if (Replaced(s, tenure) is not null || tenure.Active.ContainsKey(key)) return Outcome.NothingToDo;
             try {
-                var saved = _store.Activate(At(key));
+                var saved = Activate(key);
                 tenure.Active.Add(key, a = new Active(saved));
                 foreach (var output in saved.Outbox) Deliver(key, saved.Epoch, output);
                 if (Replaced(s, tenure) is not null) return Outcome.NothingToDo; // by the sink

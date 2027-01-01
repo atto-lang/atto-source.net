@@ -228,7 +228,9 @@ public static partial class OresStructuredParser
             internal bool Channel => Name == "Channel" && Argument is not null;
             internal bool ActorReference => Name.StartsWith("ActorRef:", StringComparison.Ordinal);
             internal bool Enum => Name.StartsWith(EnumPrefix, StringComparison.Ordinal);
-            internal bool EnumCase => Name.StartsWith(CasePrefix, StringComparison.Ordinal);
+            /// <summary>An enum with a field that has an owner, such as an object, an array or the enum itself.</summary>
+            internal bool OwningEnum => Name.StartsWith(OwningEnumPrefix, StringComparison.Ordinal);
+            internal bool EnumCase => Name.StartsWith(CasePrefix, StringComparison.Ordinal) || Name.StartsWith(OwningCasePrefix, StringComparison.Ordinal);
             internal bool Targets => Name == "ActorTargets";
             internal bool Function => Name == FunctionTypeName && Argument is not null && !Sendable;
             internal bool Suspends => Function && Arity == 1;
@@ -237,7 +239,7 @@ public static partial class OresStructuredParser
             internal bool Callable => Function || Sendable;
             internal bool Scalar => Argument is null && Name is "int" or "bool" or "String";
             internal bool Void => Name == "void" && Argument is null;
-            internal bool Copy => Scalar || ActorReference || Enum || EnumCase || Targets || Name == "DeliveryReport" || Channel || Sendable || Tuple && Argument!.Scalar ||
+            internal bool Copy => Scalar || ActorReference || Enum || Name.StartsWith(CasePrefix, StringComparison.Ordinal) || Targets || Name == "DeliveryReport" || Channel || Sendable || Tuple && Argument!.Scalar ||
                 Product && Elements.All(element => element.Copy);
             internal bool Owned => !Copy && !Void;
         }
@@ -508,11 +510,13 @@ public static partial class OresStructuredParser
             if (tokens[index + 1].Text != "." && FindEnum(Current.Text) is { } declaredEnum)
             {
                 index++;
-                return new NominalType(EnumPrefix + declaredEnum.Key);
+                return EnumType(declaredEnum);
             }
             string nominal = NominalName();
             if (enums.TryGetValue(nominal, out EnumDeclaration? importedEnum))
-                return importedEnum.Public ? new NominalType(EnumPrefix + nominal) : throw Error("VISIBILITY", "private imported enum");
+                return importedEnum.Public ? EnumType(importedEnum) : throw Error("VISIBILITY", "private imported enum");
+            if (IsTemplate(nominal, TemplateKind.Enum))
+                return GenericEnumType(nominal);
             if (templates.TryGetValue(nominal, out Template? template) && template.Kind != TemplateKind.Function) return InstantiateType(nominal, template);
             return new NominalType(nominal);
         }
@@ -546,7 +550,7 @@ public static partial class OresStructuredParser
             { Name: var name } when name.StartsWith("ActorRef:", StringComparison.Ordinal) =>
                 mailActorKeys.Contains(name["ActorRef:".Length..]) ? "SourceMailActorRef" :
                 IsStageActor(name["ActorRef:".Length..]) ? "SourceStageActorRef" : "SourceLocalActorRef",
-            { Enum: true } or { EnumCase: true } => EnumIdentifier(EnumOf(type).Key),
+            { Enum: true } or { OwningEnum: true } or { EnumCase: true } => EnumIdentifier(EnumOf(type).Key),
             { Name: "ActorTargets" } => "SourceActorTargets",
             { Name: "ActorTargetsBuilder" } => "SourceActorTargetsBuilder",
             { Name: "ActorSlot" } => "SourceMailActorSlot",
@@ -602,7 +606,7 @@ public static partial class OresStructuredParser
 
         private void ValidateType(NominalType type, bool allowVoid = false)
         {
-            if (IsThread(type)) return;
+            if (IsThread(type) || type.OwningEnum) return;
             if (IsStreamType(type)) { if (type.Argument is { } payload) ValidateType(payload); usesProcessIo = true; return; }
             if (type.Callable)
             {
@@ -714,14 +718,17 @@ public static partial class OresStructuredParser
                 Expect("("); Expect(")");
                 return $"new {TypeCode(type)}()";
             }
-            if (type.Enum)
+            if (type.Enum || type.OwningEnum)
             {
                 EnumDeclaration declared = EnumOf(type);
+                string named = instanceOf.GetValueOrDefault(declared.Key, declared.Key);
                 if (currentScope.Imports.ContainsKey(Current.Text)) { index++; Expect("."); }
-                if (declared.Key != currentScope.Canonical(Current.Text) && declared.Key != Current.Text &&
-                    (declared.Unit.Length == 0 || declared.Key != sourceByIdentity[declared.Unit].Canonical(Current.Text)))
+                if (named != currentScope.Canonical(Current.Text) && named != Current.Text &&
+                    (declared.Unit.Length == 0 || named != sourceByIdentity[declared.Unit].Canonical(Current.Text)))
                     throw Error("TYPE", "initializer names another enum");
                 index++;
+                if (Current.Text == "<" && GenericEnumType(named) != type)
+                    throw Error("TYPE", "initializer names another enum");
                 return EnumLiteral(declared, constant: true).Code;
             }
             if (type.Option && Take("None")) return $"{TypeCode(type)}.None()";
@@ -1228,12 +1235,16 @@ public static partial class OresStructuredParser
                     else throw Error("IMPORT", "unsupported nominal import selector " + import.Kind);
                 }
             }
+            foreach (var (name, template) in templates)
+                if (template.Kind != TemplateKind.Function && (classes.ContainsKey(name) || enums.ContainsKey(name)))
+                    throw Error("DUPLICATE", "type name " + PlainName(name));
             FinishMailActors();
             CheckAliases();
             InferReceivers();
             ValidateErrorClasses();
             foreach (Class owner in classes.Values.ToArray()) ValidateClass(owner);
             ValidateNominalFieldDefaults();
+            foreach (EnumDeclaration declared in enums.Values.ToArray()) ValidateEnum(declared);
             declarationsRead = true;
             foreach (Method function in functions.Values.ToArray())
             {
@@ -2841,7 +2852,8 @@ public static partial class OresStructuredParser
                     Dictionary<Binding, BindingLiveness>? before = op is "&&" or "||" ? LiveBindings() : null;
                     if (before is not null) borrowObserver?.IfStart();
                     if (before is not null) conditionalDepth++;
-                    Value right = Expression(priority);
+                    // `p == Poll.Pending`: the left side says which Poll it is.
+                    Value right = Expression(priority, left.Type.Enum ? left.Type : null);
                     if (before is not null) conditionalDepth--;
                     if (before is not null)
                     {
@@ -3302,8 +3314,9 @@ public static partial class OresStructuredParser
             string identifier = QualifierOrName();
             if (Current.Text == "(" && scopes.Any(scope => scope.TryGetValue(identifier, out Binding? local) && local.Type.Callable))
                 return BindingPlace(Lookup(identifier));
-            if (Current.Text == "." && !scopes.Any(scope => scope.ContainsKey(identifier)) && FindEnum(identifier) is { } declaredEnum)
-                return EnumLiteral(declaredEnum);
+            if (Current.Text is "." or "<" && !scopes.Any(scope => scope.ContainsKey(identifier)) &&
+                (FindEnum(identifier) ?? GenericEnumToBuild(currentScope.Canonical(identifier))) is { } declaredEnum && Current.Text == ".")
+                return EnumLiteral(declaredEnum, returned: returned);
             if (identifier == "http" && Current.Text == "." && !currentScope.Imports.ContainsKey(identifier))
                 return HttpIntrinsic();
             if (identifier == "sleep" && Current.Text == "(" && !functions.ContainsKey(currentScope.Canonical("sleep")) &&
@@ -3439,8 +3452,9 @@ public static partial class OresStructuredParser
                     Expect(".");
                     member = MemberName();
                 }
-                if (Current.Text == "." && enums.TryGetValue(targetScope.Canonical(member), out EnumDeclaration? importedEnum))
-                    return EnumLiteral(importedEnum);
+                if ((enums.GetValueOrDefault(targetScope.Canonical(member)) ?? GenericEnumToBuild(targetScope.Canonical(member))) is { } importedEnum &&
+                    Current.Text == ".")
+                    return EnumLiteral(importedEnum, returned: returned);
                 if (Current.Text == "." && classes.TryGetValue(targetScope.Canonical(member), out Class? importedClass))
                 {
                     if (!importedClass.Public) throw Error("VISIBILITY", "private imported class");
@@ -4120,6 +4134,7 @@ public static partial class OresStructuredParser
         private string? TakeOwnField(Value receiver, Field field, string code) =>
             receiver.Binding == selfBinding && receiver.Writable && field.Rebind && receiver.Path.Length == 0 && !method!.Constructor
                 ? field.Type.Option ? $"OwnedMove.Replace(ref {code}, {TypeCode(field.Type)}.None())"
+                    : field.Type.OwningEnum ? EmptyVariant(field.Type) is { } empty ? $"OwnedMove.Replace(ref {code}, {empty})" : null
                     : field.Type.Array || field.Type.Inverted ? $"OwnedMove.Replace(ref {code}, new {TypeCode(field.Type)}())" : null
                 : null;
 
@@ -4162,6 +4177,8 @@ public static partial class OresStructuredParser
             }
             if (op is "eq" or "neq" or "==" or "!=" or "!eq")
             {
+                if (left.Type.OwningEnum)
+                    throw Error("EQUALITY", "E_EQUALITY: an enum that holds an object, an array or itself cannot be compared yet; use match");
                 if (!left.Type.Scalar && !left.Type.Enum || left.Type != right.Type)
                     throw Error("EQUALITY", "value equality requires the same scalar type");
                 string comparison = op is "eq" or "==" ? "==" : "!=";

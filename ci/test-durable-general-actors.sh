@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Saved general actors: compile the versions of ledger.atto, run the checks on
+# Saved general actors: compile the versions of ledger.atto, gauge.atto and shelf.atto, run the checks on
 # the CLR, and with `native` also as a NativeAOT program.
 #
 #   ci/test-durable-general-actors.sh [KILLS] [native]
@@ -18,10 +18,12 @@ fi
 mkdir "$work/ledgers" "$work/source"
 
 compile() { # NAME [SED]...: fails if an expression changes nothing
-  local name=$1 file=$work/source/$1/ledger.atto expression
+  local name=$1 fixture=ledger.atto file expression
   shift
+  case "$name" in Gauge*) fixture=gauge.atto ;; Shelf*) fixture=shelf.atto ;; esac
+  file=$work/source/$name/$fixture
   mkdir "$work/source/$name"
-  cp "$fixtures/ledger.atto" "$file"
+  cp "$fixtures/$fixture" "$file"
   for expression in "$@"; do
     sed "$expression" "$file" > "$file.next"
     if cmp -s "$file" "$file.next"; then echo "$name: no change by $expression" >&2; return 1; fi
@@ -51,6 +53,18 @@ version Numbers 's/ActorMail<String>/ActorMail<int>/; s/val text = mail.value/va
 version Mixed 's/ActorMail<String>/ActorMail<int | bool | String>/; s/val text = mail.value;/let String text = ""; do match mail.value over is int as n -> { set text <- to_string(n); } is bool as b -> { set text <- to_string(b); } is String as t -> { set text <- t; } end/'
 version Init 's/^  on_start/  init(int first): void using state.write { self.handle_state(critical-write |s| -> { set s.count <- first; }); }\n&/'
 version StartFails 's/set s.log <- s.log + "start,";/set s.count <- Integer.div_trunc(s.count, s.count);/'
+version GaugeV1
+version GaugeMore 's/let Level level = Level.Low;/& let int extra = 1;/'
+version GaugeChanged 's/loud: bool } }/loud: bool }, Top }/' 's/on Level.Low -> 0,/& on Level.Top -> 0,/' 's/on Level.Low -> {.*}/& on Level.Top -> { self.send("top"); }/'
+# Another enum, which the old one is converted to and back.
+cases() { echo "s.level = match $1.level over on $2.Low -> $3.Low, on $2.High { by, unit } -> $3.High { by: by $4, unit: unit }, on $2.Named { text, loud } -> $3.Named { text: text, loud: loud }$5 end;"; }
+version GaugeTone 's/Level/Tone/g' 's/loud: bool } }/loud: bool }, Silent }/' 's/on Tone.Low -> 0,/& on Tone.Silent -> 0,/' 's/on Tone.Low -> {.*}/& on Tone.Silent -> { self.send("silent"); }/' \
+  's/^define enum Tone.*/& define enum Level { Low, High { by: int, unit: Unit }, Named { text: String, loud: bool } }/' \
+  "s/^  receive/  upgrade from (Unit unit, Level level) as |old, s| -> { $(cases old Level Tone '+ 10' '') } downgrade to (Unit unit, Level level) as |cur, s| -> { $(cases cur Tone Level '- 10' ', on Tone.Silent -> Level.Low') } &/"
+version ShelfV1
+version ShelfMore 's/^  let InvertedArray.*/& let int extra = 1;/'
+version ShelfRow 's/pub let bool even;/pub let bool odd;/; s/self\.even/self.odd/; s/row\.even/row.odd/'
+version ShelfUnit 's/Meter, Foot }/Meter, Foot, Inch }/'
 reject ACTOR Spawned 's/^pub fnc main.*/pub susp fnc main(): int { val ledger = await spawn Ledger(); return 0; }/'
 reject ACTOR Started 's/"start,"; });/& self.send("started");/'
 reject EFFECT Guarded 's/set s.odd <- not s.odd;/& self.send(1);/'

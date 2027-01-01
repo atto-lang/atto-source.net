@@ -41,7 +41,14 @@ start numbers-text counter "$waits" 's/ActorMail<int>/ActorMail<String>/' 's/val
 # new and the others moved.
 next='s/desk1/desk2/; s/till1/till2/'
 start desk desk
-start desk-variants desk "$next" 's/^define enum Step .*/define enum Step { Fresh { a: String, b: int, c: String }, Quiet, Add { by: int, note: String }, Sale { ms: int, text: String }, Wait { ms: int } }/' '/ on Old {/d' 's/ on Quiet ->/ on Fresh { a, b, c } -> { stdio.println(a + c + to_string(b)); }\n     &/' 's/Step.Old { text: text }/Step.Quiet/'
+# For the shared rules: the same desk with one more field, and one that is not serial.
+more='s/^  val ActorRef<Till> till;/&\n  let int extra = 4;/' free='s/define serial actor Desk/define actor Desk/'
+variants=("$next" 's/^define enum Step .*/define enum Step { Fresh { a: String, b: int, c: String }, Quiet, Add { by: int, note: String }, Sale { ms: int, text: String }, Wait { ms: int } }/' '/ on Old {/d' 's/ on Quiet ->/ on Fresh { a, b, c } -> { stdio.println(a + c + to_string(b)); }\n     &/' 's/Step.Old { text: text }/Step.Quiet/')
+start desk-variants desk "${variants[@]}"
+start desk-variants-state desk "${variants[@]}" "$more"
+start free desk "$free"
+start free-variants desk "${variants[@]}" "$free"
+start free-variants-state desk "${variants[@]}" "$free" "$more"
 start desk-payload desk "$next" 's/Add { by: int, note: String }/Add { by: int, note: bool }/' 's/to_string(by) + note/to_string(by) + (note ? "yes" : "no")/' 's/note: "!"/note: true/'
 start desk-name desk "$next" 's/Step/Phase/g'
 start till-field desk "$next" 's/int scale;/int digits;/' 's/cost\.scale/cost.digits/'
@@ -151,4 +158,13 @@ actor Till: the old code finishes queued Entry messages; later ones are refused 
 actor Till: Entry messages are refused until it has switched, so upgrade it before their senders
 actor Desk: can be upgraded while it runs
 END
+# The shared rules, compiled by this compiler, give the published answers.
+vectors=contracts/atto-hot-deploy-v1/upgrade-wait-vectors-v1.txt
+cp "$vectors" "$work/"
+mkdir -p "$work/source/rules"
+cat contracts/atto-hot-deploy-v1/deploy_upgrade.atto "$fixtures/wait-rules.atto" > "$work/source/rules/program.atto"
+sh scripts/compile-shared-program.sh "$work/compiler" "$work/probe" "$work/source/rules/program.atto" "$work/rules"
+"$work/rules" > "$work/rules.answers"
+{ grep -v "^#" "$vectors"; echo 0; } | diff - "$work/rules.answers" > /dev/null ||
+  { echo "the compiled upgrade rules differ from $vectors" >&2; exit 1; }
 dotnet "$work/probe/Ores.Net.ActorUpgradeProbe.dll" "$work"

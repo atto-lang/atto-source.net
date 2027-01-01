@@ -50,6 +50,8 @@ internal static partial class AttoDurableKeyedActorsChecks
         }
 
         public bool Exists(AttoDurableAddressV1 a) => real.Exists(a);
+        public void DescribeState(string schema, string descriptor) => real.DescribeState(schema, descriptor);
+        public string? StateDescription(string schema) => real.StateDescription(schema);
         public bool Bootstrap(AttoDurableAddressV1 a, string schema, byte[] state) => real.Bootstrap(a, schema, state);
         public bool Enqueue(AttoDurableAddressV1 a, AttoDurableRecordV1 message) => real.Enqueue(a, message);
         public AttoDurableActivationV1 Activate(AttoDurableAddressV1 a) => real.Activate(a);
@@ -1164,30 +1166,33 @@ internal static partial class AttoDurableKeyedActorsChecks
     private static void KilledAtRandomMomentsNoMessageIsLostOrAppliedTwice(int kills, int seed)
     {
         const int messages = 300;
-        var (file, log) = (NewFile(), Path.Combine(_folder, "replies.log"));
-        var random = new Random(seed);
-        var killed = 0;
-        for (var run = 0; ; run++) {
-            Require(run < kills + 1, "the child finishes, seed " + seed);
-            var start = new ProcessStartInfo(Environment.ProcessPath!) { RedirectStandardOutput = true };
-            foreach (var argument in new[] { ChildFlag, file, log, messages.ToString(), new[] { "old", "both", "new", "both" }[run % 4] }) start.ArgumentList.Add(argument);
-            using var child = Process.Start(start)!;
-            if (killed < kills) {
-                Equal("ready", child.StandardOutput.ReadLine(), "child starts");
-                if (!child.WaitForExit(random.Next(5, 60))) { child.Kill(); killed++; } // SIGKILL
+        var (random, killed, lives) = (new Random(seed), 0, 0);
+        // A fast machine finishes the messages before the last kill. It then starts again with a new file.
+        for (; killed < kills; lives++) OneLife();
+
+        void OneLife() {
+            var (file, log) = (NewFile(), Path.Combine(_folder, $"replies{lives}.log"));
+            for (var run = 0; ; run++) {
+                Require(run < kills + 1, "the child finishes, seed " + seed);
+                var start = new ProcessStartInfo(Environment.ProcessPath!) { RedirectStandardOutput = true };
+                foreach (var argument in new[] { ChildFlag, file, log, messages.ToString(), new[] { "old", "both", "new", "both" }[run % 4] }) start.ArgumentList.Add(argument);
+                using var child = Process.Start(start)!;
+                if (killed < kills) {
+                    Equal("ready", child.StandardOutput.ReadLine(), "child starts");
+                    if (!child.WaitForExit(random.Next(5, 60))) { child.Kill(); killed++; } // SIGKILL
+                }
+                Require(child.WaitForExit(120_000), "child ends");
+                if (child.ExitCode == 0) break;
+                Equal(137, child.ExitCode, "killed, not failed");
             }
-            Require(child.WaitForExit(60_000), "child ends");
-            if (child.ExitCode == 0) break;
-            Equal(137, child.ExitCode, "killed, not failed");
+            var model = Replies(Enumerable.Range(1, messages).Select(n => ("m" + n, (long)n)).ToArray());
+            // A kill can cut a line short; the reply is then delivered again in full.
+            var seen = File.ReadAllLines(log).Where(line => line.EndsWith(';')).Select(line => line[..^1]).ToArray();
+            foreach (var key in new[] { "x", "y" }) {
+                var replies = seen.Where(line => line.StartsWith(key + " ")).Select(line => line[2..]).ToArray();
+                Require(replies.Distinct().SequenceEqual(model), $"{key} after {killed} kills, seed {seed}");
+            }
         }
-        var model = Replies(Enumerable.Range(1, messages).Select(n => ("m" + n, (long)n)).ToArray());
-        // A kill can cut a line short; the reply is then delivered again in full.
-        var seen = File.ReadAllLines(log).Where(line => line.EndsWith(';')).Select(line => line[..^1]).ToArray();
-        foreach (var key in new[] { "x", "y" }) {
-            var replies = seen.Where(line => line.StartsWith(key + " ")).Select(line => line[2..]).ToArray();
-            Require(replies.Distinct().SequenceEqual(model), $"{key} after {killed} kills, seed {seed}");
-        }
-        Equal(kills, killed, "kills before the work was done, seed " + seed);
     }
 
     /// <summary>The process that gets killed.</summary>

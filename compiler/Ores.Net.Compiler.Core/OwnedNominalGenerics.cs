@@ -1,12 +1,12 @@
 namespace Ores.Net.Compiler;
 
-// Generic functions, classes and interfaces. Every distinct set of type arguments
+// Generic functions, classes, interfaces and enums. Every distinct set of type arguments
 // gets its own C# declaration, read again from the same source with those types.
 public static partial class OresStructuredParser
 {
     private sealed partial class NominalSourceReader
     {
-        private enum TemplateKind { Interface, Class, Function }
+        private enum TemplateKind { Interface, Class, Function, Enum }
 
         /// <summary>A generic declaration. <c>Body</c> is the token after its type parameters.</summary>
         private sealed record Template(TemplateKind Kind, SourceScope Scope, int Body, string[] Parameters, bool Public, bool Suspend = false)
@@ -21,8 +21,8 @@ public static partial class OresStructuredParser
             internal List<(SourceScope Scope, int At, bool Public, bool Suspend)> Methods { get; } = [];
         }
 
-        private const int MaxInstances = 1024;
-        // By the name of a generic class or interface with its type arguments: the name without them.
+        private const int MaxInstances = 1024, MaxInstanceName = 65_536;
+        // By the name of a generic class, interface or enum with its type arguments: the name without them.
         private readonly Dictionary<string, string> instanceOf = new(StringComparer.Ordinal);
         private readonly Dictionary<string, Template> templates = new(StringComparer.Ordinal);
         // What the type parameters of the declaration being read or compiled stand for.
@@ -54,9 +54,9 @@ public static partial class OresStructuredParser
                     if (word == "define")
                         members = tokens.Skip(at + 1).Take(4).TakeWhile(token => token.Text is not ("module" or "as")).Any(token => token.Text is "class" or "interface" or "actor");
                     else if (word == "end") members = false;
-                    if (word == "fnc" && members || word is not ("interface" or "class" or "fnc") || tokens[at + 2].Text != "<" ||
+                    if (word == "fnc" && members || word is not ("interface" or "class" or "fnc" or "enum") || tokens[at + 2].Text != "<" ||
                         tokens[at + 3].Text is "lt" or "lifetime" || at > 0 && tokens[at - 1].Text == "static") continue;
-                    TemplateKind kind = word switch { "interface" => TemplateKind.Interface, "class" => TemplateKind.Class, _ => TemplateKind.Function };
+                    TemplateKind kind = word switch { "interface" => TemplateKind.Interface, "class" => TemplateKind.Class, "enum" => TemplateKind.Enum, _ => TemplateKind.Function };
                     bool isPublic = false, suspend = false;
                     for (int before = at - 1; before >= 0 && tokens[before].Text is "pub" or "define" or "susp" or "suspends" or "async" or "inverted"; before--)
                     {
@@ -192,7 +192,11 @@ public static partial class OresStructuredParser
                 if (limit == "Eq" && !argument.Scalar && !argument.Enum)
                     throw Error("EQUALITY", $"{PlainName(name)} compares {parameter}, and {DescribeType(argument)} has no equality");
             }
-            return ("_of" + string.Concat(arguments.Select(argument => "_" + IdentifierPart(DescribeType(argument)))),
+            string suffix = "_of" + string.Concat(arguments.Select(argument => "_" + IdentifierPart(DescribeType(argument))));
+            // `Grow<T>` with a field of type `Grow<Box<T>>` names a longer type at every step.
+            if (suffix.Length > MaxInstanceName)
+                throw Error("LIMIT", $"E_GENERIC_LIMIT: the type arguments of {PlainName(name)} are nested too deeply; does it contain a larger copy of itself?");
+            return (suffix,
                 template.Parameters.Zip(arguments).ToDictionary(pair => pair.First, pair => pair.Second, StringComparer.Ordinal));
         }
 
@@ -303,6 +307,7 @@ public static partial class OresStructuredParser
             while (true)
             {
                 emitClasses();
+                EmitEnums();
                 if (pendingMembers.TryDequeue(out Method? member))
                 {
                     Line(0, member.Owner is not { } owner ? "internal static partial class NominalProgram"

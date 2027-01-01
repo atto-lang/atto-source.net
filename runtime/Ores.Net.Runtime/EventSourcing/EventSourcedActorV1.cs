@@ -127,7 +127,7 @@ public record EventSourcedEffectV1(string Id, string Operation, long Position, s
 /// <para>Commands, states and effects are bytes here. The actor's own C# types are in
 /// <see cref="EventSourcedActorV1{TState, TCommand}"/>.</para>
 /// </summary>
-public unsafe class EventSourcedActorV1 : IDisposable
+public class EventSourcedActorV1 : IDisposable
 {
     private readonly Lock _lock = new();
     private readonly EventSourcedNativeV1.Actor _actor;
@@ -136,14 +136,7 @@ public unsafe class EventSourcedActorV1 : IDisposable
     /// <exception cref="EventSourcedExceptionV1">It cannot start, for example because its data is damaged.</exception>
     public EventSourcedActorV1(EventSourcedStoreV1 store, EventSourcedProgramV1 program, string key)
     {
-        ArgumentNullException.ThrowIfNull(store);
-        ArgumentNullException.ThrowIfNull(program);
-        ArgumentNullException.ThrowIfNull(key);
-        var error = stackalloc byte[64];
-        var name = EventSourcedNativeV1.Utf8.GetBytes(key);
-        fixed (byte* start = name) _actor = EventSourcedNativeV1.NewActor(store.Handle, program.Address, new(start, name.Length), error);
-        if (_actor.IsInvalid) throw new EventSourcedExceptionV1(Marshal.PtrToStringUTF8((nint)error)!);
-        _actor.Keep(store.Handle);
+        _actor = EventSourcedNativeV1.Create(store, program, key);
         var opened = Finish(EventSourcedNativeV1.Open(_actor));
         if (opened.Status == EventSourcedStatusV1.Committed) return;
         Dispose();
@@ -164,11 +157,8 @@ public unsafe class EventSourcedActorV1 : IDisposable
     /// <param name="command">The encoded command.</param>
     public EventSourcedReplyV1 SubmitEncoded(string operation, ReadOnlySpan<byte> command)
     {
-        ArgumentNullException.ThrowIfNull(operation);
-        var name = EventSourcedNativeV1.Utf8.GetBytes(operation);
-        lock (_lock)
-            fixed (byte* start = name, value = command)
-                return Finish(EventSourcedNativeV1.Submit(_actor, new(start, name.Length), new(value, command.Length)));
+        var name = EventSourcedNativeV1.Name(operation);
+        lock (_lock) return Finish(EventSourcedNativeV1.Submit(_actor, name, command));
     }
 
     /// <summary>
@@ -180,8 +170,7 @@ public unsafe class EventSourcedActorV1 : IDisposable
         lock (_lock)
         {
             var effects = new List<EventSourcedEffectV1>();
-            while (EventSourcedNativeV1.TakeEffect(_actor, out var effect) != 0)
-                effects.Add(new(effect.Id.ToString(), effect.Operation.ToString(), effect.Position, effect.Type.ToString(), effect.Value.ToArray()));
+            while (EventSourcedNativeV1.TakeEffect(_actor) is { } effect) effects.Add(effect);
             return effects;
         }
     }
@@ -190,10 +179,8 @@ public unsafe class EventSourcedActorV1 : IDisposable
     public EventSourcedReplyV1 Confirm(EventSourcedEffectV1 effect)
     {
         ArgumentNullException.ThrowIfNull(effect);
-        var name = EventSourcedNativeV1.Utf8.GetBytes(effect.Operation);
-        lock (_lock)
-            fixed (byte* start = name)
-                return Finish(EventSourcedNativeV1.Confirm(_actor, new(start, name.Length), effect.Position));
+        var operation = EventSourcedNativeV1.Name(effect.Operation);
+        lock (_lock) return Finish(EventSourcedNativeV1.Confirm(_actor, operation, effect.Position));
     }
 
     /// <summary>
@@ -228,8 +215,6 @@ public unsafe class EventSourcedActorV1 : IDisposable
     private EventSourcedReplyV1 Finish(int more)
     {
         for (; more != 0; more = EventSourcedNativeV1.Next(_actor)) EventSourcedNativeV1.Work(_actor);
-        EventSourcedNativeV1.Reply(_actor, out var reply);
-        return new((EventSourcedStatusV1)reply.Status, reply.Version, reply.Duplicate != 0,
-            reply.State.IsNull ? null : reply.State.ToArray(), reply.Detail.ToString());
+        return EventSourcedNativeV1.Reply(_actor);
     }
 }

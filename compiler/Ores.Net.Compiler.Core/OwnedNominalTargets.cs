@@ -21,7 +21,7 @@ public static partial class OresStructuredParser
             if (!usesTargets) return;
             EnumDeclaration Plain(string name, params string[] variants)
             {
-                var declared = new EnumDeclaration(name, "", true);
+                var declared = new EnumDeclaration(name, "", true) { Read = true };
                 declared.Variants.AddRange(variants.Select(variant => new EnumVariant(variant, [])));
                 return declared;
             }

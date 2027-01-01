@@ -43,6 +43,33 @@ public enum BesideGuests
 }
 
 /// <summary>
+/// Whether a processor forgets what it learned about branches between two tenants. This needs Linux with the kernel module in
+/// tools/tenant-vm/kernel of atto-source.llvm, and a free core for each carrier.
+/// </summary>
+public enum PredictorFlush
+{
+    /// <summary>It remembers.</summary>
+    Off = 0,
+    /// <summary><see cref="TenantVMHost.Predictors"/> says whether it worked.</summary>
+    IfPossible = 1,
+    /// <summary>The host does not start if it would be <see cref="Predictors.Unavailable"/>.</summary>
+    Required = 2
+}
+
+/// <summary>
+/// What a processor learned about branches from one tenant can steer what it runs ahead of time for the next one.
+/// </summary>
+public enum Predictors
+{
+    /// <summary>The host was not asked to prevent it.</summary>
+    NotAsked = 0,
+    /// <summary>The processor forgets it before another tenant runs there.</summary>
+    Flushed = 1,
+    /// <summary>There is no kernel module, no permission to use it, or fewer free cores than carriers.</summary>
+    Unavailable = 3
+}
+
+/// <summary>
 /// Runs tenant VMs inside this process, on the core that every Atto backend shares (libtenantvm, from
 /// atto-source.llvm). Guests run on the core's own threads, never on a thread of the CLR, and only see their own memory.
 /// Every member may be used from any thread.
@@ -63,27 +90,38 @@ public sealed class TenantVMHost : IDisposable
     /// <summary>As it was when the host started.</summary>
     public BesideGuests BesideGuests { get; }
 
+    /// <summary>As it was when the host started. If a flush fails later, the process ends.</summary>
+    public Predictors Predictors { get; }
+
     /// <param name="corePath">Absolute path of libtenantvm. A process can use only one.</param>
     /// <param name="carriers">Threads that run guests.</param>
     /// <param name="maxTenants">Tenants that can be open at once.</param>
     /// <param name="coreScheduling">What may run beside a guest.</param>
-    public TenantVMHost(string corePath, int carriers, int maxTenants, CoreScheduling coreScheduling = CoreScheduling.Off)
+    /// <param name="predictorFlush">What a processor remembers from one tenant to the next.</param>
+    public TenantVMHost(string corePath, int carriers, int maxTenants, CoreScheduling coreScheduling = CoreScheduling.Off,
+        PredictorFlush predictorFlush = PredictorFlush.Off)
     {
         if (!Enum.IsDefined(coreScheduling)) throw new ArgumentOutOfRangeException(nameof(coreScheduling));
+        if (!Enum.IsDefined(predictorFlush)) throw new ArgumentOutOfRangeException(nameof(predictorFlush));
         ArgumentNullException.ThrowIfNull(corePath);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(carriers);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxTenants);
         TenantVMCore.Use(corePath);
         _handle = new HostHandle();
-        var options = new TenantVMCore.HostOptions { Carriers = (uint)carriers, MaxVms = (uint)maxTenants, CoreScheduling = coreScheduling };
+        var options = new TenantVMCore.HostOptions
+        {
+            Carriers = (uint)carriers, MaxVms = (uint)maxTenants, CoreScheduling = coreScheduling, PredictorFlush = predictorFlush
+        };
         if (_handle.Own(TenantVMCore.HostNew(in options)))
         {
             BesideGuests = TenantVMCore.BesideGuests(_handle);
+            Predictors = TenantVMCore.Predictors(_handle);
             return;
         }
         _handle.Dispose();
-        throw new InvalidOperationException(coreScheduling == CoreScheduling.Required
-            ? "the tenant-VM core could not start, or this system cannot schedule cores" : "the tenant-VM core could not start");
+        throw new InvalidOperationException("the tenant-VM core could not start"
+            + (coreScheduling == CoreScheduling.Required ? ", or this system cannot schedule cores" : "")
+            + (predictorFlush == PredictorFlush.Required ? ", or this system cannot flush branch predictors" : ""));
     }
 
     /// <summary>

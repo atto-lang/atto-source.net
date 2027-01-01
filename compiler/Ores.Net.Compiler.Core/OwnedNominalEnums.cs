@@ -8,14 +8,24 @@ public static partial class OresStructuredParser
     private sealed partial class NominalSourceReader
     {
         // Nominal enums: `define enum Msg { Run { id: int }, Stop }`, qualified
-        // construction, equality, and exhaustive `match ... over on ...`. An
-        // enum value is an immutable copy; it becomes one readonly struct.
-        private const string EnumPrefix = "Enum:", CasePrefix = "EnumCase:";
+        // construction, equality, and exhaustive `match ... over on ...`. An enum
+        // of plain values is an immutable copy; it becomes one readonly struct.
+        // An enum with a field that has an owner, such as an object, an array or the
+        // enum itself, owns its fields and has one owner too; it becomes a class.
+        private const string EnumPrefix = "Enum:", CasePrefix = "EnumCase:", OwningEnumPrefix = "OwningEnum:", OwningCasePrefix = "OwningEnumCase:";
         private const int MaximumEnumFields = 31;
         private const int MaximumEnumSize = 1024;
         private sealed record EnumVariant(string Name, IReadOnlyList<(string? Name, NominalType Type)> Fields);
-        private sealed class EnumDeclaration(string key, string unit, bool isPublic)
+        private sealed class EnumDeclaration(string key, string unit, bool isPublic, SourceScope? scope = null, int at = 0)
         {
+            /// <summary>Where its variants start.</summary>
+            internal (SourceScope? Scope, int At) Source { get; } = (scope, at);
+            /// <summary>What the type parameters of a generic enum stand for in this instance.</summary>
+            internal IReadOnlyDictionary<string, NominalType>? TypeArguments { get; init; }
+            /// <summary>A field has an owner. Known once the variants are read.</summary>
+            internal bool Owns { get; set; }
+            internal bool Reading { get; set; }
+            internal bool Read { get; set; }
             internal string Key { get; } = key;
             internal string Unit { get; } = unit;
             internal bool Public { get; } = isPublic;
@@ -30,7 +40,229 @@ public static partial class OresStructuredParser
         private EnumDeclaration EnumOf(NominalType type) => enums[type.Name[(type.Name.IndexOf(':') + 1)..]];
 
         private bool AtEnumDeclaration(int at) => tokens[at].Text == "enum" && at + 2 < tokens.Count &&
-            tokens[at + 2].Text is "{" or "as";
+            tokens[at + 2].Text is "{" or "as" or "<";
+
+        private IEnumerable<NominalType> EnumFields(NominalType type) => EnumOf(type).Variants.SelectMany(variant => variant.Fields).Select(field => field.Type);
+
+        /// <summary>The type of an enum. This reads its variants first, because they say whether it has an owner.</summary>
+        private NominalType EnumType(EnumDeclaration declared)
+        {
+            // An enum inside itself is held by its handle, and so has an owner.
+            if (declared.Reading) declared.Owns = true;
+            else if (!declared.Read)
+            {
+                if (enumNesting >= MaximumEnumSize) throw TooManyEnumValues(declared);
+                var (outerScope, outerIndex, outerArguments) = (currentScope, index, typeArguments);
+                SwitchScope(declared.Source.Scope!, declared.Source.At);
+                typeArguments = declared.TypeArguments;
+                declared.Reading = true;
+                enumNesting++;
+                ReadEnumVariants(declared);
+                enumNesting--;
+                declared.Reading = false;
+                declared.Read = true;
+                declared.Owns |= declared.Variants.Any(variant => variant.Fields.Any(field => field.Type.Owned));
+                if (!declared.Owns) EnumSize(declared);
+                SwitchScope(outerScope, outerIndex);
+                typeArguments = outerArguments;
+                if (enumNesting == 0) RequirePossibleValues();
+                if (declarationsRead) ValidateEnum(declared);
+            }
+            return new NominalType((declared.Owns ? OwningEnumPrefix : EnumPrefix) + declared.Key);
+        }
+
+        /// <summary>A value of an owning enum that holds nothing, if it has such a variant.</summary>
+        private string? EmptyVariant(NominalType type) => EnumOf(type).Variants.FindIndex(variant => variant.Fields.Count == 0) is >= 0 and var variant
+            ? $"new {TypeCode(type)}({variant.ToString(CultureInfo.InvariantCulture)}L)" : null;
+
+        private int enumNesting;
+        private readonly HashSet<EnumDeclaration> possibleEnums = [];
+
+        // A value exists only if some variant needs no value of the enum itself.
+        private void RequirePossibleValues()
+        {
+            EnumDeclaration[] open = [.. enums.Values.Where(declared => declared.Read && !possibleEnums.Contains(declared))];
+            for (bool changed = true; changed;)
+            {
+                changed = false;
+                foreach (EnumDeclaration declared in open)
+                    if (!possibleEnums.Contains(declared) && declared.Variants.Any(variant => variant.Fields.All(field =>
+                        !field.Type.Enum && !field.Type.OwningEnum || possibleEnums.Contains(EnumOf(field.Type)))))
+                        changed = possibleEnums.Add(declared);
+            }
+            if (open.FirstOrDefault(declared => !possibleEnums.Contains(declared)) is { } impossible)
+                throw Error("TYPE", $"every variant of {EnumLabel(impossible)} contains another {EnumLabel(impossible)}, so no value of it can be made");
+        }
+
+        private string EnumLabel(EnumDeclaration declared) => PlainName(instanceOf.GetValueOrDefault(declared.Key, declared.Key));
+
+        /// <summary>What an enum may own. Something that has to be closed, joined or awaited would be lost when the enum is dropped.</summary>
+        private bool EnumOwns(NominalType type) => type.Scalar || type.Enum || type.OwningEnum || IsMailActorReference(type) ||
+            (type.Array || type.Option) && EnumOwns(type.Argument!) ||
+            type.Result && (type.Argument!.Void || type.Argument == ErrorValue || EnumOwns(type.Argument!)) && (type.Error == ErrorValue || EnumOwns(type.Error!)) ||
+            type is { Argument: null, Error: null } && classes.TryGetValue(type.Name, out Class? owner) && owner is { ActorState: false, NativeState: false, StoredState: false };
+
+        private void ValidateEnum(EnumDeclaration declared)
+        {
+            if (!declared.Owns) return;
+            var (outerScope, outerIndex, outerArguments) = (currentScope, index, typeArguments);
+            SwitchScope(declared.Source.Scope!, declared.Source.At);
+            typeArguments = declared.TypeArguments;
+            foreach (var field in declared.Variants.SelectMany(variant => variant.Fields).ToArray())
+            {
+                ValidateType(field.Type);
+                if (!EnumOwns(field.Type)) throw Error("TYPE", "enum fields are int, bool, String, an enum, an object, an interface, an Array, an Option, a Result or the ActorRef of a general actor");
+            }
+            SwitchScope(outerScope, outerIndex);
+            typeArguments = outerArguments;
+        }
+
+        // `Poll<int>` after the name, as a type. Arguments go by position or by name.
+        private NominalType GenericEnumType(string name)
+        {
+            Template template = templates[name];
+            if (Current.Text != "<")
+                throw Error("GENERIC", $"{PlainName(name)} needs its type arguments, as in {PlainName(name)}<{string.Join(", ", template.Parameters)}>");
+            Dictionary<string, NominalType> written = ReadEnumArguments(name, template);
+            if (written.Count != template.Parameters.Length) throw Error("TYPE", $"{PlainName(name)} takes {template.Parameters.Length} type arguments");
+            return EnumType(InstantiateEnum(name, template, written));
+        }
+
+        private Dictionary<string, NominalType> ReadEnumArguments(string name, Template template)
+        {
+            var written = new Dictionary<string, NominalType>(StringComparer.Ordinal);
+            int position = 0;
+            Expect("<");
+            do
+            {
+                string parameter;
+                if (tokens[index + 1].Text == "=")
+                {
+                    parameter = Name();
+                    Expect("=");
+                    if (!template.Parameters.Contains(parameter)) throw Error("TYPE", $"{PlainName(name)} has no type parameter {parameter}");
+                }
+                else parameter = position < template.Parameters.Length ? template.Parameters[position++]
+                    : throw Error("TYPE", $"{PlainName(name)} takes {template.Parameters.Length} type arguments");
+                if (!written.TryAdd(parameter, ReadType())) throw Error("DUPLICATE", "type argument " + parameter);
+            } while (Take(","));
+            Expect(">");
+            return written;
+        }
+
+        private EnumDeclaration InstantiateEnum(string name, Template template, Dictionary<string, NominalType> written)
+        {
+            if (template.Scope != currentScope && !template.Public) throw Error("VISIBILITY", "private enum");
+            var (suffix, arguments) = InstanceOf(name, template, [.. template.Parameters.Select(parameter => written[parameter])]);
+            string key = name + suffix;
+            if (enums.TryGetValue(key, out EnumDeclaration? known)) return known;
+            if (++instances > MaxInstances) throw Error("LIMIT", "generic instances");
+            var declared = new EnumDeclaration(key, template.Scope.Unit.Identity, template.Public, template.Scope, template.Body) { TypeArguments = arguments };
+            enums.Add(key, declared);
+            instanceOf.Add(key, name);
+            return declared;
+        }
+
+        // By the place of a `with <...>` after a variant: the place after it.
+        private readonly Dictionary<(SourceScope Scope, int At), int> clauses = [];
+
+        /// <summary>
+        /// The enum of the variant that is built here, if <paramref name="name"/>, just read, is a generic enum:
+        /// `Poll&lt;int>.Pending`, or `Poll.Pending with &lt;T=int>`. The expected type gives what is not written, or else the fields do.
+        /// </summary>
+        private EnumDeclaration? GenericEnumToBuild(string name)
+        {
+            if (!IsTemplate(name, TemplateKind.Enum)) return null;
+            Template template = templates[name];
+            bool after = Current.Text == "<";
+            Dictionary<string, NominalType> written = after ? ReadEnumArguments(name, template) : new(StringComparer.Ordinal);
+            if (Current.Text != ".") throw Error("SYNTAX", $"expected a variant, as in {PlainName(name)}.{TemplateVariants(template).FirstOrDefault().Name}");
+            int dot = index, clause = AfterVariant(dot);
+            string variant = tokens[dot + 1].Text;
+            if (!TemplateVariants(template).Any(known => known.Name == variant)) throw Error("TYPE", "unknown enum variant " + variant);
+            if (tokens[clause].Text == "with" && tokens[clause + 1].Text == "<")
+            {
+                if (after) throw Error("GENERIC", $"the type arguments of {PlainName(name)} are written twice");
+                index = clause + 1;
+                written = ReadEnumArguments(name, template);
+                clauses[(currentScope, clause)] = index;
+                index = dot;
+            }
+            if (written.Count != template.Parameters.Length && expectedExpression is { } expected && (expected.Enum || expected.OwningEnum) &&
+                EnumOf(expected) is { TypeArguments: { } wanted } type && instanceOf[type.Key] == name)
+                foreach (var (parameter, argument) in wanted) written.TryAdd(parameter, argument);
+            if (written.Count != template.Parameters.Length)
+            {
+                var (formals, names) = VariantFormals(template, variant);
+                index = dot + 2;
+                if (formals.Count == 0 || Current.Text is not ("{" or "("))
+                    throw Error("GENERIC", $"nothing says what {template.Parameters.First(parameter => !written.ContainsKey(parameter))} is; write {PlainName(name)}<{string.Join(", ", template.Parameters)}>");
+                NominalType[] found = InferTypeArguments(name, template, formals, names: names, given: written);
+                index = dot;
+                written = template.Parameters.Zip(found).ToDictionary(pair => pair.First, pair => pair.Second, StringComparer.Ordinal);
+            }
+            EnumDeclaration declared = InstantiateEnum(name, template, written);
+            EnumType(declared);
+            return declared;
+        }
+
+        // The place after `.Name`, `.Name(...)` or `.Name { ... }`.
+        private int AfterVariant(int dot)
+        {
+            int at = dot + 2;
+            if (at >= tokens.Count || tokens[at].Text is not ("{" or "(")) return Math.Min(at, tokens.Count - 1);
+            for (int nested = 0; tokens[at].Text.Length != 0; at++)
+            {
+                nested += tokens[at].Text is "{" or "(" ? 1 : tokens[at].Text is "}" or ")" ? -1 : 0;
+                if (nested == 0) return at + 1;
+            }
+            return at;
+        }
+
+        // The variants of a generic enum, and where the fields of each start and end.
+        private static IEnumerable<(string Name, int From, int To)> TemplateVariants(Template template)
+        {
+            List<Token> source = template.Scope.Tokens;
+            string close = source[template.Body].Text == "{" ? "}" : "end";
+            int at = template.Body + 1;
+            while (source[at].Text.Length != 0 && source[at].Text != close)
+            {
+                int from = at + 1;
+                at = from;
+                if (source[at].Text is "{" or ":")
+                    for (int nested = 0; source[at].Text.Length != 0; at++)
+                    {
+                        // `Name: Type` is one type: a word, and its type arguments.
+                        if (nested == 0 && source[from].Text == ":" && at > from + 1 && source[at].Text is not ("<" or ".") && source[at - 1].Text != ".") break;
+                        nested += source[at].Text is "{" or "<" or "(" ? 1 : source[at].Text is "}" or ">" or ")" ? -1 : 0;
+                        if (nested == 0 && source[from].Text == "{") { at++; break; }
+                    }
+                yield return (source[from - 1].Text, from, at);
+                if (source[at].Text == "=") at += source[at + 1].Text == "-" ? 3 : 2;
+                if (source[at].Text == ",") at++;
+            }
+        }
+
+        // The places of the field types of one variant, as in a function's parameters, and the field names.
+        private static (List<(int From, int To)> Formals, string[] Names) VariantFormals(Template template, string variant)
+        {
+            List<Token> source = template.Scope.Tokens;
+            var (_, start, end) = TemplateVariants(template).FirstOrDefault(known => known.Name == variant);
+            if (end == start) return ([], []);
+            if (source[start].Text == ":") return ([(start + 1, end + 1)], [""]);
+            List<(int From, int To)> fields = Slices(source, start, signature: true);
+            return ([.. fields.Select(field => (field.From + 2, field.To + 1))], [.. fields.Select(field => source[field.From].Text)]);
+        }
+
+        // An argument such as `Poll.Pending`, which gets its type from the formal.
+        private bool LeavesArgumentsOpen(int from, int to)
+        {
+            if (tokens[from + 1].Text != "." || !templates.TryGetValue(currentScope.Canonical(tokens[from].Text), out Template? template) ||
+                template.Kind != TemplateKind.Enum || AfterVariant(from + 1) < to) return false;
+            var (formals, _) = VariantFormals(template, tokens[from + 2].Text);
+            return !template.Parameters.All(parameter => formals.Any(formal =>
+                template.Scope.Tokens[formal.From..(formal.To - 1)].Any(token => token.Text == parameter)));
+        }
 
         /// <summary>The enum a name selects in this unit; a declared name hides a built-in one.</summary>
         private EnumDeclaration? FindEnum(string name) =>
@@ -41,7 +273,7 @@ public static partial class OresStructuredParser
         // types can name an enum that is declared later or in another unit.
         private void DiscoverEnums()
         {
-            var found = new List<(SourceScope Scope, int At, EnumDeclaration Declared)>();
+            var found = new List<EnumDeclaration>();
             foreach (SourceScope scope in sourceScopes)
             {
                 SwitchScope(scope);
@@ -51,25 +283,16 @@ public static partial class OresStructuredParser
                     int cursor = at + 1;
                     bool isPublic = at > 0 && tokens[at - 1].Text == "pub";
                     if (tokens[cursor].Text == "pub") { isPublic = true; cursor++; }
-                    if (!AtEnumDeclaration(cursor)) continue;
+                    if (!AtEnumDeclaration(cursor) || tokens[cursor + 2].Text == "<") continue;
                     index = cursor + 1;
                     string name = Name();
-                    var declared = new EnumDeclaration(scope.Canonical(name), scope.Unit.Identity, isPublic);
+                    var declared = new EnumDeclaration(scope.Canonical(name), scope.Unit.Identity, isPublic, scope, index);
                     if (name is "Ack" or "SendError" or "ActorTargets" or "ActorTargetsBuilder" or "ActorSlot" or "DeliveryReport" ||
                         !enums.TryAdd(declared.Key, declared)) throw Error("DUPLICATE", "enum name " + name);
-                    found.Add((scope, index, declared));
+                    found.Add(declared);
                 }
             }
-            foreach (var (scope, at, declared) in found)
-            {
-                SwitchScope(scope, at);
-                ReadEnumVariants(declared);
-            }
-            foreach (var (scope, at, declared) in found)
-            {
-                SwitchScope(scope, at);
-                EnumSize(declared, []);
-            }
+            foreach (EnumDeclaration declared in found) EnumType(declared);
         }
 
         private readonly Dictionary<string, int> enumSizes = new(StringComparer.Ordinal);
@@ -77,20 +300,19 @@ public static partial class OresStructuredParser
         // How many values one enum value stores: its tag, and the fields of every
         // variant with the enums inside them. An enum is a value type, so a few
         // layers that each name the one below twice would be larger than memory.
-        private int EnumSize(EnumDeclaration declared, HashSet<string> outer)
+        private void EnumSize(EnumDeclaration declared)
         {
-            if (enumSizes.TryGetValue(declared.Key, out int known)) return known;
-            if (!outer.Add(declared.Key)) throw Error("TYPE", "an enum cannot contain itself");
             int size = 1;
             foreach (var (_, type) in declared.Variants.SelectMany(variant => variant.Fields))
             {
-                if (outer.Count <= MaximumEnumSize) size += type.Enum ? EnumSize(EnumOf(type), outer) : 1;
-                if (outer.Count > MaximumEnumSize || size > MaximumEnumSize)
-                    throw Error("LIMIT", $"enum {SourceName(declared.Key)} stores more than {MaximumEnumSize} values, counting the enums inside it");
+                size += type.Enum ? enumSizes.GetValueOrDefault(EnumOf(type).Key, 1) : 1;
+                if (size > MaximumEnumSize) throw TooManyEnumValues(declared);
             }
-            outer.Remove(declared.Key);
-            return enumSizes[declared.Key] = size;
+            enumSizes[declared.Key] = size;
         }
+
+        private FormatException TooManyEnumValues(EnumDeclaration declared) =>
+            Error("LIMIT", $"enum {SourceName(declared.Key)} stores more than {MaximumEnumSize} values, counting the enums inside it");
 
         private void ReadEnumVariants(EnumDeclaration declared)
         {
@@ -101,7 +323,7 @@ public static partial class OresStructuredParser
             int fieldCount = 0;
             while (!Take(close))
             {
-                string name = Name();
+                string name = VariantName();
                 var fields = new List<(string? Name, NominalType Type)>();
                 NominalType FieldType()
                 {
@@ -114,8 +336,10 @@ public static partial class OresStructuredParser
                         Expect(">");
                     }
                     else type = ReadSingleType();
-                    if (!type.Scalar && !type.Enum && !IsMailActorReference(type) || ++fieldCount > MaximumEnumFields)
-                        throw Error("TYPE", "enum fields are int, bool, String, another enum or the ActorRef of a general actor");
+                    // Whether an enum may own an object is checked once the classes are read.
+                    if (type.Copy && !type.Scalar && !type.Enum && !IsMailActorReference(type) || type.Void)
+                        throw Error("TYPE", "enum fields are int, bool, String, an enum, an object, an interface, an Array, an Option, a Result or the ActorRef of a general actor");
+                    if (++fieldCount > MaximumEnumFields) throw Error("LIMIT", "enum fields");
                     return type;
                 }
                 if (Take("{"))
@@ -143,9 +367,14 @@ public static partial class OresStructuredParser
             if (declared.Variants.Count == 0) throw Error("TYPE", "enum requires a variant");
         }
 
+        // A variant may be called like one of Option or Result: `Reply.Ok`.
+        private bool AtOutcomeName => Current.Text is "Some" or "None" or "Ok" or "Err";
+        private string VariantName() => AtOutcomeName ? tokens[index++].Text : Name();
+
         private void SkipEnumDeclaration()
         {
             Expect("enum"); Name();
+            if (Current.Text == "<") while (Current.Text is not ("as" or "{")) index++;
             if (Take("as")) { while (!Take("end")) index++; return; }
             Expect("{");
             for (int nested = 1; nested != 0; index++)
@@ -154,11 +383,12 @@ public static partial class OresStructuredParser
 
         // `Msg.Stop`, `Msg.Stop()`, `Msg.Count(7)` or `Msg.Run { id: 7 }`, after the enum name.
         // A constant is a state initializer: its fields are literals.
-        private Value EnumLiteral(EnumDeclaration declared, bool constant = false)
+        // A variant takes a field that has an owner, as `Some(...)` does.
+        private Value EnumLiteral(EnumDeclaration declared, bool constant = false, bool returned = false)
         {
             if (declared.Unit != currentScope.Unit.Identity && !declared.Public) throw Error("VISIBILITY", "private enum");
             Expect(".");
-            string name = Name();
+            string name = VariantName();
             int variant = declared.Variants.FindIndex(known => known.Name == name);
             if (variant < 0) throw Error("TYPE", "unknown enum variant " + name);
             var fields = declared.Variants[variant].Fields;
@@ -168,9 +398,9 @@ public static partial class OresStructuredParser
             {
                 NominalType type = fields[at].Type;
                 if (constant) return FieldDefault(type);
-                Value value = Expression(expected: type);
-                RequireType(value, type);
-                return value.Code;
+                if (returned) returnedAt = index;
+                ParameterMode mode = type.Copy ? ParameterMode.Value : ParameterMode.ImplicitTake;
+                return CheckArgument(Expression(expected: type, argumentMode: mode), type, mode).Code;
             }
             if (fields.Count != 0 && fields[0].Name is null) { Expect("("); values.Add(EnumField(variant, 0) + " = " + Field(0)); supplied.Add(0); Expect(")"); }
             else if (fields.Count == 0) { if (Take("(")) Expect(")"); }
@@ -191,16 +421,31 @@ public static partial class OresStructuredParser
                 }
             }
             if (supplied.Count != fields.Count) throw Error("TYPE", $"enum variant {name} field count");
+            if (Current.Text == "with" && clauses.TryGetValue((currentScope, index), out int afterClause)) index = afterClause;
             string code = $"new {EnumIdentifier(declared.Key)}({variant.ToString(CultureInfo.InvariantCulture)}L)";
-            return new Value(new NominalType(EnumPrefix + declared.Key), Access.Value,
+            return new Value(EnumType(declared), declared.Owns ? Access.Owned : Access.Value,
                 values.Count == 0 ? code : $"({code} {{ {string.Join(", ", values)} }})");
         }
 
+        private readonly HashSet<EnumDeclaration> emittedEnums = [];
+        private bool enumCellsEmitted;
         private void EmitEnums()
         {
-            foreach (EnumDeclaration declared in enums.Values)
+            // Compiling a body can name new instances of a generic enum, so this runs again after it.
+            foreach (EnumDeclaration declared in enums.Values.Where(emittedEnums.Add).ToArray())
             {
                 string type = EnumIdentifier(declared.Key);
+                if (declared.Owns)
+                {
+                    Line(0, $"internal sealed class {type}(long tag)");
+                    Line(0, "{");
+                    Line(1, "internal long Tag { get; } = tag;");
+                    for (int at = 0; at < declared.Variants.Count; at++)
+                        for (int place = 0; place < declared.Variants[at].Fields.Count; place++)
+                            Line(1, $"internal {TypeCode(declared.Variants[at].Fields[place].Type)} {EnumField(at, place)} {{ get; init; }} = default!;");
+                    Line(0, "}");
+                    continue;
+                }
                 var fields = declared.Variants.SelectMany((variant, at) => variant.Fields.Select((field, place) =>
                     (Code: EnumField(at, place), field.Type, Variant: at))).ToArray();
                 string saved = !SavesActorFrames ? "" : $" : {(declared.Plain ? "ISourceFrameTag" : "ISourceFrameCells")}<{type}>";
@@ -236,7 +481,8 @@ public static partial class OresStructuredParser
                 }
                 Line(0, "}");
             }
-            if (enums.Values.All(declared => declared.Plain) && !SavesActorFrames) return;
+            if (enumCellsEmitted || enums.Values.All(declared => declared.Owns || declared.Plain) && !SavesActorFrames) return;
+            enumCellsEmitted = true;
             // Four characters for a number; its length and the text for a String.
             output.AppendLine("""
                 internal delegate T GuestCellReader<T>(ref ReadOnlySpan<char> cells);
@@ -412,7 +658,7 @@ public static partial class OresStructuredParser
             EmitCellsText(type);
         }
 
-        private static bool Matchable(NominalType type) => type.Enum || type == Int || type == Bool || CopyableSum(type);
+        private static bool Matchable(NominalType type) => type.Enum || type.OwningEnum || type == Int || type == Bool || CopyableSum(type);
 
         // An Option or Result that holds only copyable values can be matched
         // without taking it, so a borrowed one can be matched too.
@@ -426,7 +672,9 @@ public static partial class OresStructuredParser
             var fields = declared.Variants[variant].Fields;
             for (int at = 0; at < fields.Count; at++)
                 if (fields[at].Name == member)
-                    return new Value(fields[at].Type, Access.Value, receiver.Code + "." + EnumField(variant, at));
+                    return fields[at].Type.Copy ? new Value(fields[at].Type, Access.Value, receiver.Code + "." + EnumField(variant, at))
+                        : new Value(fields[at].Type, Access.Borrow, receiver.Code + "." + EnumField(variant, at), receiver.Binding,
+                            Path: receiver.Path + "." + member, ReturnedReadBorrow: receiver.ReturnedReadBorrow);
             throw Error("TYPE", "unknown enum field " + member);
         }
 
@@ -438,20 +686,28 @@ public static partial class OresStructuredParser
         }
 
         // Reads `on pattern [as name] [when guard] ->` and returns its C# condition.
-        private string MatchPattern(NominalType type, string subject, MatchCoverage coverage)
+        // The arms read the value through a name that holds it, and own what they
+        // bind if the match takes it: `match take! tree`, or the result of a call.
+        private string MatchPattern(Value matched, string subject, MatchCoverage coverage)
         {
+            NominalType type = matched.Type;
             if (!Take("on")) Expect("is");
             if (coverage.Default) throw Error("MATCH", "the arm `on _` must come last");
             var tests = new List<string>();
             string? covered = null;
             string Capture(NominalType captured, string name, string code)
             {
-                Binding bound = Bind(name, captured, owner: false, mutable: false);
+                bool taken = captured.Owned && matched.Mode == Access.Owned;
+                if (taken && captured.EnumCase)
+                    throw Error("BORROW", "E_BORROW: `as` reads a value that is lent, and this match takes it; name the fields instead");
+                Loan? loan = !captured.Owned || taken ? null : ReturnedOrLexicalLoan(matched,
+                    matched.Binding ?? throw Error("BORROW", "E_BORROW: this match reads a value without an owner"), false);
+                Binding bound = Bind(name, captured, owner: taken, mutable: false, loan: loan);
                 return $"{code} is var {bound.Code}";
             }
             if (Take("_"))
             {
-                if (type.Enum ? coverage.Seen.Count == EnumOf(type).Variants.Count : type != Int && coverage.Seen.Count == 2)
+                if (type.Enum || type.OwningEnum ? coverage.Seen.Count == EnumOf(type).Variants.Count : type != Int && coverage.Seen.Count == 2)
                     throw Error("MATCH", "the arm `on _` can never run");
             }
             else if (type.Option || type.Result)
@@ -467,11 +723,12 @@ public static partial class OresStructuredParser
                 if (Take("("))
                 {
                     if (cases[at].Payload is not { } payload) throw Error("MATCH", "None has no value to bind");
+                    if (payload.Void && Current.Text != "_") throw Error("MATCH", "this arm has no value to bind");
                     if (!Take("_")) tests.Add(Capture(payload, Name(), $"{subject}.{cases[at].Read}()"));
                     Expect(")");
                 }
             }
-            else if (!type.Enum)
+            else if (!type.Enum && !type.OwningEnum)
             {
                 covered = type == Bool ? Take("true") ? "true" : Take("false") ? "false" : null :
                     ReadInteger(Take("-"), out string? number) ? number : null;
@@ -481,17 +738,26 @@ public static partial class OresStructuredParser
             else
             {
                 EnumDeclaration declared = EnumOf(type);
-                string name = QualifierOrName();
+                string name = AtOutcomeName ? VariantName() : QualifierOrName();
+                // A pattern may name a generic enum with or without its type arguments.
+                string generic = instanceOf.GetValueOrDefault(declared.Key, "");
+                void Instance(string named)
+                {
+                    if (Current.Text == "<" && GenericEnumType(named) != type) throw Error("TYPE", "pattern names another enum");
+                }
+                if (Current.Text == "<" && currentScope.Canonical(name) == generic) Instance(generic);
                 while (Take("."))
                 {
                     if (currentScope.Imports.TryGetValue(name, out ResolvedSourceImport? imported) && imported.Import.Qualifies)
                     {
                         name = Name();
-                        if (sourceByIdentity[imported.TargetIdentity].Canonical(name) != declared.Key) throw Error("TYPE", "pattern names another enum");
+                        string named = sourceByIdentity[imported.TargetIdentity].Canonical(name);
+                        if (named != declared.Key && named != generic) throw Error("TYPE", "pattern names another enum");
+                        if (named == generic) Instance(generic);
                         Expect(".");
                     }
-                    else if (FindEnum(name) != declared) throw Error("TYPE", "pattern names another enum");
-                    name = Name();
+                    else if (currentScope.Canonical(name) != generic && FindEnum(name) != declared) throw Error("TYPE", "pattern names another enum");
+                    name = VariantName();
                 }
                 int variant = declared.Variants.FindIndex(known => known.Name == name);
                 if (variant < 0) throw Error("MATCH", "unknown enum variant " + name);
@@ -515,14 +781,17 @@ public static partial class OresStructuredParser
                 }
                 else if (Take("(")) { Field(null, Name()); Expect(")"); }
                 if (Take("as"))
-                    tests.Add(Capture(new NominalType(CasePrefix + declared.Key, Arity: variant), Name(), subject));
+                    tests.Add(Capture(new NominalType((declared.Owns ? OwningCasePrefix : CasePrefix) + declared.Key, Arity: variant), Name(), subject));
             }
             bool guarded = Take("when") || Take("if");
             if (guarded)
             {
                 if (covered is null) throw Error("MATCH", "the arm `on _` has no guard");
                 conditionalDepth++;
+                Binding[] held = [.. scopes.SelectMany(scope => scope.Values).Where(binding => binding.Live)];
                 Value guard = Expression();
+                if (held.FirstOrDefault(binding => !binding.Live) is { } moved)
+                    throw Error("OWNERSHIP", $"a guard cannot take {moved.Name}, because a later arm may need it");
                 conditionalDepth--;
                 RequireType(guard, Bool);
                 tests.Add($"({guard.Code})");
@@ -536,8 +805,9 @@ public static partial class OresStructuredParser
 
         private void RequireExhaustive(NominalType type, MatchCoverage coverage)
         {
-            if (!coverage.Default && !(type.Enum && coverage.Seen.Count == EnumOf(type).Variants.Count ||
-                !type.Enum && type != Int && coverage.Seen.Count == 2))
+            bool named = type.Enum || type.OwningEnum;
+            if (!coverage.Default && !(named && coverage.Seen.Count == EnumOf(type).Variants.Count ||
+                !named && type != Int && coverage.Seen.Count == 2))
                 throw Error("EXHAUSTIVE", "match must cover every value or end with `on _`");
         }
 
@@ -561,7 +831,7 @@ public static partial class OresStructuredParser
                 Restore(before);
                 SetInitialized(initialized);
                 scopes.Add(new Dictionary<string, Binding>(StringComparer.Ordinal));
-                string condition = MatchPattern(subject.Type, local, coverage);
+                string condition = MatchPattern(subject, local, coverage);
                 Expect("{");
                 Line(indentation, $"{(first ? "if" : "else if")} ({condition})");
                 Line(indentation, "{");
@@ -592,7 +862,8 @@ public static partial class OresStructuredParser
             if (Take("<")) { result = ReadType(); Expect(">"); }
             Value subject = Expression();
             EnsureReadable(subject);
-            if (!Matchable(subject.Type)) throw Error("MATCH", "a match expression reads an int, a bool, an enum, or an Option or Result of copyable values");
+            if (!Matchable(subject.Type) && !((subject.Type.Option || subject.Type.Result) && EnumOwns(subject.Type)))
+                throw Error("MATCH", "a match expression reads an int, a bool, an enum, or an Option or Result of values that an arm can own");
             Expect("over");
             string local = "__match_" + nextBinding++;
             var before = LiveBindings();
@@ -605,7 +876,7 @@ public static partial class OresStructuredParser
             {
                 Restore(before);
                 scopes.Add(new Dictionary<string, Binding>(StringComparer.Ordinal));
-                string condition = MatchPattern(subject.Type, local, coverage);
+                string condition = MatchPattern(subject, local, coverage);
                 if (returned) returnedAt = index;
                 Value value = Expression(expected: result);
                 RequireRetainableValue(value);

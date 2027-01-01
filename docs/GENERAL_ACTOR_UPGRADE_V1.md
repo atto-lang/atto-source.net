@@ -340,3 +340,5 @@ the socket must be closed to other users, or the program does not start.
 
 `ci/test-general-actor-upgrade.sh` compiles the versions and switches live
 actors between them. Three of its programs are the ones atto-source.llvm uses.
+It also compares a waiting actor with the shared rules of atto-common-source,
+`upgrade_wait` and `upgrade_send`, as LLVM and Java do.

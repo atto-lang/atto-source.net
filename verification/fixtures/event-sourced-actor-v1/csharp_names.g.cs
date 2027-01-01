@@ -19,6 +19,10 @@ public static unsafe class EventSourced_Names
     /// <summary>Takes the actor from its last owner and recovers its state.</summary>
     public static EventSourcedActorV1<@Program_, @Open_, string> Open(EventSourcedStoreV1 store, string key) => new(store, Program, key);
 
+    /// <summary>The same for an actor that never blocks its caller.</summary>
+    public static global::System.Threading.Tasks.Task<EventSourcedAsyncActorV1<@Program_, @Open_, string>> OpenAsync(EventSourcedServiceV1 service, string key) =>
+        service.OpenAsync(Program, key);
+
     public sealed record @Program_ { public required long @Program { get; init; } public required long @Program__ { get; init; } public required bool @ToString_ { get; init; } public required string @class { get; init; } public required string @line1 { get; init; } public required string @line { get; init; } }
 
     public abstract record @Open_
