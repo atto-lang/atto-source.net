@@ -1,8 +1,7 @@
 // The smallest upgradable program. The test derives its other versions from it
 // by replacing text, so each refusal changes one thing only.
 define actor Counter as
-  let int count = 0;
-  let String label = "v1";
+  state { let int count = 0; let String label = "v1"; }
   init(int first): void using state.write {
     self.handle_state(critical-write |s| -> { set s.count <- first; });
   }

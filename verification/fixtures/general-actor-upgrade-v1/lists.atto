@@ -5,8 +5,7 @@ define inverted class Row as
   pub constructor(int n, bool even) { self.n = n; self.even = even; }
 end
 define actor Lists as
-  let Array<int> seen = new Array<int>();
-  let InvertedArray<Row> rows = new InvertedArray<Row>();
+  state { let Array<int> seen = new Array<int>(); let InvertedArray<Row> rows = new InvertedArray<Row>(); }
   receive(ActorMail<int> mail): void using state.read, state.write {
     val n = mail.value;
     self.handle_state(critical-write |s| -> {

@@ -18,7 +18,7 @@ internal static class GeneralActorMigrationBlockTests
           receive(ActorMail<int> mail): void { return; }
         end
         define actor Store as
-          {{state}}
+          {{(state.StartsWith("state {") ? state : "state { " + state + " }")}}
           {{blocks}}
           receive(ActorMail<String> mail): void using state.read, state.write { return; }
         end
@@ -106,7 +106,7 @@ internal static class GeneralActorMigrationBlockTests
 
         // A literal counts only while no start hook replaces it.
         static string Started(string body) => $$"""
-            let int total = 0; let int origin = -7; let bool open = true; let String label = "a";
+            state { let int total = 0; let int origin = -7; let bool open = true; let String label = "a"; }
             on_start(): void using state.read, state.write { {{body}} return; }
             private reset(): void using state.write {
               self.handle_state(critical-write |s| -> { s.origin = 3; }); return;
@@ -211,8 +211,7 @@ internal static class GeneralActorMigrationBlockTests
             $"define enum E{at} {{ Leaf, Two {{ a: E{at - 1}, b: E{at - 1} }} }}\n"));
         static string Actor(string state) => $$"""
             define actor Keeper as
-              {{state}}
-              let int total = 0;
+              state { {{state}} let int total = 0; }
               receive(ActorMail<int> mail): void using state.read, state.write {
                 self.handle_state(critical-write |s| -> { set s.total <- s.total + mail.value; });
                 return;

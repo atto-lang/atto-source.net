@@ -14,7 +14,7 @@ fnc helper(int n): void {
   catch (e) { stdio.println(e.message); }
 }
 define serial actor Worker as
-  let int kept = 0;
+  state { let int kept = 0; }
   susp receive(ActorMail<int> mail): void using state.read, state.write {
     val n = mail.value;
     try {

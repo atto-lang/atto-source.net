@@ -8,10 +8,12 @@ define inverted class Row as
 end
 
 define actor Shelf as
-  let Array<int> sizes = new Array<int>();
-  let Array<bool> flags = new Array<bool>();
-  let Array<Unit> units = new Array<Unit>();
-  let InvertedArray<Row> rows = new InvertedArray<Row>();
+  state {
+    let Array<int> sizes = new Array<int>();
+    let Array<bool> flags = new Array<bool>();
+    let Array<Unit> units = new Array<Unit>();
+    let InvertedArray<Row> rows = new InvertedArray<Row>();
+  }
 
   receive(ActorMail<String> mail): void using state.read, state.write {
     val word = mail.value;
