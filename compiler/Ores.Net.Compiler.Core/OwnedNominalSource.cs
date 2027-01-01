@@ -125,7 +125,8 @@ public static partial class OresStructuredParser
         // `Transfer` marks a `mut` or `rebind` formal: the call may pass ownership
         // with take!. `At` is the formal's name token.
         private sealed record Parameter(string Name, NominalType Type, ParameterMode Mode, string? NamedLifetime = null,
-            bool Transfer = false, bool Rebind = false, bool Writable = true, int At = -1)
+            bool Transfer = false, bool Rebind = false, bool Writable = true, int At = -1,
+            string? AlwaysGiven = null)
         {
             // An owned argument moves into a formal that accepts ownership,
             // also when its body only borrows.
@@ -656,7 +657,11 @@ public static partial class OresStructuredParser
                     parameters.Add(new Parameter(parameterName, type,
                         type.Copy ? ParameterMode.Value : keeps ? ParameterMode.Take :
                             mutable ? ParameterMode.MutBorrow : ParameterMode.Borrow,
-                        Transfer: transfer, Rebind: rebind, Writable: take || mutable, At: parameterAt));
+                        Transfer: transfer, Rebind: rebind, Writable: take || mutable, At: parameterAt,
+                        AlwaysGiven: !transfer ? null
+                            : signatureOnly && rebind ? $"through an interface, rebind parameter {parameterName} always receives the value"
+                            : suspend && mutable ? $"a loan to mut parameter {parameterName} cannot cross a suspension"
+                            : null));
                 } while (Take(","));
                 Expect(")");
             }
@@ -3137,7 +3142,8 @@ public static partial class OresStructuredParser
                         supplied[slot] = true;
                         Value value = Expression(expected: parameter.Type, argumentMode: parameter.Mode);
                         if (parameter.Transfer && parameter.Mode == ParameterMode.Take && value.Mode != Access.Owned)
-                            throw Error("OWNERSHIP", $"the body keeps parameter {parameter.Name}, so a loan is not enough; pass it with take!");
+                            throw Error("OWNERSHIP", (parameter.AlwaysGiven ??
+                                $"the body keeps parameter {parameter.Name}, so a loan is not enough") + "; pass it with take!");
                         value = CheckArgument(value, parameter.Type, parameter.Mode);
                         bool terminalTransfer = parameter.Mode == ParameterMode.TerminalExchange && value.Mode == Access.Owned;
                         if (!terminalTransfer && parameter.Mode is ParameterMode.Borrow or ParameterMode.MutBorrow or ParameterMode.TerminalExchange)
