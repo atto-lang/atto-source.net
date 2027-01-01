@@ -180,6 +180,12 @@ public sealed class AttoDurableKeyedActorsV1 : IDisposable
     private readonly IAttoDurableActorStoreV1 _store;
     private readonly string _tenant, _domain, _actorType;
     private readonly TimeSpan _drainDeadline;
+    private const long MostBetweenPasses = 3_600_000;
+    private readonly long _remember; // milliseconds, or negative for ever
+    /// <summary>Held by the thread that removes receipts. It guards the two below.</summary>
+    private readonly object _forgetting = new();
+    private AttoDurableReceiptPassV1? _pass;
+    private long _nextPass;
     private readonly Action<string, string, object> _sink;
     private readonly object _membership = new();
     /// <summary>Changed only under <see cref="_membership"/>.</summary>
@@ -207,9 +213,14 @@ public sealed class AttoDurableKeyedActorsV1 : IDisposable
     /// When going back to an earlier version: the version that ran before, whose
     /// <c>downgrade to</c> block continues the keys it saved.
     /// </param>
+    /// <param name="remember">
+    /// How long a message id is recognized after the message was accepted: 7 days if it is not told, or
+    /// <see cref="Timeout.InfiniteTimeSpan"/>. Repeated later, the message runs again. Its receipt is
+    /// removed by a later dispatch, once it has run and its outputs were delivered.
+    /// </param>
     public AttoDurableKeyedActorsV1(IAttoDurableActorStoreV1 store, string tenant, string domain, string actorType,
         int shardCount, IReadOnlyList<IAttoDurableNodeV1> nodes, Action<string, string, object> sink, TimeSpan? drainDeadline = null,
-        IAttoDurableCodeV1? newer = null)
+        IAttoDurableCodeV1? newer = null, TimeSpan? remember = null)
     {
         _store = store ?? throw new ArgumentNullException(nameof(store));
         ArgumentException.ThrowIfNullOrWhiteSpace(tenant);
@@ -221,6 +232,8 @@ public sealed class AttoDurableKeyedActorsV1 : IDisposable
         (_tenant, _domain, _actorType) = (tenant, domain, actorType);
         _sink = sink ?? throw new ArgumentNullException(nameof(sink));
         _drainDeadline = drainDeadline ?? DefaultDrainDeadline;
+        if (remember is { } time && time != Timeout.InfiniteTimeSpan) ArgumentOutOfRangeException.ThrowIfLessThan(time, TimeSpan.FromMilliseconds(1), nameof(remember));
+        _remember = (long)(remember ?? TimeSpan.FromDays(7)).TotalMilliseconds;
         var initial = new List<Node>();
         foreach (var at in nodes) {
             var node = Add(at);
@@ -527,8 +540,28 @@ public sealed class AttoDurableKeyedActorsV1 : IDisposable
         lock (s) tenure = s.Tenure;
         if (Environment.TickCount64 < Volatile.Read(ref tenure.HeldUntil) || !await tenure.Turn.WaitAsync(0).ConfigureAwait(false))
             return new(AttoDurableStatusV1.Busy);
-        try { return await RunAsync(s, tenure).ConfigureAwait(false); }
+        try {
+            ForgetReceipts();
+            return await RunAsync(s, tenure).ConfigureAwait(false);
+        }
         finally { tenure.Turn.Release(); }
+    }
+
+    /// <summary>Removes some receipts that are old enough. Never many, as a message waits for it.</summary>
+    private void ForgetReceipts()
+    {
+        if (_remember < 0 || !Monitor.TryEnter(_forgetting)) return;
+        try {
+            var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            if (_pass is null) {
+                if (now < _nextPass && _nextPass - now <= MostBetweenPasses) return; // not if the clock was set back
+                _nextPass = now + Math.Min(MostBetweenPasses, _remember / 8);
+                _pass = _store.BeginReceiptPass(now, now - _remember);
+            }
+            _pass = _store.ForgetReceipts(_tenant, _domain, _actorType, _pass.Value, 256);
+        }
+        catch (InvalidOperationException) { _pass = null; } // what a message does to the store tells the host
+        finally { Monitor.Exit(_forgetting); }
     }
 
     /// <summary>In the tenure's turn.</summary>

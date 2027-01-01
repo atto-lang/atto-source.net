@@ -124,7 +124,7 @@ public sealed class SourceMailActorRef
 {
     internal const int DataCapacity = 512, MaximumLiveReceives = 64, MaximumRestarts = 3, MaximumTasks = 128;
     private static readonly long RestartWindow = 10 * System.Diagnostics.Stopwatch.Frequency;
-    private enum Token : byte { Start, Int, Bool, Object, Resume, Pump, Stop, Upgrade, Snapshot }
+    private enum Token : byte { Start, Int, Bool, Object, Resume, Pump, Stop, Upgrade, Snapshot, Limit }
 
     private readonly object _gate = new();
     private readonly ActorRuntime _runtime;
@@ -135,7 +135,8 @@ public sealed class SourceMailActorRef
     private readonly Action<string> _report;
     private readonly Func<Func<Task>, Task> _enter;
     private readonly int _capacity, _maximumLive;
-    private readonly CancellationTokenSource _ending = new();
+    // Cancels what its receives wait for. Each restart after a cleanup has a new one.
+    private CancellationTokenSource _ending = new();
     private readonly TaskCompletionSource _ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly TaskCompletionSource _done = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly Dictionary<long, object> _objects = [];
@@ -172,8 +173,16 @@ public sealed class SourceMailActorRef
     // the physical mailbox, where an upgrade cannot look at them.
     private int _queuedInts, _queuedBools;
     private bool _stopping, _stopPosted, _ended, _dropped;
-    // The program was told to stop.
+    // The program was told to stop, or main failed.
     private volatile bool _interrupted;
+    // Then tear_down waits until no actor has a receive left.
+    private bool _tearDownDue, _tearDownWaits, _tearDownSkipped;
+    private readonly TaskCompletionSource _quiet = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    // Turn-confined: a receive threw, and the others clean up before the restart.
+    private Exception? _recovering;
+    // Turn-confined: ends what the cleanup of this incarnation waits for.
+    private CancellationTokenSource? _cleaning, _recoveryLimit;
+    private long _recoveries;
     // Turn-confined: unfinished tasks of its receives and hooks.
     private int _tasks;
     // The code this actor runs, and how often it was switched. An upgrade that
@@ -224,6 +233,9 @@ public sealed class SourceMailActorRef
     internal static SourceMailActorRef? Running => Frame.Active?.Owner;
     internal static TaskScheduler? CurrentScheduler => Frame.Active;
     internal CancellationToken Ending => _ending.Token;
+    internal CancellationToken Cleaning(CancellationToken ending) => (_cleaning ??= CancellationTokenSource.CreateLinkedTokenSource(ending)).Token;
+    /// <summary>Completes once an interrupted actor has nothing left to do but tear_down.</summary>
+    internal Task Quiet => _quiet.Task;
 
     /// <summary>Called for what leaves a block of guest code. True for a panic in
     /// an actor, which ends the receive at once.</summary>
@@ -604,9 +616,11 @@ public sealed class SourceMailActorRef
     /// cancelled, mail it has not begun is dropped, and then tear_down runs.</summary>
     internal void Interrupt()
     {
+        CancellationTokenSource ending;
         lock (_gate)
         {
             if (_interrupted || _ended) return;
+            ending = _ending;
             _interrupted = _stopping = true;
             if (_outstanding == 0) PostStopLocked();
             else
@@ -615,7 +629,21 @@ public sealed class SourceMailActorRef
                 catch (InvalidOperationException) { } // its next turn sees it
             }
         }
-        _ending.Cancel();
+        ending.Cancel();
+    }
+
+    /// <summary>Lets an interrupted actor run tear_down, or end without it.</summary>
+    internal void ReleaseTearDown(bool run)
+    {
+        lock (_gate)
+        {
+            if (_tearDownDue || _ended) return;
+            _tearDownDue = true;
+            _tearDownSkipped = !run;
+            if (!_tearDownWaits) return;
+            try { _runtime.PostHostMessage(_actor, [(byte)Token.Stop]); }
+            catch (InvalidOperationException) { try { _runtime.Stop(_actor); } catch (InvalidOperationException) { } }
+        }
     }
 
     private void Drop(object payload)
@@ -626,16 +654,37 @@ public sealed class SourceMailActorRef
     }
 
     // What the cancelled code did while it cleaned up counts.
-    private void EndInterrupted(ActorContext context, Frame frame)
+    private void EndCancelled(ActorContext context, Frame frame, bool commit)
     {
         frame.Retired = true;
         frame.InTurn(context, static mail => mail.DropSaved());
         if (_holder == frame) _holder = null;
-        CommitTurn();
+        if (commit) CommitTurn();
+        else UndoTurn(context);
         if (frame.Completed is not null) { End(context); return; }
+        Leave(context, frame);
+        SchedulePump();
+    }
+
+    // The receive is over. The last one before a restart makes way for it.
+    private void Leave(ActorContext context, Frame frame)
+    {
         _live.Remove(frame);
         Settle(1);
-        SchedulePump();
+        if (_recovering is not null && _live.Count == 0) Recovered(context);
+    }
+
+    // Nothing of this incarnation runs again, so this only lets go of timers and I/O.
+    private void StopCleaning()
+    {
+        _cleaning?.Cancel();
+        _cleaning = null;
+    }
+
+    private void UndoTurn(ActorContext context)
+    {
+        DiscardOutbox();
+        _behavior?.State?.Rollback(context);
     }
 
     private void PostStopLocked()
@@ -656,6 +705,9 @@ public sealed class SourceMailActorRef
             case Token.Pump: Pump(context); return;
             case Token.Upgrade: Upgrade(context); return;
             case Token.Snapshot: StageResult(context); return;
+            case Token.Limit:
+                if (_recovering is not null && _recoveries == BinaryPrimitives.ReadInt64LittleEndian(bytes[1..])) Recovered(context);
+                return;
             case Token.Stop:
                 _stopRequested = true;
                 if (_exclusive is null) BeginTearDown(context);
@@ -688,9 +740,9 @@ public sealed class SourceMailActorRef
         else Begin(context, sequence, payload);
     }
 
-    private bool CanBegin => _exclusive is null && _holder is null && _behavior is not null && _live.Count < _maximumLive &&
+    private bool CanBegin => _exclusive is null && _holder is null && _recovering is null && _behavior is not null && _live.Count < _maximumLive &&
         _upgrade is null or { OldMail: > 0 };
-    private bool Idle => _exclusive is null && _holder is null && _behavior is not null && _live.Count == 0 &&
+    private bool Idle => _exclusive is null && _holder is null && _recovering is null && _behavior is not null && _live.Count == 0 &&
         _heldResumes.Count == 0 && !_stopRequested;
     internal SourceActorVersion? CurrentVersion => _version;
 
@@ -898,6 +950,14 @@ public sealed class SourceMailActorRef
     {
         if (_ended) return;
         if (_behavior?.TearDown is not { } hook) { End(context); return; }
+        lock (_gate)
+        {
+            _tearDownWaits = _interrupted && !_tearDownDue;
+            if (!_tearDownWaits) _tearDownDue = true;
+        }
+        _quiet.TrySetResult();
+        if (_tearDownWaits) return;
+        if (_tearDownSkipped) { End(context); return; }
         var teardown = new SourceLocalActorContext(context);
         BeginExclusive(context, teardown, () => hook(teardown), End);
     }
@@ -939,7 +999,7 @@ public sealed class SourceMailActorRef
         frame.RunTurn(context, segment);
         if (frame.Panic is { } panic)
         {
-            if (frame.Completed is null) Fail(context, panic);
+            if (frame.Completed is null) Fail(context, frame, panic);
             else FailHook(context, frame, panic);
             return;
         }
@@ -947,8 +1007,10 @@ public sealed class SourceMailActorRef
         if (outcome.IsFaulted || outcome.IsCanceled)
         {
             Exception failure = outcome.Exception?.InnerException ?? new OperationCanceledException("actor turn was cancelled");
-            if (_interrupted && failure is OperationCanceledException) { EndInterrupted(context, frame); return; }
-            if (frame.Completed is null) Fail(context, failure);
+            bool cancelled = failure is OperationCanceledException;
+            if (cancelled && (_interrupted || _recovering is not null)) { EndCancelled(context, frame, commit: true); return; }
+            if (_recovering is not null && !SourceCleanup.IsPanic(failure)) { EndCancelled(context, frame, commit: false); return; }
+            if (frame.Completed is null) Fail(context, frame, failure);
             else FailHook(context, frame, failure);
             return;
         }
@@ -965,16 +1027,15 @@ public sealed class SourceMailActorRef
             }
             else
             {
-                _live.Remove(frame);
                 _version?.Tally?.Complete();
                 if (_durable) StageResult(context);
-                Settle(1);
+                Leave(context, frame);
             }
         }
         else
         {
             try { frame.InTurn(context, static mail => mail.Save()); }
-            catch (InvalidOperationException full) { Fail(context, full); return; }
+            catch (InvalidOperationException full) { Fail(context, frame, full); return; }
             // An explicit suspension is a commit point; held output is not.
             if (_holder != frame) CommitTurn();
         }
@@ -1028,11 +1089,19 @@ public sealed class SourceMailActorRef
         _quiescence.Release(receives);
     }
 
-    // The failed message and every suspended receive of this incarnation are
-    // abandoned. Messages that never started stay queued for the next one.
-    private void Fail(ActorContext context, Exception failure)
+    // The failed message and every suspended receive of this incarnation end.
+    // Messages that never started stay queued for the next one. After a throw or
+    // raise the suspended receives run their cleanup first; after a panic none does.
+    private void Fail(ActorContext context, Frame failed, Exception failure)
     {
-        DiscardOutbox();
+        UndoTurn(context);
+        if (_recovering is not null)
+        {
+            // A panic ends the other cleanup too.
+            _report("cleanup after cancellation failed: " + failure.Message);
+            Recovered(context);
+            return;
+        }
         _version?.Tally?.Fail();
         if (_durable)
         {
@@ -1048,7 +1117,38 @@ public sealed class SourceMailActorRef
         long now = System.Diagnostics.Stopwatch.GetTimestamp();
         while (_failures.TryPeek(out long oldest) && now - oldest > RestartWindow) _failures.Dequeue();
         _failures.Enqueue(now);
-        int abandoned = _live.Count;
+        if (_failures.Count > MaximumRestarts || _interrupted) _failure = failure;
+        _recovering = failure;
+        ++_recoveries;
+        failed.Retired = true;
+        if (_holder == failed) _holder = null;
+        // It is settled with the restart, so the program does not end before that.
+        _live.Remove(failed);
+        if (_live.Count == 0 || SourceCleanup.IsPanic(failure)) { Recovered(context); return; }
+        LimitRecovery(_recoveries);
+        _ending.Cancel();
+        SchedulePump();
+    }
+
+    private void LimitRecovery(long recovery)
+    {
+        var limit = _recoveryLimit = new();
+        byte[] bytes = new byte[9];
+        bytes[0] = (byte)Token.Limit;
+        BinaryPrimitives.WriteInt64LittleEndian(bytes.AsSpan(1), recovery);
+        _ = Task.Delay(SourceHttpEnvironment.CleanupTime, limit.Token).ContinueWith(_ =>
+        {
+            try { _runtime.PostHostMessage(_actor, bytes); }
+            catch (InvalidOperationException) { }
+        }, CancellationToken.None, TaskContinuationOptions.OnlyOnRanToCompletion, TaskScheduler.Default);
+    }
+
+    // What is left of the failed incarnation goes, and the next one starts.
+    private void Recovered(ActorContext context)
+    {
+        Exception failure = _recovering!;
+        _recovering = null;
+        int abandoned = _live.Count + 1;
         foreach (Frame frame in _live) frame.Retired = true;
         lock (_gate)
             foreach (long resume in _resumes.Keys.ToArray())
@@ -1057,13 +1157,19 @@ public sealed class SourceMailActorRef
         _heldResumes.Clear();
         _holder = null;
         _tasks = 0;
-        if (_failures.Count > MaximumRestarts || _interrupted)
+        _recoveryLimit?.Cancel();
+        _recoveryLimit = null;
+        StopCleaning();
+        if (_failure is not null)
         {
-            _failure = failure;
             _report("actor " + _name + " ended after a failure: " + failure.Message);
             End(context);
             return;
         }
+        lock (_gate)
+            if (!_interrupted && _ending.IsCancellationRequested) _ending = new();
+        // The program ends meanwhile: tear_down runs on the state as it is.
+        if (_interrupted) { Settle(abandoned); SchedulePump(); return; }
         _report("actor " + _name + " restarted after a failure: " + failure.Message);
         SourceActorState? state = _behavior!.State;
         ReleaseFrames(context);
@@ -1095,6 +1201,8 @@ public sealed class SourceMailActorRef
         foreach (Frame frame in _live) frame.Retired = true;
         _live.Clear();
         _ending.Cancel();
+        StopCleaning();
+        _quiet.TrySetResult();
         _quiescence.Release(abandoned);
         _runtime.Stop(context.Self);
     }
@@ -1122,6 +1230,7 @@ public sealed class SourceMailActorRef
             _result = null;
         }
         if (abandoned != 0) _quiescence.Release(abandoned);
+        _quiet.TrySetResult();
         DiscardOutbox();
         fault ??= _failure;
         _onEnd?.Invoke(this);
