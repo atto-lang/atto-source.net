@@ -30,11 +30,21 @@ start() { build "$@" & pids+=($!); if ((${#pids[@]} % 4 == 0)); then wait "${pid
 label='let String label = "v1";'
 start store1 store-v1
 start store2 store-v2
+# A store whose slow receive has a cleanup and a task with one. The cleanup changes the
+# state, and waits if the receive was to take very long.
+careful=('s/^        stdio\.println("v1 waits");/        susp defer {\n          stdio.println("v1 closing");\n          self.handle_state(critical-write |s| -> { set s.count <- s.count + 1000; });\n          if ms > 5000 do await process.sleep_async(2000); fi\n          stdio.println("v1 closed");\n        };\n        val helper = task<int> {\n          defer stdio.println("v1 helper closed");\n          await process.sleep_async(ms);\n          return 1;\n        };\n&/'
+  's/^        await process\.sleep_async(ms);/&\n        val helped = await helper;/'
+  's/^      on Show -> { }/&\n      on FailSlowly -> {\n        susp defer {\n          stdio.println("v1 failing");\n          await process.sleep_async(600);\n          stdio.println("v1 failed");\n        };\n        throw! new Error("asked to fail");\n      }/'
+  's/Fail, Show,/Fail, FailSlowly, Show,/'
+  's/^    elif text eq "fail"/    elif text eq "longer" do store.send(Step.Slow { ms: 6000 });\n    elif text eq "slow fail" do store.send(Step.FailSlowly);\n&/')
+start careful store-v1 "${careful[@]}"
+start careful-panics store-v1 "${careful[@]}" 's/^          stdio\.println("v1 closed");/          panic! new Error("cleanup fails");/'
+start slow-start store-v1 's/^  on_start(): void { stdio\.println("on_start v1"); }/  susp on_start(): void {\n    stdio.println("on_start v1");\n    await process.sleep_async(1000);\n    stdio.println("v1 started");\n  }/'
 start relay1 relay 's/VERSION/v1/'
 start relay2 relay 's/VERSION/v2/'
 start counter counter
 start counter-more counter "s/$label/let int extra = 40; &/" 's/println("one " + label + " " + to_string(count))/println("one " + label + " " + to_string(count) + " " + to_string(self.handle_state(critical-write |s| -> { set s.extra <- s.extra + 1; return s.extra; })))/'
-waits='s/  receive(ActorMail/  susp receive(ActorMail/; s/define actor/define serial actor/; s/val by = mail.value;/& await process.sleep_async(100);/'
+waits='s/  receive(ActorMail/  susp receive(ActorMail/; s/define actor/define serial actor/; s/val by = mail.value;/& await process.sleep_async(500);/'
 start numbers counter "$waits"
 start numbers-text counter "$waits" 's/ActorMail<int>/ActorMail<String>/' 's/val by = mail.value;/val by = 1;/' 's/counter.send(1)/counter.send("x")/'
 # The desk and the till with other messages. In `variants` Old is gone, Fresh is
@@ -90,6 +100,13 @@ start mesh-journal mesh 's/Log/Journal/g'
 start crew crew
 start crew-v2 crew 's/"v1 /"v2 /'
 start crew-v3 crew 's/"v1 /"v3 /'
+# "long" gives one worker a job of four seconds, and "held" one of a minute.
+slow=('s/^  receive(ActorMail<int> mail): void using state\.write {/  susp receive(ActorMail<int> mail): void using state.write {\n    if mail.value >= 100 do\n      defer stdio.println("v1 closed");\n      stdio.println("v1 waits");\n      await process.sleep_async(mail.value * 40);\n    fi/'
+  's/^    if order eq "new" do/    if order eq "long" do a.send(100); fi\n    if order eq "held" do a.send(1500); fi\n&/')
+start slow1 crew "${slow[@]}"
+start slow2 crew "${slow[@]}" 's/"v1 /"v2 /'
+start slow3 crew "${slow[@]}" 's/"v1 /"v3 /'
+start slow-mail crew 's/"v1 /"v2 /' 's/receive(ActorMail<int> mail): void using/receive(ActorMail<String> mail): void using/; s/worker " + to_string(mail\.value)/worker " + mail.value/; s/\.send(\([0-9]\))/.send("\1")/; s/worker\.send(made)/worker.send(to_string(made))/'
 jobs=('s/"v1 worker/"v2 worker/' 's/s\.jobs/s.done/g')
 up='upgrade from (int jobs) as |old, s| -> { s.done = old.jobs; }'
 down='downgrade to (int jobs) as |cur, s| -> { s.jobs = cur.done; }'
