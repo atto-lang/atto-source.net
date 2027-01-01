@@ -1,0 +1,3 @@
+pub fnc main(): int {
+    return true ? sync task<int> { let int count = 1; count = 42; return count; } : 42;
+}

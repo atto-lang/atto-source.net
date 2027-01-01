@@ -10,7 +10,7 @@ host=host/Ores.Net.NativeHost/Ores.Net.NativeHost.csproj
 task_host=host/Ores.Net.TaskI64NativeHost/Ores.Net.TaskI64NativeHost.csproj
 work="$(mktemp -d)"
 trap 'rm -rf -- "$work"' EXIT
-fixtures=(inline-value inline-cooperate nested-inline guard-result-task guard-nonlocal inline-writeback inline-suspends-marker inline-immediate-await inline-local-loops inline-local-loops-do inline-early-conditional inline-multi-conditional inline-assignment-writeback inline-shortcircuit-writeback inline-conditional-writeback inline-match-writeback inline-ternary-writeback inline-prefix-not inline-parenthesized-not inline-scalar-copy inline-scalar-deep-copy)
+fixtures=(inline-value inline-cooperate nested-inline guard-result-task guard-nonlocal inline-writeback inline-suspends-marker inline-immediate-await inline-local-loops inline-local-loops-do inline-early-conditional inline-multi-conditional inline-assignment-writeback inline-shortcircuit-writeback inline-conditional-pure inline-match-writeback inline-prefix-not inline-parenthesized-not inline-scalar-copy inline-scalar-deep-copy)
 failures=0
 
 # One exact compiler per lane, in a fresh private temporary directory.
@@ -89,6 +89,10 @@ for case in reject-inline-suspend:E_SYNC_TASK_SUSPEND reject-do-value:E_TASK_RET
     reject-assignment-inherited-floor:E_SYNC_TASK_WRITEBACK_UNSUPPORTED \
     reject-shortcircuit-nonroot:E_SYNC_TASK_WRITEBACK_UNSUPPORTED \
     reject-shortcircuit-inherited-floor:E_SYNC_TASK_WRITEBACK_UNSUPPORTED \
+    reject-conditional-writeback:E_IF_EFFECT \
+    reject-conditional-local-write:E_IF_EFFECT \
+    reject-ternary-writeback:E_IF_EFFECT \
+    reject-ternary-predicate-local-write:E_IF_EFFECT \
     reject-conditional-nonroot:E_SYNC_TASK_WRITEBACK_UNSUPPORTED \
     reject-conditional-inherited-floor:E_SYNC_TASK_WRITEBACK_UNSUPPORTED \
     reject-conditional-nested-arm:E_SYNC_TASK_WRITEBACK_UNSUPPORTED \
