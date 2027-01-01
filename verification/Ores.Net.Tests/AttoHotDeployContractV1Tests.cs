@@ -101,14 +101,23 @@ internal static class AttoHotDeployContractV1Tests
         {
             if (raw.Length == 0 || raw.StartsWith('#')) continue;
             string[] f = raw.Split(' ');
-            File.WriteAllText(file, $"p256 {f[1]} {f[0]}\n");
+            string keys = $"p256 {f[1]} {f[0]}\n";
+            File.WriteAllText(file, keys);
             bool got;
             // A key that is not valid stops the start of the program, so it accepts nothing either.
-            try { got = AttoDeployTrustV1.ReadAsync(file).GetAwaiter().GetResult().Signed(System.Text.Encoding.UTF8.GetString(Convert.FromHexString(f[2])), f[3], f[4]); }
+            // Windows refuses every file, so only the keys and signatures are checked there.
+            try { got = (OperatingSystem.IsWindows() ? AttoDeployTrustV1.Parse(keys, file) : AttoDeployTrustV1.ReadAsync(file).GetAwaiter().GetResult()).Signed(System.Text.Encoding.UTF8.GetString(Convert.FromHexString(f[2])), f[3], f[4]); }
             catch (InvalidOperationException) { got = false; }
             Require(got == (f[5] == "1"), "signature " + f[0]);
             rows++;
             accepted += got ? 1 : 0;
+        }
+        if (OperatingSystem.IsWindows())
+        {
+            bool refused = false;
+            try { AttoDeployTrustV1.ReadAsync(file).GetAwaiter().GetResult(); }
+            catch (InvalidOperationException) { refused = true; }
+            Require(refused, "a file with keys is refused on Windows");
         }
         Directory.Delete(Path.GetDirectoryName(file)!, recursive: true);
         Eq(24, rows, "signature vector rows");
