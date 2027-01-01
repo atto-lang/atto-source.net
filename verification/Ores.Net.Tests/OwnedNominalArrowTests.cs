@@ -49,6 +49,7 @@ internal static class OwnedNominalArrowTests
     internal static void Run()
     {
         StraightLine();
+        NeedsSet();
         Branches();
         Loops();
         Failures();
@@ -56,6 +57,30 @@ internal static class OwnedNominalArrowTests
         Strings();
         Suspension();
         if (failures.Count != 0) throw new Exception(string.Join("\n\n", failures));
+    }
+
+    // `set a <- b;` gives a new value. Without `set` only the older `a = b;` is read
+    // (atto-spec language/copyable-ownership-v1.md, "bare arrow").
+    private static void NeedsSet()
+    {
+        const string two = "let Item a = new Item(1); let Item b = new Item(2); ";
+        foreach (string body in new[]
+        {
+            "let int n = 0; {0}n <- 42; return n;",
+            "let int n = 0; if true do {0}n <- 42; fi return n;",
+            "let string s = \"a\"; {0}s <- \"b\"; return s eq \"b\" ? 42 : 1;",
+            two + "{0}a <- b; return look(a);",
+            two + "{0}a <- take! b; return look(a);",
+            "let mut Item a = new Item(1); {0}a.x <- 42; return a.x;",
+            "let int n = 0; for (let int i = 0; i < 3; {0}i <- i + 1) { set n <- n + 1; } return n;",
+        })
+        {
+            Accept(body.Replace("{0}", "set "));
+            Reject(body.Replace("{0}", ""), "ARROW_NEEDS_SET", "`set a <- value`");
+        }
+        Reject("let mut Array<int> xs = [1, 2]; xs[0] <- 42; return xs[0];", "ARROW_NEEDS_SET", "`items[0] = value`");
+        Accept("let mut Array<int> xs = [1, 2]; xs[0] = 42; return xs[0];");
+        Accept("let int n = 0; n = 42; return n < -1 ? 1 : n;");
     }
 
     private static void StraightLine()

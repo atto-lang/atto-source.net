@@ -236,7 +236,7 @@ public static class OresSourceModuleCompiler
                 return;
             }
             if (units.Count >= MaxUnits) throw new FormatException("Source graph exceeds 64 units");
-            byte[] bytes = path is CoreIdentity or CoreNumeric or CoreMath or CoreHash or CoreCell or CoreSlice or CoreIter
+            byte[] bytes = Pinned(path)
                 ? ReadBundledCore(path)
                 : IsBundled(path) ? SharedLibraryUnits.Read(path["@atto.".Length..^".atto".Length]) : ReadBounded(path);
             totalBytes = checked(totalBytes + bytes.Length);
@@ -245,7 +245,7 @@ public static class OresSourceModuleCompiler
             try { source = Utf8.GetString(bytes); }
             catch (DecoderFallbackException failure) { throw new FormatException("Source is not strict UTF-8", failure); }
             if (source.Contains('\0') || source.StartsWith('\uFEFF')) throw new FormatException("Source NUL/BOM is not admitted");
-            string identity = path is CoreIdentity or CoreNumeric or CoreMath or CoreHash or CoreCell or CoreSlice or CoreIter || IsBundled(path)
+            string identity = IsBundled(path)
                 ? path
                 : Identity(path);
             IReadOnlyList<SourceImport> imports;
@@ -270,6 +270,12 @@ public static class OresSourceModuleCompiler
             states[path] = 2;
             ordered.Add(unit);
         }
+
+        // The scalar compiler has no Option, Array or function values, which the shared
+        // slice and iter use. It keeps its own small copies of these files.
+        bool ScalarOnly(string path) => !ownedNominal && path is CoreIdentity or CoreSlice or CoreIter;
+
+        bool Pinned(string path) => path is CoreNumeric or CoreMath or CoreHash or CoreCell || ScalarOnly(path);
 
         string? PackageNamespace(string path) => IsBundled(path) || comparer.Equals(path, entry)
             ? null : packageGraph?.NamespaceForPath(path);

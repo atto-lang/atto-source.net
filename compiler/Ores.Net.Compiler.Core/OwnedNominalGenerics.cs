@@ -21,6 +21,8 @@ public static partial class OresStructuredParser
             internal required Dictionary<string, string> Limits { get; init; }
             /// <summary>Methods written outside a generic class: `mtd (mut self: Box&lt;T&gt;) name`, after `mtd`.</summary>
             internal List<(SourceScope Scope, int At, bool Public, bool Suspend)> Methods { get; } = [];
+            /// <summary>Where the methods of its `impl` blocks start.</summary>
+            internal List<(SourceScope Scope, int At)> Implementations { get; } = [];
         }
 
         private const int MaxInstances = 1024, MaxInstanceName = 65_536;
@@ -86,6 +88,7 @@ public static partial class OresStructuredParser
             foreach (SourceScope scope in sourceScopes)
             {
                 SwitchScope(scope);
+                DiscoverImplementations();
                 for (int at = 0; at + 4 < tokens.Count; at++)
                 {
                     if (tokens[at].Text != "mtd" || tokens[at + 1].Text != "(") continue;
@@ -245,6 +248,8 @@ public static partial class OresStructuredParser
                 InTemplate(attached.Scope, after, own, () =>
                     AddMember(owner, ReadMethod(key, attached.Public, suspend: attached.Suspend) with { MutableReceiver = mutable, PlainReceiver = !named }));
             }
+            foreach (var block in template.Implementations)
+                InTemplate(block.Scope, block.At, arguments, () => ReadImplementationMembers(owner));
             if (declarationsRead)
             {
                 InferReceivers();
@@ -293,8 +298,19 @@ public static partial class OresStructuredParser
         {
             RefuseInMigration();
             (name, template) = SelectOverload(name, template, receiver is null ? 0 : 1);
-            (string suffix, Dictionary<string, NominalType> arguments) = receiver is null ? ReadTypeArguments(name, template)
-                : InstanceOf(name, template, InferTypeArguments(name, template, receiver));
+            return InstantiateFunction(name, template, receiver is null ? ReadTypeArguments(name, template)
+                : InstanceOf(name, template, InferTypeArguments(name, template, receiver)));
+        }
+
+        private Method InstantiateFunction(string name, Template template, IReadOnlyList<NominalType> types)
+        {
+            RefuseInMigration();
+            return InstantiateFunction(name, template, InstanceOf(name, template, types));
+        }
+
+        private Method InstantiateFunction(string name, Template template, (string Suffix, Dictionary<string, NominalType> Arguments) instance)
+        {
+            var (suffix, arguments) = instance;
             if (functions.TryGetValue(name + suffix, out Method? known)) return known;
             Method? declaration = null;
             InTemplate(template.Scope, template.Body, arguments, () =>
@@ -319,7 +335,7 @@ public static partial class OresStructuredParser
             instanceOf.TryGetValue(user, out string? declared) && instanceOf.GetValueOrDefault(owner.Name) == declared);
 
         // C# sees one class for each set of type arguments, so the check above is the only one.
-        private static string MemberAccess(Class owner, bool isPublic) => isPublic || owner.TypeArguments is not null ? "internal" : "private";
+        private static string MemberAccess(Class owner, bool isPublic) => isPublic || owner.Struct || owner.TypeArguments is not null ? "internal" : "private";
 
         private void UseMember(Method target)
         {

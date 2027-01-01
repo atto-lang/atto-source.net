@@ -143,6 +143,9 @@ internal static class GuestText
 internal readonly record struct Enum_u0_EnumsKind(long Tag)
 {
 }
+internal readonly record struct Enum_u0_StructsKind(long Tag)
+{
+}
 internal sealed class SharedIdentity<T> where T : class
 {
     private readonly T payload;
@@ -459,6 +462,131 @@ Local_n_0 = checked(Local_n_0 + 1L);
 return Local_n_0;
 }));
         return checked(Local_g_1() + Local_g_1());
+    }
+}
+internal sealed partial class Class_u0_StructsPoint
+{
+    internal long Field_x;
+    internal long Field_y;
+    internal Class_u0_StructsPoint(long Local_x, long Local_y)
+    {
+        this.Field_x = Local_x;
+        this.Field_y = Local_y;
+    }
+    internal long Call_scaled(long Local_by_0)
+    {
+        return checked(this.Call_total() * Local_by_0);
+    }
+    internal long Call_total()
+    {
+        return checked(this.Field_x + this.Field_y);
+    }
+    internal void Call_shift(long Local_by_0)
+    {
+        this.Field_x = checked(this.Field_x + Local_by_0);
+        return;
+    }
+}
+internal sealed partial class Class_u0_StructsPlain
+{
+    internal readonly long Field_x;
+    internal long Field_y;
+    internal Class_u0_StructsPlain(long Local_x, long Local_y)
+    {
+        this.Field_x = Local_x;
+        this.Field_y = Local_y;
+    }
+    internal void Call_up()
+    {
+        this.Field_y = checked(this.Field_y + 1L);
+        return;
+    }
+}
+internal sealed partial class Class_u0_StructsLog
+{
+    internal long Field_n = 0L;
+    internal Class_u0_StructsLog()
+    {
+    }
+    internal long Call_next()
+    {
+        this.Field_n = checked(this.Field_n + 1L);
+        return this.Field_n;
+    }
+}
+internal sealed partial class Class_u0_StructsNamed
+{
+    internal readonly long Field_x;
+    internal readonly string Field_name;
+    internal Class_u0_StructsNamed(long Local_x, string Local_name)
+    {
+        this.Field_x = Local_x;
+        this.Field_name = Local_name;
+    }
+}
+internal sealed partial class Class_u0_StructsLine
+{
+    internal Class_u0_StructsNamed Field_a;
+    internal Class_u0_StructsNamed Field_b;
+    internal Class_u0_StructsLine(Class_u0_StructsNamed Local_a, Class_u0_StructsNamed Local_b)
+    {
+        this.Field_a = Local_a;
+        this.Field_b = Local_b;
+    }
+}
+internal interface Class_u0_StructsSized
+{
+    long Call_area();
+}
+internal sealed partial class Class_u0_StructsBox : Class_u0_StructsSized
+{
+    internal readonly long Field_w;
+    internal readonly long Field_h;
+    internal Class_u0_StructsBox(long Local_w, long Local_h)
+    {
+        this.Field_w = Local_w;
+        this.Field_h = Local_h;
+    }
+    public long Call_area()
+    {
+        return checked(this.Field_w * this.Field_h);
+    }
+}
+internal sealed partial class Class_u0_StructsBall
+{
+    internal long Field_x;
+    internal Class_u0_StructsBall(long Local_x_0)
+    {
+        this.Field_x = Local_x_0;
+    }
+    internal void Call_up()
+    {
+        this.Field_x = checked(this.Field_x + 1L);
+        return;
+    }
+    internal long Call_twice()
+    {
+        return checked(this.Field_x * 2L);
+    }
+    private long Call_one()
+    {
+        return 1L;
+    }
+    internal long Call_odd()
+    {
+        return checked(this.Call_twice() + this.Call_one());
+    }
+}
+internal sealed partial class Class_u0_StructsJob
+{
+    internal Enum_u0_StructsKind Field_kind;
+    internal readonly string Field_name;
+    internal bool Field_done;
+    internal Class_u0_StructsJob(Enum_u0_StructsKind Local_kind, string Local_name, bool Local_done)
+    {
+        this.Field_kind = Local_kind;
+        this.Field_name = Local_name;
+        this.Field_done = Local_done;
     }
 }
 internal sealed partial class Class_u0_ReceiversBall
@@ -1176,6 +1304,92 @@ internal static partial class NominalProgram
     {
         return NominalProgram.Call_u0_methods();
     }
+    internal static long Call_u0_struct_literals()
+    {
+        Columns_u0_StructsPoint Local_ps_0 = new Columns_u0_StructsPoint();
+        Local_ps_0.Add(new Class_u0_StructsPoint(Local_y: 2L, Local_x: 1L));
+        Local_ps_0.Add(3L, 4L);
+        Local_ps_0.At(0L).Set_x(9L);
+        Local_ps_0.Put(1L, new Class_u0_StructsPoint(Local_x: 5L, Local_y: 6L));
+        Local_ps_0.Put(0L, new Class_u0_StructsPoint(Local_x: Local_ps_0.At(0L).Field_x, Local_y: 7L));
+        Local_ps_0.At(1L).Set_y(checked(Local_ps_0.At(1L).Field_y + 1L));
+        return checked(checked(checked(checked(Local_ps_0.At(0L).Field_x * 1000L) + checked(Local_ps_0.At(0L).Field_y * 100L)) + checked(Local_ps_0.At(1L).Field_x * 10L)) + Local_ps_0.At(1L).Field_y);
+    }
+    internal static long Call_u0_impl_on_rows()
+    {
+        Columns_u0_StructsPoint Local_ps_0 = new Columns_u0_StructsPoint(4L);
+        Local_ps_0.Add(1L, 2L);
+        Local_ps_0.Add(3L, 4L);
+        foreach (Class_row_of_u0_StructsPoint Local_p_1 in Local_ps_0.Entries)
+        {
+            Local_p_1.Call_shift(10L);
+        }
+        return checked(checked(Local_ps_0.At(0L).Call_total() * 1000L) + Local_ps_0.At(1L).Call_scaled(2L));
+    }
+    internal static long Call_u0_structs_sum(Class_u0_StructsPlain Local_p_0)
+    {
+        return checked(Local_p_0.Field_x + Local_p_0.Field_y);
+    }
+    internal static long Call_u0_plain_struct()
+    {
+        Class_u0_StructsPlain Local_p_0 = new Class_u0_StructsPlain(Local_y: 20L, Local_x: 5L);
+        Local_p_0.Call_up();
+        Local_p_0.Field_y = checked(Local_p_0.Field_y + 1L);
+        Class_u0_StructsPlain Local_q_1 = OwnedMove.Take(ref Local_p_0);
+        return checked(NominalProgram.Call_u0_structs_sum(Local_q_1) + 100L);
+    }
+    internal static long Call_u0_struct_field_order()
+    {
+        Class_u0_StructsLog Local_log_0 = new Class_u0_StructsLog();
+        Class_u0_StructsPlain Local_p_1 = new Class_u0_StructsPlain(Local_y: Local_log_0.Call_next(), Local_x: Local_log_0.Call_next());
+        return checked(checked(Local_p_1.Field_y * 10L) + Local_p_1.Field_x);
+    }
+    internal static long Call_u0_nested_structs()
+    {
+        Class_u0_StructsNamed Local_a_0 = new Class_u0_StructsNamed(Local_x: 4L, Local_name: "a");
+        Class_u0_StructsLine Local_l_1 = new Class_u0_StructsLine(Local_b: new Class_u0_StructsNamed(Local_x: 5L, Local_name: "b"), Local_a: OwnedMove.Take(ref Local_a_0));
+        return checked(checked(Local_l_1.Field_a.Field_x * 10L) + Local_l_1.Field_b.Field_x);
+    }
+    internal static long Call_u0_structs_measure(Class_u0_StructsSized Local_s_0)
+    {
+        return Local_s_0.Call_area();
+    }
+    internal static long Call_u0_struct_interface()
+    {
+        Class_u0_StructsBox Local_b_0 = new Class_u0_StructsBox(Local_w: 5L, Local_h: 6L);
+        return checked(NominalProgram.Call_u0_structs_measure(Local_b_0) + Local_b_0.Call_pick_of_int(1L, 2L));
+    }
+    internal static long Call_u0_generic_impl()
+    {
+        Columns_u0_GenericsPair_of_int_bool Local_ps_0 = new Columns_u0_GenericsPair_of_int_bool();
+        Local_ps_0.Add(new Class_u0_GenericsPair_of_int_bool(6L, true));
+        return Local_ps_0.At(0L).Call_first_twice(1L);
+    }
+    internal static long Call_u0_several_blocks()
+    {
+        Columns_u0_StructsBall Local_b_0 = new Columns_u0_StructsBall();
+        Local_b_0.Add(new Class_u0_StructsBall(15L));
+        foreach (Class_row_of_u0_StructsBall Local_x_1 in Local_b_0.Entries)
+        {
+            Local_x_1.Call_up();
+        }
+        return Local_b_0.At(0L).Call_odd();
+    }
+    internal static long Call_u0_struct_columns()
+    {
+        Columns_u0_StructsJob Local_js_0 = new Columns_u0_StructsJob();
+        Local_js_0.Add(new Class_u0_StructsJob(Local_kind: new Enum_u0_StructsKind(1L), Local_name: "ab", Local_done: false));
+        Local_js_0.Add(new Enum_u0_StructsKind(0L), "c", true);
+        Local_js_0.At(1L).Set_done(false);
+        Local_js_0.At(0L).Set_done(true);
+        Class_u0_StructsJob Local_k_1 = Local_js_0.At(0L).Snapshot();
+        return checked(checked(checked((((Local_k_1.Field_kind == new Enum_u0_StructsKind(1L)) ? 1000L : 0L)) + ((Local_k_1.Field_done ? 100L : 0L))) + ((Local_js_0.At(1L).Field_done ? 50L : 0L))) + (((Local_k_1.Field_name == "ab") ? 3L : 0L)));
+    }
+    internal static long Call_u0_name_impl()
+    {
+        long Local_impl_0 = 3L;
+        return Local_impl_0;
+    }
 }
 internal sealed partial class Class_u0_OrdinaryColumnsCell
 {
@@ -1619,6 +1833,213 @@ internal sealed class Columns_u0_LambdasPoint
         public readonly Class_row_of_u0_LambdasPoint Current => new(store, at);
     }
 }
+internal sealed partial class Class_u0_StructsPoint
+{
+    internal Class_u0_StructsPoint(Columns_u0_StructsPoint store, int at, byte _)
+    {
+        this.Field_x = store.Column_x[at];
+        this.Field_y = store.Column_y[at];
+    }
+    internal void AddTo(Columns_u0_StructsPoint store) => store.Add(this.Field_x, this.Field_y);
+    internal void PutInto(Columns_u0_StructsPoint store, int at)
+    {
+        store.Column_x[at] = this.Field_x;
+        store.Column_y[at] = this.Field_y;
+    }
+}
+internal readonly partial struct Class_row_of_u0_StructsPoint(Columns_u0_StructsPoint store, int at)
+{
+    private readonly Columns_u0_StructsPoint store = store;
+    private readonly int at = at;
+    internal long Field_x => store.Column_x[at];
+    internal void Set_x(long value) => store.Column_x[at] = value;
+    internal long Field_y => store.Column_y[at];
+    internal void Set_y(long value) => store.Column_y[at] = value;
+    internal Class_u0_StructsPoint Snapshot() => new(store, at, 0);
+}
+internal sealed class Columns_u0_StructsPoint
+{
+    private int count;
+    internal long[] Column_x = [];
+    internal long[] Column_y = [];
+    internal Columns_u0_StructsPoint() { }
+    internal Columns_u0_StructsPoint(long capacity)
+    {
+        if (capacity < 0) throw new ArgumentOutOfRangeException(nameof(capacity), "InvertedArray capacity is negative");
+    }
+    internal long Size => count;
+    private int Checked(long index) => (ulong)index < (ulong)count ? (int)index : throw new IndexOutOfRangeException("InvertedArray index out of bounds");
+    internal Class_row_of_u0_StructsPoint At(long index) => new(this, Checked(index));
+    private void Grow()
+    {
+        int length = count == 0 ? 4 : checked(count * 2);
+        Array.Resize(ref Column_x, length);
+        Array.Resize(ref Column_y, length);
+    }
+    internal void Add(Class_u0_StructsPoint row) => row.AddTo(this);
+    internal void Add(long Local_x, long Local_y)
+    {
+        int at = count;
+        if (at == Column_x.Length) Grow();
+        Column_x[at] = Local_x;
+        Column_y[at] = Local_y;
+        count = at + 1;
+    }
+    internal void Put(long index, Class_u0_StructsPoint row) => row.PutInto(this, Checked(index));
+    internal void EraseSwap(long index)
+    {
+        int at = Checked(index), last = count - 1;
+        Column_x[at] = Column_x[last];
+        Column_y[at] = Column_y[last];
+        count = last;
+    }
+    internal Rows Entries => new(this);
+    internal struct Rows(Columns_u0_StructsPoint store)
+    {
+        private int at = -1;
+        public readonly Rows GetEnumerator() => this;
+        public bool MoveNext() => ++at < store.count;
+        public readonly Class_row_of_u0_StructsPoint Current => new(store, at);
+    }
+}
+internal sealed partial class Class_u0_StructsBall
+{
+    internal Class_u0_StructsBall(Columns_u0_StructsBall store, int at, byte _)
+    {
+        this.Field_x = store.Column_x[at];
+    }
+    internal void AddTo(Columns_u0_StructsBall store) => store.Add(this.Field_x);
+    internal void PutInto(Columns_u0_StructsBall store, int at)
+    {
+        store.Column_x[at] = this.Field_x;
+    }
+}
+internal readonly partial struct Class_row_of_u0_StructsBall(Columns_u0_StructsBall store, int at)
+{
+    private readonly Columns_u0_StructsBall store = store;
+    private readonly int at = at;
+    internal long Field_x => store.Column_x[at];
+    internal void Set_x(long value) => store.Column_x[at] = value;
+    internal Class_u0_StructsBall Snapshot() => new(store, at, 0);
+}
+internal sealed class Columns_u0_StructsBall
+{
+    private int count;
+    internal long[] Column_x = [];
+    internal Columns_u0_StructsBall() { }
+    internal Columns_u0_StructsBall(long capacity)
+    {
+        if (capacity < 0) throw new ArgumentOutOfRangeException(nameof(capacity), "InvertedArray capacity is negative");
+    }
+    internal long Size => count;
+    private int Checked(long index) => (ulong)index < (ulong)count ? (int)index : throw new IndexOutOfRangeException("InvertedArray index out of bounds");
+    internal Class_row_of_u0_StructsBall At(long index) => new(this, Checked(index));
+    private void Grow()
+    {
+        int length = count == 0 ? 4 : checked(count * 2);
+        Array.Resize(ref Column_x, length);
+    }
+    internal void Add(Class_u0_StructsBall row) => row.AddTo(this);
+    internal void Add(long Local_x)
+    {
+        int at = count;
+        if (at == Column_x.Length) Grow();
+        Column_x[at] = Local_x;
+        count = at + 1;
+    }
+    internal void Put(long index, Class_u0_StructsBall row) => row.PutInto(this, Checked(index));
+    internal void EraseSwap(long index)
+    {
+        int at = Checked(index), last = count - 1;
+        Column_x[at] = Column_x[last];
+        count = last;
+    }
+    internal Rows Entries => new(this);
+    internal struct Rows(Columns_u0_StructsBall store)
+    {
+        private int at = -1;
+        public readonly Rows GetEnumerator() => this;
+        public bool MoveNext() => ++at < store.count;
+        public readonly Class_row_of_u0_StructsBall Current => new(store, at);
+    }
+}
+internal sealed partial class Class_u0_StructsJob
+{
+    internal Class_u0_StructsJob(Columns_u0_StructsJob store, int at, byte _)
+    {
+        this.Field_kind = store.Column_kind[at];
+        this.Field_name = store.Column_name[at];
+        this.Field_done = store.Column_done[at];
+    }
+    internal void AddTo(Columns_u0_StructsJob store) => store.Add(this.Field_kind, this.Field_name, this.Field_done);
+    internal void PutInto(Columns_u0_StructsJob store, int at)
+    {
+        store.Column_kind[at] = this.Field_kind;
+        store.Column_name[at] = this.Field_name;
+        store.Column_done[at] = this.Field_done;
+    }
+}
+internal readonly partial struct Class_row_of_u0_StructsJob(Columns_u0_StructsJob store, int at)
+{
+    private readonly Columns_u0_StructsJob store = store;
+    private readonly int at = at;
+    internal Enum_u0_StructsKind Field_kind => store.Column_kind[at];
+    internal void Set_kind(Enum_u0_StructsKind value) => store.Column_kind[at] = value;
+    internal string Field_name => store.Column_name[at];
+    internal bool Field_done => store.Column_done[at];
+    internal void Set_done(bool value) => store.Column_done[at] = value;
+    internal Class_u0_StructsJob Snapshot() => new(store, at, 0);
+}
+internal sealed class Columns_u0_StructsJob
+{
+    private int count;
+    internal Enum_u0_StructsKind[] Column_kind = [];
+    internal string[] Column_name = [];
+    internal bool[] Column_done = [];
+    internal Columns_u0_StructsJob() { }
+    internal Columns_u0_StructsJob(long capacity)
+    {
+        if (capacity < 0) throw new ArgumentOutOfRangeException(nameof(capacity), "InvertedArray capacity is negative");
+    }
+    internal long Size => count;
+    private int Checked(long index) => (ulong)index < (ulong)count ? (int)index : throw new IndexOutOfRangeException("InvertedArray index out of bounds");
+    internal Class_row_of_u0_StructsJob At(long index) => new(this, Checked(index));
+    private void Grow()
+    {
+        int length = count == 0 ? 4 : checked(count * 2);
+        Array.Resize(ref Column_kind, length);
+        Array.Resize(ref Column_name, length);
+        Array.Resize(ref Column_done, length);
+    }
+    internal void Add(Class_u0_StructsJob row) => row.AddTo(this);
+    internal void Add(Enum_u0_StructsKind Local_kind, string Local_name, bool Local_done)
+    {
+        int at = count;
+        if (at == Column_kind.Length) Grow();
+        Column_kind[at] = Local_kind;
+        Column_name[at] = Local_name;
+        Column_done[at] = Local_done;
+        count = at + 1;
+    }
+    internal void Put(long index, Class_u0_StructsJob row) => row.PutInto(this, Checked(index));
+    internal void EraseSwap(long index)
+    {
+        int at = Checked(index), last = count - 1;
+        Column_kind[at] = Column_kind[last];
+        Column_name[at] = Column_name[last];
+        Column_done[at] = Column_done[last];
+        Column_name[last] = null!;
+        count = last;
+    }
+    internal Rows Entries => new(this);
+    internal struct Rows(Columns_u0_StructsJob store)
+    {
+        private int at = -1;
+        public readonly Rows GetEnumerator() => this;
+        public bool MoveNext() => ++at < store.count;
+        public readonly Class_row_of_u0_StructsJob Current => new(store, at);
+    }
+}
 internal readonly partial struct Class_row_of_u0_ReceiversBall
 {
     internal void Call_jump()
@@ -1837,6 +2258,59 @@ internal static partial class NominalProgram
         return Local_f_1(Local_p_0.Field_x);
     }
 }
+internal readonly partial struct Class_row_of_u0_StructsPoint
+{
+    internal void Call_shift(long Local_by_0)
+    {
+        this.Set_x(checked(this.Field_x + Local_by_0));
+        return;
+    }
+}
+internal readonly partial struct Class_row_of_u0_StructsPoint
+{
+    internal long Call_total()
+    {
+        return checked(this.Field_x + this.Field_y);
+    }
+}
+internal readonly partial struct Class_row_of_u0_StructsPoint
+{
+    internal long Call_scaled(long Local_by_0)
+    {
+        return checked(this.Call_total() * Local_by_0);
+    }
+}
+internal sealed partial class Class_u0_StructsBox
+{
+    internal long Call_pick_of_int(long Local_a_0, long Local_b_1)
+    {
+        System.Runtime.CompilerServices.RuntimeHelpers.EnsureSufficientExecutionStack();
+        return ((this.Field_w > this.Field_h) ? Local_a_0 : Local_b_1);
+    }
+}
+internal readonly partial struct Class_row_of_u0_GenericsPair_of_int_bool
+{
+    internal long Call_first_twice(long Local_other_0)
+    {
+        System.Runtime.CompilerServices.RuntimeHelpers.EnsureSufficientExecutionStack();
+        return this.Field_first;
+    }
+}
+internal readonly partial struct Class_row_of_u0_StructsBall
+{
+    internal void Call_up()
+    {
+        this.Set_x(checked(this.Field_x + 1L));
+        return;
+    }
+}
+internal readonly partial struct Class_row_of_u0_StructsBall
+{
+    internal long Call_odd()
+    {
+        return checked(this.Call_twice() + this.Call_one());
+    }
+}
 internal readonly partial struct Class_row_of_u0_ReceiversBall
 {
     internal void Call_move(long Local_by_0)
@@ -1850,6 +2324,20 @@ internal readonly partial struct Class_row_of_u0_Particle
     internal long Call_energy()
     {
         return checked(this.Field_v * this.Field_v);
+    }
+}
+internal readonly partial struct Class_row_of_u0_StructsBall
+{
+    internal long Call_twice()
+    {
+        return checked(this.Field_x * 2L);
+    }
+}
+internal readonly partial struct Class_row_of_u0_StructsBall
+{
+    private long Call_one()
+    {
+        return 1L;
     }
 }
 internal static partial class NominalProgram
