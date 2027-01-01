@@ -122,6 +122,7 @@ public static partial class OresStructuredParser
                 }
                 all = JoinModulePaths(all, header, unit.Imports.Where(import => import.Import.Kind == "module")
                     .Select(import => import.Import.Binding), plainNames: false);
+                all = QualifyImportedTypes(all, header, unit.Imports);
                 WriteBracedModulesWithEnd(all, header);
                 var modules = new List<(string Name, int Start, int End)>();
                 int at = header;
@@ -158,6 +159,34 @@ public static partial class OresStructuredParser
             }
             return scopes.ToArray();
         }
+
+        // Writes an imported type `C` as `C.C`, which every later pass reads like `module.C`.
+        private static List<Token> QualifyImportedTypes(List<Token> all, int header, IReadOnlyList<ResolvedSourceImport> imports)
+        {
+            var types = new Dictionary<string, SourceImport>(StringComparer.Ordinal);
+            foreach (ResolvedSourceImport resolved in imports.Where(import => import.Import.SelectsType))
+                if (!types.TryAdd(resolved.Import.Name, resolved.Import))
+                    throw new FormatException("NET_NOMINAL_IMPORT: duplicate import " + resolved.Import.Name);
+            if (types.Count == 0) return all;
+            List<Token> written = all[..header];
+            for (int at = header; at < all.Count; at++)
+            {
+                Token token = all[at];
+                string before = at == header ? "" : all[at - 1].Text;
+                written.Add(token);
+                if (before == "." || !types.TryGetValue(token.Text, out SourceImport? import)) continue;
+                if (before is "class" or "enum" or "interface" or "type" or "module" or "fnc")
+                    throw new FormatException($"NET_NOMINAL_IMPORT: {token.Text} is declared here and also imported at offset {token.Offset}");
+                written.Add(token with { Text = "." });
+                written.Add(token with { Text = import.ExportedName ?? import.Name });
+            }
+            return written;
+        }
+
+        private bool HasPublicType(string kind, string name) =>
+            templates.TryGetValue(name, out Template? template) ? template.Public && template.Kind.ToString().Equals(kind, StringComparison.OrdinalIgnoreCase)
+            : enums.TryGetValue(name, out EnumDeclaration? choice) ? choice.Public && kind == "enum"
+            : classes.TryGetValue(name, out Class? type) && type.Public && type.Interface == (kind == "interface") && kind != "enum";
 
         // `define module M { ... }` means the same as `define module M as ... end`,
         // so every later pass sees only the second form.
@@ -843,6 +872,9 @@ public static partial class OresStructuredParser
             CheckGenericOverloads(owner);
         }
 
+        // `a: int` rather than `int a`, after any `mut` or `rebind`.
+        private static bool NameFirst(List<Token> source, int at) => at + 1 < source.Count && source[at + 1].Text == ":";
+
         private Method ReadMethod(string? owner, bool isPublic, bool routine = false,
             bool constructor = false, bool staticMethod = false, bool suspend = false,
             string? actorKey = null, bool signatureOnly = false, bool actorHook = false, string? named = null)
@@ -878,8 +910,9 @@ public static partial class OresStructuredParser
             {
                 do
                 {
-                    // `rebind` is a type name when only a formal name follows it.
-                    bool rebind = Current.Text == "rebind" && index + 2 < tokens.Count &&
+                    // `rebind` is a type name when only a formal name follows it,
+                    // and a formal name when a `:` does.
+                    bool rebind = Current.Text == "rebind" && !NameFirst(tokens, index) && index + 2 < tokens.Count &&
                         tokens[index + 2].Text is not ("," or ")");
                     if (rebind)
                     {
@@ -890,14 +923,23 @@ public static partial class OresStructuredParser
                     bool take = Take("take!");
                     bool borrow = !take && Take("borrow!");
                     bool mutable = Take("mut");
+                    // `mut Cell c` and `mut c: Cell` are the same formal.
+                    int nameAt = index;
+                    bool nameFirst = NameFirst(tokens, index);
+                    string parameterName = nameFirst ? Name() : "";
+                    if (nameFirst) Expect(":");
                     NominalType type = ReadType();
-                    if (Take("mut")) mutable = true;
+                    if (!nameFirst)
+                    {
+                        if (Take("mut")) mutable = true;
+                        nameAt = index;
+                    }
                     if (mutable && (type.Scalar || type.Shared))
                         throw Error("BORROW", "mutable loan requires an exclusively owned mutable referent");
                     if (type.Copy && (take || borrow) && typeArguments is null)
                         throw Error("BORROW", "scalar formals take value copies");
-                    string? transfer = !type.Copy && !take && !borrow && (mutable || rebind) ? TransferKey(index) : null;
-                    string parameterName = Name();
+                    string? transfer = !type.Copy && !take && !borrow && (mutable || rebind) ? TransferKey(nameAt) : null;
+                    if (!nameFirst) parameterName = Name();
                     if (parameters.Any(parameter => parameter.Name == parameterName))
                         throw Error("DUPLICATE", "parameter " + parameterName);
                     // Without a body nothing shows whether `rebind` keeps the value.
@@ -990,6 +1032,9 @@ public static partial class OresStructuredParser
                 throw Error("DUPLICATE", "member " + member.Name);
             if (!owner.Methods.TryGetValue(member.Name, out List<Method>? overloads))
                 owner.Methods.Add(member.Name, overloads = []);
+            if (overloads.Any(existing => existing.Parameters.Select(parameter => parameter.Type)
+                .SequenceEqual(member.Parameters.Select(parameter => parameter.Type))))
+                throw Error("DUPLICATE", $"method {owner.Name}.{member.Name} with the same parameter types");
             if (overloads.Any(existing => existing.Parameters.Count == member.Parameters.Count))
                 throw Error("OVERLOAD", "same-arity overloads require type-directed resolution");
             overloads.Add(member);
@@ -1186,16 +1231,17 @@ public static partial class OresStructuredParser
                     {
                         bool suspendsMethod = Take("susp") || Take("suspends");
                         Expect("mtd");
-                        ReadAttachedActorMethod(suspendsMethod, isPublic);
+                        ReadAttachedMethod(suspendsMethod, isPublic);
                     }
                     else if (Take("define"))
                     {
                         if (!isPublic) isPublic = Take("pub");
                         if (AtEnumDeclaration(index)) { SkipEnumDeclaration(); continue; }
                         if (AtAlias(index, "as")) { SkipAlias(); continue; }
-                        if (Current.Text is "actor" or "isolated" or "shared" or "serial" or "unary")
+                        if (Current.Text is "actor" or "isolated" or "shared" or "serial" or "unary" or "durable" or "persistent")
                         {
                             if (IsMailActorDeclaration(index, out _)) ReadMailActor(isPublic);
+                            else if (AtStoredActor()) throw Error("ACTOR", "a durable actor needs a receive of ActorMail<int>, ActorMail<bool> or ActorMail<String>, and no HTTP");
                             else if (IsLocalActorDeclaration()) ReadLocalActor(isPublic);
                             else ReadHttpActor();
                         }
@@ -1221,6 +1267,11 @@ public static partial class OresStructuredParser
                 if (Current.Text.Length != 0)
                     throw Error("SYNTAX", "trailing source after module");
             }
+            foreach (var (scope, at, suspend, isPublic) in earlyMethods)
+            {
+                SwitchScope(scope, at);
+                ReadAttachedMethod(suspend, isPublic, last: true);
+            }
             foreach (SourceScope scope in sourceScopes)
             {
                 SwitchScope(scope);
@@ -1245,7 +1296,10 @@ public static partial class OresStructuredParser
                         if (!functions.TryGetValue(target.Canonical(exported), out Method? function) || !function.Public)
                             throw Error("VISIBILITY", "import does not select a public function " + exported);
                     }
-                    else throw Error("IMPORT", "unsupported nominal import selector " + import.Kind);
+                    else if (!import.SelectsType)
+                        throw Error("IMPORT", "unsupported nominal import selector " + import.Kind);
+                    else if (!HasPublicType(import.Kind, target.Canonical(exported)))
+                        throw Error("VISIBILITY", $"import does not select a public {import.Kind} {exported}");
                 }
             }
             foreach (var (name, template) in templates)
@@ -3901,8 +3955,6 @@ public static partial class OresStructuredParser
             if (borrowObserver is { } observer && (target.Owner is not null || target.ActorKey is not null ||
                 target.Routine || target.Result.Owned || target.Parameters.Any(parameter => parameter.Mode == ParameterMode.MutBorrow)))
                 observer.Unavailable("call graph outside the reported synchronous or owned-suspending scalar result profile");
-            if (target.Routine && !method!.Routine)
-                throw Error("EFFECT", "fnc cannot call a blocking routine");
             if (target.Suspend && target.Owner is not null) RequireSendableArguments(target);
             List<string>? stageArguments = InStageActor && target.Suspend ? [] : null;
             bool parking = parksForOutput.Contains(target);

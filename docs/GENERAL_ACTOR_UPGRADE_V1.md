@@ -279,6 +279,38 @@ Deploy = new SourceActorDeploy("/run/shop/ctl", ProgramActors.Versions, SourceAc
 atto-source.llvm, [ATTO_DEPLOY_CONTROL_V1.md](https://github.com/atto-lang/atto-source.llvm/blob/main/docs/ATTO_DEPLOY_CONTROL_V1.md#surviving-a-restart).
 The store has been tested with killed processes, not with power loss.
 
+### Signed versions
+
+With a file of trusted keys, the program takes only versions that are signed with one
+of them:
+
+```csharp
+Deploy = new SourceActorDeploy("/run/shop/ctl", ProgramActors.Versions, SourceActorImage.LoadAsync)
+{
+    TrustedKeys = "/etc/shop/deploy.keys"
+}
+```
+
+```sh
+atto-deploy keygen --out deploy.pem --name release-2027   # prints the line for deploy.keys
+atto-deploy stage --cohort Store --image "$PWD/v2/Program.dll" --sha256 "$DIGEST" --sign-with deploy.pem
+```
+
+- A signature is for one version and one actor type. `stage` refuses anything else
+  before any code of the version is loaded.
+- The store keeps the signature, and the next process checks it again. If no trusted
+  key made it, the type starts as it was built.
+- Only `stage` needs a key. Whoever can connect can still move traffic, promote,
+  abort and roll back versions that were staged.
+- The program does not start if the file has no key, more than 16, or a line that is
+  not a key, or if its group or others can write it. Keep it, and the way the program
+  is started, out of reach of those who only deploy.
+- Without `TrustedKeys` only the SHA-256 is checked, and a request with a signature
+  is refused.
+
+The format is that of every Atto runtime: atto-common-source
+`contracts/v1/hot-deploy/README.md`.
+
 ### HTTP actors
 
 Give the host the program's HTTP actors too:
@@ -319,15 +351,14 @@ HTTP actor have `HttpVersions`.
 mail, 30 seconds by default. `Add` offers actors of another kind on the same
 socket, through `IAttoDeployTargetV1`.
 
-Whoever can run programs as the user of the process can deploy. The directory of
+Whoever can run programs as the user of the process can deploy, unless versions
+must be [signed](#signed-versions). The directory of
 the socket must be closed to other users, or the program does not start.
 
 ## Limits
 
 - Loading an image needs the JIT. A NativeAOT host gets `E_UPGRADE_IMAGE`; for
   serial `int` actors it can use [native actor images](ACTOR_IMAGES_V1.md).
-- Saved actors that are offered with `Add` (`AttoDurableDeployTargetV1`) do not use
-  the store. Build their promoted version into the next program.
 - `atto-deploy` cannot compile the source (`--source`) for a .NET program yet.
 - There is no control socket on Windows.
 - The endpoint shares the carriers of `Shared` actors. Up to 6 processors there

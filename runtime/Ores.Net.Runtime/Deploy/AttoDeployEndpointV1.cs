@@ -18,7 +18,8 @@ namespace Ores.Net.Runtime.Deploy;
 ///
 /// <para>Authority: the directory of the socket must be private to this user,
 /// and the connecting process must run as the same user. Whoever can run
-/// programs as that user can deploy. Not a remote or multi-tenant API.</para>
+/// programs as that user can deploy, unless <see cref="TrustAsync"/> limits the
+/// images. Not a remote or multi-tenant API.</para>
 /// </summary>
 public sealed partial class AttoDeployEndpointV1 : IAsyncDisposable
 {
@@ -26,7 +27,7 @@ public sealed partial class AttoDeployEndpointV1 : IAsyncDisposable
     /// <summary>After this many starts without a good one, a stored version is not used.</summary>
     public const int MaximumStarts = 3;
     private const string Protocol = "atto-deploy-control/1";
-    private const int MaximumFields = 9, ReceiptCapacity = 32, WriteChunk = 16 * 1024;
+    private const int MaximumFields = 10, ReceiptCapacity = 32, WriteChunk = 16 * 1024;
     private static readonly UTF8Encoding Utf8 = new(false, throwOnInvalidBytes: true);
 
     private readonly Socket _listener;
@@ -40,6 +41,7 @@ public sealed partial class AttoDeployEndpointV1 : IAsyncDisposable
     private readonly List<Entry> _entries = [];
     private Task _serving = Task.CompletedTask, _ticking = Task.CompletedTask, _confirming = Task.CompletedTask;
     private bool _ticks;
+    private AttoDeployTrustV1? _trust; // null: images need no signature
     private AttoDeployStoreV1? _store;
     private string _build = "";
     private int _confirmMilliseconds;
@@ -47,12 +49,15 @@ public sealed partial class AttoDeployEndpointV1 : IAsyncDisposable
     private bool _storeChanged; // a version was promoted, or an image is not used any more
     private string? _staging; // its copy is stored, but no target has it yet
 
+    /// <param name="Signature">Empty if nobody had to sign it.</param>
+    private sealed record Version(string Sha256, string Signature);
+
     private sealed class Entry(string name, string type, IAttoDeployTargetV1 target)
     {
         internal string Name { get; } = name;
         internal string Type { get; } = type;
         internal IAttoDeployTargetV1 Target { get; } = target;
-        internal Dictionary<object, string> Images { get; } = new(ReferenceEqualityComparer.Instance);
+        internal Dictionary<object, Version> Images { get; } = new(ReferenceEqualityComparer.Instance);
         // Another process or an earlier run never has this number.
         internal ulong Namespace { get; } = BitConverter.ToUInt64(RandomNumberGenerator.GetBytes(sizeof(ulong))) | 1;
         internal long Issued, High;
@@ -222,6 +227,22 @@ public sealed partial class AttoDeployEndpointV1 : IAsyncDisposable
     private static bool Plain(string text, int most, string extra) => text.Length >= 1 && text.Length <= most &&
         text.All(letter => char.IsAsciiLetterOrDigit(letter) || extra.Contains(letter));
 
+    /// <summary>From now on <c>stage</c> needs a signature by one of the keys in
+    /// this file, and so does a stored version at the next start: see "Signed
+    /// images" in atto-common-source contracts/v1/hot-deploy/README.md. Call it
+    /// before <see cref="RestoreAsync"/> and <see cref="Start"/>.</summary>
+    /// <param name="path">A file with 1 to 16 lines <c>p256 KEY NAME</c>.</param>
+    /// <exception cref="InvalidOperationException">The file cannot be used. The program must not go on without the check.</exception>
+    public async Task TrustAsync(string path)
+    {
+        ArgumentNullException.ThrowIfNull(path);
+        if (_trust is not null || _store is not null || !_serving.IsCompleted) throw new InvalidOperationException("the trusted deploy keys must be given once, before anything else starts");
+        _trust = await AttoDeployTrustV1.ReadAsync(path).ConfigureAwait(false);
+    }
+
+    /// <summary>Whether this process may run the image: every image while no keys are trusted.</summary>
+    private bool Allowed(Entry entry, string sha256, string signature) => _trust is null || _trust.Signed(entry.Name, sha256, signature);
+
     /// <summary>Keeps promoted versions in a directory, and starts the targets on
     /// those that an earlier process of the same build promoted. Call it after the
     /// last <see cref="TryAdd"/> and before <see cref="Start"/>. A version that
@@ -246,6 +267,11 @@ public sealed partial class AttoDeployEndpointV1 : IAsyncDisposable
             try
             {
                 if (await store.ReadAsync(entry.Name).ConfigureAwait(false) is not { } record) continue;
+                if (!Allowed(entry, record.Sha256, record.Signature))
+                {
+                    _report?.Invoke($"actor {entry.Name} starts on the program's own version: no trusted key signed the stored one");
+                    continue;
+                }
                 (entry.Saved, entry.Starts) = (record.Sha256, record.Starts);
                 if (record.Starts >= MaximumStarts) throw new InvalidDataException($"none of its last {MaximumStarts} starts with the stored version was a good one");
                 if (record.Type != entry.Type) throw new InvalidDataException("the stored version is one of " + record.Type);
@@ -253,7 +279,7 @@ public sealed partial class AttoDeployEndpointV1 : IAsyncDisposable
                 record = record with { Starts = ++entry.Starts };
                 await store.WriteAsync(entry.Name, record).ConfigureAwait(false);
                 object image = await target.LoadAsync(store.ImagePath(record.Sha256), record.Sha256).ConfigureAwait(false);
-                entry.Images.Add(image, record.Sha256);
+                entry.Images.Add(image, new(record.Sha256, record.Signature));
                 if (!target.TryBegin(image)) throw new InvalidDataException("the stored version does not fit this program");
                 entry.Stable = image;
             }
@@ -276,8 +302,14 @@ public sealed partial class AttoDeployEndpointV1 : IAsyncDisposable
         {
             foreach (Entry entry in _entries)
             {
-                lock (_work) if (entry.Starts == 0 || entry.Stable is null || entry.Images[entry.Stable] != entry.Saved) continue;
-                await SaveAsync(store, entry, entry.Saved!).ConfigureAwait(false);
+                Version stable;
+                lock (_work)
+                {
+                    if (entry.Starts == 0 || entry.Stable is null) continue;
+                    stable = entry.Images[entry.Stable];
+                    if (stable.Sha256 != entry.Saved) continue;
+                }
+                await SaveAsync(store, entry, stable).ConfigureAwait(false);
             }
         }
         finally { _storing.Release(); }
@@ -301,7 +333,7 @@ public sealed partial class AttoDeployEndpointV1 : IAsyncDisposable
             lock (_work) (sweep, _storeChanged) = (_storeChanged, false);
             foreach (Entry entry in _entries)
             {
-                string promoted;
+                Version promoted;
                 lock (_work)
                 {
                     if (!entry.Unsaved) continue;
@@ -311,16 +343,16 @@ public sealed partial class AttoDeployEndpointV1 : IAsyncDisposable
             }
             if (!sweep) return;
             HashSet<string> used;
-            lock (_work) used = [.. _entries.SelectMany(entry => entry.Images.Values), .. _staging is { } staging ? new[] { staging } : []];
+            lock (_work) used = [.. _entries.SelectMany(entry => entry.Images.Values).Select(version => version.Sha256), .. _staging is { } staging ? new[] { staging } : []];
             try { await store.SweepAsync(used).ConfigureAwait(false); }
             catch (Exception failure) when (Unwritable(failure)) { } // the next one removes them
         }
         finally { _storing.Release(); }
     }
 
-    private async Task<bool> SaveAsync(AttoDeployStoreV1 store, Entry entry, string sha256)
+    private async Task<bool> SaveAsync(AttoDeployStoreV1 store, Entry entry, Version version)
     {
-        try { await store.WriteAsync(entry.Name, new(_build, entry.Type, sha256, 0)).ConfigureAwait(false); }
+        try { await store.WriteAsync(entry.Name, new(_build, entry.Type, version.Sha256, 0, version.Signature)).ConfigureAwait(false); }
         catch (Exception failure) when (Unwritable(failure))
         {
             if (entry.StoreFault != failure.Message) _report?.Invoke($"the promoted version of {entry.Name} could not be stored: {OneLine(entry.StoreFault = failure.Message)}");
@@ -328,9 +360,9 @@ public sealed partial class AttoDeployEndpointV1 : IAsyncDisposable
         }
         lock (_work)
         {
-            (entry.Saved, entry.Starts, entry.Damaged, entry.StoreFault) = (sha256, 0, false, null);
+            (entry.Saved, entry.Starts, entry.Damaged, entry.StoreFault) = (version.Sha256, 0, false, null);
             // Another one may have been promoted meanwhile.
-            if (entry.Images[entry.Stable!] == sha256) entry.Unsaved = false;
+            if (entry.Images[entry.Stable!].Sha256 == version.Sha256) entry.Unsaved = false;
         }
         return true;
     }
@@ -536,11 +568,15 @@ public sealed partial class AttoDeployEndpointV1 : IAsyncDisposable
             lock (_work) return SubmitLocked(entry, own, sequence, verb, verb, new AttoDeployChangeV1.CancelCanary(), 0)();
         if (fields.Length < 6 || !Number(fields[5], out ulong number)) return malformed;
         long epoch = (long)Math.Min(number, long.MaxValue);
-        // The path is not part of what identifies a request, as in the native endpoint.
-        ulong argument = 0;
-        if (verb == "stage" && (fields.Length == 8 || fields.Length == 9 && KeyArgument(fields[8], out argument)) &&
-            Digest(fields[6]) && fields[7].StartsWith('/'))
-            return await StageAsync(entry, own, sequence, epoch, fields[6], fields[7], argument);
+        // Neither the path nor the signature is part of what identifies a request, as in the native endpoint.
+        if (verb == "stage" && fields.Length >= 8 && Digest(fields[6]) && fields[7].StartsWith('/') && StageOptions(fields[8..], out ulong argument, out string signature))
+        {
+            // Before the operation ID, so that a refusal does not use it up.
+            if (signature.Length != 0 && _trust is null) return Nothing(AttoDeployRouteV1.InvalidArgument, "no keys are trusted here, so the signature cannot be checked");
+            if (!Allowed(entry, fields[6], signature))
+                return Nothing(AttoDeployRouteV1.InvalidArtifact, signature.Length != 0 ? "no trusted key signed this image for this cohort" : "only signed images are taken here");
+            return await StageAsync(entry, own, sequence, epoch, new(fields[6], signature), fields[7], argument);
+        }
         AttoDeployChangeV1? change = (verb, fields.Length) switch
         {
             ("traffic", 7) when Number(fields[6], out ulong bps) && bps <= AttoDeployRouteV1.Buckets => new AttoDeployChangeV1.SetTraffic((int)bps),
@@ -558,8 +594,9 @@ public sealed partial class AttoDeployEndpointV1 : IAsyncDisposable
         lock (_work) return answer();
     }
 
-    private async Task<string> StageAsync(Entry entry, bool own, long sequence, long epoch, string sha256, string path, ulong argument)
+    private async Task<string> StageAsync(Entry entry, bool own, long sequence, long epoch, Version version, string path, ulong argument)
     {
+        string sha256 = version.Sha256;
         string request = $"stage\t{epoch}\t{sha256}\t{argument}";
         lock (_work)
         {
@@ -588,7 +625,7 @@ public sealed partial class AttoDeployEndpointV1 : IAsyncDisposable
         }
         lock (_work)
         {
-            entry.Images.Add(image, sha256);
+            entry.Images.Add(image, version);
             _staging = null;
             return SubmitLocked(entry, own, sequence, request, "stage", new AttoDeployChangeV1.Stage(image, argument), epoch)();
         }
@@ -647,7 +684,7 @@ public sealed partial class AttoDeployEndpointV1 : IAsyncDisposable
         (entry.Starts == 0 ? "" : $"unconfirmed_starts\t{entry.Starts}\n");
 
     private static string ImageName(Entry entry, object? image, string none) =>
-        image is null ? none : entry.Images.TryGetValue(image, out string? sha256) ? sha256 : "unknown";
+        image is null ? none : entry.Images.TryGetValue(image, out Version? version) ? version.Sha256 : "unknown";
 
     private string InspectLocked()
     {
@@ -663,6 +700,7 @@ public sealed partial class AttoDeployEndpointV1 : IAsyncDisposable
             Put("cohort", entry.Name);
             Put("actor_type", entry.Type);
             Put("epoch", state.Epoch);
+            Put("trusted_keys", _trust?.Count ?? 0);
             Put("candidate_bps", state.CandidateBps);
             Put("members", state.StableMembers + state.CandidateMembers);
             Put("on_candidate", state.CandidateMembers);
@@ -697,6 +735,16 @@ public sealed partial class AttoDeployEndpointV1 : IAsyncDisposable
         const string prefix = "argument:";
         argument = 0;
         return text.StartsWith(prefix, StringComparison.Ordinal) && Number(text[prefix.Length..], out argument) && argument != 0;
+    }
+    /// <summary>What may follow the path of a stage request, each once: <c>argument:N</c> and <c>signature:HEX</c>.</summary>
+    private static bool StageOptions(string[] options, out ulong argument, out string signature)
+    {
+        const string prefix = "signature:";
+        (argument, signature) = (0, "");
+        foreach (string option in options)
+            if (signature.Length == 0 && option.StartsWith(prefix, StringComparison.Ordinal) && option.Length > prefix.Length) signature = option[prefix.Length..];
+            else if (argument != 0 || !KeyArgument(option, out argument)) return false;
+        return true;
     }
     internal static bool Digest(string text) => text.Length == 64 && text.All(char.IsAsciiHexDigitLower);
 

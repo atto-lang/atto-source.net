@@ -238,12 +238,12 @@ public static partial class OresStructuredParser
             });
             foreach (var attached in template.Methods)
             {
-                SwitchScopeFor(attached.Scope, attached.At, out string[] parameters, out bool mutable, out int after);
+                SwitchScopeFor(attached.Scope, attached.At, out string[] parameters, out bool mutable, out bool named, out int after);
                 if (parameters.Length != template.Parameters.Length)
                     throw Error("TYPE", $"{PlainName(name)} takes {template.Parameters.Length} type parameters");
                 var own = parameters.Zip(template.Parameters).ToDictionary(pair => pair.First, pair => arguments[pair.Second], StringComparer.Ordinal);
                 InTemplate(attached.Scope, after, own, () =>
-                    AddMember(owner, ReadMethod(key, attached.Public, suspend: attached.Suspend) with { MutableReceiver = mutable, PlainReceiver = false }));
+                    AddMember(owner, ReadMethod(key, attached.Public, suspend: attached.Suspend) with { MutableReceiver = mutable, PlainReceiver = !named }));
             }
             if (declarationsRead)
             {
@@ -256,8 +256,8 @@ public static partial class OresStructuredParser
             return new NominalType(key);
         }
 
-        // `(mut self: Box<T>)` or `(Box<T> self)`: the names it gives the type parameters.
-        private void SwitchScopeFor(SourceScope scope, int at, out string[] parameters, out bool mutable, out int after)
+        // `(mut self: Box<T>)`, `(Box<T> self)` or `(Box<T>)`: the names it gives the type parameters.
+        private void SwitchScopeFor(SourceScope scope, int at, out string[] parameters, out bool mutable, out bool named, out int after)
         {
             var (outerScope, outerIndex) = (currentScope, index);
             SwitchScope(scope, at);
@@ -267,7 +267,9 @@ public static partial class OresStructuredParser
             if (first) { Expect(":"); mutable |= Take("mut"); }
             Name();
             if (Current.Text != "<" || !TryReadTypeParameters(out parameters, out _)) throw Error("GENERIC", "a method of a generic class names its type parameters");
-            if (!first) { mutable |= Take("mut"); Expect("self"); }
+            if (!first) mutable |= Take("mut");
+            named = first || mutable || Current.Text != ")";
+            if (!first && named) Expect("self");
             Expect(")");
             after = index;
             SwitchScope(outerScope, outerIndex);

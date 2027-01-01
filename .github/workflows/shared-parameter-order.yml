@@ -11,6 +11,8 @@ on:
       - 'runtime/Ores.Net.Runtime/**'
       - 'verification/GuestMain/**'
       - 'scripts/run-guest-main.mjs'
+      - 'scripts/run-nominal-main.sh'
+      - 'scripts/compile-shared-program.sh'
       - '.github/workflows/shared-parameter-order.yml'
   push:
     branches: [main]
@@ -22,6 +24,8 @@ on:
       - 'runtime/Ores.Net.Runtime/**'
       - 'verification/GuestMain/**'
       - 'scripts/run-guest-main.mjs'
+      - 'scripts/run-nominal-main.sh'
+      - 'scripts/compile-shared-program.sh'
       - '.github/workflows/shared-parameter-order.yml'
   workflow_dispatch:
 permissions:
@@ -43,12 +47,13 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           repository: atto-lang/atto-platform-conformance
-          ref: b35cf247913520634e1bf8bf2be173e3f9ff0f34
+          ref: 49fdd43556fe13adf28d9afe3e410c8bae32e8cc
           path: conformance
           persist-credentials: false
           sparse-checkout: |
             bin
             fixtures/parameter-order-v1
+            fixtures/field-receivers-v1
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '22'
@@ -60,9 +65,14 @@ jobs:
           dotnet build compiler/Ores.Net.Compiler -c Release -o "$RUNNER_TEMP/oresnet"
           dotnet build compiler/Atto.Cil.Compiler -c Release -o "$RUNNER_TEMP/atto-cil"
           dotnet build verification/GuestMain -c Release -o "$RUNNER_TEMP/host"
+          dotnet build runtime/Ores.Net.Runtime.Http -c Release -o "$RUNNER_TEMP/runtime"
       - name: Run the twelve shared programs with oresnet compile-structured
         run: node conformance/bin/std-async-composition-v1.mjs --backend net --suite parameter-order-v1 -- node scripts/run-guest-main.mjs "$RUNNER_TEMP/oresnet" "$RUNNER_TEMP/host"
       - name: Run the twelve shared programs with atto-cil --typed-scalar-v1
         run: node conformance/bin/std-async-composition-v1.mjs --backend net --suite parameter-order-v1 -- node scripts/run-guest-main.mjs "$RUNNER_TEMP/atto-cil" "$RUNNER_TEMP/host"
       - name: Check routine, void functions and methods in atto-cil
         run: node tests/typed-receiver-methods-cil.mjs "$RUNNER_TEMP/atto-cil" "$RUNNER_TEMP/host"
+      - name: Run the twelve shared programs as owned nominal programs
+        run: node conformance/bin/std-async-composition-v1.mjs --backend net --suite parameter-order-v1 -- scripts/run-nominal-main.sh "$RUNNER_TEMP/oresnet" "$RUNNER_TEMP/runtime"
+      - name: Run the fourteen programs that write a field from outside the class
+        run: node conformance/bin/std-async-composition-v1.mjs --backend net --suite field-receivers-v1 -- scripts/run-nominal-main.sh "$RUNNER_TEMP/oresnet" "$RUNNER_TEMP/runtime"

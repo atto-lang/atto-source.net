@@ -119,9 +119,11 @@ public static partial class OresStructuredParser
                 while (!Take("|"))
                 {
                     if (names.Count != 0) Expect(",");
+                    string? first = NameFirst(tokens, index) ? Name() : null;
+                    if (first is not null) Expect(":");
                     NominalType type = ReadType();
                     if (!type.Copy) throw Error("DEFER", "defer factory captures Copy values only");
-                    names.Add((type, Name()));
+                    names.Add((type, first ?? Name()));
                 }
                 Expect("->");
             }

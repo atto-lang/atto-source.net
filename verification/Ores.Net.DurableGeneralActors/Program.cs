@@ -28,6 +28,8 @@ internal static class Checks
         Gauge = LedgerGaugeV1.ProgramActors.Versions.Single(), GaugeMore = LedgerGaugeMore.ProgramActors.Versions.Single(),
         GaugeTone = LedgerGaugeTone.ProgramActors.Versions.Single(), GaugeChanged = LedgerGaugeChanged.ProgramActors.Versions.Single(),
         Shelf = LedgerShelfV1.ProgramActors.Versions.Single(), ShelfMore = LedgerShelfMore.ProgramActors.Versions.Single(),
+        Echo = LedgerEcho.ProgramActors.Versions.Single(),
+        Declared = LedgerDeclared.ProgramActors.Versions.Single(), DeclaredSerial = LedgerDeclaredSerial.ProgramActors.Versions.Single(),
         ShelfRow = LedgerShelfRow.ProgramActors.Versions.Single(), ShelfUnit = LedgerShelfUnit.ProgramActors.Versions.Single();
     private static string _folder = "";
     private static int _files;
@@ -408,6 +410,43 @@ internal static class Checks
         }
     }
 
+    private static async Task ADurableActorRunsOnlyWhereItIsStoredAsync()
+    {
+        // The word adds no state, so an actor may gain or lose it between versions.
+        string[] texts = ["a", "b", "c", "d"], outputs = Outputs(texts);
+        SourceActorVersion[] versions = [Declared, V1, DeclaredSerial, Declared];
+        var file = NewFile();
+        for (int i = 0; i < texts.Length; i++) {
+            await using var h = await Host.OpenAsync(file, versions[i]);
+            await h.TellAsync("k", i, texts[i]);
+            await h.RunAllAsync();
+            Same(outputs[(3 * i)..(3 * i + 3)], h.Of("k"), "message " + i);
+        }
+        // A state block without fields. The messages are stored all the same.
+        file = NewFile();
+        await using (var h = await Host.OpenAsync(file, Echo)) { await h.TellAsync("k", 0, "a"); await h.RunAllAsync(); await h.TellAsync("k", 1, "b"); }
+        using (var store = new AttoSqliteActorStoreV1(file))
+            Equal("4154544F4153303100000000", Convert.ToHexString(store.Activate(new("tenant", "test", "Echo", "k")).Snapshot.State), "empty state");
+        await using (var h = await Host.OpenAsync(file, Echo)) {
+            h.Table.Resume("k", Resume.Retry);
+            await h.RunAllAsync();
+            Same(["m2/0=b"], h.Of("k"), "after a restart");
+        }
+
+        var host = new SourceActorOperator();
+        SourceMailActorRef Spawn(SourceActorVersion version) => SourceHttpEnvironment.SpawnMailActor(version.Kind, version.Name, version.Serial, version.Create!(""), version: version);
+        Equal(0L, await host.RunAsync(() => SourceHttpEnvironment.RunActorProgramAsync(async () => {
+            Require(Refused<InvalidOperationException>(() => Spawn(Declared), "a durable actor in memory").Message.StartsWith("E_PERSISTENCE_IO: actor Ledger is durable"), "why it cannot run");
+            var live = await SourceHttpEnvironment.ReadyAsync(Spawn(V1));
+            var status = host.Actors().Single();
+            var result = await host.UpgradeAsync(status.Id, Declared, status.Generation, TimeSpan.FromSeconds(10));
+            Equal(SourceActorUpgradeOutcome.Refused, result.Outcome, "upgrade in memory");
+            Require(result.Reasons[0].StartsWith("E_PERSISTENCE_IO: actor Ledger: the new version is durable"), "why it cannot be upgraded");
+            live.Stop();
+            return 0;
+        })), "program");
+    }
+
     private static async Task ArraysAreSavedAndCarriedAsync()
     {
         const string descriptor = "atto.actor.state.v1|Shelf|0:sizes:Array<int>:mut|1:flags:Array<bool>:mut|"
@@ -570,7 +609,7 @@ internal static class Checks
         try {
             foreach (var check in new Func<Task>[] { StateAndUnreadMessagesSurviveARestartAsync, AFailureStopsOnlyItsKeyAndNothingOfItLeavesAsync,
                 ATakeoverDoesNotWaitForAReceiveThatWaitsAsync, AWaitingReceiveHoldsNoThreadAsync, OnStartRunsOnceForSeveralFirstMessagesAsync, ABlockConvertsSavedStateAndAnotherGoesBackAsync, AFailedBlockStopsTheKeyAndChangesNothingAsync,
-                TwoVersionsRunSideBySideAsync, OneKeyReceivesEveryTypeAsync, AVersionIsCheckedBeforeItRunsAsync, CodeThatCannotBeSavedIsRefusedAsync, SavedStateIsTheSameAsJavasAsync, EnumsAreTheSameAsJavasAsync, EnumsAreConvertedAsync, ArraysAreSavedAndCarriedAsync, StateWithoutADescriptionIsConvertedIfItsBytesSayEnoughAsync,
+                TwoVersionsRunSideBySideAsync, OneKeyReceivesEveryTypeAsync, AVersionIsCheckedBeforeItRunsAsync, CodeThatCannotBeSavedIsRefusedAsync, SavedStateIsTheSameAsJavasAsync, EnumsAreTheSameAsJavasAsync, EnumsAreConvertedAsync, ArraysAreSavedAndCarriedAsync, ADurableActorRunsOnlyWhereItIsStoredAsync, StateWithoutADescriptionIsConvertedIfItsBytesSayEnoughAsync,
                 ManyKeysRunAsync, NothingIsLostRepeatedOrReorderedWhileShardsMoveAsync }) {
                 if (!check.Method.Name.Contains(only)) continue;
                 var clock = Stopwatch.StartNew();

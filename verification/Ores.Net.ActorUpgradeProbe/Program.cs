@@ -3,6 +3,7 @@
 //   Ores.Net.ActorUpgradeProbe IMAGES [NAME]  runs every scenario, or those with this name
 //   Ores.Net.ActorUpgradeProbe pause IMAGES ROUNDS   measures how long an upgrade takes, see Pause.cs
 //   Ores.Net.ActorUpgradeProbe child PROGRAM SOCKET [CONTROL_SOCKET DRAIN_MS [STORE CONFIRM_MS]]
+//     PROBE_TRUSTED_KEYS names the file with the keys that may sign images.
 //
 // The child runs one compiled program. The program owns stdin and stdout, so the
 // scenario talks to its operator over a socket.
@@ -41,7 +42,8 @@ internal static class Child
         var actorOperator = new SourceActorOperator
         {
             Deploy = control is null ? null : service.Length != 0 ? SourceActorDeploy.ForService(service[1], own, SourceActorImage.LoadAsync, limit, http)
-                : new SourceActorDeploy(control, own, SourceActorImage.LoadAsync) { Drain = limit, Http = http, Store = store, Confirm = TimeSpan.FromMilliseconds(confirm) }
+                : new SourceActorDeploy(control, own, SourceActorImage.LoadAsync) { Drain = limit, Http = http, Store = store, Confirm = TimeSpan.FromMilliseconds(confirm),
+                    TrustedKeys = Environment.GetEnvironmentVariable("PROBE_TRUSTED_KEYS") }
         };
         actorOperator.Deploy?.Add("Broken", "Broken", new BrokenTarget());
         _ = Task.Run(() => ServeAsync(socket, actorOperator, own));
@@ -140,10 +142,12 @@ internal sealed class App : IAsyncDisposable
         new(words[0], words[1..]) { RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true };
 
     /// <summary>What a program says that does not start with this control socket.</summary>
-    internal static async Task<string> FailedStart(string program, string control, string? store = null)
+    internal static async Task<string> FailedStart(string program, string control, string? store = null, string? trust = null)
     {
         string unused = Path.Combine(Path.GetTempPath(), "atto-none");
-        using Process process = Process.Start(Command(Self(["child", program, unused, control, "0", .. store is null ? [] : new[] { store, "1000" }])))!;
+        ProcessStartInfo start = Command(Self(["child", program, unused, control, "0", .. store is null ? [] : new[] { store, "1000" }]));
+        if (trust is not null) start.Environment["PROBE_TRUSTED_KEYS"] = trust;
+        using Process process = Process.Start(start)!;
         Task<string> output = process.StandardOutput.ReadToEndAsync(), errors = process.StandardError.ReadToEndAsync();
         await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(60));
         if (process.ExitCode == 0 || await output != "") throw new Failed($"started with {control}: {await output}");
@@ -154,14 +158,16 @@ internal sealed class App : IAsyncDisposable
     internal async Task Kill() { _process.Kill(); await _process.WaitForExitAsync(); }
 
     /// <param name="under">A command that runs the program and keeps its process.</param>
-    internal static async Task<App> StartAsync(string program, string? control = null, int drain = 0, string? store = null, int confirm = 0, string[]? under = null)
+    internal static async Task<App> StartAsync(string program, string? control = null, int drain = 0, string? store = null, int confirm = 0, string[]? under = null, string? trust = null)
     {
         string path = Path.Combine(Path.GetTempPath(), "atto-" + Guid.NewGuid().ToString("N")[..12]);
         var listener = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
         listener.Bind(new UnixDomainSocketEndPoint(path));
         listener.Listen(1);
         string[] deploy = control is null ? [] : [control, drain.ToString(), .. store is null ? [] : new[] { store, confirm.ToString() }];
-        var app = new App(Process.Start(Command([.. under ?? [], .. Self(["child", program, path, .. deploy])]))!, listener, path);
+        ProcessStartInfo start = Command([.. under ?? [], .. Self(["child", program, path, .. deploy])]);
+        if (trust is not null) start.Environment["PROBE_TRUSTED_KEYS"] = trust;
+        var app = new App(Process.Start(start)!, listener, path);
         app._process.OutputDataReceived += (_, line) => app.Add(app._lines, line.Data);
         app._process.ErrorDataReceived += (_, line) => app.Add(app._errors, line.Data);
         app._process.BeginOutputReadLine();

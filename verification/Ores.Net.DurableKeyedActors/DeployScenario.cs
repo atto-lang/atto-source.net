@@ -154,7 +154,7 @@ internal static partial class AttoDurableKeyedActorsChecks
         var sha = Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(image)));
         string[] keys = [];
 
-        async Task Process(string build, ActorCodeGenerationV1? newer, bool early, Func<Host, AttoDurableDeployTargetV1, List<string>, Task> run)
+        async Task Process(string build, ActorCodeGenerationV1? newer, bool early, Func<Host, AttoDurableDeployTargetV1, List<string>, Task> run, ECDsa? trusted = null)
         {
             using var h = new Host(file, shards: DeployShards, newer: newer);
             var (opened, reports) = (0, new List<string>());
@@ -167,6 +167,12 @@ internal static partial class AttoDurableKeyedActorsChecks
             Require(endpoint.TryAdd("counters", "Counter", target), "added");
             if (keys.Length == 0) keys = Enumerable.Range(0, DeployKeys).Select(i => "key-" + i).ToArray();
             if (early) h.Table.DispatchNext(0);
+            if (trusted is not null) {
+                var q = trusted.ExportParameters(false).Q;
+                var file = Path.Combine(_folder, "trusted");
+                File.WriteAllText(file, $"p256 04{Convert.ToHexStringLower(q.X!)}{Convert.ToHexStringLower(q.Y!)} release\n");
+                await endpoint.TrustAsync(file);
+            }
             await endpoint.RestoreAsync(store, build, 60_000);
             endpoint.Start();
             await run(h, target, reports);
@@ -205,6 +211,23 @@ internal static partial class AttoDurableKeyedActorsChecks
             Equal("host", Field(await Ask(socket, "inspect"), "stable"), "another build runs its own version");
             Ran(h, 4, 5);
         });
+        // With trusted keys the same holds for saved actors: no image without a signature, now or after a restart.
+        using (ECDsa ours = ECDsa.Create(ECCurve.NamedCurves.nistP256), theirs = ECDsa.Create(ECCurve.NamedCurves.nistP256)) {
+            await Process("build-1", null, false, async (h, _, _) => {
+                var id = Field(await Ask(socket, "issue", "counters"), "operation").Split(':');
+                string[] stage = ["stage", "counters", .. id, Field(await Ask(socket, "inspect"), "epoch"), sha, v2];
+                string Signed(ECDsa key) => "signature:" + Convert.ToHexStringLower(key.SignData(Encoding.UTF8.GetBytes($"atto-actor-image/1\nsha256\t{sha}\ncohort\tcounters\n"), HashAlgorithmName.SHA256));
+                foreach (string[] refused in new[] { stage, [.. stage, Signed(theirs)] }) Require((await Ask(socket, refused)).Contains("\t1\tINVALID_ARTIFACT\nran\t0\n"), "not signed");
+                Require((await Ask(socket, [.. stage, Signed(ours)])).Contains("\nresult\tOK\n"), "signed");
+                await Operate(socket, 0, "traffic", "--percent", "100");
+                Equal(sha, Field(await Operate(socket, 0, "promote"), "after_restart"), "a restart runs it");
+            }, ours);
+            await Process("build-1", null, false, async (h, _, reports) => {
+                Equal("host", Field(await Ask(socket, "inspect"), "stable"), "signed by a key that is not trusted any more");
+                Require(reports is [var report] && report.Contains("no trusted key signed the stored one"), string.Join('|', reports));
+            }, theirs);
+            await Process("build-1", null, false, async (h, _, _) => Equal(DeployShards, New(h), "signed by a trusted key"), ours);
+        }
         Console.WriteLine("PASS saved actors start on the promoted version");
     }
 

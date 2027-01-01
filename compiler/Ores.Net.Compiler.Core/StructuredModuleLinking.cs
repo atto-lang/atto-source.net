@@ -12,7 +12,13 @@ internal sealed record SourceImport(string Kind, string Name, string Specifier, 
     internal string Binding => Name;
 
     /// <summary>The name stands for a file, whose public declarations follow it: `name.member`.</summary>
-    internal bool Qualifies => Kind is "module" or "namespace";
+    internal bool Qualifies => Kind is "module" or "namespace" || SelectsType;
+
+    /// <summary>
+    /// `import class C from "./x.atto"`. The nominal compiler writes each use of C as
+    /// `C.C`, the declaration C of the file C stands for.
+    /// </summary>
+    internal bool SelectsType => Kind is "class" or "enum" or "interface";
 }
 internal sealed record StructuredLinkedUnit(StructuredProgram Program, string? ModuleName,
     IReadOnlyDictionary<string, StructuredFunction> Exports);
