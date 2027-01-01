@@ -298,8 +298,19 @@ public static partial class OresStructuredParser
         {
             RefuseInMigration();
             (name, template) = SelectOverload(name, template, receiver is null ? 0 : 1);
-            (string suffix, Dictionary<string, NominalType> arguments) = receiver is null ? ReadTypeArguments(name, template)
-                : InstanceOf(name, template, InferTypeArguments(name, template, receiver));
+            return InstantiateFunction(name, template, receiver is null ? ReadTypeArguments(name, template)
+                : InstanceOf(name, template, InferTypeArguments(name, template, receiver)));
+        }
+
+        private Method InstantiateFunction(string name, Template template, IReadOnlyList<NominalType> types)
+        {
+            RefuseInMigration();
+            return InstantiateFunction(name, template, InstanceOf(name, template, types));
+        }
+
+        private Method InstantiateFunction(string name, Template template, (string Suffix, Dictionary<string, NominalType> Arguments) instance)
+        {
+            var (suffix, arguments) = instance;
             if (functions.TryGetValue(name + suffix, out Method? known)) return known;
             Method? declaration = null;
             InTemplate(template.Scope, template.Body, arguments, () =>
