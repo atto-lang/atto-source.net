@@ -5,13 +5,39 @@ messages in storage, so a key survives the loss of the process that owned it. Us
 `AttoKeyedActorShardsV1` instead when state may be lost with its owner: it is
 faster and moves live actors in memory.
 
-Both are host APIs. Neither is reachable from Atto source.
+Both are host APIs: a program cannot start such an actor itself.
 
 It is the .NET version of
 [Java's table](https://github.com/atto-lang/atto-source.java/blob/main/docs/runtime/DURABLE_KEYED_ACTORS_V1.md),
 with the same guarantees, the same SQLite tables and the same bytes. That page
 explains the guarantees, what happens in a crash, changing owner, and what
 happens to saved state when the code changes.
+
+## Declaring it
+
+```atto
+define durable actor Counter as
+  state { let int count = 0; }
+
+  receive(ActorMail<int> mail): void using state.write {
+    self.handle_state(critical-write |s| -> { set s.count <- s.count + mail.value; });
+  }
+end
+```
+
+`durable` says that the runtime stores the actor, so it never runs in memory only:
+
+- `spawn Counter()` does not compile. The host starts one actor per key, with this table.
+- `SpawnMailActor` refuses it, and neither an upgrade nor `atto-deploy` can switch an
+  actor without storage to a durable version (`E_PERSISTENCE_IO`).
+- Its fields are in a `state` block. An `ActorRef` cannot be one of them
+  (`E_NON_PERSISTABLE_STATE`).
+- It may not declare `load_state` or `save_state` (`E_DURABLE_HOOK_OVERRIDE`), and
+  `persistent`, for actors that do, is not supported yet.
+- `serial`, `shared` and `isolated` may be combined with it.
+
+The table also runs general actors without the word, as before. Adding or removing it
+does not change the saved state.
 
 ## Two kinds of actor code
 
@@ -178,6 +204,19 @@ that was saved, with a fingerprint for each enum. A conversion needs it, because
 saved bytes do not say what an enum's cases were. State with an enum that was saved
 before this table existed can be converted once the version that saved it has run
 again.
+
+## How long a message id is remembered
+
+The id of a message stays for 7 days after the message was accepted, because it is what
+recognizes a repeat. After that the same id runs again. The constructor's `remember` sets
+another time, and `Timeout.InfiniteTimeSpan` keeps ids for ever. An id also stays until
+its message has run and its outputs were delivered.
+
+Old ids are removed by the calls that run messages, 256 at a time, and a search starts at
+most once an hour. There is no thread for it, so a table that runs nothing removes nothing.
+The table `durable_inbox_times` notes which message was the newest at each search. A file
+that is older than this rule is therefore cleaned 7 days after its first note. Owners that
+share a file should use the same time: the shortest one counts for all.
 
 ## Limits
 

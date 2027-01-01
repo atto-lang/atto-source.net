@@ -54,17 +54,20 @@ public sealed class SourceHttpEnvironment
     internal static readonly AsyncLocal<SourceTaskScope?> TaskScope = new();
     /// <summary>Whether cleanup runs, whose waits end with <see cref="CleanupCancellation"/>.</summary>
     internal static readonly AsyncLocal<bool> Cleaning = new();
-    private static readonly TimeSpan CleanupTime = TimeSpan.FromSeconds(5);
+    internal static readonly TimeSpan CleanupTime = TimeSpan.FromSeconds(5);
     private readonly CancellationTokenSource _cleanup = new();
     private SocketReadinessReactor.Watch? _cleanupLimit;
+    private int _cleanupLimited;
     private void LimitCleanup()
     {
+        if (Interlocked.Exchange(ref _cleanupLimited, 1) != 0) return;
         _cleanupLimit = _reactor.TryTimer(CleanupTime, _ => _cleanup.Cancel());
         if (_cleanupLimit is null) _cleanup.CancelAfter(CleanupTime);
     }
     private readonly SourceThreads _threads = new(ReadCount("ATTO_THREADS", 0, SourceThreads.MaximumLimit) ?? 0);
     internal static SourceThreads Threads => CurrentProcess()._threads;
-    internal static CancellationToken? CleanupCancellation => CurrentEnvironment.Value?._cleanup.Token;
+    internal static CancellationToken? CleanupCancellation => CurrentEnvironment.Value is not { } environment ? null
+        : SourceMailActorRef.Running is { } actor ? actor.Cleaning(environment._cleanup.Token) : environment._cleanup.Token;
     internal static void ReportLine(string text) => _ = CurrentEnvironment.Value?._stderr?.WriteLineAsync(text, default);
     private long _nextTaskIdentity;
     private readonly List<SourceHttpListener> _listeners = [];
@@ -150,6 +153,7 @@ public sealed class SourceHttpEnvironment
                 {
                     await ErrorLineAsync(failure.Error.Message);
                     result = 2;
+                    CurrentEnvironment.Value?.FailMain();
                 }
                 if (CurrentEnvironment.Value is { } environment) environment._succeeded = result == 0;
             }, processIo, outboundHttp, tcpNetwork, sourceErrors: true);
@@ -349,10 +353,11 @@ public sealed class SourceHttpEnvironment
                 environment.DropReservedActors();
                 // Accepted mail is never dropped by a normal return. Work it
                 // sends is accepted too; only a termination signal cuts it off.
-                await Task.WhenAny(environment._mailQuiescence.WhenIdle(), signal.Task);
+                if (!environment._mainFailed) await Task.WhenAny(environment._mailQuiescence.WhenIdle(), signal.Task);
             }
             catch (ChannelClosedException) when (Volatile.Read(ref environment._stopping) != 0) { }
             catch (OperationCanceledException) when (Volatile.Read(ref environment._stopping) != 0) { }
+            catch { environment.FailMain(); throw; }
             finally
             {
                 try { await environment.StopListenersAsync(); }
@@ -361,8 +366,8 @@ public sealed class SourceHttpEnvironment
                     try
                     {
                         try { await environment.RetireSourceChildrenAsync(); }
-                        // Only a program that is told to stop leaves its threads behind.
-                        finally { await Task.WhenAny(environment._threads.WhenIdle(), signal.Task); }
+                        // Only a program that failed or is told to stop leaves its threads behind.
+                        finally { if (!environment._mainFailed) await Task.WhenAny(environment._threads.WhenIdle(), signal.Task); }
                     }
                     finally
                     {
@@ -437,8 +442,16 @@ public sealed class SourceHttpEnvironment
         return count;
     }
 
-    // Set when the program ends because of a signal or a broken output.
-    private volatile bool _interrupted;
+    // Set when the program ends because of a signal, a broken output or a failed main.
+    private volatile bool _interrupted, _mainFailed;
+
+    // Nobody waits for the actors any more: their receives are cancelled, clean
+    // up, and then tear_down runs, all within the time of a cleanup.
+    internal void FailMain()
+    {
+        _mainFailed = _interrupted = true;
+        LimitCleanup();
+    }
 
     // Actors are interrupted once main has ended, whichever comes last.
     private bool _endingActors;
@@ -452,6 +465,19 @@ public sealed class SourceHttpEnvironment
             actors = _mailActors.ToArray();
         }
         foreach (SourceMailActorRef actor in actors) actor.Interrupt();
+        _ = TearDownAsync(actors);
+    }
+
+    // Once no actor has a receive left, one at a time, the newest first: a child
+    // ends before the actor that spawned it.
+    private async Task TearDownAsync(SourceMailActorRef[] actors)
+    {
+        foreach (SourceMailActorRef actor in actors) await Task.WhenAny(actor.Quiet, actor.Done);
+        foreach (SourceMailActorRef actor in actors.Reverse())
+        {
+            actor.ReleaseTearDown(!_cleanup.IsCancellationRequested);
+            await Task.WhenAny(actor.Done);
+        }
     }
 
     internal static Task UntilStopped(Task task) => task.IsCompleted || CurrentEnvironment.Value is null ? task
@@ -481,7 +507,7 @@ public sealed class SourceHttpEnvironment
     // Output is not a wait of the source, so a cancelled task still prints. A
     // program or an actor that was told to end does so only while it cleans up.
     private static CancellationToken OutputCancellation() => CurrentEnvironment.Value is not { } environment ? TaskCancellation.Value
-        : Cleaning.Value ? environment._cleanup.Token
+        : Cleaning.Value ? CleanupCancellation!.Value
         : SourceMailActorRef.Running is { } actor ? actor.Ending
         : ReferenceEquals(TaskScheduler.Current, environment._scheduler) ? environment._rootCancellation.Token : TaskCancellation.Value;
 
@@ -717,6 +743,8 @@ public sealed class SourceHttpEnvironment
         Func<SourceLocalActorContext, Task<SourceMailActorBehavior>>? factory, bool supervised, int mailboxCapacity,
         SourceActorVersion? version = null, Func<string>? initial = null, Func<int, ulong?>? key = null)
     {
+        if (version is { Durable: true })
+            throw new InvalidOperationException($"E_PERSISTENCE_IO: actor {name} is durable; start it with AttoDurableKeyedActorsV1, which stores it");
         SourceHttpEnvironment environment = CurrentProcess();
         SourceMailActorRef? parent = SourceMailActorRef.Current;
         ActorRuntime.ActorWorkersSupervisor? workers = environment.SelectWorkers(supervised, mailboxCapacity, stage: false, parent);
@@ -872,6 +900,9 @@ public sealed class SourceHttpEnvironment
         _ = CurrentProcess();
         return new SourceTaskScope();
     }
+
+    /// <summary>For the tasks of main. When main fails, their cleanup has a limit.</summary>
+    public static SourceTaskScope OpenMainScope() => new(main: CurrentProcess());
 
     /// <summary>For `task scope { }`: a failed task stops the code inside.</summary>
     public static SourceTaskScope OpenStoppingScope()

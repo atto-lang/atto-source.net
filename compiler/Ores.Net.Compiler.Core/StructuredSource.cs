@@ -2658,7 +2658,7 @@ public static partial class OresStructuredParser
             namedAggregateScopes.Add(new Dictionary<string, NamedAggregateType>(StringComparer.Ordinal));
             var body = new List<StructuredStmt>();
             bool terminated = false;
-            while (Current.Text is not ("else" or "fi"))
+            while (Current.Text is not ("elif" or "else" or "fi"))
             {
                 if (Current.Text.Length == 0 || Current.Text == "}")
                     throw Error("Unterminated Oreslang if/do/fi arm");
@@ -3739,32 +3739,27 @@ public static partial class OresStructuredParser
                 if (explicitDo && !delimited)
                     throw Error("do if/ifnot/unless requires 'then'");
                 // Suffix do is first-class in strict and migration profiles.
+                bool suffixDo = false;
                 if (!explicitDo && !delimited && !semicolon)
-                    delimited = Take("do");
+                    delimited = suffixDo = Take("do");
                 // Preserve modern-main legacy if/ifnot/unless ... then ...
                 // imperative acceptance; a separate spec migration must not
                 // silently break older compiled source.
                 if (semicolon && !delimited)
                 {
                     Expect("do");
-                    delimited = true;
+                    delimited = suffixDo = true;
                 }
-                IReadOnlyList<StructuredStmt> yes;
-                bool yesReturns;
-                if (delimited) (yes, yesReturns) = DelimitedArm(depth + 1, outerElse: true);
-                else (yes, yesReturns) = Block(depth + 1);
+                if (delimited) return ReadKeywordIf(at, condition, suffixDo, depth);
+                var (yes, yesReturns) = Block(depth + 1);
                 IReadOnlyList<StructuredStmt>? no = null;
                 bool noReturns = false;
                 // A completed brace arm leaves an enclosing keyword else/fi
                 // untouched. A braced else must itself begin with a brace.
-                if ((delimited || !keywordArm ||
+                if ((!keywordArm ||
                         (index + 1 < tokens.Count && tokens[index + 1].Text == "{")) && Take("else"))
-                {
-                    if (delimited) (no, noReturns) = DelimitedArm(depth + 1);
-                    else (no, noReturns) = Block(depth + 1);
-                }
-                if (delimited) Expect("fi");
-                else if (!keywordArm && Take("fi") && strictConditionals)
+                    (no, noReturns) = Block(depth + 1);
+                if (!keywordArm && Take("fi") && strictConditionals)
                     throw Error("E_CONDITIONAL_STATEMENT: brace statements must not end with fi"); // Legacy entry points retain the optional fi.
                 return (new StructuredIf(at, condition, yes, no),
                     yesReturns && noReturns);
@@ -4329,12 +4324,7 @@ public static partial class OresStructuredParser
                         predicate = CheckedBinary(at, StructuredOperator.EqualBool,
                             predicate, new StructuredBool(at, false), IrValueType.Bool);
                     Expect("then");
-                    var yes = ReadConditionalStatementArm(depth + 1, false, "else");
-                    Expect("else");
-                    var no = ReadConditionalStatementArm(depth + 1, false, "fi");
-                    Expect("fi");
-                    Require(no, yes.Type, "Value if result types differ");
-                    value = CheckedConditional(at, predicate, yes, no);
+                    value = ReadValueIf(at, predicate, depth, false);
                     continue;
                 }
                 if (Current.Text == "?" || ReceiverPredicateStarts())
@@ -4442,17 +4432,7 @@ public static partial class OresStructuredParser
                     predicate = CheckedBinary(valueIfAt, StructuredOperator.EqualBool,
                         predicate, new StructuredBool(valueIfAt, false), IrValueType.Bool);
                 Expect("then");
-                if (Current.Text is "break" or "continue" or "return")
-                    throw Error("Value if branch must produce a value; control transfers require 'do if'");
-                var whenTrue = ReadConditionalStatementArm(depth + 1, writebackRoot, "else");
-                Expect("else");
-                if (Current.Text is "break" or "continue" or "return")
-                    throw Error("Value if branch must produce a value; control transfers require 'do if'");
-                var whenFalse = ReadConditionalStatementArm(depth + 1, writebackRoot, "fi");
-                Expect("fi");
-                if (whenTrue.Type != whenFalse.Type)
-                    throw Error("Value if result types differ");
-                return CheckedConditional(valueIfAt, predicate, whenTrue, whenFalse);
+                return ReadValueIf(valueIfAt, predicate, depth, writebackRoot);
             }
             var test = LogicalOr(depth + 1);
             if (Current.Text != "?") return test;
