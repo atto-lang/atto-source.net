@@ -1,12 +1,13 @@
 name: Formal continuation reuse capacity
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'formal/ContinuationGenerationReuse.smt2'
       - 'formal/ContinuationReuseCapacity.smt2'
       - '.github/workflows/continuation-reuse-capacity.yml'
   push:
-    branches: [main]
+    branches: [combined-check]
     paths:
       - 'formal/ContinuationGenerationReuse.smt2'
       - 'formal/ContinuationReuseCapacity.smt2'

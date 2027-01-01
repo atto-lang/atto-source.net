@@ -1,9 +1,10 @@
 name: Packed close and pin gate reference proof
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['verification/formal/packed-close-pin-v1.smt2', '.github/workflows/packed-close-pin-v1.yml']
   push:
-    branches: [main]
+    branches: [combined-check]
     paths: ['verification/formal/packed-close-pin-v1.smt2', '.github/workflows/packed-close-pin-v1.yml']
 permissions:
   contents: read

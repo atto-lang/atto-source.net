@@ -1,6 +1,7 @@
 name: Exact shared temporal scalar guest (.NET Native AOT)
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['tests/fixtures/time-index-guest-v1/**','tests/run-time-index-guest-v1.sh','.github/workflows/time-index-guest-v1.yml','compiler/**','host/**','scripts/publish-linux.sh']
   workflow_dispatch:
 permissions:

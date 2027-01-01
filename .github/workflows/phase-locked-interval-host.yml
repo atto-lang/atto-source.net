@@ -1,9 +1,10 @@
 name: NET absolute periodic host interval
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['runtime/Ores.Net.Runtime/PhaseLockedInterval.cs', 'verification/phase-locked-interval/**', '.github/workflows/phase-locked-interval-host.yml']
   push:
-    branches: [main]
+    branches: [combined-check]
     paths: ['runtime/Ores.Net.Runtime/PhaseLockedInterval.cs', 'verification/phase-locked-interval/**', '.github/workflows/phase-locked-interval-host.yml']
 permissions:
   contents: read

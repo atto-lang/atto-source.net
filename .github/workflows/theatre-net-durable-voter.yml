@@ -1,6 +1,7 @@
 name: Theatre NativeAOT durable voter
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['tests/host/TheatreTransactionBinding/**','.github/workflows/theatre-net-durable-voter.yml']
 permissions:
   contents: read

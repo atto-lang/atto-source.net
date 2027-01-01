@@ -1,6 +1,7 @@
 name: Incoming scalar binding real CFG CIL NativeAOT
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'compiler/Ores.Net.Compiler.Core/**'
       - 'tests/fixtures/incoming-binding-v1/**'

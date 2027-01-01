@@ -1,6 +1,7 @@
 name: .NET numeric reference exception SOURCE audit
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'stdlib/decimal.ores'
       - 'stdlib/bigint.ores'

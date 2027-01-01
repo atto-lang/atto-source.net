@@ -1,9 +1,10 @@
 name: Compiled managed host-backed Array guest
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['compiler/Ores.Net.Compiler.Core/GrowingArrayGuestEmitterV1.cs','runtime/Ores.Net.Runtime/*V1.cs','verification/managed-array-guest-v1/**','.github/workflows/managed-compiled-array.yml','compiler/Ores.Net.Compiler/Program.cs']
   push:
-    branches: [main]
+    branches: [combined-check]
     paths: ['compiler/Ores.Net.Compiler.Core/GrowingArrayGuestEmitterV1.cs','runtime/Ores.Net.Runtime/*V1.cs','verification/managed-array-guest-v1/**','.github/workflows/managed-compiled-array.yml','compiler/Ores.Net.Compiler/Program.cs']
 permissions:
   contents: read

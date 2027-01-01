@@ -1,6 +1,7 @@
 name: Cleanup settlement ordering reference
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'formal/CleanupSettlementOrdering.smt2'
       - '.github/workflows/cleanup-settlement-ordering-reference.yml'

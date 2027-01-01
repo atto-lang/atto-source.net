@@ -1,23 +1,35 @@
-# Runs the Linux checks of a pull request in eight jobs instead of one job per check.
-# The commands stay in the other workflow files: this one reads them, picks those that
-# GitHub would start for the changed files, and reports each check by name.
-# Checks for macOS, Windows and self-hosted machines are listed but stay separate. So does
-# source-modules-native-aot.yml, which checks that it runs in its own GitHub job.
-name: Combined pull request check
+# Runs the narrow Linux checks in eight jobs: once when a pull request becomes ready
+# for review, and every night for what changed on main since the last nightly run.
+#
+# A workflow belongs to this check if its pull_request trigger names the branch
+# `combined-check`. That branch does not exist, so GitHub never starts the workflow
+# by itself; this check reads its file filters and runs its steps. To run a workflow
+# on every commit again, remove that line. Do not create a branch with that name.
+name: Combined check
 
 on:
   pull_request:
+    types: [opened, ready_for_review]
+  schedule:
+    - cron: '23 7 * * *'
+  workflow_dispatch:
+    inputs:
+      since:
+        description: Check what changed after this commit (default is the last nightly run)
+        default: ''
 
 permissions:
+  actions: read # to find the last nightly run
   contents: read
 
 concurrency:
-  group: combined-pr-check-${{ github.event.pull_request.number }}
-  cancel-in-progress: true
+  group: combined-check-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   linux:
     name: Linux checks, part ${{ matrix.part }} of 8
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     strategy:
@@ -25,14 +37,12 @@ jobs:
       matrix:
         part: [1, 2, 3, 4, 5, 6, 7, 8]
     env:
-      BASE: ${{ github.event.pull_request.base.sha }}
-      BASE_BRANCH: ${{ github.event.pull_request.base.ref }}
-      HEAD: ${{ github.event.pull_request.head.sha }}
+      HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
       PART: ${{ matrix.part }}
       REPOSITORY_URL: ${{ github.server_url }}/${{ github.repository }}.git
-      TOOL_COMMIT: 3ec20b1e7e07c63b46344518eae4b96893c72e03
+      TOOL_COMMIT: fe42f1ad7f70a71275e324cb0309d5a71a673eba
     steps:
-      # The workflow files of the merge result, which are the ones GitHub starts.
+      # For a pull request these are the workflow files of the merge result, as on GitHub.
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
@@ -52,13 +62,27 @@ jobs:
           cp tools/workflow-replay/target/release/workflow-replay "$RUNNER_TEMP/workflow-replay"
       - name: List the changed files and choose the checks
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PULL_REQUEST_BASE: ${{ github.event.pull_request.base.sha }}
+          SINCE: ${{ inputs.since }}
         run: |
-          git init -q --bare "$RUNNER_TEMP/history"
-          git -C "$RUNNER_TEMP/history" fetch -q --filter=blob:none "$REPOSITORY_URL" "$BASE" "$HEAD"
-          git -C "$RUNNER_TEMP/history" diff --name-only "$BASE...$HEAD" > "$RUNNER_TEMP/changed.txt"
+          history="$RUNNER_TEMP/history"
+          git init -q --bare "$history"
+          base="${PULL_REQUEST_BASE:-$SINCE}"
+          if [ -z "$base" ]; then
+            base="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/combined-pr-check.yml/runs?event=schedule&status=completed&per_page=20" \
+              --jq '[.workflow_runs[] | select(.conclusion == "success" or .conclusion == "failure")][0].head_sha // ""')"
+          fi
+          if [ -z "$base" ]; then # the first nightly run
+            git -C "$history" fetch -q --filter=blob:none --shallow-since='26 hours ago' "$REPOSITORY_URL" "$HEAD"
+            base="$(git -C "$history" rev-list --first-parent "$HEAD" | tail -n 1)"
+          fi
+          git -C "$history" fetch -q --filter=blob:none "$REPOSITORY_URL" "$base" "$HEAD"
+          git -C "$history" diff --name-only "$base...$HEAD" > "$RUNNER_TEMP/changed.txt"
+          echo "$(wc -l < "$RUNNER_TEMP/changed.txt") files changed between $base and $HEAD" | tee -a "$GITHUB_STEP_SUMMARY"
           "$RUNNER_TEMP/workflow-replay" plan --source . --changed-files "$RUNNER_TEMP/changed.txt" \
-            --base "$BASE_BRANCH" --skip-workflow combined-pr-check.yml --skip-workflow source-modules-native-aot.yml \
-            --out "$RUNNER_TEMP/plan.json"
+            --held-for combined-check --out "$RUNNER_TEMP/plan.json"
       - name: Run the checks
         shell: bash
         run: |

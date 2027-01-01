@@ -1,6 +1,7 @@
 name: .NET capability I/O host lifecycle (reference only)
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'runtime/Ores.Net.Runtime/HostCapabilityIoLifecycleV1.cs'
       - 'verification/Ores.Net.Tests/CapabilityIoLifecycleV1SelfTest.cs'

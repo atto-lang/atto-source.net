@@ -1,6 +1,7 @@
 name: Carrier admission conservation induction
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'formal/CarrierAdmissionConservation.smt2'
       - '.github/workflows/carrier-admission-conservation.yml'

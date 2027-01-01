@@ -1,6 +1,7 @@
 name: Root timer cancellation abstract safety
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'verification/formal/root-timer-retirement-model.mjs'
       - '.github/workflows/root-timer-retirement-model.yml'

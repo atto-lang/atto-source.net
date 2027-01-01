@@ -1,6 +1,7 @@
 name: Theatre transaction binding .NET NativeAOT host
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'tests/host/TheatreTransactionBinding/**'
       - '.github/workflows/theatre-transaction-binding.yml'

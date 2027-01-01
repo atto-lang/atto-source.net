@@ -2,12 +2,13 @@
 name: Atto .NET structural ABI host-only NativeAOT
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - "src/Atto.Structural.Shape/**"
       - "tests/Atto.Structural.Shape.Probe/**"
       - ".github/workflows/net-structural-host-nativeaot.yml"
   push:
-    branches: [main]
+    branches: [combined-check]
   workflow_dispatch:
 permissions:
   contents: read
