@@ -524,25 +524,41 @@ internal static class Checks
         Same(Outputs("a", "a"), h.Of("k" + (keys - 1)), "the last key");
     }
 
+    /// <summary>The sender goes on until the shards have moved often enough, so a slow mover has time for it.</summary>
     private static async Task NothingIsLostRepeatedOrReorderedWhileShardsMoveAsync()
     {
         await using var h = await Host.OpenAsync(NewFile(), V1, V2);
         var keys = Enumerable.Range(0, 8).Select(i => "key-" + i).ToArray();
-        var texts = Enumerable.Range(1, 12).Select(n => n % 4 == 0 ? "wait" : "t" + n).ToArray();
-        var sender = Task.Run(async () => { for (var n = 0; n < texts.Length; n++) foreach (var key in keys) await h.TellAsync(key, n, texts[n]); });
+        const int each = 12, enoughMoves = 11;
+        var (sent, sending, moves) = (0, true, 0);
+        static string TextOf(int n) => n % 4 == 0 ? "wait" : "t" + n;
         var clock = Stopwatch.StartNew();
-        bool Done() => h.Out.Count >= keys.Length * texts.Length * 3 || clock.Elapsed > TimeSpan.FromSeconds(100);
+        int Unanswered() => Volatile.Read(ref sent) - h.Out.Count / 3;
+        bool MoreMoves() => Volatile.Read(ref moves) < enoughMoves && clock.Elapsed < TimeSpan.FromSeconds(60);
+        var sender = Task.Run(async () => {
+            for (var n = 1; n <= each || MoreMoves(); n++) {
+                // Enough to keep the actors busy, and not more than they can answer.
+                while (n > each && Unanswered() > 2 * keys.Length && MoreMoves()) await Task.Delay(1);
+                foreach (var key in keys) {
+                    await h.TellAsync(key, n - 1, TextOf(n));
+                    Interlocked.Increment(ref sent);
+                }
+            }
+            Volatile.Write(ref sending, false);
+        });
+        bool Done() => !Volatile.Read(ref sending) && h.Out.Count >= sent * 3 || clock.Elapsed > TimeSpan.FromSeconds(100);
         var carriers = Enumerable.Range(0, 2).Select(_ => Task.Run(async () => { while (!Done()) for (var s = 0; s < 4; s++) await h.Table.DispatchNextAsync(s); })).ToArray();
-        var moves = 0;
         for (var i = 0; !Done(); i++) {
             var (_, owner, epoch, _) = h.Table.Placement(i % 4);
             var target = owner == "a" ? "b" : "a";
-            if ((i % 3 == 0 ? h.Table.TakeOver(i % 4, target, epoch) : (await h.Table.MoveAsync(i % 4, target, epoch))).Status == Durable.Ok) moves++;
+            if ((i % 3 == 0 ? h.Table.TakeOver(i % 4, target, epoch) : (await h.Table.MoveAsync(i % 4, target, epoch))).Status == Durable.Ok) Interlocked.Increment(ref moves);
             await Task.Delay(3);
         }
         await Task.WhenAll([sender, .. carriers]).WaitAsync(TimeSpan.FromSeconds(60));
+        var texts = Enumerable.Range(1, sent / keys.Length).Select(TextOf).ToArray();
+        Require(texts.Length >= each, "messages for each key: " + texts.Length);
         foreach (var key in keys) Same(Outputs(texts), h.Of(key), key);
-        Require(moves > 10, "shards moved while busy: " + moves);
+        Require(moves >= enoughMoves, "shards moved while busy: " + moves);
     }
 
     /// <summary>

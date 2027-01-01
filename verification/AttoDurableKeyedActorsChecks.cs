@@ -1124,35 +1124,47 @@ internal static partial class AttoDurableKeyedActorsChecks
         }
     }
 
-    /// <summary>Senders, two carriers and a mover race over one file. Every reply arrives once, in order.</summary>
+    /// <summary>
+    /// Senders, two carriers and a mover race over one file. Every reply arrives once, in order.
+    /// The senders go on until the shards have moved often enough, so a slow mover has time for it.
+    /// </summary>
     private static void NothingIsLostRepeatedOrReorderedWhileShardsMove()
     {
         using var h = new Host(NewFile());
         var keys = Enumerable.Range(0, 8).Select(i => "key-" + i).ToArray();
-        const int each = 12;
-        var sending = 2;
+        const int each = 12, enoughMoves = 11;
+        var (sending, moves) = (2, 0);
+        var sent = new int[keys.Length];
+        var clock = Stopwatch.StartNew();
+        int Unanswered() { lock (h.Out) return sent.Sum() - h.Out.Count; }
+        bool MoreMoves() => Volatile.Read(ref moves) < enoughMoves && clock.Elapsed < TimeSpan.FromSeconds(40);
         var senders = Enumerable.Range(0, 2).Select(half => Task.Run(() => {
-            for (var n = 1; n <= each; n++)
-                for (var k = half; k < keys.Length; k += 2) Equal(Durable.Ok, h.Table.Tell(keys[k], "m" + n, n), "accepted");
+            for (var n = 1; n <= each || MoreMoves(); n++) {
+                // Enough to keep the actors busy, and not more than they can answer.
+                while (n > each && Unanswered() > 2 * keys.Length && MoreMoves()) Thread.Sleep(1);
+                for (var k = half; k < keys.Length; k += 2) {
+                    Equal(Durable.Ok, h.Table.Tell(keys[k], "m" + n, n), "accepted");
+                    Volatile.Write(ref sent[k], n);
+                }
+            }
             Interlocked.Decrement(ref sending);
         })).ToArray();
-        var expected = Replies(Enumerable.Range(1, each).Select(n => ("m" + n, (long)n)).ToArray());
-        int Count() { lock (h.Out) return h.Out.Count; }
-        var clock = Stopwatch.StartNew();
-        bool Done() => Count() >= keys.Length * each || clock.Elapsed > TimeSpan.FromSeconds(60);
+        bool Done() => Volatile.Read(ref sending) == 0 && Unanswered() <= 0 || clock.Elapsed > TimeSpan.FromSeconds(60);
         var carriers = Enumerable.Range(0, 2).Select(_ => Task.Run(() => {
             while (!Done()) for (var s = 0; s < 4; s++) h.Table.DispatchNext(s);
         })).ToArray();
-        var moves = 0;
         for (var i = 0; !Done(); i++) {
             var epoch = h.Table.Placement(i % 4).Epoch;
             var move = i % 3 == 0 ? h.Table.TakeOver(i % 4, h.Other(i % 4), epoch) : h.MoveAndWait(i % 4, h.Other(i % 4), epoch);
-            if (move.Status == Durable.Ok) moves++;
+            if (move.Status == Durable.Ok) Interlocked.Increment(ref moves);
             Thread.Sleep(1);
         }
         Require(Task.WaitAll([.. senders, .. carriers], 60_000), "finished");
-        foreach (var key in keys) Require(h.Of(key).SequenceEqual(expected), key + ": " + string.Join(' ', h.Of(key)));
-        Require(moves > 10, $"shards moved while busy: {moves}");
+        for (var k = 0; k < keys.Length; k++) {
+            var expected = Replies(Enumerable.Range(1, sent[k]).Select(n => ("m" + n, (long)n)).ToArray());
+            Require(sent[k] >= each && h.Of(keys[k]).SequenceEqual(expected), $"{keys[k]}, {sent[k]} sent: {string.Join(' ', h.Of(keys[k]))}");
+        }
+        Require(moves >= enoughMoves, $"shards moved while busy: {moves}");
         for (var s = 0; s < 4; s++) h.Table.DispatchNext(s);
         Require(h.Actors() <= keys.Length, "no actor left behind: " + h.Actors());
     }
