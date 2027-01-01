@@ -44,6 +44,16 @@ internal static class OwnedNominalInvertedTests
         ("local_row", 1203L),
         ("inferred_generic", 7L),
         ("lambdas", 3124L),
+        ("struct_literals", 9757L),
+        ("impl_on_rows", 13034L),
+        ("plain_struct", 127L),
+        ("struct_field_order", 12L),
+        ("nested_structs", 45L),
+        ("struct_interface", 32L),
+        ("generic_impl", 6L),
+        ("several_blocks", 33L),
+        ("struct_columns", 1103L),
+        ("name_impl", 3L),
         ("missing1", null),
         ("missing2", null),
         ("missing3", null),
@@ -64,8 +74,11 @@ internal static class OwnedNominalInvertedTests
         Declarations();
         Suspensions();
         PrivateFields();
+        Structs();
+        ImplBlocks();
+        ImportedStructs();
         if (Failures.Count != 0) throw new Exception(string.Join("\n---\n", Failures));
-        Console.WriteLine("PASS .NET InvertedArray rows, loops, methods and functions");
+        Console.WriteLine("PASS .NET InvertedArray rows, loops, methods and functions, structs and impl blocks");
     }
 
     private static void Reject(string source, string code)
@@ -145,7 +158,9 @@ internal static class OwnedNominalInvertedTests
         Reject("define inverted class N as end" + Nothing, "INVERTED");
         Reject("fnc f(InvertedArray<int> xs): void { return; }" + Nothing, "INVERTED");
         Reject("define inverted class N as val int n; me(): N { return self; } end" + Nothing, "OWNERSHIP");
-        Reject("define inverted struct S as let int x; end" + Nothing, "INVERTED");
+        Reject("define inverted struct S as let x: int; end fnc f(Array<S> xs): void { return; }" + Nothing, "INVERTED");
+        Reject("define inverted struct S as xs: Array<int>; end" + Nothing, "INVERTED");
+        Reject("define inverted struct S as x: int; end define inverted struct T as s: S; end" + Nothing, "INVERTED");
     }
 
     private static void Suspensions()
@@ -174,5 +189,72 @@ internal static class OwnedNominalInvertedTests
         foreach (string body in new[] { "return s[0].n;", "return s.get(0, n);", "s[0].n = 3; return 0;" })
             Reject("define inverted class Secret as let int n; pub constructor(int n) { self.n = n; } end " +
                 "pub fnc main(): int { const mut s = new InvertedArray<Secret>(); s.push(new Secret(1)); " + body + " }", "VISIBILITY");
+    }
+
+    private static void Structs()
+    {
+        static string Main(string declared, string body) => declared + " pub fnc main(): int { " + body + " }";
+        const string S = "define struct S as int x; let y: int; end";
+        Reject(Main(S, "val s = new S(1, 2); return 0;"), "STRUCT");
+        Reject(Main(S, "val s = S{x: 1}; return 0;"), "STRUCT");
+        Reject(Main(S, "val s = S{x: 1, y: 2, z: 3}; return 0;"), "STRUCT");
+        Reject(Main(S, "val s = S{x: 1, x: 2}; return 0;"), "DUPLICATE");
+        Reject(Main(S, "val s = S{x: true, y: 1}; return 0;"), "TYPE");
+        Reject(Main(S, "const mut s = S{x: 1, y: 2}; s.x = 2; return 0;"), "OWNERSHIP");
+        // A struct is never copied silently.
+        Reject(Main(S, "val s = S{x: 1, y: 2}; val t = s; return t.x;"), "OWNERSHIP");
+        Reject(Main(S + " define struct L as S a; S b; end", "val s = S{x: 1, y: 2}; val l = L{a: take! s, b: take! s}; return 0;"), "MOVED");
+        Reject(Main("define class C as pub val int n; end", "val c = C{n: 1}; return 0;"), "STRUCT");
+        Reject("define struct Cell<T> as let value: T; end" + Nothing, "GENERIC");
+        Reject("define struct S as int x; int x; end" + Nothing, "DUPLICATE");
+        Reject("define struct S as int x = 1; end" + Nothing, "STRUCT");
+        Reject("define struct S as int x; twice(): int { return 2; } end" + Nothing, "STRUCT");
+    }
+
+    private static void ImplBlocks()
+    {
+        const string S = "define struct S as int x; end ";
+        Reject(S + "impl S as end" + Nothing, "IMPL");
+        Reject(S + "impl S as pub fnc f(): int { return 1; } end" + Nothing, "IMPL");
+        Reject(S + "impl S as pub mtd (self: S) f(): int { return 1; } end" + Nothing, "IMPL");
+        Reject(S + "define interface I as f(): int; end impl S implements I as pub mtd f(): int { return 1; } end" + Nothing, "IMPL");
+        Reject(S + "impl S as mtd f(): int { return 1; } end impl S as mtd f(): int { return 2; } end" + Nothing, "DUPLICATE");
+        Reject(S + "impl S as mtd f(): int { return 1; } end pub fnc main(): int { val s = S{x: 1}; return s.f(); }", "VISIBILITY");
+        Reject("impl Unknown as mtd f(): int { return 1; } end" + Nothing, "IMPL");
+        Reject("define actor A as receive(ActorMail<int> mail): void { return; } end impl A as mtd f(): void { return; } end" + Nothing, "IMPL");
+        Reject("define class P<T> as pub val T a; end impl P<U> as pub mtd f(): int { return 1; } end" + Nothing, "GENERIC");
+    }
+
+    // Another file sees only the public fields, and cannot add methods.
+    private static void ImportedStructs()
+    {
+        string folder = Directory.CreateTempSubdirectory("atto-net-structs-").FullName;
+        try
+        {
+            File.WriteAllText(Path.Combine(folder, ".atto.pkg.toml"), "[package]\nname = \"program\"\nversion = \"0.0.0\"\n");
+            File.WriteAllText(Path.Combine(folder, "lib.atto"), """
+                define pub inverted struct Open as pub let x: int; pub y: int; end
+                define pub struct Half as pub x: int; hidden: int; end
+                impl Open as pub mtd sum(): int { return self.x + self.y; } end
+                pub fnc half(): Half { return Half{x: 1, hidden: 2}; }
+                """);
+            string Compile(string body)
+            {
+                string main = Path.Combine(folder, "main.atto");
+                File.WriteAllText(main, "import namespace lib from \"./lib.atto\"; " + body);
+                try { OresStructuredParser.EmitOwnedNominalModules(main, [folder]); return ""; }
+                catch (FormatException error) { return error.Message; }
+            }
+            foreach (var (body, expected) in new[]
+            {
+                ("pub fnc main(): int { val o = lib.Open{y: 2, x: 1}; const mut all = new InvertedArray<lib.Open>(); all.push(take! o); all.push(3, 4); return all[0].sum() + lib.half().x; }", ""),
+                ("pub fnc main(): int { val h = lib.Half{x: 1, hidden: 2}; return h.x; }", "NET_NOMINAL_VISIBILITY"),
+                ("pub fnc main(): int { return lib.half().hidden; }", "NET_NOMINAL_VISIBILITY"),
+                ("impl lib.Open as pub mtd f(): int { return 1; } end pub fnc main(): int { return 0; }", "NET_NOMINAL_IMPL"),
+            })
+                if (Compile(body) is var given && !(expected.Length == 0 ? given.Length == 0 : given.StartsWith(expected, StringComparison.Ordinal)))
+                    Failures.Add($"expected '{expected}', got '{given}' for {body}");
+        }
+        finally { Directory.Delete(folder, recursive: true); }
     }
 }

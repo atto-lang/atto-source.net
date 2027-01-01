@@ -115,6 +115,19 @@ internal static class StructuredSourceTests
         }
         Require(OresStructuredParser.ParseStrictConditionals(accepted).Body.Count == 3,
             "strict canonical negated conditional fixture");
+        // One elif closes with the same fi, in statements and in values.
+        foreach (string body in new[]
+        {
+            "if false do return 1; elif true do return 42; else return 7; fi",
+            "if false do return 1; elif true do return 42; else do return 7; fi",
+            "do if false then return 1; elif true then return 42; else return 7; fi",
+            "return if false then 1 elif true then 42 else 7 fi;",
+            "return if false then 1 else const int half = 21; half * 2; fi;",
+            "return if false then 1 else 5; 42 fi;"
+        })
+            Require(OresStructuredParser.ParseStrictConditionals("fnc main():int{" + body + "}").Body.Count == 1, body);
+        RejectFeature("fnc main():int{return if false then 1 elif true then 42 fi;}", "Expected 'else'");
+        RejectFeature("fnc main():int{return if true then const int a = 1; a else a fi;}", "Undefined local");
         RejectFeature("fnc main():int{if true then break; fi return 0;}",
             "break requires an enclosing loop");
         RejectFeature("fnc main():int{return ifnot false then break; else 3 fi;}",
@@ -296,8 +309,8 @@ pub async routine main(): void {
         // become a scalar function or a generic mailbox actor in Native AOT.
         foreach (var source in new[] {
             "define serial http actor Endpoint as end",
-            "define http actor Endpoint as int requestConcurrency = 1; int messageConcurrency = 1; end",
-            "define http actor Endpoint as int requestConcurrency = 3; int messageConcurrency = 4; end",
+            "define http actor Endpoint as int request_concurrency = 1; int message_concurrency = 1; end",
+            "define http actor Endpoint as int request_concurrency = 3; int message_concurrency = 4; end",
             "define pub serial http actor Endpoint as end",
             "pub define http actor Endpoint as end",
             "define pub shared http actor Endpoint as end",
@@ -317,8 +330,8 @@ pub async routine main(): void {
         string httpActorFixture = File.ReadAllText(Path.Combine(
             AppContext.BaseDirectory, "contracts", "http-actor-admission", "3x4.atto"));
         Require(httpActorFixture ==
-                "define http actor Endpoint as\n  int requestConcurrency = 3;\n" +
-                "  int messageConcurrency = 4;\nend\n",
+                "define http actor Endpoint as\n  int request_concurrency = 3;\n" +
+                "  int message_concurrency = 4;\nend\n",
             "shared HTTP actor fixture bytes unexpectedly changed");
         RejectFeature(httpActorFixture, "HTTP_ACTOR_BACKEND_UNSUPPORTED");
         RejectScalarHttpActor(httpActorFixture);
@@ -328,8 +341,8 @@ pub async routine main(): void {
         // sockets or Native AOT HTTP actor runtime support.
         foreach (var (file, expectedBlob) in new (string File, string Sha)[] {
             ("serial-1x1.atto", "7564a770934d2374ec5166a353c2c9bb3c383bdf"),
-            ("explicit-1x1.atto", "d2e5ebaffaaa26bfe6e117aaa8b36a6eb33937e1"),
-            ("unsupported-3x4.atto", "6987e72d70ae509522f7e050a494c0aef721a653")
+            ("explicit-1x1.atto", "b5cb80ba4e7653674dfd8440abb7b194f28cda28"),
+            ("unsupported-3x4.atto", "a88f89c55eb5051f85964c15ad5d220e10501a87")
         })
         {
             byte[] data = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory,

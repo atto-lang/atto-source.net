@@ -24,10 +24,11 @@ internal sealed partial class AttoDeployStoreV1 : IDisposable
 {
     /// <param name="Build">The build of the program that the image was promoted on.</param>
     /// <param name="Starts">Starts with this image since the last good one.</param>
-    internal sealed record Promoted(string Build, string Type, string Sha256, ulong Starts)
+    /// <param name="Signature">Empty if nobody had to sign the image.</param>
+    internal sealed record Promoted(string Build, string Type, string Sha256, ulong Starts, string Signature)
     {
         internal string Text => string.Create(CultureInfo.InvariantCulture,
-            $"atto-deploy-record/1\nbase\t{Build}\ntype\t{Type}\nimage\t{Sha256}\nstarts\t{Starts}\nend\n");
+            $"atto-deploy-record/1\nbase\t{Build}\ntype\t{Type}\nimage\t{Sha256}\nstarts\t{Starts}\n{(Signature.Length == 0 ? "" : $"signature\t{Signature}\n")}end\n");
     }
 
     private const long MaximumImage = 256L << 20;
@@ -74,8 +75,8 @@ internal sealed partial class AttoDeployStoreV1 : IDisposable
         catch (Exception failure) when (failure is IOException or UnauthorizedAccessException) { throw new InvalidDataException(damaged.Message, failure); }
         string[] words = text.Split('\n', '\t');
         // Only the exact bytes that WriteAsync produces are accepted.
-        return words.Length == 11 && AttoDeployEndpointV1.Digest(words[6]) && ulong.TryParse(words[8], NumberStyles.None, CultureInfo.InvariantCulture, out ulong starts) &&
-            new Promoted(words[2], words[4], words[6], starts) is var record && record.Text == text ? record : throw damaged;
+        return words.Length is 11 or 13 && AttoDeployEndpointV1.Digest(words[6]) && ulong.TryParse(words[8], NumberStyles.None, CultureInfo.InvariantCulture, out ulong starts) &&
+            new Promoted(words[2], words[4], words[6], starts, words.Length == 13 ? words[10] : "") is var record && record.Text == text ? record : throw damaged;
     }
 
     internal async Task WriteAsync(string cohort, Promoted record)

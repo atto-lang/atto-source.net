@@ -155,11 +155,13 @@ public static partial class OresStructuredParser
                 else if (word == "}") nested--;
                 else if (nested == 0 && word is "end" or "define") break;
                 if (word == "http" && tokens[at + 1].Text == ".") http = true;
-                if (nested == 0 && word == "receive" && tokens[at + 1].Text == "(" && tokens[at + 2].Text == "ActorMail" &&
-                    tokens[at + 3].Text == "<")
+                // `receive(ActorMail<T> mail)` or `receive(mail: ActorMail<T>)`.
+                int type = at + (NameFirst(tokens, at + 2) ? 4 : 2);
+                if (nested == 0 && word == "receive" && tokens[at + 1].Text == "(" && type + 3 < tokens.Count &&
+                    tokens[type].Text == "ActorMail" && tokens[type + 1].Text == "<")
                 {
-                    mail = tokens[at + 4].Text != "HttpRequest";
-                    text = tokens[at + 4].Text is "String" or "string" && tokens[at + 5].Text == ">";
+                    mail = tokens[type + 2].Text != "HttpRequest";
+                    text = tokens[type + 2].Text is "String" or "string" && tokens[type + 3].Text == ">";
                 }
             }
             // ActorMail<String> is also the older HTTP claim ticket.
@@ -192,11 +194,16 @@ public static partial class OresStructuredParser
             Expect(";");
         }
 
-        // mtd (Counter self) name(...), mtd (self: Counter) and mtd (mut self: Counter).
-        private void ReadAttachedActorMethod(bool suspend, bool isPublic)
+        // Methods that come before the class they belong to. They are read after every declaration.
+        private readonly List<(SourceScope Scope, int At, bool Suspend, bool Public)> earlyMethods = [];
+
+        // mtd (Counter self) name(...), mtd (self: Counter), either with `mut` in front, and
+        // mtd (Counter), which leaves it to the body whether the method writes the object.
+        private void ReadAttachedMethod(bool suspend, bool isPublic, bool last = false)
         {
+            int start = index;
             Expect("(");
-            bool mutable = Take("mut");
+            bool mutable = Take("mut"), named = true;
             string key, actor;
             if (Take("self"))
             {
@@ -209,16 +216,23 @@ public static partial class OresStructuredParser
                 actor = Current.Text; key = NominalName();
                 if (IsTemplate(key, TemplateKind.Class)) { SkipCallable(); return; }
                 mutable |= Take("mut");
-                Expect("self");
+                if (mutable || Current.Text != ")") Expect("self");
+                else named = false;
             }
             Expect(")");
+            if (!last && !classes.ContainsKey(key) && !mailActorKeys.Contains(key) && !forwardActors.ContainsKey(key))
+            {
+                earlyMethods.Add((currentScope, start, suspend, isPublic));
+                SkipCallable();
+                return;
+            }
             if (classes.TryGetValue(key, out Class? owner) && owner is { Interface: false, ActorState: false } && owner.Unit == currentScope.Unit.Identity)
             {
-                AddMember(owner, ReadMethod(key, isPublic, suspend: suspend) with { MutableReceiver = mutable, PlainReceiver = false });
+                AddMember(owner, ReadMethod(key, isPublic, suspend: suspend) with { MutableReceiver = mutable, PlainReceiver = !named });
                 return;
             }
             if (!mailActorKeys.Contains(key))
-                throw Error(forwardActors.ContainsKey(key) ? "UNLINKED" : "ACTOR", "method receiver is not a defined actor: " + actor);
+                throw Error(forwardActors.ContainsKey(key) ? "UNLINKED" : "ACTOR", "method receiver is not a class or actor defined here: " + actor);
             Method helper = ReadMethod(null, false, suspend: suspend, actorKey: key);
             // The receiver mode is the state authority of an out-of-line method.
             AddMailHelper(key, actor, helper with { StateRead = true, StateWrite = mutable });
