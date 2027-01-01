@@ -681,6 +681,7 @@ internal static partial class AttoDurableKeyedActorsChecks
         Require(d.Closed.SequenceEqual(["new0", "new1"]), "its nodes are closed");
 
         var v2 = d.Load("v2");
+        Equal(AttoDeployRouteV1.InvalidArgument, d.Do(new AttoDeployChangeV1.Stage(v2, Drain: AttoDeployDrainV1.Cancel)).Status, "no drain policy");
         Equal(new(AttoDeployRouteV1.Ok), d.Do(new AttoDeployChangeV1.Stage(v2)), "stage");
         Equal(AttoDeployRouteV1.Busy, d.Stage("v2").Status, "one at a time");
         Equal(new(1, 0, null, v2, 8, 0, 0, 0, null), target.State(), "staged, and the epoch stays");
