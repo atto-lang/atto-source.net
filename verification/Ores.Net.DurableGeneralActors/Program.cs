@@ -3,7 +3,8 @@
 // in several versions, compiled. Its state lists every message it handled, so a
 // message that was lost, repeated or reordered shows in what it sends.
 // gauge.atto keeps enums, and shelf.atto arrays.
-// Arguments: [kills [seed]], or a part of the names of the checks to run
+// Arguments: [kills [seed]], or a part of the names of the checks to run.
+// `crash FILE` is for tests/saved_actor_host_v1.mjs of atto-source.llvm, whose own host uses the same file in turn.
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using Ores.Net.Runtime.Deploy;
@@ -14,6 +15,8 @@ using Resume = Ores.Net.Runtime.Deploy.AttoDurableResumeV1;
 
 if (args is ["--child", var file, var log, var messages, var versions])
     await Checks.ChildAsync(file, log, int.Parse(messages), versions);
+else if (args is ["crash", var shared])
+    await Checks.ShareAsync(shared);
 else if (args is [var only] && !int.TryParse(only, out _))
     await Checks.RunAsync(0, 0, only);
 else
@@ -601,6 +604,21 @@ internal static class Checks
             await h.Table.MoveAsync(n % 4, owner == "a" ? "b" : "a", epoch);
         }
         await h.RunAllAsync();
+    }
+
+    /// <summary>Tells messages and runs them until it is killed. It says which it tries, and which were accepted.</summary>
+    internal static async Task ShareAsync(string file)
+    {
+        using var says = new StreamWriter(Console.OpenStandardOutput()) { AutoFlush = true };
+        await using var h = await Host.OpenAsync(file, V1);
+        for (var i = 0; i < 5; i++) h.Table.Resume("k" + i, Resume.Retry);
+        for (var n = 0;; n++) {
+            var (key, text) = ($"k{n % 5}", $"{n / 5}");
+            says.Write($"?{key} {text}\n");
+            Require(await h.Table.TellAsync(key, text, text) is Durable.Ok or Durable.Duplicate, "accepted");
+            says.Write($"{key} {text}\n");
+            if (n % 3 == 0) Require(await h.RunAllAsync() is null, "no key stops");
+        }
     }
 
     internal static async Task RunAsync(int kills, int seed, string only = "")
