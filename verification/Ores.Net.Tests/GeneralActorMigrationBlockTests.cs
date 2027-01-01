@@ -69,7 +69,7 @@ internal static class GeneralActorMigrationBlockTests
             downgrade to (bool open, String title) as |cur, s| -> { s.title = cur.label; drop! cur.total; }
             """), "built[0] = values[2];");
         Writes(Accepted("""
-            let Mode mode = Mode.Idle; let Shape shape = Shape.Dot; let ActorRef<Sink> sink;
+            state { let Mode mode = Mode.Idle; let Shape shape = Shape.Dot; let ActorRef<Sink> sink; }
             init(ActorRef<Sink> to): void using state.write {
               self.handle_state(critical-write |s| -> { s.sink = to; }); return;
             }
