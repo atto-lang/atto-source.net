@@ -51,9 +51,10 @@ public static partial class OresStructuredParser
         for (int at = 1; at + 1 < tokens.Count; at++)
         {
             string word = tokens[at].Text, next = tokens[at + 1].Text, before = tokens[at - 1].Text;
-            bool operand = next.Length != 0 && (char.IsAsciiLetter(next[0]) || next[0] == '_') && next is not ("is" or "eq" or "neq" or "of" or "in" or "as" or "do" or "then" or "over");
+            bool operand = next.Length != 0 && (char.IsAsciiLetter(next[0]) || next[0] == '_') && next is not ("is" or "eq" or "neq" or "of" or "in" or "as" or "do" or "then" or "over" or "and" or "or" or "xor");
             if (operand && (word is "throw" or "raise" && before is ";" or "{" or "}" or "do" or "then" or "else" or "fi" or "done" or "end" or "->" ||
-                word == "trap" && before is "=" or "<-" or "(" or "," or "return" or "->" or "{" or ";" or "over"))
+                word == "trap" && before is "=" or ":=" or "<-" or "(" or "[" or "," or "?" or ":" or "return" or "->" or "{" or "}" or ";" or "do" or "then" or "else" or
+                    "over" or "match" or "if" or "not" or "and" or "or" or "xor" or "!" or "&&" or "||" or "trap!"))
                 tokens[at] = tokens[at] with { Text = word + "!" };
         }
         return tokens;
@@ -3087,7 +3088,7 @@ public static partial class OresStructuredParser
             if (Take("trap!"))
             {
                 borrowObserver?.Unavailable("trapped result requires checked success and exception edges");
-                return ReadTrapExpression();
+                return ReadTrapExpression(keepOption: Take("?"));
             }
             if (Take("try"))
             {
