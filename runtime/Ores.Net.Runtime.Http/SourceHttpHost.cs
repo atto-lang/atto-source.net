@@ -56,28 +56,18 @@ public sealed class SourceHttpEnvironment
     internal static readonly AsyncLocal<bool> Cleaning = new();
     internal static readonly TimeSpan CleanupTime = TimeSpan.FromSeconds(5);
     private readonly CancellationTokenSource _cleanup = new();
-    // The tasks of main, which end with it. Its actors first finish their mail.
-    private readonly CancellationTokenSource _taskCleanup = new();
-    private SocketReadinessReactor.Watch? _cleanupLimit, _taskCleanupLimit;
+    private SocketReadinessReactor.Watch? _cleanupLimit;
     private int _cleanupLimited;
     private void LimitCleanup()
     {
         if (Interlocked.Exchange(ref _cleanupLimited, 1) != 0) return;
-        _cleanup.Token.Register(_taskCleanup.Cancel);
         _cleanupLimit = _reactor.TryTimer(CleanupTime, _ => _cleanup.Cancel());
         if (_cleanupLimit is null) _cleanup.CancelAfter(CleanupTime);
-    }
-    /// <summary>main is over, and only the cleanup of its tasks still runs.</summary>
-    internal void EndMain(bool failed)
-    {
-        if (failed) { FailMain(); return; }
-        _taskCleanupLimit = _reactor.TryTimer(CleanupTime, _ => _taskCleanup.Cancel());
-        if (_taskCleanupLimit is null) _taskCleanup.CancelAfter(CleanupTime);
     }
     private readonly SourceThreads _threads = new(ReadCount("ATTO_THREADS", 0, SourceThreads.MaximumLimit) ?? 0);
     internal static SourceThreads Threads => CurrentProcess()._threads;
     internal static CancellationToken? CleanupCancellation => CurrentEnvironment.Value is not { } environment ? null
-        : SourceMailActorRef.Running is { } actor ? actor.Cleaning(environment._cleanup.Token) : environment._taskCleanup.Token;
+        : SourceMailActorRef.Running is { } actor ? actor.Cleaning(environment._cleanup.Token) : environment._cleanup.Token;
     internal static void ReportLine(string text) => _ = CurrentEnvironment.Value?._stderr?.WriteLineAsync(text, default);
     private long _nextTaskIdentity;
     private readonly List<SourceHttpListener> _listeners = [];
@@ -416,7 +406,6 @@ public sealed class SourceHttpEnvironment
             finally
             {
                 if (environment._cleanupLimit is { } limit) reactor.Cancel(limit);
-                if (environment._taskCleanupLimit is { } taskLimit) reactor.Cancel(taskLimit);
                 ExceptionDispatchInfo? failure = null;
                 IDisposable[] resources;
                 lock (environment._processResources)
@@ -458,7 +447,7 @@ public sealed class SourceHttpEnvironment
 
     // Nobody waits for the actors any more: their receives are cancelled, clean
     // up, and then tear_down runs, all within the time of a cleanup.
-    private void FailMain()
+    internal void FailMain()
     {
         _mainFailed = _interrupted = true;
         LimitCleanup();
@@ -912,7 +901,7 @@ public sealed class SourceHttpEnvironment
         return new SourceTaskScope();
     }
 
-    /// <summary>For the tasks of main: their cleanup has a limit, as the program ends with them.</summary>
+    /// <summary>For the tasks of main. When main fails, their cleanup has a limit.</summary>
     public static SourceTaskScope OpenMainScope() => new(main: CurrentProcess());
 
     /// <summary>For `task scope { }`: a failed task stops the code inside.</summary>
