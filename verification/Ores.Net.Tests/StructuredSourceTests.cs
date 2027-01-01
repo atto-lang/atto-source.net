@@ -115,6 +115,19 @@ internal static class StructuredSourceTests
         }
         Require(OresStructuredParser.ParseStrictConditionals(accepted).Body.Count == 3,
             "strict canonical negated conditional fixture");
+        // One elif closes with the same fi, in statements and in values.
+        foreach (string body in new[]
+        {
+            "if false do return 1; elif true do return 42; else return 7; fi",
+            "if false do return 1; elif true do return 42; else do return 7; fi",
+            "do if false then return 1; elif true then return 42; else return 7; fi",
+            "return if false then 1 elif true then 42 else 7 fi;",
+            "return if false then 1 else const int half = 21; half * 2; fi;",
+            "return if false then 1 else 5; 42 fi;"
+        })
+            Require(OresStructuredParser.ParseStrictConditionals("fnc main():int{" + body + "}").Body.Count == 1, body);
+        RejectFeature("fnc main():int{return if false then 1 elif true then 42 fi;}", "Expected 'else'");
+        RejectFeature("fnc main():int{return if true then const int a = 1; a else a fi;}", "Undefined local");
         RejectFeature("fnc main():int{if true then break; fi return 0;}",
             "break requires an enclosing loop");
         RejectFeature("fnc main():int{return ifnot false then break; else 3 fi;}",
