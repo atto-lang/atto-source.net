@@ -30,7 +30,7 @@ jobs:
       HEAD: ${{ github.event.pull_request.head.sha }}
       PART: ${{ matrix.part }}
       REPOSITORY_URL: ${{ github.server_url }}/${{ github.repository }}.git
-      TOOL_COMMIT: c527ea96dbd11e53c8c8db5f578e7a4e490a6f34
+      TOOL_COMMIT: 3ec20b1e7e07c63b46344518eae4b96893c72e03
     steps:
       # The workflow files of the merge result, which are the ones GitHub starts.
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
