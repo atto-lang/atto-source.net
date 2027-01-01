@@ -29,7 +29,11 @@ public sealed class SocketReadinessReactor : SharedReactorPool.IReactor, IDispos
     private readonly Socket _wakeReader;
     private readonly Socket _wakeWriter;
     private readonly int _capacity;
-    private readonly Dictionary<(Socket Socket, SelectMode Direction), Watch> _active = new();
+    private readonly Dictionary<Interest, Watch> _active = new();
+    // Null where only Select is available.
+    private readonly LinuxSocketInterest? _kernel;
+    // No watch ends before this, although the one that set it may be gone.
+    private long _earliest = long.MaxValue;
     private readonly HashSet<Watch> _timers = [];
     private readonly Dictionary<PosixProcessDescriptor, Watch> _processDescriptors = [];
     private readonly Queue<(Watch Watch, SocketReadiness Outcome)> _ready = new();
@@ -56,8 +60,19 @@ public sealed class SocketReadinessReactor : SharedReactorPool.IReactor, IDispos
     private bool _disposed;
     private Exception? _failure;
 
+    private readonly struct Interest(Socket socket, SelectMode direction) : IEquatable<Interest>
+    {
+        private readonly Socket _socket = socket;
+        private readonly SelectMode _direction = direction;
+        public bool Equals(Interest other) => ReferenceEquals(_socket, other._socket) && _direction == other._direction;
+        public override bool Equals(object? other) => other is Interest interest && Equals(interest);
+        public override int GetHashCode() =>
+            System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(_socket) * 2 + (_direction == SelectMode.SelectRead ? 0 : 1);
+    }
+
     public sealed class Watch
     {
+        internal LinuxSocketInterest.Entry? Interest;
         internal readonly Socket? Socket;
         internal readonly PosixProcessDescriptor? ProcessDescriptor;
         internal readonly SelectMode Direction;
@@ -97,6 +112,7 @@ public sealed class SocketReadinessReactor : SharedReactorPool.IReactor, IDispos
             catch { _wakeWriter.Dispose(); throw; }
         }
         catch { _wakeReader.Dispose(); throw; }
+        _kernel = LinuxSocketInterest.TryCreate(_wakeReader);
     }
 
     // ---- One reactor for each carrier. ----
@@ -169,11 +185,13 @@ public sealed class SocketReadinessReactor : SharedReactorPool.IReactor, IDispos
         {
             if (_closed || _failure is not null ||
                     _active.Count + _timers.Count + _processDescriptors.Count + _ready.Count + _delivering >= _capacity ||
-                    _active.ContainsKey((socket, direction))) return null;
+                    _active.ContainsKey(new(socket, direction))) return null;
             watch = new Watch(socket, direction, expiry, publish);
-            _active.Add((socket, direction), watch);
+            _active.Add(new(socket, direction), watch);
+            _earliest = Math.Min(_earliest, expiry);
+            if (_kernel is not null && !_kernel.TryArm(watch)) CompleteLocked(watch, SocketReadiness.Closed);
         }
-        Wake();
+        WakeOthers();
         return watch;
     }
 
@@ -197,8 +215,9 @@ public sealed class SocketReadinessReactor : SharedReactorPool.IReactor, IDispos
                 return null;
             watch = new Watch(null, SelectMode.SelectRead, expiry, publish);
             _timers.Add(watch);
+            _earliest = Math.Min(_earliest, expiry);
         }
-        Wake();
+        WakeOthers();
         return watch;
     }
 
@@ -322,7 +341,7 @@ public sealed class SocketReadinessReactor : SharedReactorPool.IReactor, IDispos
         {
             if (_closed) return SocketReadiness.Closed;
             if (_failure is not null) return SocketReadiness.Failed;
-            if (_active.ContainsKey((socket, direction)))
+            if (_active.ContainsKey(new(socket, direction)))
                 throw new InvalidOperationException("Socket direction already has a readiness owner");
             return null;
         }
@@ -442,14 +461,18 @@ public sealed class SocketReadinessReactor : SharedReactorPool.IReactor, IDispos
         return socket.Send(buffer, SocketFlags.None, out error);
     }
 
-    public bool Cancel(Watch watch)
+    public bool Cancel(Watch watch) => Cancel(watch, wake: true);
+
+    /// <summary>Without <paramref name="wake"/> the carrier publishes the end at
+    /// its next poll, which is at most one bounded wait away.</summary>
+    internal bool Cancel(Watch watch, bool wake)
     {
         ArgumentNullException.ThrowIfNull(watch);
         lock (_gate)
         {
             if (!CompleteLocked(watch, SocketReadiness.Cancelled)) return false;
         }
-        Wake();
+        if (wake) WakeOthers();
         return true;
     }
 
@@ -481,10 +504,11 @@ public sealed class SocketReadinessReactor : SharedReactorPool.IReactor, IDispos
         }
         else
         {
-            var key = (watch.Socket, watch.Direction);
+            var key = new Interest(watch.Socket, watch.Direction);
             if (!_active.TryGetValue(key, out Watch? current) || !ReferenceEquals(current, watch))
                 return false;
             _active.Remove(key);
+            LinuxSocketInterest.Forget(watch);
         }
         _ready.Enqueue((watch, outcome));
         return true;
@@ -493,7 +517,10 @@ public sealed class SocketReadinessReactor : SharedReactorPool.IReactor, IDispos
     private void CompleteAllLocked(SocketReadiness outcome)
     {
         foreach (Watch watch in _active.Values)
+        {
+            LinuxSocketInterest.Forget(watch);
             _ready.Enqueue((watch, outcome));
+        }
         _active.Clear();
         foreach (Watch timer in _timers)
             _ready.Enqueue((timer, outcome));
@@ -501,6 +528,13 @@ public sealed class SocketReadinessReactor : SharedReactorPool.IReactor, IDispos
         foreach (Watch descriptor in _processDescriptors.Values)
             _ready.Enqueue((descriptor, outcome));
         _processDescriptors.Clear();
+    }
+
+    // The carrier of this reactor is not waiting in it while it runs this, and
+    // its next poll sees what was registered or completed under the gate.
+    private void WakeOthers()
+    {
+        if (!ReferenceEquals(ActorDispatchDomains.CurrentReactor, this)) Wake();
     }
 
     public void Wake()
@@ -571,9 +605,12 @@ public sealed class SocketReadinessReactor : SharedReactorPool.IReactor, IDispos
             // sends, or this sees the latch.
             if (mayWait) Interlocked.Exchange(ref _parked, 1);
             bool notified = Interlocked.Exchange(ref _wakePending, 0) != 0;
-            _pollSnapshot.AddRange(_active.Values);
-            _pollSnapshot.AddRange(_timers);
-            _pollSnapshot.AddRange(_processDescriptors.Values);
+            if (_kernel is null)
+            {
+                _pollSnapshot.AddRange(_active.Values);
+                _pollSnapshot.AddRange(_timers);
+                _pollSnapshot.AddRange(_processDescriptors.Values);
+            }
             _pollProcessWatches.AddRange(_processDescriptors.Values);
             // A closed but still live reactor can park on its wake descriptor
             // after retiring pending completions. It admits no new watches.
@@ -581,12 +618,15 @@ public sealed class SocketReadinessReactor : SharedReactorPool.IReactor, IDispos
             if (wait > 0)
             {
                 long now = Stopwatch.GetTimestamp();
-                foreach (Watch watch in _pollSnapshot)
-                {
-                    double micros = Math.Max(0, (watch.Deadline - (double)now) * 1_000_000 / Stopwatch.Frequency);
-                    wait = (int)Math.Min(wait, Math.Ceiling(micros));
-                }
+                if (_kernel is not null) wait = Until(_earliest, now, wait);
+                else foreach (Watch watch in _pollSnapshot) wait = Until(watch.Deadline, now, wait);
             }
+        }
+        if (_kernel is not null)
+        {
+            PollKernel(_kernel, wait);
+            PublishReady();
+            return;
         }
 
         _pollReads.Add(_wakeReader);
@@ -658,6 +698,79 @@ public sealed class SocketReadinessReactor : SharedReactorPool.IReactor, IDispos
         PublishReady();
     }
 
+    private static int Until(long deadline, long now, int wait) => (int)Math.Min(wait,
+        Math.Ceiling(Math.Max(0, (deadline - (double)now) * 1_000_000 / Stopwatch.Frequency)));
+
+    private void PollKernel(LinuxSocketInterest kernel, int wait)
+    {
+        foreach (Watch watch in _pollProcessWatches)
+        {
+            SocketReadiness outcome = watch.ProcessDescriptor!.ProbeReadiness();
+            if (outcome == SocketReadiness.Retry) continue;
+            _processReadiness.Add(watch, outcome);
+            wait = 0;
+        }
+        int count = kernel.Harvest((wait + 999) / 1000);
+        int error = count < 0 ? System.Runtime.InteropServices.Marshal.GetLastPInvokeError() : 0;
+        // As after Select: this carrier now looks at its queue before it waits again.
+        Volatile.Write(ref _parked, 0);
+        Interlocked.Exchange(ref _wakePending, 0);
+        foreach (Watch watch in _pollProcessWatches)
+        {
+            if (_processReadiness.ContainsKey(watch)) continue;
+            SocketReadiness outcome = watch.ProcessDescriptor!.ProbeReadiness();
+            if (outcome != SocketReadiness.Retry) _processReadiness.Add(watch, outcome);
+        }
+        long now = Stopwatch.GetTimestamp();
+        bool woken = false;
+        lock (_gate)
+        {
+            if (count < 0)
+            {
+                _failure ??= new System.ComponentModel.Win32Exception(error, "Socket readiness wait failed");
+                CompleteAllLocked(SocketReadiness.Failed);
+                return;
+            }
+            foreach (var (watch, outcome) in _processReadiness) CompleteLocked(watch, outcome);
+            for (int index = 0; index < count; ++index)
+            {
+                LinuxSocketInterest.Entry? entry = kernel.Event(index, out uint state, out int descriptor, out bool wake);
+                woken |= wake;
+                if (entry is null) continue;
+                // The same order as below for Select. An error shows in the transfer itself.
+                bool failed = (state & LinuxSocketInterest.Urgent) != 0;
+                const uint ended = LinuxSocketInterest.Hangup | LinuxSocketInterest.Failed;
+                if (entry.Read is { } read && (failed || (state & (LinuxSocketInterest.Readable | ended)) != 0))
+                    CompleteLocked(read, failed ? SocketReadiness.Failed :
+                        read.Deadline <= now ? SocketReadiness.TimedOut : SocketReadiness.Ready);
+                if (entry.Write is { } write && (failed || (state & (LinuxSocketInterest.Writable | ended)) != 0))
+                    CompleteLocked(write, failed ? SocketReadiness.Failed :
+                        write.Deadline <= now ? SocketReadiness.TimedOut : SocketReadiness.Ready);
+                if (kernel.TryRearm(descriptor, entry)) continue;
+                if (entry.Read is { } lostRead) CompleteLocked(lostRead, SocketReadiness.Failed);
+                if (entry.Write is { } lostWrite) CompleteLocked(lostWrite, SocketReadiness.Failed);
+            }
+            if (_earliest <= now) ExpireLocked(now);
+        }
+        if (woken) DrainWake();
+    }
+
+    private void ExpireLocked(long now)
+    {
+        _earliest = long.MaxValue;
+        foreach (Watch watch in _active.Values) Consider(watch);
+        foreach (Watch watch in _timers) Consider(watch);
+        foreach (Watch watch in _pollSnapshot)
+            CompleteLocked(watch, watch.Socket is null ? SocketReadiness.Ready : SocketReadiness.TimedOut);
+        _pollSnapshot.Clear();
+
+        void Consider(Watch watch)
+        {
+            if (watch.Deadline <= now) _pollSnapshot.Add(watch);
+            else _earliest = Math.Min(_earliest, watch.Deadline);
+        }
+    }
+
     private void DrainWake()
     {
         Span<byte> buffer = stackalloc byte[32];
@@ -665,6 +778,8 @@ public sealed class SocketReadinessReactor : SharedReactorPool.IReactor, IDispos
         // readability for the next carrier poll rather than monopolize it.
         for (int i = 0; i < MaxPerPoll; ++i)
         {
+            // Asking first is much cheaper than the exception of an empty read.
+            if (_wakeReader.Available == 0) break;
             try { _wakeReader.Receive(buffer); }
             catch (SocketException failure) when (failure.SocketErrorCode == SocketError.WouldBlock) { break; }
         }
@@ -705,6 +820,7 @@ public sealed class SocketReadinessReactor : SharedReactorPool.IReactor, IDispos
             _closed = true;
         }
         foreach (SocketReadinessReactor member in OtherMembers()) member.Dispose();
+        _kernel?.Dispose();
         _wakeWriter.Dispose();
         _wakeReader.Dispose();
     }

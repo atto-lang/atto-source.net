@@ -379,7 +379,7 @@ public sealed class ActorHttpServer : IAsyncDisposable
                 SourceHttpSelection selected = await sourceExchange.Selection;
                 if (selected.Direct is { } direct)
                 {
-                    if (direct.Status is < 200 or > 599 || direct.ContentType.Any(c => c < ' ' || c > '~') ||
+                    if (direct.Status is < 200 or > 599 || direct.ContentType.AsSpan().ContainsAnyExceptInRange(' ', '~') ||
                         System.Text.Encoding.UTF8.GetByteCount(direct.Body) > _options.MaxResponseBytes)
                         throw new ArgumentException("Invalid supervisor HTTP response");
                     byte[] response = System.Text.Encoding.UTF8.GetBytes(direct.Body);

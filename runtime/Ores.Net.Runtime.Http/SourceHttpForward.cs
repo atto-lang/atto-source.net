@@ -35,7 +35,7 @@ internal sealed partial class SourceHttpClientHost
         HashSet<string>? replaced = null;
         foreach (var (name, value) in headers)
         {
-            if (name.Length == 0 || !name.All(Token) || value.Any(c => c < ' ' || c >= 127) ||
+            if (name.Length == 0 || !name.All(Token) || value.AsSpan().ContainsAnyExceptInRange(' ', '~') ||
                 (inbound is null ? TransportHeaders.Contains(name) : HopByHop.Owns(name)))
                 throw GuestResults.Throw(Error("HttpError", "Invalid HTTP request header"));
             if (inbound is not null) (replaced ??= new(StringComparer.OrdinalIgnoreCase)).Add(name);

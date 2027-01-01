@@ -1136,7 +1136,7 @@ internal sealed class SourceHttpMetadata(CarrierHttpConnection http, SourceStdou
     internal SourceStdout? Output { get; } = output;
     internal SourceHttpClientHost? Client { get; } = client;
     private static readonly UTF8Encoding StrictUtf8 = new(false, true);
-    internal string RequestId { get; } = Guid.NewGuid().ToString("D");
+    internal string RequestId { get; } = HostTokens.Next().ToString("D");
     internal long AdmittedNs { get; } = http.AdmittedNs;
     internal long HttpQueuedNs { get; set; }
     internal long AcceptReadyNs { get; set; }

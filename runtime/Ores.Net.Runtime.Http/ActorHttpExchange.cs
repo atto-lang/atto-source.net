@@ -189,7 +189,7 @@ internal sealed class HttpExchangeLease
         _runtime = runtime; _scheduler = scheduler; _http = http; _transitBody = body;
         _maxResponseBytes = maxResponseBytes; _cancellation = cancellation; _sourceMetadata = sourceMetadata;
         _transportReady = transportReady;
-        RequestId = sourceMetadata?.RequestId ?? Guid.NewGuid().ToString("D");
+        RequestId = sourceMetadata?.RequestId ?? HostTokens.Next().ToString("D");
         if (sourceMetadata is not null)
             foreach (var (name, value) in sourceMetadata.ResponseHeaders)
                 ValidateResponseHeader(_responseHeaders, name, value);
@@ -485,7 +485,7 @@ internal sealed class HttpExchangeLease
     private void ValidateResponse(int status, string contentType, string body)
     {
         if (status is < 200 or > 599 || string.IsNullOrWhiteSpace(contentType) ||
-            contentType.Any(c => c < ' ' || c > '~'))
+            contentType.AsSpan().ContainsAnyExceptInRange(' ', '~'))
             throw new ArgumentException("Invalid HTTP response metadata");
         if (Encoding.UTF8.GetByteCount(body) > _maxResponseBytes)
             throw new ArgumentOutOfRangeException(nameof(body), "HTTP response body limit exceeded");
@@ -812,7 +812,7 @@ internal sealed class HttpExchangeLease
             throw sourceValidation
                 ? GuestResults.Throw(new GuestError("ResourceLimitError", "HTTP response header budget exceeded"))
                 : new ArgumentOutOfRangeException(nameof(value), "HTTP response header budget exceeded");
-        if (value.Any(c => c is < ' ' or > '~'))
+        if (value.AsSpan().ContainsAnyExceptInRange(' ', '~'))
             throw sourceValidation
                 ? GuestResults.Throw(new GuestError("HttpError", "Invalid HTTP response header value"))
                 : new ArgumentException("Invalid HTTP response header value", nameof(value));

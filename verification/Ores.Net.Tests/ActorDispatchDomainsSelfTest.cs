@@ -9,6 +9,8 @@ internal static class ActorDispatchDomainsSelfTest
         RejectOversizedSchedulerConfiguration();
         IdleReactorCarrierReentersPollWithoutLaneDelay();
         CoalescedWakeSurvivesDroppedDatagram();
+        ReadinessFollowsTheSocketAndItsDeadline();
+        HostTokensAreRandomAndNeverRepeat();
         IdleCarrierServesSocketsOfABusyOne();
         RealReadinessAndActorDataUseTheSameCarrier();
         RealTcpAcceptReadWriteUseTheSameCarrier();
@@ -181,6 +183,129 @@ internal static class ActorDispatchDomainsSelfTest
             observation.Drain() == 1, "next wake epoch still publishes");
         reactor.Poll(false);
         Console.WriteLine("NET_COALESCED_SOCKET_WAKE_PASS burst=256 dropped=1 nested=1 full=1");
+    }
+
+    private static (Socket Near, Socket Far) Connected()
+    {
+        using var listener = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+        listener.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+        listener.Listen(1);
+        var far = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
+        far.Connect(listener.LocalEndPoint!);
+        Socket near = listener.Accept();
+        near.Blocking = false;
+        return (near, far);
+    }
+
+    // A wait reports the state of its own socket: both directions at once, data
+    // that an earlier wait left there, and never what belonged to an ended wait.
+    private static void ReadinessFollowsTheSocketAndItsDeadline()
+    {
+        using var reactor = new SocketReadinessReactor(256);
+        var seen = new List<string>();
+        SocketReadinessReactor.Watch Wait(Socket socket, SelectMode direction, string name, int milliseconds = 60_000) =>
+            reactor.TryWatch(socket, direction, TimeSpan.FromMilliseconds(milliseconds), outcome => seen.Add($"{name}:{outcome}"))
+                ?? throw new InvalidOperationException("watch refused: " + name);
+        void Expect(string expected, string label)
+        {
+            Require(SpinWait.SpinUntil(() => { reactor.Poll(true); return seen.Count != 0; }, TimeSpan.FromSeconds(5)), label + " arrives");
+            Quiet(expected, label);
+        }
+        void Quiet(string expected, string label)
+        {
+            for (int i = 0; i < 3; ++i) reactor.Poll(false);
+            string all = string.Join(",", seen);
+            seen.Clear();
+            Require(all == expected, $"{label}: {all}");
+        }
+        void Drain(Socket socket)
+        {
+            Span<byte> bytes = stackalloc byte[16];
+            Require(SpinWait.SpinUntil(() => socket.Available != 0, TimeSpan.FromSeconds(5)), "data to drain");
+            socket.Receive(bytes, SocketFlags.None, out _);
+        }
+
+        var (near, far) = Connected();
+        Wait(near, SelectMode.SelectRead, "read");
+        Wait(near, SelectMode.SelectWrite, "write");
+        Expect("write:Ready", "only the ready direction ends");
+        far.Send(new byte[] { 1 });
+        Expect("read:Ready", "the other direction still waits after that");
+        Wait(near, SelectMode.SelectRead, "left");
+        Expect("left:Ready", "data that nobody has read is still ready");
+        Drain(near);
+        SocketReadinessReactor.Watch idle = Wait(near, SelectMode.SelectRead, "idle");
+        Quiet("", "a drained socket is not ready");
+        Require(reactor.Cancel(idle), "cancel an idle wait");
+        Quiet("idle:Cancelled", "the cancelled wait ends once");
+        far.Send(new byte[] { 2 });
+        Drain(near);
+        for (int i = 0; i < 3; ++i) reactor.Poll(false);
+        Wait(near, SelectMode.SelectRead, "next");
+        Quiet("", "what came during no wait does not end the next one");
+
+        // A closed socket gives its number to the next one. Nothing else crosses over.
+        Require(reactor.Cancel(Wait(near, SelectMode.SelectWrite, "gone")), "cancel before closing");
+        var others = new List<(Socket Near, Socket Far)>();
+        far.Send(new byte[] { 3 });
+        Expect("gone:Cancelled,next:Ready", "the last wait of the old socket");
+        near.Dispose();
+        far.Dispose();
+        for (int i = 0; i < 40; ++i)
+        {
+            others.Add(Connected());
+            Wait(others[i].Near, SelectMode.SelectRead, "other" + i);
+        }
+        Quiet("", "a reused number starts without readiness");
+        others[17].Far.Send(new byte[] { 4 });
+        Expect("other17:Ready", "the event finds the socket that has the number now");
+        others[3].Far.Dispose();
+        Expect("other3:Ready", "the end of a stream is readable");
+
+        Wait(others[17].Near, SelectMode.SelectWrite, "first");
+        Expect("first:Ready", "write readiness next to many quiet sockets");
+        Drain(others[17].Near);
+        Wait(others[17].Near, SelectMode.SelectRead, "late", 30);
+        Require(reactor.TryTimer(TimeSpan.FromMilliseconds(90), outcome => seen.Add($"timer:{outcome}")) is not null, "timer admitted");
+        Expect("late:TimedOut", "the earliest deadline ends first");
+        Expect("timer:Ready", "the next deadline is still known");
+        if (OperatingSystem.IsLinux())
+        {
+            others[17].Near.Dispose();
+            Wait(others[17].Near, SelectMode.SelectRead, "closed");
+            Expect("closed:Closed", "a closed socket ends only its own wait");
+        }
+        Require(reactor.Failure is null && reactor.PendingCount == 38, "the quiet sockets still wait");
+        reactor.Close();
+        while (reactor.PendingCount != 0) reactor.Poll(false);
+        Require(seen.Count == 38 && seen.All(end => end.EndsWith(":Closed", StringComparison.Ordinal)), "closing ends every wait");
+        foreach (var pair in others) { pair.Near.Dispose(); pair.Far.Dispose(); }
+        Console.WriteLine("NET_SOCKET_READINESS_STATE_PASS");
+    }
+
+    private static void HostTokensAreRandomAndNeverRepeat()
+    {
+        var all = new System.Collections.Concurrent.ConcurrentDictionary<Guid, bool>();
+        Thread[] threads = [.. Enumerable.Range(0, 4).Select(_ => new Thread(() =>
+        {
+            for (int i = 0; i < 1000; ++i)
+            {
+                Guid token = HostTokens.Next();
+                if (token.Version == 4 && token.Variant is >= 8 and <= 11) all.TryAdd(token, true);
+            }
+        }))];
+        foreach (Thread thread in threads) thread.Start();
+        foreach (Thread thread in threads) thread.Join();
+        Require(all.Count == 4000, "every token is a different random identifier");
+        // Each free bit takes both values.
+        Span<byte> bytes = stackalloc byte[16], ones = stackalloc byte[16], zeros = stackalloc byte[16];
+        foreach (Guid token in all.Keys)
+        {
+            token.TryWriteBytes(bytes, bigEndian: true, out _);
+            for (int i = 0; i < 16; ++i) { ones[i] |= bytes[i]; zeros[i] |= (byte)~bytes[i]; }
+        }
+        for (int i = 0; i < 16; ++i)
+            Require((ones[i] & zeros[i]) == (i == 6 ? 0x0f : i == 8 ? 0x3f : 0xff), "token byte " + i);
     }
 
     // Each host carrier polls its own sockets. A long turn must not stop those.
