@@ -199,6 +199,8 @@ internal sealed partial class SourceHttpClientHost : IAsyncDisposable
     {
         internal Socket Socket { get; } = socket;
         internal long Created { get; } = Environment.TickCount64;
+        /// <summary>What one lease at a time reads from the origin.</summary>
+        internal byte[] Input { get; } = GC.AllocateUninitializedArray<byte>(8192, pinned: true);
         internal long IdleSince { get; set; }
         internal long IdleGeneration { get; set; }
         internal SocketReadinessReactor.Watch? Expiry { get; set; }
@@ -336,7 +338,8 @@ internal sealed partial class SourceHttpClientHost : IAsyncDisposable
         private readonly CancellationTokenRegistration _stopped;
         private readonly CarrierTransfer _transfer;
         private SocketReadinessReactor.Watch? _timer;
-        private readonly byte[] _input = new byte[8192];
+        // Of the connection, so that no request allocates it.
+        private byte[] _input => _connection!.Input;
         private int _begin, _end, _chunks;
         private bool _slot, _closed, _eof, _chunked, _closeDelimited, _connectionClose;
         private long _remaining, _received;
