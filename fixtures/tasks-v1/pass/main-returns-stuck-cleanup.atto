@@ -1,0 +1,18 @@
+// flags: --carriers 1
+// flags: --carriers 4
+// exit: 7
+// order: working | main done
+// never: cleaned
+// main returns while the cleanup of its task hangs: the cleanup is dropped at the limit.
+susp fnc work(): int {
+  susp defer { await process.sleep_async(600000); stdio.println("cleaned"); };
+  stdio.println("working");
+  await process.sleep_async(600000);
+  return 1;
+}
+pub susp fnc main(): int {
+  val w = task<int> { return await work(); };
+  await process.sleep_async(300);
+  stdio.println("main done");
+  return 7;
+}
