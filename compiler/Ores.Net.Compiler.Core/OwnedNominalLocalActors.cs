@@ -619,7 +619,20 @@ public static partial class OresStructuredParser
             return wanted is null || Current.Text == "." ? task : TaskReceipt(task, wanted);
         }
 
-        private Value ReadTrapExpression()
+        /// <summary>
+        /// A Result with the value of the operand or the error it threw. `trap` also takes an
+        /// Option apart: Some gives its value and None an Err. `trap!?` keeps the Option.
+        /// </summary>
+        private Value ReadTrapExpression(bool keepOption)
+        {
+            Value settled = ReadTrapped();
+            if (keepOption || settled.Type.Argument is not { Option: true } option) return settled;
+            NominalType present = option.Argument!;
+            return new Value(new NominalType("Result", present, ErrorValue), Access.Owned,
+                $"GuestTrap.Present<{TypeCode(present)}>({settled.Code})", Writable: true);
+        }
+
+        private Value ReadTrapped()
         {
             bool suspending = Current.Text is "await" or "readch";
             if (suspending && method!.ActorKey is { } actorKey && httpActors.TryGetValue(actorKey, out var actor) && actor.GeneralAsync)
@@ -712,6 +725,13 @@ public static partial class OresStructuredParser
                     {
                         try { return await body(); }
                         catch (Ores.Net.Runtime.GuestThrowSignal failure) { return GuestResult<T, Ores.Net.Runtime.GuestError>.Err(failure.Error); }
+                    }
+                    internal static GuestResult<T, Ores.Net.Runtime.GuestError> Present<T>(GuestResult<GuestOption<T>, Ores.Net.Runtime.GuestError> settled)
+                    {
+                        if (settled.IsErr()) return GuestResult<T, Ores.Net.Runtime.GuestError>.Err(settled.UnwrapErr());
+                        GuestOption<T> value = settled.Unwrap();
+                        return value.IsSome() ? GuestResult<T, Ores.Net.Runtime.GuestError>.Ok(value.Unwrap())
+                            : GuestResult<T, Ores.Net.Runtime.GuestError>.Err(Ores.Net.Runtime.GuestResults.CreateError("value is None", "NoneError"));
                     }
                 }
                 """);
