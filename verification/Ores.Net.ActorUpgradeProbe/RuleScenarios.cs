@@ -1,7 +1,6 @@
 // Compares a live actor that waits to change its code with the shared rules,
 // `upgrade_wait` and `upgrade_send` of atto-common-source (atto-spec chapter
-// 27, rules 10 to 13). LLVM and Java test the same situations. This backend
-// always rolls back when the time is over, so the answer CANCEL is not tested.
+// 27, rules 10 to 13). LLVM and Java test the same situations.
 internal static class RuleScenarios
 {
     private static readonly string[] Waits = ["SWITCH", "WAIT", "STAY", "CANCEL"], Sends = ["ADMIT", "FULL", "CLOSED"];
@@ -22,11 +21,12 @@ internal static class RuleScenarios
          // Old mail stays queued only behind a receive that holds a serial actor.
          from old in program == "desk" && running == 1 ? new[] { 0, 1, 2 } : [0]
          from late in running == 0 ? new[] { false } : [false, true]
-         select ($"shared rules: {program} to {program}{next}, {running} receives, {old} old messages{(late ? ", too late" : "")}", program,
-             (Func<App, Func<string, string>, string, Task>)((app, image, images) => Waiting(app, image(program + next), images, program == "desk", running, old, late))))
+         from cancel in late ? new[] { false, true } : [false]
+         select ($"shared rules: {program} to {program}{next}, {running} receives, {old} old messages{(late ? ", too late" : "")}{(cancel ? ", gives way" : "")}", program,
+             (Func<App, Func<string, string>, string, Task>)((app, image, images) => Waiting(app, image(program + next), images, program == "desk", running, old, late, cancel))))
         .Append(("shared rules: sends to a waiting actor", "desk", Sending));
 
-    private static async Task Waiting(App app, string path, string images, bool serial, int running, int old, bool late)
+    private static async Task Waiting(App app, string path, string images, bool serial, int running, int old, bool late, bool cancel)
     {
         string next = await app.Load(path);
         long desk = (await app.Actor("Desk")).Id;
@@ -35,13 +35,15 @@ internal static class RuleScenarios
         for (int i = 0; i < old; i++) app.Send("old" + i);
         if (old > 0) await app.Queued("Desk", old);
 
-        Task<string> upgrade = app.Publish(desk, next, 0, drain: late ? 300 : 30000);
+        Task<string> upgrade = app.Publish(desk, next, 0, drain: late ? 300 : 30000, cancel);
         // A message from now on must wait, unless the actor switches at once.
         while (!(await app.Actor("Desk")).Upgrading && !upgrade.IsCompleted) { }
         app.Send("add");
         string result = await upgrade;
         await app.Until("the last message is missing", () => app.Lines.Any(line => line.EndsWith(" add 7!", StringComparison.Ordinal)));
-        await app.Line("desk1 wakes", running);
+        string gaveWay = $"actor Desk changes its code late: receives cancelled={running} messages lost={old}";
+        if (!cancel) await app.Line("desk1 wakes", running);
+        else await app.Until("no report", () => app.Errors.Contains(gaveWay));
 
         // What the actor printed tells which code ran, and that no new code ran beside old code.
         string[] lines = [.. app.Lines.Where(line => line.StartsWith("desk", StringComparison.Ordinal))];
@@ -49,12 +51,13 @@ internal static class RuleScenarios
         string answer = result switch
         {
             "DrainTimeout 0" => "STAY",
+            "Committed 1" when app.Errors.Length != 0 => "CANCEL",
             "Committed 1" => waited ? "WAIT" : "SWITCH",
             _ => throw new Failed("upgrade: " + result)
         };
-        Scenarios.Same(answer, Ask(images, $"wait {old} {running} {(late ? 5 : 0)} 5 0", Waits), "answer");
+        Scenarios.Same(answer, Ask(images, $"wait {old} {running} {(late ? 5 : 0)} 5 {(cancel ? 1 : 0)}", Waits), "answer");
 
-        IEnumerable<string> expected = [.. Enumerable.Repeat("desk1 waits", running), .. Enumerable.Repeat("desk1 wakes", running),
+        IEnumerable<string> expected = cancel ? [.. Enumerable.Repeat("desk1 waits", running), "desk2 add 7!"] : [.. Enumerable.Repeat("desk1 waits", running), .. Enumerable.Repeat("desk1 wakes", running),
             .. Enumerable.Range(0, old).Select(i => "desk1 old old" + i), answer == "STAY" ? "desk1 add 7!" : "desk2 add 7!"];
         // An ordinary actor that keeps its code handles the next message while its receives are suspended.
         bool anyOrder = answer == "STAY" && !serial;

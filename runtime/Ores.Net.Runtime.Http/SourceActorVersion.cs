@@ -148,7 +148,22 @@ public sealed record SourceActorVersion(string Name, ActorKind Kind, bool Serial
 }
 
 /// <summary>The version that a rollout chose for a new actor.</summary>
-internal sealed record SourceActorStart(Func<SourceLocalActorContext, Task<SourceMailActorBehavior>> Factory, SourceActorVersion Version, TimeSpan Drain);
+internal sealed record SourceActorStart(Func<SourceLocalActorContext, Task<SourceMailActorBehavior>> Factory, SourceActorVersion Version, SourceActorDrain Drain);
+
+/// <summary>What actors gave up to change their code in time.</summary>
+internal sealed class SourceActorLosses
+{
+    private long _receives, _messages;
+    internal long Receives => Interlocked.Read(ref _receives);
+    internal long Messages => Interlocked.Read(ref _messages);
+    internal void Add(int receives, int messages) { Interlocked.Add(ref _receives, receives); Interlocked.Add(ref _messages, messages); }
+    internal void Clear() { Interlocked.Exchange(ref _receives, 0); Interlocked.Exchange(ref _messages, 0); }
+}
+
+/// <summary>What an actor may take to finish its old work.</summary>
+/// <param name="Cancel">Null if it keeps its code when the time is over. Otherwise
+/// it gives up what is left, which is counted here.</param>
+internal readonly record struct SourceActorDrain(TimeSpan Time, SourceActorLosses? Cancel = null);
 
 public enum SourceActorUpgradeOutcome
 {
@@ -157,8 +172,8 @@ public enum SourceActorUpgradeOutcome
     Refused,
     /// <summary>The actor changed since the operator last looked.</summary>
     StaleGeneration,
-    /// <summary>A suspended receive, or mail that only the old code can read, did
-    /// not finish in time. The old code stays and keeps its mail.</summary>
+    /// <summary>A suspended receive or its cleanup, or mail that only the old code can
+    /// read, did not finish in time. The old code stays and keeps its mail.</summary>
     DrainTimeout,
     /// <summary>The block failed on this actor's values. Code and state are the old ones.</summary>
     MigrationFailed,
@@ -209,11 +224,14 @@ public sealed class SourceActorOperator
     /// message up to the last one that the other code cannot read.</summary>
     /// <param name="generation">What <see cref="Actors"/> last showed for it.</param>
     /// <param name="drain">How long suspended receives and old mail may take.</param>
-    public Task<SourceActorUpgradeResult> UpgradeAsync(long actor, SourceActorVersion version, long generation, TimeSpan drain)
+    /// <param name="cancel">What happens then. False: the actor keeps its code. True: its
+    /// receives are cancelled, and mail that only the old code can read is lost. Their
+    /// cleanup has the same time once more.</param>
+    public Task<SourceActorUpgradeResult> UpgradeAsync(long actor, SourceActorVersion version, long generation, TimeSpan drain, bool cancel = false)
     {
         ArgumentNullException.ThrowIfNull(version);
         SourceMailActorRef? target = Volatile.Read(ref _environment)?.MailActors().FirstOrDefault(known => known.Id == actor);
-        return target?.UpgradeAsync(version, generation, drain) ??
+        return target?.UpgradeAsync(version, generation, new(drain, cancel ? new() : null)) ??
             Task.FromResult(new SourceActorUpgradeResult(SourceActorUpgradeOutcome.ActorEnded, generation, []));
     }
 }
