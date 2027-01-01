@@ -11,7 +11,7 @@ namespace Ores.Net.Runtime.Http;
 /// </code></summary>
 public struct SourceCleanup
 {
-    private bool _skipped, _cancelled, _entered, _priorShielded;
+    private bool _skipped, _cancelled, _failed, _unwinds, _entered, _priorShielded;
     private CancellationToken _prior;
 
     /// <summary>A panic, or a fault of the runtime, which ends an actor in the same way.</summary>
@@ -22,6 +22,7 @@ public struct SourceCleanup
     public bool Note(Exception failure)
     {
         _cancelled = failure is OperationCanceledException;
+        _failed = !_cancelled;
         _skipped = SourceMailActorRef.NotePanic(failure);
         return false;
     }
@@ -35,6 +36,7 @@ public struct SourceCleanup
     {
         if (SourceHttpEnvironment.CleanupCancellation is not { } token) return;
         _entered = true;
+        _unwinds = _failed && SourceMailActorRef.Unwind(true);
         _prior = SourceHttpEnvironment.TaskCancellation.Value;
         _priorShielded = SourceHttpEnvironment.Cleaning.Value;
         SourceHttpEnvironment.TaskCancellation.Value = token;
@@ -44,6 +46,7 @@ public struct SourceCleanup
     public readonly void Leave()
     {
         if (!_entered) return;
+        if (_unwinds) SourceMailActorRef.Unwind(false);
         SourceHttpEnvironment.TaskCancellation.Value = _prior;
         SourceHttpEnvironment.Cleaning.Value = _priorShielded;
     }
