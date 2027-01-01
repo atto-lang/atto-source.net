@@ -1,7 +1,7 @@
 // Dependency graphs of at most 62 slots. rows.get(i) holds the slots that slot i
 // reads, one bit for each. Nothing is allocated. The caller owns the rows and
 // decides what a slot stands for. A graph with a cycle is valid here;
-// alloc/dag_plan refuses it.
+// alloc.dag_plan refuses it.
 define module dag as
   pub fnc valid_mask(int count, int bits): bool {
     if count < 0 || count > 62 || bits < 0 do return false; fi

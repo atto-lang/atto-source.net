@@ -28,9 +28,9 @@ concurrency:
 
 jobs:
   shared-source:
-    uses: atto-lang/atto-common-source/.github/workflows/shared-stdlib-admission.yml@bb9e95d45cb4ce9a75d9291cdcf899584f2e941f
+    uses: atto-lang/atto-common-source/.github/workflows/shared-stdlib-admission.yml@08944878aae73494c9464f62ad14d3efd80bd914
     with:
-      tool_revision: 'bb9e95d45cb4ce9a75d9291cdcf899584f2e941f'
+      tool_revision: '08944878aae73494c9464f62ad14d3efd80bd914'
       require_lock: true
       compare_base: true
   native-source-modules:
