@@ -1994,7 +1994,8 @@ public static partial class OresStructuredParser
                 throw Error("RETURN", "callable requires its declared terminal return");
             if (startsTasks && asyncMethod && declaration.Suspend && (declaration.ActorKey is null || InMailActor) && !HandsOutFutures(declaration))
             {
-                (string before, string after) = OwnTasks("__task_scope");
+                (string before, string after) = OwnTasks("__task_scope",
+                    main: declaration is { Name: "main", Owner: null, ActorKey: null } && declaration.Unit == entryScope.Unit.Identity);
                 output.Insert(scopeOutput, before).Append(after);
             }
             Line(1, "}");
