@@ -1050,10 +1050,11 @@ public sealed class ActorRuntime : IDisposable, IAsyncDisposable
         => SendMailboxMessage(destination, payload);
 
     // Bounded in-process mailbox admission, not transport I/O.
-    internal void SendMailboxMessage(ActorRef destination, ReadOnlySpan<byte> payload)
-    {
-        ActorCell cell = Lookup(destination);
+    internal void SendMailboxMessage(ActorRef destination, ReadOnlySpan<byte> payload) =>
+        SendMailboxMessage(Lookup(destination), destination, payload);
 
+    private void SendMailboxMessage(ActorCell cell, ActorRef destination, ReadOnlySpan<byte> payload)
+    {
         lock (cell.Gate)
         {
             if (cell.Stopping || cell.Draining || !cell.Mailbox.Authorizes(destination))
@@ -1262,8 +1263,14 @@ public sealed class ActorRuntime : IDisposable, IAsyncDisposable
 
     // Statically bound capability-provider dispatch. This is the existing
     // bounded mailbox admission, not a socket send or asynchronous offload.
-    internal void PostHostMessage(ActorRef actor, ReadOnlySpan<byte> payload = default) =>
-        Send(actor, payload);
+    internal void PostHostMessage(ActorRef actor, ReadOnlySpan<byte> payload = default)
+    {
+        // The host continuation that posts this has the data of the next turn in
+        // its caches, so the turn stays on this carrier.
+        ActorCell cell = Lookup(actor);
+        if (_domains.CurrentLaneOf(cell.Kind) is >= 0 and var lane) Volatile.Write(ref cell.HomeLane, lane);
+        SendMailboxMessage(cell, actor, payload);
+    }
 
     internal SocketReadinessReactor TimerReactor(ActorKind kind) => _domains.TimerReactor(kind);
 

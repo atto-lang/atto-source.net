@@ -34,7 +34,19 @@ public sealed class HostContinuationScheduler : TaskScheduler, IDisposable
     // only while every reserved place is in use.
     private readonly Queue<Task> _overflow = new();
 
+    // What the running continuation queues itself. Its carrier runs that next,
+    // so that one chain of awaits needs no lock, no wake and no second carrier.
+    private const int LocalBudget = 32;
+    [ThreadStatic] private static HostContinuationScheduler? t_running;
+    [ThreadStatic] private static Queue<Task>? t_local;
+
     protected override void QueueTask(Task task)
+    {
+        if (ReferenceEquals(t_running, this)) (t_local ??= new()).Enqueue(task);
+        else Submit(task);
+    }
+
+    private void Submit(Task task)
     {
         lock (_gate)
         {
@@ -60,9 +72,32 @@ public sealed class HostContinuationScheduler : TaskScheduler, IDisposable
             if (!_overflow.TryDequeue(out Task? next)) --_pending;
             else if (!_submit(() => Execute(next))) orphan = next;
         }
-        TryExecuteTask(task);
+        RunChain(task);
         // The carrier pool closed: finish accepted work on this carrier.
         if (orphan is not null) Execute(orphan);
+    }
+
+    private void RunChain(Task task)
+    {
+        t_running = this;
+        try
+        {
+            TryExecuteTask(task);
+            for (int ran = 1; t_local is { Count: not 0 } local; ++ran)
+            {
+                Task next = local.Dequeue();
+                if (ran < LocalBudget || !TrySubmit(next)) TryExecuteTask(next);
+            }
+        }
+        finally { t_running = null; }
+    }
+
+    // A long chain goes back to the pool, so that it cannot keep sockets and
+    // actors from their turn. Work accepted here still runs after a disposal.
+    private bool TrySubmit(Task task)
+    {
+        try { Submit(task); return true; }
+        catch (InvalidOperationException) { return false; }
     }
 
     protected override bool TryExecuteTaskInline(Task task, bool taskWasPreviouslyQueued) => false;

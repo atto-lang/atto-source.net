@@ -50,6 +50,8 @@ public sealed class SocketReadinessReactor : SharedReactorPool.IReactor, IDispos
     // One pending notification is enough to interrupt a readiness snapshot.
     // The consumer—not the UDP drain—acknowledges it at the next snapshot.
     private int _wakePending;
+    // 1 from before a waiting poll reads the latch until its Select returns.
+    private int _parked;
     private bool _closed;
     private bool _disposed;
     private Exception? _failure;
@@ -460,6 +462,8 @@ public sealed class SocketReadinessReactor : SharedReactorPool.IReactor, IDispos
         // polling carrier has acknowledged the first. Keep the latch even
         // if the nonblocking UDP send fails due to a full socket buffer.
         if (Interlocked.CompareExchange(ref _wakePending, 1, 0) != 0) return;
+        // A poll that is not waiting yet finds the latch and does not wait.
+        if (Volatile.Read(ref _parked) == 0) return;
         try
         {
             ReadOnlySpan<byte> signal = stackalloc byte[] { 1 };
@@ -490,6 +494,7 @@ public sealed class SocketReadinessReactor : SharedReactorPool.IReactor, IDispos
             _writable.Clear();
             _failed.Clear();
             _processReadiness.Clear();
+            Volatile.Write(ref _parked, 0);
             Volatile.Write(ref _polling, 0);
         }
     }
@@ -515,6 +520,9 @@ public sealed class SocketReadinessReactor : SharedReactorPool.IReactor, IDispos
             // if the UDP datagram was dropped, an outstanding latch prevents
             // this poll from parking; the bounded wait covers a drop while
             // a poll is already parked.
+            // Announce the wait first: then either the producer sees it and
+            // sends, or this sees the latch.
+            if (mayWait) Interlocked.Exchange(ref _parked, 1);
             bool notified = Interlocked.Exchange(ref _wakePending, 0) != 0;
             _pollSnapshot.AddRange(_active.Values);
             _pollSnapshot.AddRange(_timers);
@@ -555,6 +563,10 @@ public sealed class SocketReadinessReactor : SharedReactorPool.IReactor, IDispos
                 wait = 0;
             }
             Socket.Select(_pollReads, _pollWrites, _pollErrors, wait);
+            // The notifications up to here have done their work: this carrier
+            // now looks at its queue and takes a new snapshot before it waits.
+            Volatile.Write(ref _parked, 0);
+            Interlocked.Exchange(ref _wakePending, 0);
             foreach (Watch watch in _pollProcessWatches)
             {
                 if (_processReadiness.ContainsKey(watch)) continue;

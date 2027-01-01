@@ -283,12 +283,15 @@ public sealed class ActorDispatchDomains : IDisposable
         ActorDispatchPool host = HostPool;
         host.ReserveHostContinuations(reservation);
         return new HostContinuationScheduler(reservation,
-            work => host.TryEnqueue(work, -1, out _, hostContinuation: true),
+            work => host.TryEnqueue(work, host.IsCurrentWorker ? CurrentLane : -1, out _, hostContinuation: true),
             () => host.ReleaseHostContinuations(reservation), host.Reactor);
     }
 
     /// <summary>The calling carrier's lane in its domain, or -1 off-carrier.</summary>
     public static int CurrentLane => ActorDispatchPool.CurrentLaneIndex;
+
+    /// <summary>The calling carrier's lane if it runs actors of this kind, or -1.</summary>
+    internal int CurrentLaneOf(ActorKind kind) => Pool(kind).IsCurrentWorker ? CurrentLane : -1;
 
     internal bool IsCurrentHostCarrier => HostPool.IsCurrentWorker;
 
@@ -374,7 +377,7 @@ public sealed class ActorDispatchDomains : IDisposable
         private SocketReadinessReactor? _ownedTimerReactor;
         private bool _ownedTimerReactorDisposed;
         private Exception? _reactorFailure;
-        private int _pollOwner;
+        private int _pollOwner; // lane index + 1
 
         private int _startedLanes;
         private int _queued;
@@ -557,7 +560,10 @@ public sealed class ActorDispatchDomains : IDisposable
             }
             // The poll lease is acquired before inspecting the ready queue;
             // a racing submission wakes the poller, including before entry.
-            if (Volatile.Read(ref _pollOwner) != 0) WakeReactor();
+            // Other carriers wait on their own queue, so a turn for one of
+            // them leaves the poller alone.
+            int owner = Volatile.Read(ref _pollOwner);
+            if (owner != 0 && (owner == placedLane + 1 || owner == probeLane?.Index + 1)) WakeReactor();
             return true;
         }
 
@@ -731,11 +737,12 @@ public sealed class ActorDispatchDomains : IDisposable
         private bool PollReactor(bool mayWait)
         {
             if (_reactor is null || ReactorFailure is not null || Closed ||
-                    Interlocked.CompareExchange(ref _pollOwner, 1, 0) != 0)
+                    Interlocked.CompareExchange(ref _pollOwner, t_currentLane!.Index + 1, 0) != 0)
                 return false;
             try
             {
-                bool waiting = mayWait && !Closed && QueuedTurns == 0;
+                // The wake above is only for this lane, so its own queue decides.
+                bool waiting = mayWait && !Closed && t_currentLane!.Queue.Count == 0;
                 if (_captureTopology)
                 {
                     Interlocked.Increment(ref _polls);
