@@ -87,7 +87,7 @@ public sealed class SourceTaskScope : IAsyncDisposable
         if (_closed) return ValueTask.CompletedTask;
         ISourceChildTask[] children = End();
         if (ReferenceEquals(SourceHttpEnvironment.TaskScope.Value, this)) SourceHttpEnvironment.TaskScope.Value = _parent;
-        if (children.Length != 0) _main?.EndMain(failed: _thrown is not (null or OperationCanceledException));
+        if (_thrown is not (null or OperationCanceledException)) _main?.FailMain();
         foreach (ISourceChildTask child in children) child.Cancel();
         return Abandoned || children.Length == 0 ? ValueTask.CompletedTask : new ValueTask(RetireAsync(children));
     }
