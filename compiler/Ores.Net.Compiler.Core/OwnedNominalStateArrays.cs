@@ -18,32 +18,31 @@ public static partial class OresStructuredParser
         private void RequireStateStore(Field state)
         {
             ValidateType(state.Type);
-            Class element = classes[state.Type.Argument!.Name];
-            if (element.Fields.Find(field => field.Type == Text) is { } text)
-                throw Error("STATE", $"an InvertedArray in actor state holds int, double, bool and plain enum fields; {text.Name} of {PlainName(element.Name)} is a String");
         }
 
-        private static string ToNumber(NominalType type, string code) => type == Int ? code : type == Double ? DoubleBits(code) : type == Bool ? $"{code} ? 1L : 0L" : code + ".Tag";
-        private string FromNumber(NominalType type, string code) => type == Int ? code : type == Double ? DoubleOfBits(code) : type == Bool ? code + " != 0" : $"new {TypeCode(type)}({code})";
+        // A column of the stored state holds numbers or text.
+        private static string StoredElement(NominalType type) => type == Text ? "string" : "long";
+        private static string ToNumber(NominalType type, string code) => type == Int || type == Text ? code : type == Double ? DoubleBits(code) : type == Bool ? $"{code} ? 1L : 0L" : code + ".Tag";
+        private string FromNumber(NominalType type, string code) => type == Int || type == Text ? code : type == Double ? DoubleOfBits(code) : type == Bool ? code + " != 0" : $"new {TypeCode(type)}({code})";
 
         /// <summary>How the state copies its arrays out and back in, for a restart or for another version of the program.</summary>
         private void EmitStateArrayCopies(Class state)
         {
             (Field Field, int At)[] arrays = [.. state.Fields.Select((field, at) => (field, at)).Where(item => StateArrayType(item.field.Type))];
             if (arrays.Length == 0) return;
-            Line(1, "protected override long[][] StoreArray(int field) => field switch");
+            Line(1, "protected override Array[] StoreArray(int field) => field switch");
             Line(1, "{");
             foreach (var (field, at) in arrays)
-                Line(2, $"{at} => {FieldIdentifier(field.Name)}.Store(" + (field.Type.Inverted ? "" : $"static value => {ToNumber(field.Type.Argument!, "value")}") + "),");
+                Line(2, $"{at} => {FieldIdentifier(field.Name)}.Store" + (field.Type.Inverted ? "(" : $"<{StoredElement(field.Type.Argument!)}>(static value => {ToNumber(field.Type.Argument!, "value")}") + "),");
             Line(2, "_ => base.StoreArray(field)");
             Line(1, "};");
-            Line(1, "protected override void LoadArray(int field, long[][] columns)");
+            Line(1, "protected override void LoadArray(int field, Array[] columns)");
             Line(1, "{");
             Line(2, "switch (field)");
             Line(2, "{");
             foreach (var (field, at) in arrays)
-                Line(3, $"case {at}: {FieldIdentifier(field.Name)} = {TypeCode(field.Type)}.Load(columns" +
-                    (field.Type.Inverted ? "" : $", static value => {FromNumber(field.Type.Argument!, "value")}") + "); break;");
+                Line(3, $"case {at}: {FieldIdentifier(field.Name)} = {TypeCode(field.Type)}.Load" +
+                    (field.Type.Inverted ? "(columns" : $"<{StoredElement(field.Type.Argument!)}>(columns, static value => {FromNumber(field.Type.Argument!, "value")}") + "); break;");
             Line(3, "default: base.LoadArray(field, columns); break;");
             Line(2, "}");
             Line(1, "}");
@@ -56,17 +55,18 @@ public static partial class OresStructuredParser
                 protected override int Count => items.Count;
                 protected override void Save() { saved.Clear(); saved.AddRange(items); }
                 protected override void Restore() { items.Clear(); items.AddRange(saved); }
-                internal long[][] Store(Func<T, long> number)
+                internal Array[] Store<TStored>(Func<T, TStored> stored)
                 {
-                    var column = new long[items.Count];
-                    for (int at = 0; at < column.Length; at++) column[at] = number(items[at]);
+                    var column = new TStored[items.Count];
+                    for (int at = 0; at < column.Length; at++) column[at] = stored(items[at]);
                     return [column];
                 }
-                internal static GuestArray<T> Load(long[][] columns, Func<long, T> value)
+                internal static GuestArray<T> Load<TStored>(Array[] columns, Func<TStored, T> value)
                 {
                     var result = new GuestArray<T>();
-                    result.items.EnsureCapacity(columns[0].Length);
-                    foreach (long number in columns[0]) result.items.Add(value(number));
+                    var column = (TStored[])columns[0];
+                    result.items.EnsureCapacity(column.Length);
+                    foreach (TStored stored in column) result.items.Add(value(stored));
                     return result;
                 }
             }
@@ -94,20 +94,21 @@ public static partial class OresStructuredParser
             foreach (Field field in fields) Line(2, $"Array.Copy({Saved(field)}, {Column(field)}, saved);");
             Line(2, "count = saved;");
             Line(1, "}");
-            Line(1, "internal long[][] Store()");
+            Line(1, "internal Array[] Store()");
             Line(1, "{");
-            Line(2, $"long[][] result = [{string.Join(", ", fields.Select(_ => "new long[count]"))}];");
+            for (int i = 0; i < fields.Length; i++) Line(2, $"var stored{i} = new {StoredElement(fields[i].Type)}[count];");
             Line(2, "for (int at = 0; at < count; at++)");
             Line(2, "{");
-            for (int i = 0; i < fields.Length; i++) Line(3, $"result[{i}][at] = {ToNumber(fields[i].Type, Column(fields[i]) + "[at]")};");
+            for (int i = 0; i < fields.Length; i++) Line(3, $"stored{i}[at] = {ToNumber(fields[i].Type, Column(fields[i]) + "[at]")};");
             Line(2, "}");
-            Line(2, "return result;");
+            Line(2, $"return [{string.Join(", ", fields.Select((_, i) => "stored" + i))}];");
             Line(1, "}");
-            Line(1, $"internal static {columns} Load(long[][] numbers)");
+            Line(1, $"internal static {columns} Load(Array[] columns)");
             Line(1, "{");
             Line(2, $"var result = new {columns}();");
-            Line(2, "for (int at = 0; at < numbers[0].Length; at++)");
-            Line(3, $"result.Add({string.Join(", ", fields.Select((field, i) => FromNumber(field.Type, $"numbers[{i}][at]")))});");
+            for (int i = 0; i < fields.Length; i++) Line(2, $"var stored{i} = ({StoredElement(fields[i].Type)}[])columns[{i}];");
+            Line(2, "for (int at = 0; at < stored0.Length; at++)");
+            Line(3, $"result.Add({string.Join(", ", fields.Select((field, i) => FromNumber(field.Type, $"stored{i}[at]")))});");
             Line(2, "return result;");
             Line(1, "}");
         }
