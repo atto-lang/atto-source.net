@@ -1121,7 +1121,7 @@ RejectDiagnostic(
     "isolated actor empty state schema");
 RejectDiagnostic(
     () => OresParser.Parse(
-        "define isolated actor Counter as state { let count: int = 0; } end"),
+        "define isolated actor Counter as let count: int = 0; end"),
     "Isolated actor requires sealed state",
     "isolated actor cannot fall back to legacy scalar fields");
 Require(OresParser.Parse(
