@@ -1631,7 +1631,20 @@ public static partial class OresStructuredParser
             expressionHeights.Add(node, height);
             return node;
         }
+        // Where the source assigns to a variable.
+        private readonly SortedSet<int> assignmentOffsets = [];
+        // A value conditional is pure in its condition and in both arms, taken or
+        // not, even for a variable local to an arm (atto-spec chapter 27). It ends
+        // at the current token and starts at `start`, or at `at` if that is first.
         private StructuredExpr CheckedConditional(int at, StructuredExpr test,
+            StructuredExpr yes, StructuredExpr no, int? start = null)
+        {
+            if (assignmentOffsets.GetViewBetween(start ?? at, Current.Offset).Count > 0)
+                throw new FormatException(
+                    $"E_IF_EFFECT: a value conditional cannot change a variable at offset {at}");
+            return BuildConditional(at, test, yes, no);
+        }
+        private StructuredExpr BuildConditional(int at, StructuredExpr test,
             StructuredExpr yes, StructuredExpr no)
         {
             int height = Math.Max(Height(test), Math.Max(Height(yes), Height(no))) + 1;
@@ -4012,6 +4025,7 @@ public static partial class OresStructuredParser
                 assigned = CheckedBinary(variableAt, op,
                     new StructuredRead(variableAt, binding.StorageName ?? variable, IrValueType.I64), assigned, IrValueType.I64);
             if (wrapped) Expect(")");
+            assignmentOffsets.Add(variableAt);
             return new StructuredSet(at, binding.StorageName ?? variable, assigned);
         }
         // The compatibility spelling remains a contextual type name. A value
@@ -4466,7 +4480,7 @@ public static partial class OresStructuredParser
                 conditionalOnly: true);
             if (yes.Type != no.Type)
                 throw new FormatException($"Conditional result types differ at offset {at}");
-            return CheckedConditional(at, test, yes, no);
+            return CheckedConditional(at, test, yes, no, expressionStart);
         }
         // A direct brace always commits to an explicit result block.
         // Single-result blocks require no new local lifetime or task writeback
@@ -4943,7 +4957,7 @@ public static partial class OresStructuredParser
                 index++;
                 var operand = Unary(depth + 1);
                 Require(operand, IrValueType.Bool, "Logical not requires bool");
-                return CheckedConditional(at, operand,
+                return BuildConditional(at, operand,
                     new StructuredBool(at, false), new StructuredBool(at, true));
             }
             if (Current.Text == "-")

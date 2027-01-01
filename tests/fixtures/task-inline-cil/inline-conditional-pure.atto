@@ -1,0 +1,27 @@
+fnc keyword(bool first): int {
+    let int count = 2;
+    val int value = if first then sync task<int> {
+        val int base = 38;
+        return base + count;
+    } else sync task<int> { return 40; } fi;
+    return value + count;
+}
+fnc ternary(bool first): int {
+    let int count = 0;
+    val Option<int> state = first ? Some(40) :
+        sync task<Option<int>> { return Some(40); };
+    count = 2;
+    return state.unwrap() + count;
+}
+fnc inside(): int {
+    let int count = 0;
+    val int value = sync task<int> { count = 2; return count eq 2 ? 40 : 1; };
+    val bool done = !sync task<bool> { let bool open = true; open = false; return open; };
+    guard done { return 1; }
+    return value + count;
+}
+pub fnc main(): int {
+    guard keyword(true) eq 42, keyword(false) eq 42,
+        ternary(true) eq 42, ternary(false) eq 42, inside() eq 42 { return 1; }
+    return 42;
+}

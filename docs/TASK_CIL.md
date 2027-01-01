@@ -69,17 +69,13 @@ The same statement-value gate now admits complete `let` assignment RHS tasks, in
 
 A complete runtime declaration or mutable assignment may use a top-level `and`/`&&` or `or`/`||` with an immediate inline task as its RHS. The skipped edge passes the original SSA environment and tested boolean; the evaluated edge passes the task-updated environment and resulting boolean. Typed join parameters preserve both Option tag and payload. The parser validates the final AST root and retains inherited write floors; parenthesized/nested short-circuit writeback, additional RHS operators, trap outlining and arbitrary expression contexts remain denied. The dual-lane suite exercises both truth values for AND and OR, scalar and tagged writes, and two additional diagnostic denials; prior short-circuit denials now target nested expressions outside the admitted subset. New exact-head CI required.
 
-### Bounded conditional statement writeback
+### Value conditionals do not change variables
 
-Complete runtime declaration or mutable assignment values may use keyword `if ... then ... else ... fi` (including ifnot/unless) with immediate complete sync-task arms. The parser owns the permission at the outer conditional's offset, validates the final AST, and retains inherited write floors. Branches have independent SSA environments, and LexicalContinuation joins result and mutable bindings, splitting closed Option tags and payloads. Untaken arms do not execute. Nested conditional writes, arithmetic arms, ternary writeback, pending awaits and cleanup remain denied. Both guest profiles target one scalar/Option four-way fixture plus three diagnostic denials. New exact-head execution required.
+A value conditional is pure in its condition and in both arms, whether or not an arm is taken ([atto-spec chapter 27](https://github.com/atto-lang/atto-spec/blob/main/spec/27-conditional-expression-modes.md#purity-of-value-conditionals)). This applies to `c ? a : b` and to `if c then a else b fi`. A `sync task` in one that assigns to a variable is rejected with `E_IF_EFFECT`, even if the variable is local to the task. Positions that never had permission to assign an outer variable still report `E_SYNC_TASK_WRITEBACK_UNSUPPORTED`. A task that only reads, or a conditional inside a task that assigns elsewhere, is accepted.
 
 ### Bounded match statement writeback
 
 Complete mutable assignment or runtime declaration values may use a value match with immediate semicolon-terminated sync-task arms. The parser grants permission only at the root match offset and verifies the resulting AST. Existing exhaustiveness, immutable binders, pure pattern/guard selection and per-arm environments remain intact. The lexical continuation joins the result plus outer mutable scalar and Option bindings; arm binders never escape. Subject, guard, nested arm expressions and inherited restricted scopes cannot publish writes. A four-path runtime fixture exercises guarded fallthrough and Option payload binders; four new diagnostic denials cover forbidden contexts. Exact-head execution required.
-
-### Bounded ternary statement writeback
-
-A complete runtime declaration or mutable assignment may also use `condition ? task-arm : task-arm` with immediate complete sync-task branches. The parser uses the statement entry offset and arm delimiters to grant permission; the final AST must still be the conditional root. Existing keyword conditional typed continuation joins apply unchanged, including closed Option tags and payloads. The false arm keeps the existing right-associative Conditional parser. Predicate, nested arithmetic, nonroot conditionals and inherited restricted scopes cannot publish writes. New four-path fixture and four denial fixtures are registered in both guest lanes. Exact-head execution pending.
 
 ### NativeAOT regression repair: prefix logical not
 
