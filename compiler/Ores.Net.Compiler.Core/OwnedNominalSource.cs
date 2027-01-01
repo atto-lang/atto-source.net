@@ -98,6 +98,12 @@ public static partial class OresStructuredParser
             _ = Ores.Net.Runtime.SourceWorkersPolicy.ChildLimit();
             sourceScopes = SplitModules(units);
             if (NeedsSharedMembers(units, sourceScopes)) sourceScopes = SplitModules(units = [.. units, .. SharedMemberUnits]);
+            // Some passes read the same units again.
+            if (NeedsPairs(sourceScopes) && !units.Any(unit => unit.Identity == PairUnitIdentity))
+            {
+                units = [.. units, PairUnit];
+                sourceScopes = [.. sourceScopes, new SourceScope(PairUnit, sourceScopes.Length, LexOwnedNominal(PairUnit.Source))];
+            }
             sourceUnits = units;
             sourceByIdentity = sourceScopes.ToDictionary(scope => scope.Unit.Identity, StringComparer.Ordinal);
             entryScope = sourceScopes.Single(scope => scope.Unit.Entry);
@@ -2670,11 +2676,12 @@ public static partial class OresStructuredParser
                 name = Name();
                 if (Take(":") || Take("as")) annotation = ReadType();
             }
-            bool arrow = Take("<-");
-            if (!arrow) Expect("=");
+            bool arrow = Take("<-"), pair = annotation is null && Current.Text == PairArrow;
+            if (!arrow && !pair) Expect("=");
             // `val pending = later(1);` keeps the call for a later `await`.
-            if (!arrow && annotation is null or { Future: true }) keptCallAt = index;
-            Value value = arrow ? ArrowValue(annotation) : Expression(expected: annotation);
+            if (!arrow && !pair && annotation is null or { Future: true }) keptCallAt = index;
+            // `const x := 5;` is `const x = x := 5;`.
+            Value value = arrow ? ArrowValue(annotation) : pair ? PairValue($"\"{name}\"", null) : Expression(expected: annotation);
             if (annotation is not null) value = TaskReceipt(value, annotation);
             RequireRetainableValue(value);
             NominalType type = annotation ?? value.Type;
@@ -2908,6 +2915,7 @@ public static partial class OresStructuredParser
             bool kept = precedence == 0 && keptCallAt == index;
             try
             {
+                if (precedence == 0 && AtPair) return PairLiteral(expected);
                 Value left = Prefix(argumentMode, awaitOperand);
                 EnsureReadable(left);
                 while (OperatorPriority(NominalOperator()) is int priority && priority > precedence)
@@ -3396,6 +3404,7 @@ public static partial class OresStructuredParser
                 return new Value(new NominalType(method.Owner), Access.Borrow, "this", selfBinding,
                     method.MutableReceiver);
             }
+            if (AtPairFactory) return PairFactory();
             string identifier = QualifierOrName();
             if (Current.Text == "{" && !scopes.Any(scope => scope.ContainsKey(identifier)) && classes.ContainsKey(currentScope.Canonical(identifier)))
                 return StructLiteral(currentScope.Canonical(identifier));
