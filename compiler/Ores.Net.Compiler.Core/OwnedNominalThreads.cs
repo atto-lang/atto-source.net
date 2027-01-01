@@ -47,7 +47,7 @@ public static partial class OresStructuredParser
         // Scalars, strings, and what is built only from them.
         private bool CrossesThreads(NominalType type, HashSet<string>? visited = null)
         {
-            if (type == Int || type == Bool || type == Text || type.Void) return true;
+            if (type == Int || type == Double || type == Bool || type == Text || type.Void) return true;
             visited ??= new(StringComparer.Ordinal);
             if (type.Product) return type.Elements.All(element => CrossesThreads(element, visited));
             if (type.Result) return CrossesThreads(type.Argument!, visited) && CrossesThreads(type.Error!, visited);
@@ -105,7 +105,7 @@ public static partial class OresStructuredParser
             Expect(",");
             NominalType parameter = entry.Parameters[0].Type, result = entry.Result;
             if (!CrossesThreads(parameter) || !CrossesThreads(result))
-                throw Error("THREAD", "E_THREAD: only int, bool, string and owned values built from them can move into or out of a thread");
+                throw Error("THREAD", "E_THREAD: only int, double, bool, string and owned values built from them can move into or out of a thread");
             Value argument = CheckArgument(Expression(expected: parameter), parameter, parameter.Copy ? ParameterMode.Value : ParameterMode.ImplicitTake);
             if (Current.Text != ")") throw Error("THREAD", "E_THREAD: thread.create takes a function and its one argument");
             Expect(")");

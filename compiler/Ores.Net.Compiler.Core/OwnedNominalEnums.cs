@@ -111,7 +111,7 @@ public static partial class OresStructuredParser
             foreach (var field in declared.Variants.SelectMany(variant => variant.Fields).ToArray())
             {
                 ValidateType(field.Type);
-                if (!EnumOwns(field.Type)) throw Error("TYPE", "enum fields are int, bool, String, an enum, an object, an interface, an Array, an Option, a Result or the ActorRef of a general actor");
+                if (!EnumOwns(field.Type)) throw Error("TYPE", "enum fields are int, double, bool, String, an enum, an object, an interface, an Array, an Option, a Result or the ActorRef of a general actor");
             }
             SwitchScope(outerScope, outerIndex);
             typeArguments = outerArguments;
@@ -338,7 +338,7 @@ public static partial class OresStructuredParser
                     else type = ReadSingleType();
                     // Whether an enum may own an object is checked once the classes are read.
                     if (type.Copy && !type.Scalar && !type.Enum && !IsMailActorReference(type) || type.Void)
-                        throw Error("TYPE", "enum fields are int, bool, String, an enum, an object, an interface, an Array, an Option, a Result or the ActorRef of a general actor");
+                        throw Error("TYPE", "enum fields are int, double, bool, String, an enum, an object, an interface, an Array, an Option, a Result or the ActorRef of a general actor");
                     if (++fieldCount > MaximumEnumFields) throw Error("LIMIT", "enum fields");
                     return type;
                 }
@@ -455,6 +455,7 @@ public static partial class OresStructuredParser
                 if (SavesActorFrames && declared.Plain) Line(1, $"public static {type} FromTag(long tag) => new(tag);");
                 foreach (var field in fields)
                     Line(1, $"internal {TypeCode(field.Type)} {field.Code} {{ get; init; }}{(field.Type == Text ? " = \"\";" : field.Type.ActorReference ? " = null!;" : "")}");
+                if (fields.Any(field => field.Type == Double)) EmitDoubleEquality(type, fields.Select(field => (field.Code, field.Type)));
                 if (!declared.Plain)
                 {
                     Line(1, "internal void Write(StringBuilder cells)");
@@ -588,6 +589,7 @@ public static partial class OresStructuredParser
 
         private string WriteCell(NominalType type, string code) =>
             type.Void ? "" :
+            type == Double ? $"GuestCells.Write(cells, {DoubleBits(code)});" :
             type == ErrorValue ? $"GuestCells.Write(cells, {code}.Parts());" :
             type == SendAckType ? $"GuestCells.Write(cells, {code}.Sequence);" :
             CodedError(type) ? $"GuestCells.Write(cells, {code}.Code); GuestCells.Write(cells, {code}.Message);" :
@@ -599,6 +601,7 @@ public static partial class OresStructuredParser
 
         private string ReadCell(NominalType type) =>
             type.Void ? "default" :
+            type == Double ? DoubleOfBits("GuestCells.ReadInt(ref cells)") :
             type == ErrorValue ? "Ores.Net.Runtime.GuestError.OfParts(GuestCells.ReadTexts(ref cells))" :
             type == SendAckType ? "new SourceSendAck(GuestCells.ReadInt(ref cells))" :
             CodedError(type) ? $"new {TypeCode(type)}(GuestCells.ReadInt(ref cells), GuestCells.ReadText(ref cells))" :
