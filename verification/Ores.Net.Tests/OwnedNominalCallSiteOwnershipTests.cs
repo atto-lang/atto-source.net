@@ -153,7 +153,7 @@ internal static class OwnedNominalCallSiteOwnershipTests
         // Nothing shows whether an implementation keeps a `rebind` parameter.
         Emit(Sink("rebind Item", keeps, "take! item"));
         Emit(Sink("rebind Item", reads, "take! item"));
-        Reject(Sink("rebind Item", reads, "item"), "OWNERSHIP");
+        Reject(Sink("rebind Item", reads, "item"), "OWNERSHIP", "through an interface, rebind parameter item always receives the value");
         // `mut` can be lent, so no implementation may keep it.
         Emit(Sink("mut Item", reads, "borrow! item"));
         Emit(Sink("mut Item", reads, "take! item"));
@@ -178,7 +178,7 @@ internal static class OwnedNominalCallSiteOwnershipTests
         foreach (string parameter in new[] { "rebind Item", "mut Item", "rebind mut Item" })
             Emit(Later(parameter, "take! a"));
         foreach (string parameter in new[] { "mut Item", "rebind mut Item" })
-            Reject(Later(parameter, "borrow! a"), "OWNERSHIP");
+            Reject(Later(parameter, "borrow! a"), "OWNERSHIP", "a loan to mut parameter item cannot cross a suspension");
         Emit(Later("rebind Item", "a"));
     }
 
