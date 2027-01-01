@@ -52,6 +52,10 @@ internal static class SharedLibraryImportTests
         {
             "import module deque from \"atto.alloc/deque\"; pub fnc main(): int { let mut items = deque.new_deque(4); items.push_back(42); return items.pop_back().unwrap(); }",
             "import fnc severity_name from \"atto.std/log\"; pub fnc main(): int { return severity_name(30) == \"INFO\" ? 42 : 1; }",
+            // The scalar compiler has older files with these three names.
+            "import module slice from \"atto.core/slice\"; import module iter from \"core/iter\"; import fnc identity from \"atto.core/identity\"; " +
+                "pub fnc main(): int { val Array<int> all = [40, 2]; return identity(slice.first_int(all, 0, 2).unwrap()) + iter.next_index(0, 2, 1, 2).unwrap(); }",
+            "import fnc identity from \"ores.core/identity\"; pub fnc main(): int { let mut items: Array<int> = [42]; return identity(items[0]); }",
             // The members of Option come from a library file too. They must stay when the program imports another.
             "import module deque from \"atto.alloc/deque\"; pub fnc main(): int { let mut items = deque.new_deque(4); return items.pop_back().unwrap_or(42); }",
             // Names with dots, with and without quotes, also of a file in a folder.
