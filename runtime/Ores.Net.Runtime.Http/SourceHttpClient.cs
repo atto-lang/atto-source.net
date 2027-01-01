@@ -7,7 +7,7 @@ namespace Ores.Net.Runtime.Http;
 
 // The root owns pool authority. Each request receives one exclusive socket
 // lease, physically retired before a pool slot is returned.
-internal sealed class SourceHttpClientHost : IAsyncDisposable
+internal sealed partial class SourceHttpClientHost : IAsyncDisposable
 {
     private readonly SocketReadinessReactor _reactor;
     private readonly HostContinuationScheduler _scheduler;
@@ -24,8 +24,9 @@ internal sealed class SourceHttpClientHost : IAsyncDisposable
         "Host", "Connection", "Content-Length", "Transfer-Encoding",
         "Keep-Alive", "Proxy-Connection", "TE", "Trailer", "Upgrade"
     };
-    private const int RootConnectionLimit = 256, RootOpeningLimit = 256;
-    // Same total decoded response body bound as the LLVM client.
+    // Waiting requests are bounded for each origin, and by the admission of the listener.
+    private const int RootConnectionLimit = 256, RootOpeningLimit = 8192, PoolWaiterLimit = 1024;
+    // Same total decoded bound as the LLVM client for a body that the guest reads.
     private const long MaxBodyBytes = 8 * 1024 * 1024;
 
     internal SourceHttpClientHost(SocketReadinessReactor reactor, HostContinuationScheduler scheduler, CancellationToken root)
@@ -38,7 +39,7 @@ internal sealed class SourceHttpClientHost : IAsyncDisposable
             if (!origin.StartsWith("http://", StringComparison.Ordinal)) throw new ArgumentException("Expected HTTP origin");
             string endpoint = SourceProcessLaunch.ParseEndpoint(origin[7..]);
             if (endpoint.EndsWith(":0", StringComparison.Ordinal) || connections is < 1 or > 64 ||
-                waiters is < 0 or > 128 || idle is < 1 or > 600000 || age < idle || age > 3600000 ||
+                waiters is < 0 or > PoolWaiterLimit || idle is < 1 or > 600000 || age < idle || age > 3600000 ||
                 timeout is < 1 or > 120000)
                 throw new ArgumentException("Invalid HTTP pool limits");
             lock (_gate)
@@ -57,7 +58,8 @@ internal sealed class SourceHttpClientHost : IAsyncDisposable
     }
 
     internal Task<SourceClientResponse> Request(string method, string url,
-        IReadOnlyList<KeyValuePair<string, string>> headers, SourceHttpMail? owner, CancellationToken cancellation)
+        IReadOnlyList<KeyValuePair<string, string>> headers, SourceHttpMail? owner, CancellationToken cancellation,
+        InboundRequest? inbound = null)
     {
         if (Interlocked.Increment(ref _opening) > RootOpeningLimit)
         {
@@ -68,7 +70,7 @@ internal sealed class SourceHttpClientHost : IAsyncDisposable
         {
             return Run(async () =>
             {
-                try { return await OpenAsync(method, url, headers, owner, cancellation); }
+                try { return await OpenAsync(method, url, headers, owner, cancellation, inbound); }
                 finally { Interlocked.Decrement(ref _opening); }
             });
         }
@@ -80,7 +82,8 @@ internal sealed class SourceHttpClientHost : IAsyncDisposable
     }
 
     private async Task<SourceClientResponse> OpenAsync(string method, string url,
-        IReadOnlyList<KeyValuePair<string, string>> headers, SourceHttpMail? owner, CancellationToken cancellation)
+        IReadOnlyList<KeyValuePair<string, string>> headers, SourceHttpMail? owner, CancellationToken cancellation,
+        InboundRequest? inbound)
     {
         Pool pool;
         string endpoint, target;
@@ -97,24 +100,14 @@ internal sealed class SourceHttpClientHost : IAsyncDisposable
                 if (_closed || !_pools.TryGetValue(endpoint, out pool!))
                     throw GuestResults.Throw(Error("HttpError", "Origin pool is not configured"));
             }
-            if (method is not ("GET" or "HEAD") || target.Length > 4096 || target.Any(c => c <= ' ' || c >= 127 || c == '#') ||
+            if (!(method is "GET" or "HEAD" || inbound is not null && method is "POST" or "PUT" or "PATCH" or "DELETE" or "OPTIONS") || target.Length > 4096 || target.Any(c => c <= ' ' || c >= 127 || c == '#') ||
                 headers.Count > 128)
                 throw new ArgumentException("Invalid HTTP request metadata");
         }
         catch (Exception error) when (error is ArgumentException or UnauthorizedAccessException)
         { throw GuestResults.Throw(Error("HttpError", error.Message)); }
 
-        var requestText = new StringBuilder($"{method} {target} HTTP/1.1\r\nHost: {endpoint}\r\n");
-        foreach (var header in headers)
-        {
-            if (header.Key.Length == 0 || !header.Key.All(Token) || header.Value.Any(c => c < ' ' || c >= 127) ||
-                TransportHeaders.Contains(header.Key))
-                throw GuestResults.Throw(Error("HttpError", "Invalid HTTP request header"));
-            if (header.Key.Length + header.Value.Length + requestText.Length > 8186)
-                throw GuestResults.Throw(Error("ResourceLimitError", "HTTP request headers exceed quota"));
-            requestText.Append(header.Key).Append(": ").Append(header.Value).Append("\r\n");
-        }
-        byte[] request = Encoding.ASCII.GetBytes(requestText.Append("\r\n").ToString());
+        byte[] request = RequestHead(method, endpoint, target, headers, inbound);
         var lease = new Lease(this, pool, owner, cancellation);
         try
         {
@@ -123,7 +116,7 @@ internal sealed class SourceHttpClientHost : IAsyncDisposable
                 if (_closed) throw new OperationCanceledException(_root);
                 _active.Add(lease);
             }
-            await lease.OpenAsync(endpoint, method, request);
+            await lease.OpenAsync(endpoint, method, request, inbound);
             cancellation.ThrowIfCancellationRequested();
             return new SourceClientResponse(lease);
         }
@@ -313,13 +306,15 @@ internal sealed class SourceHttpClientHost : IAsyncDisposable
         }
     }
 
-    internal sealed class Lease
+    internal sealed partial class Lease
     {
         private readonly SourceHttpClientHost _host;
         private readonly Pool _pool;
         private readonly SourceHttpMail? _owner;
         private readonly CancellationToken _caller;
         private readonly CancellationTokenSource _stop;
+        private readonly CancellationTokenRegistration _stopped;
+        private readonly CarrierTransfer _transfer;
         private SocketReadinessReactor.Watch? _timer;
         private readonly byte[] _input = new byte[8192];
         private int _begin, _end, _chunks;
@@ -332,12 +327,21 @@ internal sealed class SourceHttpClientHost : IAsyncDisposable
         private readonly object _closeGate = new();
         private Task? _explicitClose;
         internal long Status { get; private set; }
-        internal Dictionary<string, List<string>> Headers { get; } = new(StringComparer.OrdinalIgnoreCase);
+        /// <summary>Every field of the final response, in order and with its duplicates.</summary>
+        internal List<KeyValuePair<string, string>> Fields { get; } = [];
+        internal List<string> Values(string name)
+        {
+            var values = new List<string>();
+            foreach (var (key, value) in Fields) if (key.Equals(name, StringComparison.OrdinalIgnoreCase)) values.Add(value);
+            return values;
+        }
 
         internal Lease(SourceHttpClientHost host, Pool pool, SourceHttpMail? owner, CancellationToken caller)
         {
             _host = host; _pool = pool; _owner = owner; _caller = caller;
             _stop = CancellationTokenSource.CreateLinkedTokenSource(host._root, caller);
+            _transfer = new CarrierTransfer(host._reactor);
+            _stopped = _stop.Token.UnsafeRegister(static transfer => ((CarrierTransfer)transfer!).Cancel(), _transfer);
         }
 
         internal void ValidateOwner() => _owner?.ValidateHttpClientOwner();
@@ -351,23 +355,22 @@ internal sealed class SourceHttpClientHost : IAsyncDisposable
             return error;
         }
 
-        internal async Task OpenAsync(string endpoint, string method, byte[] request)
+        internal async Task OpenAsync(string endpoint, string method, byte[] request, InboundRequest? inbound)
         {
             await _operation.WaitAsync();
             try
             {
                 if (_closed) throw new OperationCanceledException(_caller);
-                await AcquireAsync(endpoint);
-                await WriteAsync(request);
-                await ReadHeadersAsync(method);
+                await AcquireAsync(endpoint, inbound);
+                await ExchangeAsync(method, request, inbound);
                 Publish();
             }
             finally { _operation.Release(); }
         }
 
-        private async Task AcquireAsync(string endpoint)
+        private async Task AcquireAsync(string endpoint, InboundRequest? inbound)
         {
-            _timer = _host._reactor.TryTimer(TimeSpan.FromMilliseconds(_pool.TimeoutMilliseconds),
+            _timer = _host._reactor.TryTimer(TimeSpan.FromMilliseconds(inbound?.Within(_pool.TimeoutMilliseconds) ?? _pool.TimeoutMilliseconds),
                 state => { if (state == SocketReadiness.Ready) try { _stop.Cancel(); } catch (ObjectDisposedException) { } });
             if (_timer is null) throw GuestResults.Throw(Error("ResourceLimitError", "HTTP timeout admission exhausted"));
             await _pool.EnterAsync(_stop.Token);
@@ -382,13 +385,8 @@ internal sealed class SourceHttpClientHost : IAsyncDisposable
                 int port = int.Parse(endpoint.AsSpan(10), CultureInfo.InvariantCulture);
                 if (!_host._reactor.BeginConnect(socket, new IPEndPoint(IPAddress.Loopback, port)))
                 {
-                    var ready = new TaskCompletionSource<SocketReadiness>(TaskCreationOptions.RunContinuationsAsynchronously);
-                    var watch = _host._reactor.TryWatch(socket, SelectMode.SelectWrite, Timeout.InfiniteTimeSpan,
-                        state => ready.TrySetResult(state)) ?? throw new IOException("HTTP connect readiness admission exhausted");
-                    using var registration = _stop.Token.Register(() => _host._reactor.Cancel(watch));
-                    SocketReadiness state = await ready.Task;
-                    _stop.Token.ThrowIfCancellationRequested();
-                    if (state != SocketReadiness.Ready || (int)socket.GetSocketOption(SocketOptionLevel.Socket, SocketOptionName.Error)! != 0)
+                    await _transfer.WaitAsync(socket, SelectMode.SelectWrite);
+                    if ((int)socket.GetSocketOption(SocketOptionLevel.Socket, SocketOptionName.Error)! != 0)
                         throw new IOException("HTTP origin connect failed");
                 }
             }
@@ -401,43 +399,31 @@ internal sealed class SourceHttpClientHost : IAsyncDisposable
             _retirement = _stop.Token.Register(() => _host.QueueRetirement(this));
         }
 
-        internal async Task WriteAsync(ReadOnlyMemory<byte> data)
-        {
-            while (!data.IsEmpty)
-            {
-                int count = await TransferAsync(data, true);
-                if (count == 0) throw new IOException("HTTP origin stopped accepting request");
-                data = data[count..];
-            }
-        }
-
-        private async Task<int> TransferAsync(ReadOnlyMemory<byte> bytes, bool write)
-        {
-            Socket socket = _connection!.Socket;
-            while (true)
-            {
-                _stop.Token.ThrowIfCancellationRequested();
-                var completion = new TaskCompletionSource<(SocketReadiness State, int Count)>(TaskCreationOptions.RunContinuationsAsynchronously);
-                void Publish(SocketReadiness state, int count) => completion.TrySetResult((state, count));
-                var watch = write
-                    ? _host._reactor.TryWrite(socket, bytes, Timeout.InfiniteTimeSpan, Publish)
-                    : _host._reactor.TryRead(socket, _input, Timeout.InfiniteTimeSpan, Publish);
-                if (watch is null) throw new IOException("HTTP client readiness admission exhausted");
-                using var registration = _stop.Token.Register(() => _host._reactor.Cancel(watch));
-                var result = await completion.Task;
-                _stop.Token.ThrowIfCancellationRequested();
-                if (result.State == SocketReadiness.Ready) return result.Count;
-                if (result.State != SocketReadiness.Retry) throw new IOException("HTTP origin socket failed");
-            }
-        }
-
-        private async Task<bool> FillAsync()
+        private async ValueTask<bool> FillAsync(bool expected = true)
         {
             if (_begin < _end) return true;
-            _begin = 0; _end = await TransferAsync(default, false);
+            _begin = 0; _end = 0;
+            _end = await _transfer.ReadAsync(_connection!.Socket, _input, expected);
             return _end != 0;
         }
-        private async Task<string> LineAsync(int limit)
+
+        // A whole line is nearly always there already.
+        private ValueTask<string> LineAsync(int limit)
+        {
+            ReadOnlySpan<byte> buffered = _input.AsSpan(_begin, _end - _begin);
+            int length = buffered.IndexOfAnyExceptInRange((byte)32, (byte)126);
+            while (length >= 0 && buffered[length] == 9)
+            {
+                int next = buffered[(length + 1)..].IndexOfAnyExceptInRange((byte)32, (byte)126);
+                length = next < 0 ? -1 : length + 1 + next;
+            }
+            if (length < 0 || length > limit || length + 1 >= buffered.Length || buffered[length] != 13 || buffered[length + 1] != 10)
+                return new(SlowLineAsync(limit));
+            _begin += length + 2;
+            return new(Encoding.ASCII.GetString(buffered[..length]));
+        }
+
+        private async Task<string> SlowLineAsync(int limit)
         {
             var line = new StringBuilder();
             while (await FillAsync())
@@ -457,6 +443,8 @@ internal sealed class SourceHttpClientHost : IAsyncDisposable
 
         internal async Task ReadHeadersAsync(string method)
         {
+            // The origin has only just got the request.
+            await FillAsync(expected: false);
             for (int interim = 0; ; ++interim)
             {
                 if (interim > 4) throw new IOException("Too many informational HTTP responses");
@@ -465,7 +453,7 @@ internal sealed class SourceHttpClientHost : IAsyncDisposable
                     !long.TryParse(statusLine.AsSpan(9, 3), NumberStyles.None, CultureInfo.InvariantCulture, out long status) ||
                     status is < 100 or > 599 || (statusLine.Length > 12 && statusLine[12] != ' '))
                     throw new IOException("Malformed HTTP response status");
-                Status = status; Headers.Clear();
+                Status = status; Fields.Clear();
                 int bytes = statusLine.Length + 2;
                 for (int fields = 0; ; ++fields)
                 {
@@ -476,26 +464,33 @@ internal sealed class SourceHttpClientHost : IAsyncDisposable
                     int colon = line.IndexOf(':');
                     if (colon <= 0 || !line[..colon].All(Token)) throw new IOException("Invalid HTTP response header");
                     string name = line[..colon], value = line[(colon + 1)..].Trim(' ', '\t');
-                    if (!Headers.TryGetValue(name, out var values)) Headers.Add(name, values = []);
-                    values.Add(value);
+                    Fields.Add(new(name, value));
                 }
                 if (status >= 200) break;
                 if (status == 101) throw new IOException("Protocol upgrade is unsupported");
             }
-            Headers.TryGetValue("Content-Length", out var lengths);
-            Headers.TryGetValue("Transfer-Encoding", out var coding);
-            if (lengths?.Count > 1 || coding?.Count > 1 || (lengths is not null && coding is not null))
-                throw new IOException("Ambiguous HTTP response framing");
-            if (coding is not null && !coding[0].Equals("chunked", StringComparison.OrdinalIgnoreCase))
+            string? length = null, coding = null;
+            foreach (var (name, value) in Fields)
+            {
+                if (name.Equals("Content-Length", StringComparison.OrdinalIgnoreCase))
+                    length = length is null ? value : throw new IOException("Ambiguous HTTP response framing");
+                else if (name.Equals("Transfer-Encoding", StringComparison.OrdinalIgnoreCase))
+                    coding = coding is null ? value : throw new IOException("Ambiguous HTTP response framing");
+                else if (name.Equals("Connection", StringComparison.OrdinalIgnoreCase))
+                    _connectionClose |= value.Split(',').Any(part => part.Trim().Equals("close", StringComparison.OrdinalIgnoreCase));
+            }
+            if (length is not null && coding is not null) throw new IOException("Ambiguous HTTP response framing");
+            if (coding is not null && !coding.Equals("chunked", StringComparison.OrdinalIgnoreCase))
                 throw new IOException("Unsupported HTTP transfer coding");
             _chunked = coding is not null;
-            _connectionClose = Headers.TryGetValue("Connection", out var connections) &&
-                connections.Any(value => value.Split(',').Any(part => part.Trim().Equals("close", StringComparison.OrdinalIgnoreCase)));
-            if (lengths is not null && !long.TryParse(lengths[0], NumberStyles.None, CultureInfo.InvariantCulture, out _remaining))
-                throw new IOException("Invalid HTTP response length");
-            if (method == "HEAD" || Status is 204 or 304) { _eof = true; return; }
-            if (_remaining > MaxBodyBytes) throw BodyLimit();
-            _closeDelimited = lengths is null && !_chunked;
+            if (length is not null)
+            {
+                if (!long.TryParse(length, NumberStyles.None, CultureInfo.InvariantCulture, out _remaining))
+                    throw new IOException("Invalid HTTP response length");
+                _declared = _remaining;
+            }
+            if (method == "HEAD" || Status is 204 or 304) { _eof = _bodyless = true; return; }
+            _closeDelimited = length is null && !_chunked;
             if (!_chunked && !_closeDelimited && _remaining == 0) _eof = true;
         }
 
@@ -528,29 +523,8 @@ internal sealed class SourceHttpClientHost : IAsyncDisposable
             if (_eof) return [];
             if (_chunked && _remaining == 0)
             {
-                string line = await LineAsync(1024);
-                int semicolon = line.IndexOf(';');
-                string size = semicolon < 0 ? line : line[..semicolon];
-                if (++_chunks > 32768 || size.Length == 0 || !long.TryParse(size, NumberStyles.AllowHexSpecifier,
-                    CultureInfo.InvariantCulture, out _remaining) || _remaining < 0)
-                    throw new IOException("Invalid HTTP chunk size");
-                if (_remaining == 0)
-                {
-                    int bytes = 0;
-                    for (int count = 0; ; ++count)
-                    {
-                        string trailer = await LineAsync(8192);
-                        bytes += trailer.Length + 2;
-                        if (count > 64 || bytes > 8192) throw new IOException("HTTP trailers exceed quota");
-                        if (trailer.Length == 0) break;
-                        int colon = trailer.IndexOf(':');
-                        if (colon <= 0 || !trailer[..colon].All(Token) ||
-                            trailer[..colon].Equals("Content-Length", StringComparison.OrdinalIgnoreCase) ||
-                            trailer[..colon].Equals("Transfer-Encoding", StringComparison.OrdinalIgnoreCase))
-                            throw new IOException("Invalid HTTP trailer field");
-                    }
-                    _eof = true; return [];
-                }
+                await NextChunkAsync(32768);
+                if (_eof) return [];
             }
             if (!_closeDelimited && _remaining > MaxBodyBytes - _received) throw BodyLimit();
             if (!await FillAsync())
@@ -576,6 +550,32 @@ internal sealed class SourceHttpClientHost : IAsyncDisposable
             return result;
         }
 
+        // Reads a size line, and everything after the last one.
+        private async ValueTask NextChunkAsync(int maximum)
+        {
+            string line = await LineAsync(1024);
+            int semicolon = line.IndexOf(';');
+            ReadOnlyMemory<char> size = semicolon < 0 ? line.AsMemory() : line.AsMemory(0, semicolon);
+            if (++_chunks > maximum || size.Length == 0 || !long.TryParse(size.Span, NumberStyles.AllowHexSpecifier,
+                CultureInfo.InvariantCulture, out _remaining) || _remaining < 0)
+                throw new IOException("Invalid HTTP chunk size");
+            if (_remaining != 0) return;
+            int bytes = 0;
+            for (int count = 0; ; ++count)
+            {
+                string trailer = await LineAsync(8192);
+                bytes += trailer.Length + 2;
+                if (count > 64 || bytes > 8192) throw new IOException("HTTP trailers exceed quota");
+                if (trailer.Length == 0) break;
+                int colon = trailer.IndexOf(':');
+                if (colon <= 0 || !trailer[..colon].All(Token) ||
+                    trailer[..colon].Equals("Content-Length", StringComparison.OrdinalIgnoreCase) ||
+                    trailer[..colon].Equals("Transfer-Encoding", StringComparison.OrdinalIgnoreCase))
+                    throw new IOException("Invalid HTTP trailer field");
+            }
+            _eof = true;
+        }
+
         internal Task Close()
         {
             ValidateOwner();
@@ -590,19 +590,23 @@ internal sealed class SourceHttpClientHost : IAsyncDisposable
         internal async Task CloseAsync(bool allowReuse)
         {
             await _operation.WaitAsync();
-            try
-            {
-                if (_closed) return;
-                _closed = true;
-                _retirement.Dispose();
-                if (_timer is not null) _host._reactor.Cancel(_timer);
-                if (_connection is not null) _pool.Return(_connection, allowReuse && _eof && _begin == _end &&
-                    !_connectionClose && !_closeDelimited && !_stop.IsCancellationRequested);
-                if (_slot) _pool.Leave();
-                _stop.Dispose();
-                lock (_host._gate) _host._active.Remove(this);
-            }
+            try { Retire(allowReuse); }
             finally { _operation.Release(); }
+        }
+
+        // Caller holds _operation, so nothing waits for this socket.
+        private void Retire(bool allowReuse)
+        {
+            if (_closed) return;
+            _closed = true;
+            _retirement.Unregister();
+            _stopped.Unregister();
+            if (_timer is not null) _host._reactor.Cancel(_timer);
+            if (_connection is not null) _pool.Return(_connection, allowReuse && _eof && _begin == _end &&
+                !_connectionClose && !_closeDelimited && !_stop.IsCancellationRequested);
+            if (_slot) _pool.Leave();
+            _stop.Dispose();
+            lock (_host._gate) _host._active.Remove(this);
         }
     }
 }
@@ -616,7 +620,7 @@ public sealed class SourceClientResponse
     public string[] HeaderValues(string name)
     {
         _lease.ValidateOwner();
-        return _lease.Headers.TryGetValue(name, out var values) ? values.ToArray() : [];
+        return _lease.Values(name).ToArray();
     }
     public SourceClientBody TakeBody()
     {
@@ -626,11 +630,19 @@ public sealed class SourceClientResponse
         return new SourceClientBody(_lease);
     }
     public Task Close() => _lease.Close();
+
+    /// <summary>Gives up the whole response, for a host copy of it.</summary>
+    internal SourceHttpClientHost.Lease TakeAll(out bool whole)
+    {
+        whole = Interlocked.Exchange(ref _taken, 1) == 0;
+        return _lease;
+    }
 }
 
 public sealed class SourceClientBody
 {
     private readonly SourceHttpClientHost.Lease _lease;
+    internal SourceHttpClientHost.Lease Lease => _lease;
     internal SourceClientBody(SourceHttpClientHost.Lease lease) => _lease = lease;
     public Task<T> ReadChunk<T>(long maximum, Func<long[], T> convert) => _lease.Read(maximum, convert);
     public Task Close() => _lease.Close();

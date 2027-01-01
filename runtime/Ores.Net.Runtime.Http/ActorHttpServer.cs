@@ -48,6 +48,8 @@ public sealed class ActorHttpServerOptions
     public int MaxRequests { get; init; } = 128;
     public int MaxBodyBytes { get; init; } = 1024 * 1024;
     public int MaxResponseBytes { get; init; } = 1024 * 1024;
+    /// <summary>Also admit absolute-form targets, and authority-form for CONNECT.</summary>
+    public bool Proxy { get; init; }
     public TimeSpan RequestTimeout { get; init; } = TimeSpan.FromSeconds(30);
     // Explicit capability admission: neither a TCP HTTP listener nor an
     // HTTP actor ticket currently grants an Oreslang guest WebSocket socket.
@@ -274,7 +276,7 @@ public sealed class ActorHttpServer : IAsyncDisposable
             failures = 0;
             try { accepted.Socket.NoDelay = true; }
             catch (SocketException) { accepted.Socket.Dispose(); continue; }
-            var http = new CarrierHttpConnection(accepted.Socket, _reactor);
+            var http = new CarrierHttpConnection(accepted.Socket, _reactor, _options.Proxy);
             if (!await _connections.WaitAsync(0))
             {
                 http.Dispose();
@@ -355,7 +357,7 @@ public sealed class ActorHttpServer : IAsyncDisposable
     private async Task DispatchAsync(CarrierHttpConnection http, TaskCompletionSource<bool> transportReady)
     {
         var timeout = CancellationTokenSource.CreateLinkedTokenSource(_stopping.Token);
-        timeout.CancelAfter(_options.RequestTimeout);
+        var deadline = new RequestDeadline(timeout, _options.RequestTimeout);
         HttpExchangeLease? lease = null; ActorRef actor = default; byte[]? body = null;
         SourceHttpExchange? sourceExchange = null;
         SourceHttpHandler? sourceHandler = null;
@@ -403,7 +405,7 @@ public sealed class ActorHttpServer : IAsyncDisposable
             if (endpoint.Kind is not (ActorKind.Private or ActorKind.Shared))
                 throw new ArgumentException("HTTP route requires a shared or isolated actor");
             lease = new HttpExchangeLease(_actors, _scheduler, http, body, _options.MaxResponseBytes, timeout.Token,
-                transportReady, metadata) { SourceVersion = fresh };
+                transportReady, metadata, deadline) { SourceVersion = fresh };
             lock (_retirementGate) _requestAdmissions[http] = lease;
             body = null;
             if (sourceHandler?.PoolSize > 0)

@@ -232,21 +232,51 @@ public sealed class SocketReadinessReactor : SharedReactorPool.IReactor, IDispos
         if (TaskScheduler.Current is not HostContinuationScheduler scheduler ||
             !ReferenceEquals(scheduler.Reactor, this))
             return SocketReadiness.Retry;
+        if (ImmediateState(socket, SelectMode.SelectWrite) is { } refused) return refused;
+        try
+        {
+            int written = SendReady(socket, source, out SocketError error);
+            SocketReadiness disposition = Disposition(error);
+            if (disposition == SocketReadiness.Ready) count = written;
+            return disposition;
+        }
+        catch (ObjectDisposedException) { return SocketReadiness.Closed; }
+        catch (SocketException error) { return Disposition(error.SocketErrorCode); }
+    }
+
+    /// <summary>The read counterpart of <see cref="TryWriteOnCarrier"/>. Ready
+    /// with zero bytes denotes TCP EOF. A caller off its carrier is a host bug:
+    /// waiting for readiness would never help it.</summary>
+    internal SocketReadiness TryReadOnCarrier(Socket socket, Span<byte> destination, out int count)
+    {
+        count = 0;
+        ValidateDataLength(destination.Length);
+        if (TaskScheduler.Current is not HostContinuationScheduler scheduler ||
+            !ReferenceEquals(scheduler.Reactor, this))
+            throw new InvalidOperationException("Socket read requires its owning host carrier");
+        if (ImmediateState(socket, SelectMode.SelectRead) is { } refused) return refused;
+        try
+        {
+            int read = ReceiveReady(socket, destination, out SocketError error);
+            SocketReadiness disposition = Disposition(error);
+            if (disposition == SocketReadiness.Ready) count = read;
+            return disposition;
+        }
+        catch (ObjectDisposedException) { return SocketReadiness.Closed; }
+        catch (SocketException error) { return Disposition(error.SocketErrorCode); }
+    }
+
+    // The transfer itself runs outside the gate: one direction of a socket has
+    // one owner, and a copy of 64 KiB must not stop every other carrier.
+    private SocketReadiness? ImmediateState(Socket socket, SelectMode direction)
+    {
         lock (_gate)
         {
             if (_closed) return SocketReadiness.Closed;
             if (_failure is not null) return SocketReadiness.Failed;
-            if (_active.ContainsKey((socket, SelectMode.SelectWrite)))
-                throw new InvalidOperationException("Socket write already has a readiness owner");
-            try
-            {
-                int written = SendReady(socket, source, out SocketError error);
-                SocketReadiness disposition = Disposition(error);
-                if (disposition == SocketReadiness.Ready) count = written;
-                return disposition;
-            }
-            catch (ObjectDisposedException) { return SocketReadiness.Closed; }
-            catch (SocketException error) { return Disposition(error.SocketErrorCode); }
+            if (_active.ContainsKey((socket, direction)))
+                throw new InvalidOperationException("Socket direction already has a readiness owner");
+            return null;
         }
     }
 

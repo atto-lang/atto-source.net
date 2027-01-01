@@ -94,6 +94,11 @@ public sealed class ActorHttpExchange
     internal long[] ReadChunk(ActorContext actor, int maximum) =>
         _lease.ReadChunk(actor, _generation, maximum);
     internal void Abort(ActorContext actor) => _lease.Abort(actor, _generation);
+    internal InboundRequest TakeInbound(ActorContext actor, long maximum) => _lease.TakeInbound(actor, _generation, maximum);
+    internal Task Relay(ActorContext actor, int status, string? contentType, SourceHttpClientHost.Lease origin,
+        long maximum, Action respondable) => _lease.Relay(actor, _generation, status, contentType, origin, maximum, respondable);
+    internal Task Tunnel(ActorContext actor, int port, int idle, Action respondable) =>
+        _lease.Tunnel(actor, _generation, port, idle, respondable);
 
     internal void StageUnaryResponse(ActorContext actor, ActorHttpResponse response) =>
         _lease.StageUnaryResponse(actor, _generation, response);
@@ -112,6 +117,29 @@ public sealed class ActorHttpExchange
         _lease.ScheduleSourceCooperate(actor, _generation, continuation);
     internal void ValidateSourceOwner(ActorContext actor) =>
         _lease.Read(actor, _generation, _ => true);
+}
+
+/// <summary>How long one exchange may take. A host copy can prolong it.</summary>
+internal sealed class RequestDeadline
+{
+    private readonly CancellationTokenSource _timeout;
+    internal long At { get; }
+
+    internal RequestDeadline(CancellationTokenSource timeout, TimeSpan length)
+    {
+        _timeout = timeout;
+        At = Environment.TickCount64 + (long)length.TotalMilliseconds;
+        timeout.CancelAfter(length);
+    }
+
+    /// <summary>Gives the actor this long after the deadline, or after now if that is later.</summary>
+    internal void Extend(int milliseconds)
+    {
+        long left = Math.Max(0, At - Environment.TickCount64) + milliseconds;
+        _timeout.CancelAfter(TimeSpan.FromMilliseconds(left));
+    }
+
+    internal void Suspend() => _timeout.CancelAfter(Timeout.InfiniteTimeSpan);
 }
 
 internal sealed class HttpExchangeLease
@@ -148,11 +176,16 @@ internal sealed class HttpExchangeLease
     private bool _closed;
     private Task? _physicalOperation;
     private byte[] _transitBody;
+    // Owns the body once a proxy has asked for it, because a send outlives a retired exchange.
+    private InboundRequest? _inbound;
     private ActorArenaHandle? _body;
+    private readonly RequestDeadline? _deadline;
 
     internal HttpExchangeLease(ActorRuntime runtime, HostContinuationScheduler scheduler, CarrierHttpConnection http, byte[] body, int maxResponseBytes,
-        CancellationToken cancellation, TaskCompletionSource<bool> transportReady, SourceHttpMetadata? sourceMetadata = null)
+        CancellationToken cancellation, TaskCompletionSource<bool> transportReady, SourceHttpMetadata? sourceMetadata = null,
+        RequestDeadline? deadline = null)
     {
+        _deadline = deadline;
         _runtime = runtime; _scheduler = scheduler; _http = http; _transitBody = body;
         _maxResponseBytes = maxResponseBytes; _cancellation = cancellation; _sourceMetadata = sourceMetadata;
         _transportReady = transportReady;
@@ -214,19 +247,26 @@ internal sealed class HttpExchangeLease
             if (_closed || _sourceRevoked || !ReferenceEquals(ticket.Lease, this) || ticket.Consumed ||
                 _claimed || ticket.Generation != _generation || ticket.Owner != actor.Self || _owner != actor.Self)
                 throw new InvalidOperationException("Stale, foreign or consumed HTTP transfer");
-            // Publish claim only after actor-owned allocation succeeds.
-            if (_transitBody.Length != 0)
-            {
-                _body = actor.AllocatePersistent(_transitBody.Length);
-                actor.Write(_body, 0, _transitBody);
-                CryptographicOperations.ZeroMemory(_transitBody);
-                _transitBody = [];
-            }
+            // Publish claim only after actor-owned allocation succeeds. A
+            // source actor may only pass the body on, so its copy waits
+            // until the guest reads some of it.
+            if (_sourceMetadata is null) OwnBody(actor);
             ticket.Consumed = true;
             _claimed = true;
             _claimedAt = Stopwatch.GetTimestamp();
             return new ActorHttpExchange(this, _generation);
         }
+    }
+
+    // Caller holds _gate.
+    private void OwnBody(ActorContext actor)
+    {
+        ReadOnlyMemory<byte> bytes = _inbound?.Body ?? _transitBody;
+        if (_body is not null || bytes.Length == 0) return;
+        _body = actor.AllocatePersistent(bytes.Length);
+        actor.Write(_body, 0, bytes.Span);
+        CryptographicOperations.ZeroMemory(_transitBody);
+        _transitBody = [];
     }
 
     private void RequireOwner(ActorContext actor, ulong generation)
@@ -337,12 +377,14 @@ internal sealed class HttpExchangeLease
                 actor.ReleasePersistent(_body);
                 _body = null;
             }
+            CryptographicOperations.ZeroMemory(_transitBody);
+            _transitBody = [];
         }
     }
 
     internal int BodyLength(ActorContext actor, ulong generation)
     {
-        lock (_gate) { RequireOwner(actor, generation); return _body?.Length ?? 0; }
+        lock (_gate) { RequireOwner(actor, generation); return _body?.Length ?? _inbound?.Body.Length ?? _transitBody.Length; }
     }
 
     internal void CopyBody(ActorContext actor, ulong generation, Span<byte> destination)
@@ -350,6 +392,7 @@ internal sealed class HttpExchangeLease
         lock (_gate)
         {
             RequireOwner(actor, generation);
+            OwnBody(actor);
             if (destination.Length != (_body?.Length ?? 0)) throw new ArgumentException("Body destination length mismatch");
             if (_body is not null) actor.Read(_body, 0, destination);
         }
@@ -519,6 +562,7 @@ internal sealed class HttpExchangeLease
         lock (_gate)
         {
             RequireOwner(actor, generation);
+            OwnBody(actor);
             int count = Math.Min(maximum, (_body?.Length ?? 0) - _bodyOffset);
             if (count == 0) return [];
             byte[] bytes = new byte[count];
@@ -618,6 +662,113 @@ internal sealed class HttpExchangeLease
             _streamBusy = false;
             pin.Dispose();
             throw;
+        }
+    }
+
+    /// <summary>What a proxy sends on. The body goes to one origin only, so
+    /// that no request is ever repeated.</summary>
+    internal InboundRequest TakeInbound(ActorContext actor, ulong generation, long maximum)
+    {
+        lock (_gate)
+        {
+            RequireOwner(actor, generation);
+            if (_inbound is { Sent: true }) throw GuestResults.Throw(new GuestError("HttpError", "HTTP request body was already sent to an origin"));
+            int length = (_inbound?.Body.Length ?? _body?.Length ?? _transitBody.Length) - (_inbound is null ? _bodyOffset : 0);
+            if (length > maximum) throw GuestResults.Throw(new GuestError("ResourceLimitError", "HTTP request body exceeds quota"));
+            if (_inbound is not null) return _inbound;
+            byte[] body = _transitBody;
+            _transitBody = [];
+            if (_body is not null)
+            {
+                body = new byte[length];
+                if (length != 0) actor.Read(_body, _bodyOffset, body);
+            }
+            return _inbound = new InboundRequest(_http!.Fields, body, _http.BodyChunked, _http.BodyDeclared, Deadline);
+        }
+    }
+
+    private long Deadline => _deadline?.At ?? long.MaxValue;
+
+    internal Task Relay(ActorContext actor, ulong generation, int status, string? contentType,
+        SourceHttpClientHost.Lease origin, long maximum, Action respondable)
+    {
+        if (contentType is not null) ValidateResponse(status, contentType, "");
+        return ScheduleTransfer(actor, generation, status, respondable, commit =>
+            origin.RelayAsync(_http!, status, contentType, _responseHeaders, maximum, Deadline, _cancellation, () =>
+            {
+                // The copy has its own deadline, and ends before the exchange does.
+                _deadline?.Extend(5000);
+                commit();
+            }));
+    }
+
+    internal Task Tunnel(ActorContext actor, ulong generation, int port, int idle, Action respondable) =>
+        ScheduleTransfer(actor, generation, 200, respondable, async commit =>
+        {
+            SocketReadinessReactor reactor = _runtime.SharedSocketReactor!;
+            using var origin = new System.Net.Sockets.Socket(System.Net.Sockets.AddressFamily.InterNetwork,
+                System.Net.Sockets.SocketType.Stream, System.Net.Sockets.ProtocolType.Tcp) { Blocking = false, NoDelay = true };
+            long patience = Math.Min(Deadline - Environment.TickCount64, int.MaxValue);
+            await HttpTunnel.ConnectAsync(reactor, origin, port, Environment.TickCount64 + patience - Math.Clamp(patience / 10, 1, 250), _cancellation);
+            // From here on only silence ends it.
+            _deadline?.Suspend();
+            commit();
+            _http!.CommitTransfer();
+            _http.ForceClose();
+            try { await HttpTunnel.RunAsync(reactor, _http, origin, idle, _cancellation); }
+            finally { _deadline?.Extend(5000); }
+        });
+
+    /// <summary>Runs a host copy that writes the whole response itself. If it fails
+    /// before <c>commit</c> the exchange can still be answered. If it fails later,
+    /// the client connection ends where it is, so that the response cannot look
+    /// complete. Either way only this exchange fails, not its actor, which may
+    /// have other requests.</summary>
+    private Task ScheduleTransfer(ActorContext actor, ulong generation, int status, Action respondable, Func<Action, Task> transfer)
+    {
+        lock (_gate)
+        {
+            RequireOwner(actor, generation);
+            if (_pending) throw new InvalidOperationException("HTTP response already started");
+            var pin = actor.PinLifetime();
+            var result = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            try
+            {
+                _physicalOperation = _scheduler.Run(async () =>
+                {
+                    Exception? failure = null;
+                    bool committed = false;
+                    try { await transfer(() => committed = true); }
+                    catch (Exception error) { failure = error; }
+                    finally { pin.Dispose(); }
+                    if (failure is null)
+                    {
+                        CompletePhysicalResponse();
+                        result.TrySetResult();
+                        return;
+                    }
+                    if (committed)
+                    {
+                        _http!.ForceClose();
+                        if (_completion.TrySetResult()) _transportReady.TrySetResult(false);
+                    }
+                    else
+                    {
+                        lock (_gate) { _pending = false; ResponseStatus = 0; }
+                        respondable();
+                    }
+                    result.TrySetException(failure is IOException or System.Net.Sockets.SocketException
+                        ? GuestResults.Throw(new GuestError("HttpError", failure.Message)) : failure);
+                });
+                _pending = true;
+                ResponseStatus = status;
+                return result.Task;
+            }
+            catch
+            {
+                pin.Dispose();
+                throw;
+            }
         }
     }
 
