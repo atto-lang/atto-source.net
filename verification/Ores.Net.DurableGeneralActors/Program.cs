@@ -17,6 +17,9 @@ if (args is ["--child", var file, var log, var messages, var versions])
     await Checks.ChildAsync(file, log, int.Parse(messages), versions);
 else if (args is ["--share", var name, var common])
     await Checks.ShareShardsAsync(name, common);
+// KILLS COMMAND...: the command starts another backend's process with the same arguments, NAME FILE.
+else if (args is ["--shared-with", var count, .. { Length: > 0 } also])
+    await Checks.ShareWithAsync(int.Parse(count), also);
 else if (args is ["crash", var shared])
     await Checks.ShareAsync(shared);
 else if (args is [var only] && !int.TryParse(only, out _))
@@ -235,19 +238,22 @@ internal static class Checks
     /// Several processes tell and run messages on one file. They are killed, or stand still until
     /// the others have taken their shards and then go on.
     /// </summary>
-    private static async Task KilledAndFrozenProcessesShareTheShardsAsync(int kills, int seed)
+    private static async Task KilledAndFrozenProcessesShareTheShardsAsync(int kills, int seed, params string[] also)
     {
         var (random, file) = (new Random(seed), NewFile());
         var (tried, accepted) = (new ConcurrentBag<string>(), new ConcurrentBag<string>());
         var children = new List<Process>();
-        var started = 0;
+        var (started, working) = (0, new ConcurrentDictionary<int, bool>());
         void Start() {
-            var start = new ProcessStartInfo(Environment.ProcessPath!) { RedirectStandardOutput = true };
-            if (Path.GetFileNameWithoutExtension(Environment.ProcessPath) == "dotnet") start.ArgumentList.Add(Path.Combine(AppContext.BaseDirectory, "Ores.Net.DurableGeneralActors.dll"));
-            foreach (var argument in new[] { "--share", "p" + started++, file }) start.ArgumentList.Add(argument);
+            var other = also.Length != 0 && started % 2 == 1;
+            var start = new ProcessStartInfo(other ? also[0] : Environment.ProcessPath!) { RedirectStandardOutput = true };
+            if (!other && Path.GetFileNameWithoutExtension(Environment.ProcessPath) == "dotnet") start.ArgumentList.Add(Path.Combine(AppContext.BaseDirectory, "Ores.Net.DurableGeneralActors.dll"));
+            foreach (var argument in (string[])[.. other ? also[1..] : ["--share"], "p" + started++, file]) start.ArgumentList.Add(argument);
             var child = Process.Start(start)!;
             child.OutputDataReceived += (_, line) => {
-                if (line.Data is { Length: > 1 } said) (said[0] == '?' ? tried : accepted).Add(said[1..]);
+                if (line.Data is not { Length: > 1 } said) return;
+                if (said[0] == '!') working[child.Id] = true;
+                (said[0] == '?' ? tried : accepted).Add(said[1..]);
             };
             child.BeginOutputReadLine();
             children.Add(child);
@@ -259,7 +265,7 @@ internal static class Checks
             for (var i = 0; i < 3; i++) Start();
             for (var i = 0; i < kills; i++) {
                 var before = accepted.Count;
-                for (var clock = Stopwatch.StartNew(); accepted.Count < before + 40; await Task.Delay(5)) {
+                for (var clock = Stopwatch.StartNew(); accepted.Count < before + 40 || !children.All(child => working.ContainsKey(child.Id)); await Task.Delay(5)) {
                     Require(children.All(child => !child.HasExited), "no process fails");
                     Require(clock.ElapsedMilliseconds < 60_000, "messages are accepted");
                 }
@@ -291,7 +297,16 @@ internal static class Checks
             foreach (var sender in ran.GroupBy(text => text.Split('.')[0]))
                 Same(sender.OrderBy(text => int.Parse(text.Split('.')[1])), sender, key + ": in order");
         }
-        Console.WriteLine($"shared shards: {kills - frozen} kills, {frozen} times frozen, {accepted.Count} messages");
+        Console.WriteLine($"shared shards: {kills - frozen} kills, {frozen} times frozen, {accepted.Count} messages: "
+            + string.Join(" ", accepted.GroupBy(line => line[3..].Split('.')[0]).OrderBy(group => group.Key.Length).ThenBy(group => group.Key).Select(group => $"{group.Key}={group.Count()}")));
+    }
+
+    /// <summary>The same with processes of another backend between ours.</summary>
+    internal static async Task ShareWithAsync(int kills, string[] also)
+    {
+        _folder = Directory.CreateTempSubdirectory("atto-durable-").FullName;
+        try { await KilledAndFrozenProcessesShareTheShardsAsync(kills, Environment.TickCount, also); }
+        finally { Directory.Delete(_folder, recursive: true); }
     }
 
     /// <summary>One of several processes. It tells messages and runs those of its shards until it is killed.</summary>

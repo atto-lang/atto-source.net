@@ -160,7 +160,7 @@ public sealed unsafe partial class AttoSqliteActorStoreV1 : IAttoDurableActorSto
     private static int Wait(IntPtr _, int times)
     {
         if (times >= 25_000) return 0;
-        Thread.Sleep(1);
+        _ = Native.Sleep(1);
         return 1;
     }
 
@@ -410,6 +410,8 @@ public sealed unsafe partial class AttoSqliteActorStoreV1 : IAttoDurableActorSto
         internal static partial IntPtr ErrorMessage(IntPtr database);
         [LibraryImport(Library, EntryPoint = "sqlite3_busy_handler")]
         internal static partial int BusyHandler(IntPtr database, delegate* unmanaged[Cdecl]<IntPtr, int, int> handler, IntPtr context);
+        [LibraryImport(Library, EntryPoint = "sqlite3_sleep")]
+        internal static partial int Sleep(int milliseconds);
         [LibraryImport(Library, EntryPoint = "sqlite3_get_autocommit")]
         internal static partial int Autocommit(IntPtr database);
         [LibraryImport(Library, EntryPoint = "sqlite3_changes")]
