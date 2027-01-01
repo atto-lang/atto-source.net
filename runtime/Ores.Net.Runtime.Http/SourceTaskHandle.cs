@@ -302,7 +302,7 @@ public sealed class SourceTaskReady<T>
     /// watching it takes the result.</summary>
     internal Task<T> Watch(bool copies)
     {
-        if (!copies) return TakeAsync();
+        if (!copies && Interlocked.Exchange(ref _taken, 1) != 0) throw new InvalidOperationException("Task result receipt already consumed");
         _observe?.Invoke();
         return _task;
     }

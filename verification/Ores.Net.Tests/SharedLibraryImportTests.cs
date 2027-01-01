@@ -53,6 +53,9 @@ internal static class SharedLibraryImportTests
             "import fnc severity_name from \"atto.std/log\"; pub fnc main(): int { return severity_name(30) == \"INFO\" ? 42 : 1; }",
             // The members of Option come from a library file too. They must stay when the program imports another.
             "import module deque from \"atto.alloc/deque\"; pub fnc main(): int { let mut items = deque.new_deque(4); return items.pop_back().unwrap_or(42); }",
+            // Names with dots, with and without quotes, also of a file in a folder.
+            "import module deque from alloc.deque; import module tcp_policy from \"core.net.tcp_policy\"; pub fnc main(): int { let mut items = deque.new_deque(4); items.push_back(42); return items.pop_back().unwrap(); }",
+            "import fnc severity_name from std.log; pub fnc main(): int { return severity_name(30) == \"INFO\" ? 42 : 1; }",
             // A name from before the file was shared.
             "import module sync from \"atto.std/sync\"; pub fnc main(): int { return 42; }",
         })
@@ -61,7 +64,7 @@ internal static class SharedLibraryImportTests
 
     private static void UnknownNamesAreRefused()
     {
-        foreach (string name in new[] { "atto.core/missing", "atto.alloc/../core/num", "atto.alloc/", "atto.actor/missing" })
+        foreach (string name in new[] { "atto.core/missing", "atto.alloc/../core/num", "atto.alloc/", "atto.actor/missing", "core.missing", "std.net.missing" })
             if (Refusal($"import module num from \"{name}\"; pub fnc main(): int {{ return 42; }}") is not { } error ||
                 !error.Contains("unknown compiler-owned", StringComparison.Ordinal))
                 throw new Exception("FAILED: accepted or misreported " + name);

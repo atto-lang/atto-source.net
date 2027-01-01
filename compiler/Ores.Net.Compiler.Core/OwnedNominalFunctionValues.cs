@@ -177,7 +177,7 @@ public static partial class OresStructuredParser
                 // The call borrows the function until it finishes, so it has to be awaited here.
                 string started = $"{function.Code}({arguments})";
                 return new Value(new NominalType("Future", result), Access.Owned, result.Void ? started : FutureExpression(result, started),
-                    Writable: true, RequiresImmediateAwait: true);
+                    Writable: true, RequiresImmediateAwait: true, StartedCall: true);
             }
             return new Value(result, result.Owned ? Access.Owned : Access.Value, $"{function.Code}({arguments})",
                 Writable: result.Owned && !result.Shared);

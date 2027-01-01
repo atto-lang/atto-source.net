@@ -17,8 +17,8 @@ internal static class AttoLibrariesV1SelfTest
     {
         "core_num.atto", "core_cmp.atto", "core_option_result.atto", "core_mem.atto",
         "alloc_arena.atto", "std_io.atto", "std_path_posix.atto", "std_path_windows.atto",
-        "aliases.atto", "neg_unknown_core.atto", "neg_unknown_std.atto", "neg_traversal.atto",
-        "neg_nested.atto", "neg_private.atto", "neg_dotted_selector.atto", "neg_ores_selector.atto",
+        "aliases.atto", "neg_unknown_core.atto", "neg_unknown_std.atto", "neg_unknown_dotted.atto", "neg_traversal.atto",
+        "neg_nested.atto", "neg_private.atto", "dotted_selector.atto", "neg_ores_selector.atto",
         "net_core_int_slice.atto", "net_layered_policy.atto", "net_shared_byte_budget.atto",
         "net_shared_fs_text_policy.atto", "net_shared_perf_policy.atto",
         "net_shared_sync.atto", "net_shared_tcp_policy.atto", "net_shared_borrow_ranges.atto",

@@ -219,6 +219,7 @@ public static partial class OresStructuredParser
                 else
                 {
                     Expect("await");
+                    keptCallAt = index;
                     Value ready = Prefix();
                     if (ready.Type.Name != "Future" || ready.Type.Argument!.Void)
                         throw Error("SELECT", "select await requires a typed non-void Future receipt");

@@ -89,6 +89,16 @@ public static class OresSourceModuleCompiler
     // "@atto.alloc/map.atto" is in layer alloc.
     private static string LayerOfIdentity(string identity) => identity["@atto.".Length..identity.IndexOf('/')];
 
+    /// <summary>A library name has dots, as in `std.fs` (atto-spec language/static-imports-v2.md).
+    /// The older spelling is `atto.std/fs`.</summary>
+    private static string WithoutDots(string specifier)
+    {
+        string[] parts = specifier.Split('.');
+        return parts.Length is > 1 and <= 8 && LibraryLayers.Contains(parts[0]) && parts[^1] is not ("atto" or "ores") &&
+            parts.All(part => part.Length != 0 && part.All(c => c is >= 'a' and <= 'z' or >= '0' and <= '9' or '_'))
+                ? "atto." + string.Join('/', parts) : specifier;
+    }
+
     /// <summary>
     /// "core/num" and "atto.core/num", both also with ".atto", name a library file
     /// (atto-spec core-alloc-std-libraries-v1). Null when the specifier names no layer.
@@ -267,6 +277,7 @@ public static class OresSourceModuleCompiler
                     throw new FormatException("E_PACKAGE_UNDECLARED: no declared package dependency graph");
                 return AdmitPath(packageGraph.ResolveExport(importer, specifier));
             }
+            specifier = WithoutDots(specifier);
             if (specifier is "atto.core/identity" or "atto.core/identity.atto" or
                 "atto.core/identity.ores" or "ores.core/identity" or
                 "ores.core/identity.atto" or "ores.core/identity.ores")
@@ -277,7 +288,7 @@ public static class OresSourceModuleCompiler
                 return CoreNumeric;
             if (specifier is "atto.core/slice" or "atto.core/slice.atto" or "core/slice" or "core/slice.atto") return CoreSlice;
             if (specifier is "atto.core/iter" or "atto.core/iter.atto" or "core/iter" or "core/iter.atto") return CoreIter;
-            // SHA-pinned core units (atto.core/<unit> or core/<unit>; never ores.* or dotted).
+            // SHA-pinned core units (atto.core/<unit> or core/<unit>; a dotted name was converted above).
             if (specifier is "atto.core/math" or "atto.core/math.atto" or "core/math" or "core/math.atto") return CoreMath;
             if (specifier is "atto.core/hash" or "atto.core/hash.atto" or "core/hash" or "core/hash.atto") return CoreHash;
             if (specifier is "atto.core/cell" or "atto.core/cell.atto" or "core/cell" or "core/cell.atto") return CoreCell;

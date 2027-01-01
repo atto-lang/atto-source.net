@@ -47,6 +47,15 @@ public static partial class OresStructuredParser
             tokens.Add(lexer.Read());
             if (tokens.Count > MaxTokens) throw new FormatException("Nominal source token budget exceeded");
         } while (tokens[^1].Text.Length != 0);
+        // `throw e` and `trap f()` are also written without the `!`. Both words can be names too.
+        for (int at = 1; at + 1 < tokens.Count; at++)
+        {
+            string word = tokens[at].Text, next = tokens[at + 1].Text, before = tokens[at - 1].Text;
+            bool operand = next.Length != 0 && (char.IsAsciiLetter(next[0]) || next[0] == '_') && next is not ("is" or "eq" or "neq" or "of" or "in" or "as" or "do" or "then" or "over");
+            if (operand && (word is "throw" or "raise" && before is ";" or "{" or "}" or "do" or "then" or "else" or "fi" or "done" or "end" or "->" ||
+                word == "trap" && before is "=" or "<-" or "(" or "," or "return" or "->" or "{" or ";" or "over"))
+                tokens[at] = tokens[at] with { Text = word + "!" };
+        }
         return tokens;
     }
 
@@ -342,7 +351,8 @@ public static partial class OresStructuredParser
             bool ResponseFuture = false, string? MoveCode = null, bool BorrowedResponseFuture = false,
             bool RequiresImmediateAwait = false, bool IndependentScalarTimer = false, int ReportOwner = 0,
             bool ExplicitBorrow = false, bool ReturnedReadBorrow = false, bool ReadonlyIntermediate = false,
-            bool ExplicitOwnershipTransfer = false, RowPlace? Row = null, IReadOnlyList<Loan>? LambdaLoans = null);
+            bool ExplicitOwnershipTransfer = false, RowPlace? Row = null, IReadOnlyList<Loan>? LambdaLoans = null,
+            bool StartedCall = false, (Value List, string Index)? Element = null);
 
         private readonly Dictionary<string, Class> classes = new(StringComparer.Ordinal);
         private readonly Dictionary<string, Method> functions = new(StringComparer.Ordinal);
@@ -1386,6 +1396,7 @@ public static partial class OresStructuredParser
             usesProcessIo |= usesNetwork;
             usesOutboundHttp |= sourceScopes.Any(scope => scope.Imports.Values.Any(imported => imported.TargetIdentity == HttpClientModule));
             usesProcessIo |= usesOutboundHttp;
+            usesTasks |= functions.GetValueOrDefault(entryScope.Canonical("main")) is { Suspend: true };
             usesTasks |= sourceScopes.Any(scope => scope.Tokens.Any(token => token.Text is "task" or "nb" or "nb!") || AtFutureFunction(scope.Tokens));
             usesProcessIo |= functions.Values.Concat(classes.Values.SelectMany(owner =>
                 owner.Methods.Values.SelectMany(overloads => overloads))).Any(declaration =>
@@ -1619,6 +1630,7 @@ public static partial class OresStructuredParser
                     internal static GuestOption<T> None() => new(false, default!);
                     internal bool IsNone() => !present;
                     internal bool IsSome() => present;
+                    internal bool SomeIs(T other) => present && System.Collections.Generic.EqualityComparer<T>.Default.Equals(value, other);
                     /// <summary>The value, left in place; only copyable values are read this way.</summary>
                     internal GuestOption<T> Copy() => new(present, value);
                     internal T Peek() => present ? value : throw new InvalidOperationException("None");
@@ -1650,6 +1662,8 @@ public static partial class OresStructuredParser
                     internal static GuestResult<T, E> Err(E error) => new(2, default!, error);
                     internal bool IsErr() => tag == 2;
                     internal bool IsOk() => tag == 1;
+                    internal bool OkIs(T other) => tag == 1 && System.Collections.Generic.EqualityComparer<T>.Default.Equals(value, other);
+                    internal bool ErrIs(Func<E, bool> test) => tag == 2 && test(error);
                     internal GuestResult<T, E> Copy() => new(tag, value, error);
                     internal T Peek() => tag == 1 ? value : throw new InvalidOperationException("Err or consumed Result");
                     internal E PeekErr() => tag == 2 ? error : throw new InvalidOperationException("Ok or consumed Result");
@@ -2633,6 +2647,8 @@ public static partial class OresStructuredParser
             }
             bool arrow = Take("<-");
             if (!arrow) Expect("=");
+            // `val pending = later(1);` keeps the call for a later `await`.
+            if (!arrow && annotation is null or { Future: true }) keptCallAt = index;
             Value value = arrow ? ArrowValue(annotation) : Expression(expected: annotation);
             if (annotation is not null) value = TaskReceipt(value, annotation);
             RequireRetainableValue(value);
@@ -2697,6 +2713,7 @@ public static partial class OresStructuredParser
                 if (!Take("<-")) Expect("=");
                 return ReplaceRow(place).Code;
             }
+            if (place.Element is { } element && Current.Text is "=" or "<-") return SetElement(element.List, element.Index);
             bool fixedField = InitializesFixedField(place);
             if (!fixedField && !place.Rebind && place.Path.Length != 0 &&
                 (place.ReadonlyIntermediate || place.Binding is { Owns: true, Writable: false }))
@@ -2760,6 +2777,19 @@ public static partial class OresStructuredParser
             if (skipped) return $"if (!actorState.Restarted) {place.Code} = {value.Code}";
             return place.Type == BytesType
                 ? $"GuestBytes.Replace(ref {place.Code}, {value.Code})" : $"{place.Code} = {value.Code}";
+        }
+
+        // `list[at] = value`, which is `list.set(at, value)`.
+        private string SetElement(Value list, string at)
+        {
+            if (!Take("<-")) Expect("=");
+            EnsureWritable(list);
+            NominalType type = list.Type.Argument!;
+            Value value = CheckArgument(Expression(expected: type), type, type.Copy ? ParameterMode.Value : ParameterMode.ImplicitTake);
+            // The value may have moved or lent the list.
+            if (list.Binding is { Live: false }) throw Error("MOVED", "the new element moved the list it is for");
+            EnsureWritable(list);
+            return type == BytesType ? $"GuestBytes.ReplaceElement({list.Code}, {at}, {value.Code})" : $"{list.Code}.Set({at}, {value.Code})";
         }
 
         // Opens a loop body and returns the word that closes it.
@@ -2845,6 +2875,7 @@ public static partial class OresStructuredParser
             NominalType? previousExpected = expectedExpression;
             expectedExpression = expected;
             bool returned = precedence == 0 && returnedAt == index;
+            bool kept = precedence == 0 && keptCallAt == index;
             try
             {
                 Value left = Prefix(argumentMode, awaitOperand);
@@ -2856,6 +2887,11 @@ public static partial class OresStructuredParser
                     Dictionary<Binding, BindingLiveness>? before = op is "&&" or "||" ? LiveBindings() : null;
                     if (before is not null) borrowObserver?.IfStart();
                     if (before is not null) conditionalDepth++;
+                    if (AtTaggedComparison(op, left))
+                    {
+                        left = TaggedComparison(op, left);
+                        continue;
+                    }
                     // `p == Poll.Pending`: the left side says which Poll it is.
                     Value right = Expression(priority, left.Type.Enum ? left.Type : null);
                     if (before is not null) conditionalDepth--;
@@ -2878,11 +2914,13 @@ public static partial class OresStructuredParser
                     conditionalDepth++;
                     Dictionary<Binding, BindingLiveness> before = LiveBindings();
                     if (returned) returnedAt = index;
+                    if (kept) keptCallAt = index;
                     Value yes = Expression(expected: expected, argumentMode: argumentMode, awaitOperand: awaitOperand);
                     Expect(":");
                     Dictionary<Binding, BindingLiveness> afterYes = LiveBindings();
                     Restore(before);
                     if (returned) returnedAt = index;
+                    if (kept) keptCallAt = index;
                     Value no = Expression(expected: expected ?? yes.Type, argumentMode: argumentMode, awaitOperand: awaitOperand);
                     RequireType(no, yes.Type);
                     if (yes.Type.Row) throw RowEscapes("a choice cannot give a stored row");
@@ -2898,6 +2936,7 @@ public static partial class OresStructuredParser
                         yes.Writable && no.Writable, Path: yes.Path,
                         BorrowedResponseFuture: yes.BorrowedResponseFuture || no.BorrowedResponseFuture,
                         RequiresImmediateAwait: yes.RequiresImmediateAwait || no.RequiresImmediateAwait,
+                        StartedCall: yes.StartedCall || no.StartedCall,
                         ExplicitBorrow: yes.ExplicitBorrow && no.ExplicitBorrow,
                         ReturnedReadBorrow: yes.ReturnedReadBorrow || no.ReturnedReadBorrow,
                         ExplicitOwnershipTransfer: yes.ExplicitOwnershipTransfer || no.ExplicitOwnershipTransfer);
@@ -2911,6 +2950,10 @@ public static partial class OresStructuredParser
         // holds where p is the payload of Some, Ok or Err, or an arm of a conditional or
         // a match, if that is what returns. This is the token where such an operand starts.
         private int returnedAt = -1;
+
+        // The token where an operand starts that may keep a suspending call, to await it
+        // later. Everywhere else the call waits and gives its value.
+        private int keptCallAt = -1;
         private int returnedMoves;
 
         private Value ReturnOperand(NominalType? expected)
@@ -3150,13 +3193,18 @@ public static partial class OresStructuredParser
             }
             int effectsBefore = evaluatedEffects;
             int movesBefore = returnedAt == index ? returnedMoves : -1;
+            bool kept = keptCallAt == index;
             Value primary = Primary(argumentMode, awaitOperand);
             // `return Ok(p).is_ok()` does not return the wrapped value, so it moves nothing.
             if (movesBefore >= 0 && returnedMoves != movesBefore && !AtReturnedEnd())
                 throw Error("OWNERSHIP", "only a returned value moves without take!; this one is used first");
             Value checkedOperand = Postfix(primary);
+            kept = kept && OperatorPriority(NominalOperator()) is null && Current.Text is not ("?" or "|>" or "pipe");
+            if (!awaitOperand && !kept) checkedOperand = WaitForCall(checkedOperand);
             while (!awaitOperand && AtEarlyReturn()) checkedOperand = Postfix(EarlyReturn(checkedOperand, effectsBefore));
-            if (checkedOperand.RequiresImmediateAwait && !awaitOperand)
+            // What follows the parenthesis decides, so the operand around it checks this.
+            bool grouped = kept && checkedOperand.StartedCall && Current.Text == ")";
+            if (checkedOperand.RequiresImmediateAwait && !awaitOperand && !grouped)
             {
                 borrowObserver?.Unavailable("retained borrowed call rejected by the immediate-await source contract");
                 throw Error("BORROW", "the join of a thread, and a suspending call that borrows a parameter or receiver or is given a function, must be awaited immediately");
@@ -3170,9 +3218,11 @@ public static partial class OresStructuredParser
             if (Current.Text is "Some" or "None" or "Ok" or "Err" or "spawn" or "emit" or "Channel" or "SelectPlan" or
                 "String" or "string" or "Bytes" or "network" or "Tuple" or "tuple" or "Array" or "http" or "stdio")
                 borrowObserver?.Unavailable("aggregate or hosted operation requires its complete checked ownership graph");
+            bool kept = keptCallAt == index;
             if (Take("("))
             {
                 if (AtTupleElements()) return TupleConstructor();
+                if (kept) keptCallAt = index;
                 if (returned) returnedAt = index;
                 // Only grouping preserves the direct await operand. Argument, trap,
                 // selection and other nested expressions check their own use.
@@ -3539,6 +3589,7 @@ public static partial class OresStructuredParser
         {
             while (Current.Text is "." or "[" || Current.Text == "(" && receiver.Type.Callable)
             {
+                receiver = WaitForCall(receiver);
                 if (Current.Text == "(")
                 {
                     receiver = CallFunctionValue(receiver);
@@ -3560,7 +3611,7 @@ public static partial class OresStructuredParser
                             $"{receiver.Code}.Get({indexValue.Code})");
                     }
                     else if (receiver.Type.Inverted) receiver = RowAt(receiver, indexValue.Code, projection: true);
-                    else receiver = ArrayRead(receiver, indexValue.Code, projection: true);
+                    else receiver = ArrayRead(receiver, indexValue.Code, projection: true) with { Element = (receiver, indexValue.Code) };
                     continue;
                 }
                 Expect(".");
@@ -3909,7 +3960,7 @@ public static partial class OresStructuredParser
             NominalType result = target.Suspend ? new NominalType("Future", target.Result) : target.Result;
             if (target.Suspend && !target.Result.Void) code = FutureExpression(target.Result, code);
             return new Value(result, result.Owned ? Access.Owned : Access.Value, code,
-                Writable: result.Owned && !result.Shared,
+                Writable: result.Owned && !result.Shared, StartedCall: target.Suspend,
                 ReportOwner: target.Suspend ? borrowObserver?.InitializeTemporary(result, Current.Offset) ?? 0 : 0,
                 ResponseFuture: !target.Suspend && result.Future && result.Argument == Void,
                 // Argument evaluation ends the temporary loans in Arguments().
@@ -3918,6 +3969,15 @@ public static partial class OresStructuredParser
                 // A function may change what it captured, so only one task may hold it.
                 RequiresImmediateAwait: target.Suspend && (scopedLoan || receiverValue is not null && ContainsFunction(receiverValue.Type) ||
                     target.Parameters.Any(parameter => ContainsFunction(parameter.Type))));
+        }
+
+        // A suspending call that is used as a value waits here. Only `task` makes a Future
+        // for other code; a call kept in a local can be awaited later.
+        private Value WaitForCall(Value call)
+        {
+            if (!call.StartedCall || !method!.Suspend || inStateGuard || method.ActorKey is not null && !InMailActor) return call;
+            evaluatedEffects++;
+            return AwaitValue(call with { StartedCall = false, RequiresImmediateAwait = false });
         }
 
         private string FutureExpression(NominalType payload, string task) =>
@@ -4181,6 +4241,9 @@ public static partial class OresStructuredParser
             }
             if (op is "eq" or "neq" or "==" or "!=" or "!eq")
             {
+                // Two generic channel types can turn out to be one.
+                if (left.Type.Channel && right.Type.Channel && (left.Type == right.Type || typeArguments is not null))
+                    return new Value(Bool, Access.Value, $"{(op is "eq" or "==" ? "" : "!")}object.ReferenceEquals({left.Code}, {right.Code})");
                 if (left.Type.OwningEnum)
                     throw Error("EQUALITY", "E_EQUALITY: an enum that holds an object, an array or itself cannot be compared yet; use match");
                 if (!left.Type.Scalar && !left.Type.Enum || left.Type != right.Type)

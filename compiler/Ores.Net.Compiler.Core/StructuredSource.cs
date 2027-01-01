@@ -1915,6 +1915,19 @@ public static partial class OresStructuredParser
                 bool packageImport = Take("pkg");
                 if (packageImport && kind != "module")
                     throw Error("E_PACKAGE_SELECTOR_UNSUPPORTED: declared package exports support module selectors");
+                if (kind is "module" or "fnc" && !packageImport && Current.Text is "core" or "alloc" or "std" or "actor")
+                {
+                    // A library name can also stand without quotes: `from std.fs`.
+                    string library = Current.Text;
+                    index++;
+                    while (Take(".")) library += "." + Name();
+                    if (!library.Contains('.')) throw Error("a library name has a layer and a unit, as in std.fs");
+                    UnsafeStdlibImportAdmission.RequireGuestSafe(library);
+                    Expect(";");
+                    if (imports.Count >= 64) throw Error("Import declaration budget exceeded");
+                    imports.Add(new SourceImport(kind, name, library, offset, exportedName));
+                    continue;
+                }
                 string quoted = Current.Text;
                 if (quoted.Length < 3 ||
                     (quoted[0] != '"' && quoted[0] != '\'') ||

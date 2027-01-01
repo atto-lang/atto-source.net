@@ -44,15 +44,8 @@ public static partial class OresStructuredParser
                     if (slot < 0) throw Error("CALL", "unknown named argument " + tokens[from].Text);
                     from += 2;
                 }
-                // It says nothing about a type parameter, or has no type of its own.
-                if (!Mentions(formals[slot])) continue;
-                if (!HasOwnType(from, to))
-                {
-                    if (AtLambda(tokens, from)) functions.Add((formals[slot].From, from));
-                    continue;
-                }
-                index = from;
-                Unify(formals[slot].From, TypeOfExpression());
+                // It may say nothing about a type parameter.
+                if (Mentions(formals[slot])) Argument(formals[slot].From, from, to);
             }
             // A lambda can leave out the parameter types that the other arguments give.
             foreach (var (formal, from) in functions)
@@ -68,6 +61,24 @@ public static partial class OresStructuredParser
             if (template.Parameters.FirstOrDefault(parameter => !found.ContainsKey(parameter)) is { } missing)
                 throw Error("GENERIC", $"the {(names is null ? "arguments" : "fields")} do not say what {missing} is; write {PlainName(name)}<{string.Join(", ", template.Parameters)}>");
             return inferred[key] = [.. template.Parameters.Select(parameter => found[parameter])];
+
+            void Argument(int formal, int from, int to)
+            {
+                List<Token> types = template.Scope.Tokens;
+                while (types[formal].Text is "take!" or "borrow!" or "share!" or "copy!" or "mut" or "rebind") formal++;
+                if (tokens[from].Text == "[" && types[formal].Text is "List" or "Array" && types[formal + 1].Text == "<")
+                {
+                    // The elements of a list say what its element type is.
+                    foreach (var (first, end) in Slices(tokens, from)) Argument(formal + 2, first, end);
+                    return;
+                }
+                if (HasOwnType(from, to))
+                {
+                    index = from;
+                    Unify(formal, TypeOfExpression());
+                }
+                else if (AtLambda(tokens, from)) functions.Add((formal, from));
+            }
 
             bool Mentions((int From, int To) formal) =>
                 template.Scope.Tokens[formal.From..(formal.To - 1)].Any(token => template.Parameters.Contains(token.Text));

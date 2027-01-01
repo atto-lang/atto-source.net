@@ -407,7 +407,7 @@ public static partial class OresStructuredParser
                     receiver.Code + (member == "message" ? ".Message" : member == "code" ? ".Code" : ".Sequence"));
             if (receiver.Type.Name == "Future")
             {
-                if (member == "map") return MapFuture(receiver);
+                if (member is "map" or "flat_map") return MapFuture(receiver, member == "flat_map");
                 EnsureReadable(receiver);
                 Expect("("); Expect(")");
                 if (member == "cancel") return new Value(Void, Access.Value, receiver.Code + ".Cancel()");
@@ -415,7 +415,7 @@ public static partial class OresStructuredParser
             }
             if (receiver.Type.Name == "TaskFuture")
             {
-                if (member == "map") return MapFuture(receiver);
+                if (member is "map" or "flat_map") return MapFuture(receiver, member == "flat_map");
                 Expect("("); Expect(")");
                 if (member is "cancel_task" or "cancel") return new Value(Void, Access.Value, receiver.Code + ".Cancel()");
                 if (member == "get_ready") return new Value(new NominalType("Future", receiver.Type.Argument), Access.Owned,

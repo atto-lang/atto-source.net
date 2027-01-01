@@ -15,6 +15,8 @@ public static partial class OresStructuredParser
             internal Class? Owner { get; init; }
             internal bool Static { get; init; }
             internal int End { get; set; }
+            /// <summary>Generic functions with the same name that take another number of arguments.</summary>
+            internal List<(string Name, Template Template)> Overloads { get; } = [];
             /// <summary>What a parameter promises: `Eq` if its values can be compared, `Sendable` if a task may have them.</summary>
             internal required Dictionary<string, string> Limits { get; init; }
             /// <summary>Methods written outside a generic class: `mtd (mut self: Box&lt;T&gt;) name`, after `mtd`.</summary>
@@ -68,8 +70,16 @@ public static partial class OresStructuredParser
                     if (!TryReadTypeParameters(out string[] parameters, out Dictionary<string, string> limits)) continue;
                     if (kind != TemplateKind.Function && limits.ContainsValue("Sendable"))
                         throw Error("GENERIC", "only a function can limit a type parameter to Sendable: a class is checked where its suspending methods are called");
-                    if (!templates.TryAdd(name, new Template(kind, scope, index, parameters, isPublic, suspend) { Limits = limits }))
-                        throw Error("DUPLICATE", "generic declaration " + name);
+                    var template = new Template(kind, scope, index, parameters, isPublic, suspend) { Limits = limits };
+                    if (!templates.TryAdd(name, template))
+                    {
+                        Template first = templates[name];
+                        int arity = kind == TemplateKind.Function ? Formals(template).Count : 0;
+                        if (kind != TemplateKind.Function || first.Kind != kind || Formals(first).Count == arity ||
+                            first.Overloads.Exists(other => Formals(other.Template).Count == arity))
+                            throw Error("DUPLICATE", "generic declaration " + name);
+                        first.Overloads.Add(($"{name}_takes_{arity}", template));
+                    }
                     if (suspend && kind == TemplateKind.Function) RequireSendableParameters(name, parameters, limits);
                 }
             }
@@ -263,10 +273,24 @@ public static partial class OresStructuredParser
             SwitchScope(outerScope, outerIndex);
         }
 
+        // Of functions with one name, the one that takes as many arguments as the call gives.
+        private (string Name, Template Template) SelectOverload(string name, Template template, int given)
+        {
+            if (template.Overloads.Count == 0) return (name, template);
+            int open = Current.Text == "<" ? TypeListEnd(tokens, index, signature: true) + 1 : index;
+            if (tokens[open].Text != "(")
+                throw Error("CALL", $"several functions are called {PlainName(name)}; call one, or wrap it in a lambda");
+            int arity = Slices(tokens, open).Count + given;
+            if (Formals(template).Count == arity) return (name, template);
+            int at = template.Overloads.FindIndex(other => Formals(other.Template).Count == arity);
+            return at >= 0 ? template.Overloads[at] : throw Error("CALL", $"no function {PlainName(name)} takes {arity} arguments");
+        }
+
         // `map<int, bool>`, after its name.
         private Method InstantiateFunction(string name, Template template, NominalType? receiver = null)
         {
             RefuseInMigration();
+            (name, template) = SelectOverload(name, template, receiver is null ? 0 : 1);
             (string suffix, Dictionary<string, NominalType> arguments) = receiver is null ? ReadTypeArguments(name, template)
                 : InstanceOf(name, template, InferTypeArguments(name, template, receiver));
             if (functions.TryGetValue(name + suffix, out Method? known)) return known;
