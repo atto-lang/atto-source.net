@@ -1904,7 +1904,8 @@ public static partial class OresStructuredParser
                 else
                 {
                     kind = Current.Text;
-                    if (kind is not ("fnc" or "module"))
+                    if (kind is not ("fnc" or "module") &&
+                        !(allowNominalNamedNamespace && kind is ("class" or "enum" or "interface")))
                         throw Error("Linked source supports fnc, module and authenticated Core wildcard imports");
                     index++;
                     name = kind == "module" ? ModuleName() : Name();

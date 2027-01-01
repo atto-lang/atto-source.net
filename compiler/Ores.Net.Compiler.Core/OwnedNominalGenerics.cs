@@ -21,6 +21,8 @@ public static partial class OresStructuredParser
             internal required Dictionary<string, string> Limits { get; init; }
             /// <summary>Methods written outside a generic class: `mtd (mut self: Box&lt;T&gt;) name`, after `mtd`.</summary>
             internal List<(SourceScope Scope, int At, bool Public, bool Suspend)> Methods { get; } = [];
+            /// <summary>Where the methods of its `impl` blocks start.</summary>
+            internal List<(SourceScope Scope, int At)> Implementations { get; } = [];
         }
 
         private const int MaxInstances = 1024, MaxInstanceName = 65_536;
@@ -86,6 +88,7 @@ public static partial class OresStructuredParser
             foreach (SourceScope scope in sourceScopes)
             {
                 SwitchScope(scope);
+                DiscoverImplementations();
                 for (int at = 0; at + 4 < tokens.Count; at++)
                 {
                     if (tokens[at].Text != "mtd" || tokens[at + 1].Text != "(") continue;
@@ -238,13 +241,15 @@ public static partial class OresStructuredParser
             });
             foreach (var attached in template.Methods)
             {
-                SwitchScopeFor(attached.Scope, attached.At, out string[] parameters, out bool mutable, out int after);
+                SwitchScopeFor(attached.Scope, attached.At, out string[] parameters, out bool mutable, out bool named, out int after);
                 if (parameters.Length != template.Parameters.Length)
                     throw Error("TYPE", $"{PlainName(name)} takes {template.Parameters.Length} type parameters");
                 var own = parameters.Zip(template.Parameters).ToDictionary(pair => pair.First, pair => arguments[pair.Second], StringComparer.Ordinal);
                 InTemplate(attached.Scope, after, own, () =>
-                    AddMember(owner, ReadMethod(key, attached.Public, suspend: attached.Suspend) with { MutableReceiver = mutable, PlainReceiver = false }));
+                    AddMember(owner, ReadMethod(key, attached.Public, suspend: attached.Suspend) with { MutableReceiver = mutable, PlainReceiver = !named }));
             }
+            foreach (var block in template.Implementations)
+                InTemplate(block.Scope, block.At, arguments, () => ReadImplementationMembers(owner));
             if (declarationsRead)
             {
                 InferReceivers();
@@ -256,8 +261,8 @@ public static partial class OresStructuredParser
             return new NominalType(key);
         }
 
-        // `(mut self: Box<T>)` or `(Box<T> self)`: the names it gives the type parameters.
-        private void SwitchScopeFor(SourceScope scope, int at, out string[] parameters, out bool mutable, out int after)
+        // `(mut self: Box<T>)`, `(Box<T> self)` or `(Box<T>)`: the names it gives the type parameters.
+        private void SwitchScopeFor(SourceScope scope, int at, out string[] parameters, out bool mutable, out bool named, out int after)
         {
             var (outerScope, outerIndex) = (currentScope, index);
             SwitchScope(scope, at);
@@ -267,7 +272,9 @@ public static partial class OresStructuredParser
             if (first) { Expect(":"); mutable |= Take("mut"); }
             Name();
             if (Current.Text != "<" || !TryReadTypeParameters(out parameters, out _)) throw Error("GENERIC", "a method of a generic class names its type parameters");
-            if (!first) { mutable |= Take("mut"); Expect("self"); }
+            if (!first) mutable |= Take("mut");
+            named = first || mutable || Current.Text != ")";
+            if (!first && named) Expect("self");
             Expect(")");
             after = index;
             SwitchScope(outerScope, outerIndex);
@@ -317,7 +324,7 @@ public static partial class OresStructuredParser
             instanceOf.TryGetValue(user, out string? declared) && instanceOf.GetValueOrDefault(owner.Name) == declared);
 
         // C# sees one class for each set of type arguments, so the check above is the only one.
-        private static string MemberAccess(Class owner, bool isPublic) => isPublic || owner.TypeArguments is not null ? "internal" : "private";
+        private static string MemberAccess(Class owner, bool isPublic) => isPublic || owner.Struct || owner.TypeArguments is not null ? "internal" : "private";
 
         private void UseMember(Method target)
         {

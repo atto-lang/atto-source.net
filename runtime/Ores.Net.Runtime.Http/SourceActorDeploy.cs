@@ -39,6 +39,11 @@ public sealed class SourceActorDeploy(string socketPath, IReadOnlyList<SourceAct
     /// built with.</summary>
     public string? Store { get; init; }
 
+    /// <summary>A file with the public keys whose signature an image needs, one
+    /// <c>p256 KEY NAME</c> in each line, as <c>atto-deploy keygen</c> prints it. If it
+    /// cannot be used, the program does not start. Without it only the SHA-256 is checked.</summary>
+    public string? TrustedKeys { get; init; }
+
     /// <summary>A start with stored versions is a good one once the program has run
     /// for this long or has returned 0. After three others in a row the program runs
     /// the version it was built with.</summary>
@@ -67,6 +72,7 @@ public sealed class SourceActorDeploy(string socketPath, IReadOnlyList<SourceAct
                 report($"actor {name} cannot be deployed to: {AttoDeployEndpointV1.MaximumTargets} types at most, with names of up to 63 letters, digits, dots and _");
         try
         {
+            if (TrustedKeys is not null) await endpoint.TrustAsync(TrustedKeys).ConfigureAwait(false);
             if (Store is not null) await endpoint.RestoreAsync(Store, Build(), (int)Math.Clamp(Confirm.TotalMilliseconds, 1, int.MaxValue)).ConfigureAwait(false);
         }
         catch
@@ -221,7 +227,7 @@ internal sealed class SourceActorCohort(SourceHttpEnvironment environment, Sourc
         // Versions that can replace each other have the same start arguments.
         if (argument != 0 && (argument > (ulong)own.Initial.Count || own.Initial[(int)argument - 1] is not ("int" or "String")))
             return new(AttoDeployRouteV1.InvalidArgument, Reason: $"actor {own.Name} has no int or String as start argument {argument}");
-        var reasons = Stable.RefusalsTo(image.Version).ToList();
+        var reasons = Stable.RefusalsInMemoryTo(image.Version).ToList();
         if (reasons.Count == 0 && image.Version.Create is null)
             reasons.Add("E_UPGRADE_SEAM_INCOMPATIBLE: actor " + own.Name + ": an init argument cannot be given to a new actor of another program");
         lock (Gate)
@@ -249,7 +255,7 @@ internal sealed class SourceActorCohort(SourceHttpEnvironment environment, Sourc
                 {
                     SourceActorVersion to = Chosen(actor, bps);
                     // All of them move, or none.
-                    if (state.Version is { } from && !ReferenceEquals(from, to) && from.RefusalsTo(to) is { Count: > 0 } reasons)
+                    if (state.Version is { } from && !ReferenceEquals(from, to) && from.RefusalsInMemoryTo(to) is { Count: > 0 } reasons)
                         return new(ReferenceEquals(to, Stable) ? AttoDeployRouteV1.RollbackUnavailable : AttoDeployRouteV1.Incompatible, Reason: reasons[0]);
                     if (ReferenceEquals(Chosen(actor, _routing.TrafficBps), to)) continue;
                     if (ReferenceEquals(to, Stable)) ++toStable; else ++toCandidate;

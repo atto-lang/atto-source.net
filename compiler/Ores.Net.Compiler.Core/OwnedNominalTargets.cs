@@ -136,6 +136,7 @@ public static partial class OresStructuredParser
                 case ("ActorSlot", "spawn"):
                 {
                     LocalActor actor = localActors[type.Argument!.Name["ActorRef:".Length..]];
+                    RequireNotDurable(actor);
                     RequireNoOutput(actor);
                     spawnArguments = true;
                     string args = Arguments(actor.Init?.Parameters ?? []);

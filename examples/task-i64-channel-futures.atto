@@ -6,14 +6,14 @@ pub suspends fnc main(): int {
     return 1;
   };
 
-  val Future<int> pendingRead = nb readch values;
+  val Future<int> pending_read = nb readch values;
   values << 1;
-  val int first = await pendingRead;
+  val int first = await pending_read;
 
   values << 19;
-  val Future<void> pendingWrite = nb writech values, 21;
+  val Future<void> pending_write = nb writech values, 21;
   values >> val original;
-  await pendingWrite;
+  await pending_write;
   val int delivered = readch values;
   val int joined = await child;
   return first + original + delivered + joined;

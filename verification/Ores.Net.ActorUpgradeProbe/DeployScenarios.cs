@@ -61,11 +61,11 @@ internal sealed class Operator(App app, string socket, Func<string, string> imag
     internal string Image(string name) => image(name);
     internal string Digests(string name) => Digest(image(name));
 
-    internal static async Task<Operator> StartAsync(string program, Func<string, string> image, int drain = 30000, string? store = null, int confirm = 0, string[]? under = null)
+    internal static async Task<Operator> StartAsync(string program, Func<string, string> image, int drain = 30000, string? store = null, int confirm = 0, string[]? under = null, string? trust = null)
     {
         // A socket path may have 103 bytes, and its directory must be private.
         string socket = Path.Combine(Directory.CreateTempSubdirectory("atto-dep-").FullName, "ctl");
-        return new Operator(await App.StartAsync(image(program), socket, drain, store, confirm, under), socket, image);
+        return new Operator(await App.StartAsync(image(program), socket, drain, store, confirm, under, trust), socket, image);
     }
 
     public async ValueTask DisposeAsync()
@@ -394,8 +394,130 @@ internal static class DeployScenarios
         }
     }
 
+    /// <summary>A key made for one test, what it signs, and its line in the file of trusted keys.</summary>
+    private sealed class DeployKey : IDisposable
+    {
+        private readonly ECDsa _key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        internal string Line(string name)
+        {
+            ECPoint q = _key.ExportParameters(false).Q;
+            return $"p256 04{Convert.ToHexStringLower(q.X!)}{Convert.ToHexStringLower(q.Y!)} {name}";
+        }
+        internal string Pem => _key.ExportPkcs8PrivateKeyPem();
+        internal string Sign(string sha256, string cohort = "Worker") => Convert.ToHexStringLower(
+            _key.SignData(Encoding.UTF8.GetBytes($"atto-actor-image/1\nsha256\t{sha256}\ncohort\t{cohort}\n"), HashAlgorithmName.SHA256));
+        public void Dispose() => _key.Dispose();
+    }
+
+    /// <summary>Only images that are signed with a trusted key get into the process, also after a restart.</summary>
+    private static async Task SignedOnly(Operator other)
+    {
+        string work = Directory.CreateTempSubdirectory("atto-sign-").FullName, store = Path.Combine(work, "store");
+        Directory.CreateDirectory(store);
+        if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(store, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        using DeployKey ours = new(), next = new(), theirs = new();
+        string Trust(string name, params string[] lines)
+        {
+            string path = Path.Combine(work, name);
+            File.WriteAllText(path, string.Join('\n', lines));
+            if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.OtherRead);
+            return path;
+        }
+        string one = Trust("1", "# who may deploy", "", ours.Line("ours"), ""), both = Trust("2", ours.Line("a key"), next.Line("next")), others = Trust("3", next.Line("next"));
+        string v2 = other.Digests("crew-v2"), v3 = other.Digests("crew-v3");
+        async Task Run(string? trust, Func<Operator, Task> body)
+        {
+            await using Operator app = await Operator.StartAsync("crew", other.Image, store: store, confirm: 50, trust: trust);
+            await body(app);
+        }
+        try
+        {
+            await Run(one, async app =>
+            {
+                Same((await app.Inspect())["trusted_keys"] + (await app.Inspect("Late"))["trusted_keys"], "11", "trusted keys");
+                var (space, sequence) = await app.Issue("Worker");
+                Task<Reply> Stage(string version, params object[] options) =>
+                    app.Ask(["stage", "Worker", space, sequence, (object)"1", app.Digests(version), app.Image(version), .. options]);
+                string good = ours.Sign(v2);
+                foreach (var (why, options) in new (string, object[])[] { ("no signature", []), ("another option only", ["argument:1"]), ("another key", ["signature:" + theirs.Sign(v2)]),
+                    ("for another actor type", ["signature:" + ours.Sign(v2, "Late")]), ("for another image", ["signature:" + ours.Sign(v3)]), ("cut short", ["signature:" + good[2..]]),
+                    ("upper case", ["signature:" + good.ToUpperInvariant()]), ("zeros", ["signature:" + new string('0', 128)]) })
+                {
+                    Reply refused = await Stage("crew-v2", options);
+                    Same($"{refused.Status} {refused.Get("ran")} {refused.Get("error") is not null}", "INVALID_ARTIFACT 0 True", why);
+                }
+                foreach (object[] options in new object[][] { ["signature:"], ["signature:" + good, "signature:" + good], ["argument:1", "signature:" + good, "argument:1"] })
+                    Same((await Stage("crew-v2", options)).Status, "INVALID_ARGUMENT", string.Join(' ', options));
+                Same(Show(await app.Inspect(), "images", "candidate"), "0 none", "nothing was loaded");
+                // None of that used the operation up. A request that is sent again needs its signature again.
+                Reply done = await Stage("crew-v2", "signature:" + good);
+                Same($"{done.Status} {done.Get("replayed")}", "OK 0", "signed");
+                Same((await Stage("crew-v2")).Status, "INVALID_ARTIFACT", "again without the signature");
+                done = await Stage("crew-v2", "signature:" + good);
+                Same($"{done.Status} {done.Get("replayed")}", "OK 1", "again");
+                await app.Traffic(0, "100");
+                await app.Deploy(0, "promote", "Worker");
+                Same(Show(await app.Inspect(), "stable", "after_restart"), $"{v2} {v2}", "promoted");
+                if (Operator.HasCommand)
+                {
+                    string key = Path.Combine(work, "key.pem");
+                    File.WriteAllText(key, ours.Pem);
+                    if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(key, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+                    await app.Deploy(2, "stage", "Worker", "--image", app.Image("crew-v3"), "--sha256", v3); // refused before it is sent
+                    await app.Deploy(0, "stage", "Worker", "--image", app.Image("crew-v3"), "--sha256", v3, "--sign-with", key);
+                    await app.Deploy(0, "abort", "Worker");
+                }
+                await app.App.Kill();
+            });
+            async Task Begins(string? trust, string version, string restart)
+            {
+                await Run(trust, async app =>
+                {
+                    Same(await app.Work(), All(version), "the next process");
+                    Same((await app.Inspect())["after_restart"], restart, "the next process");
+                    Same(app.App.Errors.Contains("actor Worker starts on the program's own version: no trusted key signed the stored one"), restart == "host", "report");
+                    await app.App.Finish();
+                });
+            }
+            await Begins(one, "v2", v2);
+            await Begins(both, "v2", v2);
+            await Begins(others, "v1", "host");
+            await Begins(null, "v2", v2);
+            await Begins(one, "v2", v2); // a start without keys keeps the signature
+            // Someone who can write to the store still cannot bring in an image.
+            string record = Path.Combine(store, "Worker.record"), signed = File.ReadAllText(record);
+            Same(Regex.IsMatch(signed, "\nsignature\t[0-9a-f]{128}\nend\n$"), true, "the record has the signature");
+            File.Copy(other.Image("crew-v3"), Path.Combine(store, v3 + ".image"));
+            foreach (string text in new[] { signed.Replace(v2, v3), Regex.Replace(signed.Replace(v2, v3), "signature.*\n", "") })
+            {
+                File.WriteAllText(record, text);
+                await Begins(one, "v1", "host");
+            }
+            await Begins(null, "v3", v3);
+
+            // A process that cannot check a signature does not take it.
+            var (elsewhere, first) = await other.Issue("Worker");
+            Same((await other.Inspect())["trusted_keys"], "0", "no keys");
+            Reply unchecked_ = await other.Ask("stage", "Worker", elsewhere, first, "1", v2, other.Image("crew-v2"), "signature:" + ours.Sign(v2));
+            Same($"{unchecked_.Status} {unchecked_.Get("ran")} {(await other.Inspect())["images"]}", "INVALID_ARGUMENT 0 0", "no keys");
+
+            // No check, no start.
+            string open = Trust("open", ours.Line("ours")), socket = Path.Combine(Path.GetDirectoryName(other.Socket)!, "other");
+            if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(open, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupWrite);
+            string[] many = [.. Enumerable.Range(0, 17).Select(at => ours.Line("k" + at))];
+            Trust("16", many[..16]);
+            foreach (var (path, why) in new[] { (Trust("4", ours.Line("ours"), "hello"), "line 2 is not one"), (Trust("5", "# nobody"), "has no key"), (Path.Combine(work, "none"), "is not a file"), (work, "is not a file"),
+                (open, "can be written by"), (Trust("17", many), "line 17 is one too many"), (Trust("6", ours.Line("ours") + "\r"), "line 1 is not one"), (Trust("7", ours.Line("x")[..^2]), "line 1 is not one") })
+                if (!(await App.FailedStart(other.Image("crew"), socket, trust: path)).Contains(why, StringComparison.Ordinal)) throw new Failed($"no reason for {path}: {why}");
+            await Run(Path.Combine(work, "16"), async app => { Same((await app.Inspect())["trusted_keys"], "16", "sixteen keys"); await app.App.Finish(); });
+            await other.App.Finish();
+        }
+        finally { Directory.Delete(work, recursive: true); }
+    }
+
     internal static readonly (string Name, string Program, int Drain, Func<Operator, Task> Run)[] Each =
     [
+        ("only signed versions are taken", "crew", 30000, SignedOnly),
         .. Operator.HasCommand ? new (string, string, int, Func<Operator, Task>)[] { ("a process that restarts in the middle of a canary takes the version back from all", "crew", 30000, RestartInCanary) } : [],
         .. Crash is null ? [] : new (string, string, int, Func<Operator, Task>)[] { ("no crash while the store is written loses a version", "crew", 30000, other => Crashes(other, Crash)) },
         ("promoted versions survive a restart", "crew", 30000, other => WithStore(async (store, start) =>

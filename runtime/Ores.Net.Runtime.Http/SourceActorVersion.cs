@@ -51,12 +51,14 @@ public sealed record SourceActorVersion(string Name, ActorKind Kind, bool Serial
     /// <summary><c>customer:String,count:int</c>, or <c>none</c>. A rollout can use an <c>int</c> or a <c>String</c>.</summary>
     internal string InitialText => InitialNames is null ? "" : Initial.Count == 0 ? "none" :
         string.Join(',', InitialNames.Zip(Initial, (name, type) => $"{name}:{(type is "int" or "String" ? type : "other")}"));
+    /// <summary>Declared <c>durable</c>: it runs only where a host stores it, in an <see cref="AttoDurableKeyedActorsV1"/>.</summary>
+    public bool Durable { get; init; }
     /// <summary>Null unless a canary watches this version, so that other receives count nothing.</summary>
     internal volatile SourceActorTally? Tally;
 
     /// <summary>Whether an actor that this version was going to start can start as <paramref name="other"/>.</summary>
     internal bool StartsAs(SourceActorVersion other) => other.Create is not null && other.Name == Name && other.Kind == Kind &&
-        other.Serial == Serial && other.Initial.SequenceEqual(Initial);
+        other.Serial == Serial && other.Durable == Durable && other.Initial.SequenceEqual(Initial);
 
     /// <summary>What a rollout by start argument chooses an actor by.</summary>
     public static ulong? Key(long value) => (ulong)value;
@@ -122,6 +124,10 @@ public sealed record SourceActorVersion(string Name, ActorKind Kind, bool Serial
         ArgumentNullException.ThrowIfNull(next);
         return Contract.RefusalsTo(next.Contract);
     }
+
+    /// <summary>The same for an actor that nothing stores.</summary>
+    internal IReadOnlyList<string> RefusalsInMemoryTo(SourceActorVersion next) =>
+        next.Durable ? [$"E_PERSISTENCE_IO: actor {Name}: the new version is durable, but this actor has no storage", .. RefusalsTo(next)] : RefusalsTo(next);
 
     /// <summary>The stored values of this version's fields, as
     /// <paramref name="next"/> needs them. Runs guest arithmetic, so it can fail.</summary>

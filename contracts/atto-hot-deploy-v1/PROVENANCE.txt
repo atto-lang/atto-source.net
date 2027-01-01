@@ -12,3 +12,5 @@ upgrade-wait-vectors-v1.txt is from atto-common-source@d5782b1f41ada87e7d3954aef
 be37e74aacc1933a6d7ea1220b8eb80a4594ebcfbdcc1a2bd56a0b16b4b99d78  upgrade-wait-vectors-v1.txt
 deploy_upgrade.atto is stdlib/core/deploy_upgrade.atto of the same commit:
 87c2c70b1356606a228fdd536e4954402936538009bb8f96f19cfb4c72c20a25  deploy_upgrade.atto
+image-signature-vectors-v1.txt is from atto-common-source@60b0b163f4fcf3e950bee3526b5dec3dc937e8b9 (same directory):
+0d5ec28e2fd4ed33ef4776702ad3361e43420f0e53027da1c3c89e2c9661f648  image-signature-vectors-v1.txt

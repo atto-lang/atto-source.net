@@ -12,7 +12,7 @@ public static partial class OresStructuredParser
             IReadOnlyDictionary<NominalType, NominalType> Contracts, Class? State, Method? Init,
             Method Receive, Method? TearDown, IReadOnlyDictionary<string, Method> Helpers,
             NominalType? StageInput = null, NominalType? StageOutput = null,
-            NominalType? Mail = null, bool Serial = false, Method? Start = null,
+            NominalType? Mail = null, bool Serial = false, Method? Start = null, bool Durable = false,
             IReadOnlySet<string>? InitAssigned = null);
         private readonly Dictionary<string, LocalActor> localActors = new(StringComparer.Ordinal);
         private bool usesLocalActors, usesTasks;

@@ -20,6 +20,7 @@ internal static class SharedLibraryImportTests
             EveryFileCompiles();
             NamesAreReachable();
             UnknownNamesAreRefused();
+            TypesAreImportedByName();
         }
         finally { Directory.Delete(Folder, true); }
     }
@@ -51,6 +52,10 @@ internal static class SharedLibraryImportTests
         {
             "import module deque from \"atto.alloc/deque\"; pub fnc main(): int { let mut items = deque.new_deque(4); items.push_back(42); return items.pop_back().unwrap(); }",
             "import fnc severity_name from \"atto.std/log\"; pub fnc main(): int { return severity_name(30) == \"INFO\" ? 42 : 1; }",
+            // The scalar compiler has older files with these three names.
+            "import module slice from \"atto.core/slice\"; import module iter from \"core/iter\"; import fnc identity from \"atto.core/identity\"; " +
+                "pub fnc main(): int { val Array<int> all = [40, 2]; return identity(slice.first_int(all, 0, 2).unwrap()) + iter.next_index(0, 2, 1, 2).unwrap(); }",
+            "import fnc identity from \"ores.core/identity\"; pub fnc main(): int { let mut items: Array<int> = [42]; return identity(items[0]); }",
             // The members of Option come from a library file too. They must stay when the program imports another.
             "import module deque from \"atto.alloc/deque\"; pub fnc main(): int { let mut items = deque.new_deque(4); return items.pop_back().unwrap_or(42); }",
             // Names with dots, with and without quotes, also of a file in a folder.
@@ -68,6 +73,43 @@ internal static class SharedLibraryImportTests
             if (Refusal($"import module num from \"{name}\"; pub fnc main(): int {{ return 42; }}") is not { } error ||
                 !error.Contains("unknown compiler-owned", StringComparison.Ordinal))
                 throw new Exception("FAILED: accepted or misreported " + name);
+    }
+
+    private static void TypesAreImportedByName()
+    {
+        File.WriteAllText(Path.Combine(Folder, "shapes.atto"), """
+            define pub interface Area as area(): int; end
+            define pub class Square implements Area as
+              pub val int side;
+              pub constructor(int side) { self.side = side; }
+              pub area(): int { return self.side * self.side; }
+            end
+            define pub class Holder<T> as pub val T left; pub constructor(rebind T left) { self.left = take! left; } end
+            define pub enum Color as Red, Green: int end
+            define class Hidden as pub val int n = 1; end
+            """);
+        const string main = " pub fnc main(): int { ";
+        foreach (string source in new[]
+        {
+            "import class Square from \"./shapes.atto\";" + main + "val Square s = new Square(6); return s.area(); }",
+            "import class Square as Tile from \"./shapes.atto\"; fnc of(Tile b): int { return b.side; }" + main + "return of(new Tile(42)); }",
+            "import class Holder from \"./shapes.atto\";" + main + "val Holder<int> p = new Holder<int>(42); return p.left; }",
+            "import enum Color from \"./shapes.atto\";" + main + "val Color c = Color.Green(42); match c over on Color.Green(n) -> { return n; } on Color.Red -> { return 1; } end }",
+            "import class Square from \"./shapes.atto\"; import interface Area from \"./shapes.atto\"; fnc of(Area a): int { return a.area(); }" + main + "return of(new Square(6)); }",
+            "import class Deque from \"atto.alloc/deque\";" + main + "let mut Deque items = new Deque(4); items.push_back(42); return items.pop_back().unwrap(); }",
+        })
+            if (Refusal(source) is { } error) throw new Exception($"FAILED: {error}\n{source}");
+        foreach ((string import, string reason) in new[]
+        {
+            ("import class Hidden from \"./shapes.atto\";", "does not select a public class Hidden"),
+            ("import class Missing from \"./shapes.atto\";", "does not select a public class Missing"),
+            ("import class Color from \"./shapes.atto\";", "does not select a public class Color"),
+            ("import interface Square from \"./shapes.atto\";", "does not select a public interface Square"),
+            ("import class Square from \"./shapes.atto\"; define class Square as pub val int n = 1; end", "Square is declared here and also imported"),
+            ("import class Square from \"./shapes.atto\"; import enum Color as Square from \"./shapes.atto\";", "duplicate import Square"),
+        })
+            if (Refusal(import + main + "return 42; }") is not { } error || !error.Contains(reason, StringComparison.Ordinal))
+                throw new Exception($"FAILED: expected '{reason}' for {import}");
     }
 
     private static string? Refusal(string source)

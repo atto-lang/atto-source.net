@@ -317,3 +317,47 @@ fnc lambdas(): int { const mut ps = new InvertedArray<LambdasPoint>(); ps.push(n
  ps[0].change(|int n| -> n * 10); lambdas_move(borrow! mut ps[0], |int n| -> n + 20);
  return lambdas_on(ps[0], |int n| -> n + 1) * 100 + ps[0].y; }
 pub fnc main(): int { return methods(); }
+// `define struct` and `impl`. The blocks may come before the type.
+impl StructsPoint as
+  pub mtd total(): int { return self.x + self.y; }
+  pub mtd shift(mut self)(int by): void { self.x = self.x + by; return; }
+end
+define inverted struct StructsPoint as let x: int; let y: int; end
+pub mtd (self: StructsPoint) scaled(int by): int { return self.total() * by; }
+fnc struct_literals(): int { const mut ps = new InvertedArray<StructsPoint>();
+ ps.push(StructsPoint { y: 2, x: 1 }); ps.push(3, 4);
+ ps.set(0, x, 9); ps.set(1, StructsPoint { x: 5, y: 6 }); ps[0] = StructsPoint { x: ps[0].x, y: 7 };
+ ps[1].y++;
+ return ps.get(0, x) * 1000 + ps[0].y * 100 + ps[1].x * 10 + ps[1].y; }
+fnc impl_on_rows(): int { const mut ps = InvertedArray<StructsPoint>.with_capacity(4);
+ ps.push(1, 2); ps.push(3, 4);
+ for (borrow! mut p of ps) { p.shift(10); }
+ return ps[0].total() * 1000 + ps[1].scaled(2); }
+define struct StructsPlain as { int x; let int y; }
+impl StructsPlain as pub mtd up(): void { self.y = self.y + 1; return; } end
+fnc structs_sum(StructsPlain p): int { return p.x + p.y; }
+fnc plain_struct(): int { const mut p = StructsPlain{y: 20, x: 5}; p.up(); p.y = p.y + 1; val q = take! p; return structs_sum(q) + 100; }
+define class StructsLog as pub let int n = 0; pub next(mut self)(): int { self.n = self.n + 1; return self.n; } end
+fnc struct_field_order(): int { const mut log = new StructsLog(); val p = StructsPlain{y: log.next(), x: log.next()}; return p.y * 10 + p.x; }
+define struct StructsNamed as int x; String name; end
+define struct StructsLine as let StructsNamed a; StructsNamed b; end
+fnc nested_structs(): int { val a = StructsNamed{x: 4, name: "a"}; const mut l = StructsLine{b: StructsNamed{x: 5, name: "b"}, a: take! a};
+ return l.a.x * 10 + l.b.x; }
+define interface StructsSized as area(): int; end
+define struct StructsBox implements StructsSized as int w; int h; end
+impl StructsBox as pub mtd area(): int { return self.w * self.h; } pub mtd pick<T>(T a, T b): T { return self.w > self.h ? a : b; } end
+fnc structs_measure(StructsSized s): int { return s.area(); }
+fnc struct_interface(): int { val b = StructsBox{w: 5, h: 6}; return structs_measure(b) + b.pick<int>(1, 2); }
+impl GenericsPair<T, U> as pub mtd first_twice(T other): T { return self.first; } end
+fnc generic_impl(): int { const mut ps = new InvertedArray<GenericsPair<int, bool>>(); ps.push(new GenericsPair<int, bool>(6, true)); return ps[0].first_twice(1); }
+define inverted class StructsBall as pub let int x; pub constructor(int x) { self.x = x; } end
+impl StructsBall as pub mtd up(): void { self.x = self.x + 1; return; } end
+impl StructsBall as pub mtd twice(): int { return self.x * 2; } mtd one(): int { return 1; } pub mtd odd(): int { return self.twice() + self.one(); } end
+fnc several_blocks(): int { const mut b = new InvertedArray<StructsBall>(); b.push(new StructsBall(15)); for (borrow! mut x of b) { x.up(); } return b[0].odd(); }
+define enum StructsKind as Slow, Fast end
+define inverted struct StructsJob as let StructsKind kind; String name; let bool done; end
+fnc struct_columns(): int { const mut js = new InvertedArray<StructsJob>();
+ js.push(StructsJob{kind: StructsKind.Fast, name: "ab", done: false}); js.push(StructsKind.Slow, "c", true);
+ js[1].done = false; js[0].done = true; val k = js.snapshot(0);
+ return (k.kind == StructsKind.Fast ? 1000 : 0) + (k.done ? 100 : 0) + (js[1].done ? 50 : 0) + (k.name == "ab" ? 3 : 0); }
+fnc name_impl(): int { val impl = 3; return impl; }

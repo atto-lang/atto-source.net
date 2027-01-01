@@ -19,12 +19,16 @@ public static partial class OresStructuredParser
 
         /// <param name="names">The fields of an enum variant, whose <c>{</c> or <c>(</c> is next instead.</param>
         /// <param name="given">The type arguments that the source names.</param>
-        private NominalType[] InferTypeArguments(string name, Template template, List<(int From, int To)> formals, NominalType? receiver = null,
+        private NominalType[] InferTypeArguments(string name, Template template, List<(int From, int To)> places, NominalType? receiver = null,
             string[]? names = null, IReadOnlyDictionary<string, NominalType>? given = null)
         {
             var key = (currentScope, index, typeArguments);
             if (inferred.TryGetValue(key, out NominalType[]? known)) return known;
             var found = new Dictionary<string, NominalType>(given ?? new Dictionary<string, NominalType>(), StringComparer.Ordinal);
+            // The places of a variant's fields hold their types only.
+            List<(int From, int To, string Name)> formals = names is null
+                ? [.. places.Select(place => TypeOfFormal(template.Scope.Tokens, place))]
+                : [.. places.Zip(names, (place, field) => (place.From, place.To - 1, field))];
             List<(int From, int To)> actuals = Slices(tokens, index);
             if (receiver is not null)
             {
@@ -39,8 +43,7 @@ public static partial class OresStructuredParser
                 int slot = at;
                 if (tokens[from + 1].Text is ":" or "=" && tokens[from].Text != "||")
                 {
-                    slot = names is not null ? Array.IndexOf(names, tokens[from].Text)
-                        : formals.FindIndex(formal => template.Scope.Tokens[formal.To - 1].Text == tokens[from].Text);
+                    slot = formals.FindIndex(formal => formal.Name == tokens[from].Text);
                     if (slot < 0) throw Error("CALL", "unknown named argument " + tokens[from].Text);
                     from += 2;
                 }
@@ -80,8 +83,8 @@ public static partial class OresStructuredParser
                 else if (AtLambda(tokens, from)) functions.Add((formal, from));
             }
 
-            bool Mentions((int From, int To) formal) =>
-                template.Scope.Tokens[formal.From..(formal.To - 1)].Any(token => template.Parameters.Contains(token.Text));
+            bool Mentions((int From, int To, string Name) formal) =>
+                template.Scope.Tokens[formal.From..formal.To].Any(token => template.Parameters.Contains(token.Text));
 
             // The places of the parameter types and the result type of `fnc(A) => B`.
             (int[] Parameters, int Result)? FunctionFormal(int at)

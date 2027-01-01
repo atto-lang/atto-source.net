@@ -50,9 +50,12 @@ public static partial class OresStructuredParser
             {
                 NominalType type;
                 string? lifetime = null;
+                bool nameFirst = NameFirst(tokens, index);
+                string parameterName = nameFirst ? Name() : "";
+                if (nameFirst) Expect(":");
                 if (Take("bool")) type = Bool;
                 else (type, lifetime) = ReadNamedBorrow(binders, typeParameter);
-                string parameterName = Name();
+                if (!nameFirst) parameterName = Name();
                 if (parameters.Any(parameter => parameter.Name == parameterName))
                     throw Error("DUPLICATE", "parameter " + parameterName);
                 parameters.Add(new Parameter(parameterName, type,
