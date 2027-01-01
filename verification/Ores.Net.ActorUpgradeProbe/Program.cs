@@ -587,7 +587,9 @@ internal static class Scenarios
         {
             string next = await app.Load(image("numbers-text"));
             long counter = (await app.Actor("Counter")).Id;
-            app.Send("x", "x", "x"); await app.Queued("Counter", 2);
+            app.Send("x", "x", "x");
+            // By then main has sent all three. Two queued ones could be the first two.
+            await app.Line("one v1 6"); await app.Queued("Counter", 1);
             Same(await app.Publish(counter, next, 0), "Committed 1", "upgrade");
             await app.Line("one v1 8");
             Same(string.Join('|', app.Lines), "ready|one v1 6|one v1 7|one v1 8", "lines");

@@ -44,7 +44,7 @@ start relay1 relay 's/VERSION/v1/'
 start relay2 relay 's/VERSION/v2/'
 start counter counter
 start counter-more counter "s/$label/let int extra = 40; &/" 's/println("one " + label + " " + to_string(count))/println("one " + label + " " + to_string(count) + " " + to_string(self.handle_state(critical-write |s| -> { set s.extra <- s.extra + 1; return s.extra; })))/'
-waits='s/  receive(ActorMail/  susp receive(ActorMail/; s/define actor/define serial actor/; s/val by = mail.value;/& await process.sleep_async(100);/'
+waits='s/  receive(ActorMail/  susp receive(ActorMail/; s/define actor/define serial actor/; s/val by = mail.value;/& await process.sleep_async(500);/'
 start numbers counter "$waits"
 start numbers-text counter "$waits" 's/ActorMail<int>/ActorMail<String>/' 's/val by = mail.value;/val by = 1;/' 's/counter.send(1)/counter.send("x")/'
 # The desk and the till with other messages. In `variants` Old is gone, Fresh is
