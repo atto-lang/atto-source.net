@@ -26,7 +26,7 @@ internal static class UntrustedLoopFreeCfgAdmissionTests
             string loop = """
                 fnc main():int{
                     let int i=0;
-                    while i<10 { i=i+1; }
+                    while i<10 { set i <- i+1; }
                     return i;
                 }
                 """;

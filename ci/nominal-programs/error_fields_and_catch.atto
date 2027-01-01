@@ -35,16 +35,16 @@ fnc inner(): int {
 }
 fnc falls(int n): int {
   let int seen = 0;
-  try { seen = get(n); }
-  catch (Note e) { seen = 100; }
+  try { set seen <- get(n); }
+  catch (Note e) { set seen <- 100; }
   catch (HttpError e) { return e.status; }
-  catch { seen = 200; }
+  catch { set seen <- 200; }
   return seen;
 }
 fnc result(): Result<int, Error> { return Err(new HttpError("r", 500, "/r", true)); }
 pub fnc main(): int {
   let int n = 1;
-  while n < 8 do stdio.println(which(n)); n = n + 1; done
+  while n < 8 do stdio.println(which(n)); set n <- n + 1; done
   try { again(); } catch (HttpError e) { stdio.println("rethrown " + e.url); }
   stdio.println(to_string(inner()));
   stdio.println(to_string(falls(3)) + " " + to_string(falls(1)) + " " + to_string(falls(5)) + " " + to_string(falls(7)));
