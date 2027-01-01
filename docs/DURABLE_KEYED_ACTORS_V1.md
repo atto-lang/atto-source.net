@@ -205,6 +205,19 @@ saved bytes do not say what an enum's cases were. State with an enum that was sa
 before this table existed can be converted once the version that saved it has run
 again.
 
+## How long a message id is remembered
+
+The id of a message stays for 7 days after the message was accepted, because it is what
+recognizes a repeat. After that the same id runs again. The constructor's `remember` sets
+another time, and `Timeout.InfiniteTimeSpan` keeps ids for ever. An id also stays until
+its message has run and its outputs were delivered.
+
+Old ids are removed by the calls that run messages, 256 at a time, and a search starts at
+most once an hour. There is no thread for it, so a table that runs nothing removes nothing.
+The table `durable_inbox_times` notes which message was the newest at each search. A file
+that is older than this rule is therefore cleaned 7 days after its first note. Owners that
+share a file should use the same time: the shortest one counts for all.
+
 ## Limits
 
 - An `int` message has no other type than `int`. If the next version gives it another

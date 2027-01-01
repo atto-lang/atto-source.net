@@ -62,6 +62,9 @@ internal static partial class AttoDurableKeyedActorsChecks
             Commits++;
             Fail(ref AfterCommit, "connection lost");
         }
+        public AttoDurableReceiptPassV1 BeginReceiptPass(long now, long acceptedUntil) => real.BeginReceiptPass(now, acceptedUntil);
+        public AttoDurableReceiptPassV1? ForgetReceipts(string t, string d, string a, AttoDurableReceiptPassV1 pass, int limit) =>
+            real.ForgetReceipts(t, d, a, pass, limit);
         public IReadOnlyList<string> SavedByOthers(string t, string d, string a, string schema, string after, int limit) =>
             real.SavedByOthers(t, d, a, schema, after, limit);
         public void Convert(AttoDurableAddressV1 a, long epoch, AttoDurableSnapshotV1 next, string from)

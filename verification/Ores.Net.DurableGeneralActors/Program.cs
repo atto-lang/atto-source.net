@@ -70,20 +70,20 @@ internal static class Checks
         public readonly ConcurrentQueue<(string Key, string Output)> Out = new();
         public Action<string, string>? OnOutput;
 
-        private Host(string file, AttoDurableActorRuntimeV1 actors, int shards, SourceActorVersion[] nodes, SourceActorVersion? newer)
+        private Host(string file, AttoDurableActorRuntimeV1 actors, int shards, SourceActorVersion[] nodes, SourceActorVersion? newer, TimeSpan? remember)
         {
             (_store, _actors) = (new(file), actors);
             Table = new(_store, "tenant", "test", nodes[0].Name, shards, nodes.Select((code, i) => actors.Node("ab"[i].ToString(), code)).ToArray(),
                 (key, id, value) => {
                     Out.Enqueue((key, $"{id}={value}"));
                     OnOutput?.Invoke(key, $"{id}={value}");
-                }, TimeSpan.FromSeconds(10), newer);
+                }, TimeSpan.FromSeconds(10), newer, remember);
         }
 
-        public static async Task<Host> OpenAsync(string file, SourceActorVersion a, SourceActorVersion? b = null, SourceActorVersion? newer = null, int shards = 4)
+        public static async Task<Host> OpenAsync(string file, SourceActorVersion a, SourceActorVersion? b = null, SourceActorVersion? newer = null, int shards = 4, TimeSpan? remember = null)
         {
             var actors = await AttoDurableActorRuntimeV1.StartAsync();
-            try { return new(file, actors, shards, b is null ? [a] : [a, b], newer); }
+            try { return new(file, actors, shards, b is null ? [a] : [a, b], newer, remember); }
             catch { await actors.DisposeAsync(); throw; }
         }
 
@@ -136,6 +136,35 @@ internal static class Checks
             Same(Outputs(texts)[6..], h.Of("x"), "after"); // on_start did not run again
             Equal(new AttoDurableNodeStatsV1(2, 0, 0), h.Table.Stats("a"), "stats");
         }
+    }
+
+    private static async Task OldReceiptsAreRemovedAsync()
+    {
+        var file = NewFile();
+        string[] texts = [.. Enumerable.Range(0, 300).Select(i => $"{i}")];
+        await using (var h = await Host.OpenAsync(file, V1)) { // for 7 days
+            await h.TellAsync("x", 0, texts);
+            await h.TellAsync("y", 0, "a");
+            Require(await h.RunAllAsync() is null, "no key stops");
+            Equal(Durable.Duplicate, await h.Table.TellAsync("x", "m1", "0"), "a repeat");
+            h.OnOutput = (_, _) => throw new IOException("nobody takes it");
+            await h.TellAsync("y", 1, "b");
+            Require(await h.RunAllAsync() is not null, "y stops with its outputs");
+        }
+        await using var table = await Host.OpenAsync(file, V1, remember: TimeSpan.FromMilliseconds(1));
+        for (var i = 0; i < 6; i++) {
+            await Task.Delay(5);
+            Require(await table.RunAllAsync() is null, "no work");
+        }
+        Equal(Durable.Duplicate, await table.Table.TellAsync("y", "m2", "b"), "its outputs wait");
+        Require(await table.RunAllAsync() is null, "they are delivered");
+        for (var i = 0; i < 6; i++) {
+            await Task.Delay(5);
+            Require(await table.RunAllAsync() is null, "no work");
+        }
+        Equal(Durable.Ok, await table.Table.TellAsync("y", "m2", "b"), "this id is new again");
+        foreach (var n in (int[])[1, 256, 257, 300]) Equal(Durable.Ok, await table.Table.TellAsync("x", $"m{n}", "again"), "this one, too");
+        Require(await table.RunAllAsync() is null, "they run again");
     }
 
     private static async Task AFailureStopsOnlyItsKeyAndNothingOfItLeavesAsync()
@@ -625,7 +654,7 @@ internal static class Checks
     {
         _folder = Directory.CreateTempSubdirectory("atto-durable-").FullName;
         try {
-            foreach (var check in new Func<Task>[] { StateAndUnreadMessagesSurviveARestartAsync, AFailureStopsOnlyItsKeyAndNothingOfItLeavesAsync,
+            foreach (var check in new Func<Task>[] { StateAndUnreadMessagesSurviveARestartAsync, OldReceiptsAreRemovedAsync, AFailureStopsOnlyItsKeyAndNothingOfItLeavesAsync,
                 ATakeoverDoesNotWaitForAReceiveThatWaitsAsync, AWaitingReceiveHoldsNoThreadAsync, OnStartRunsOnceForSeveralFirstMessagesAsync, ABlockConvertsSavedStateAndAnotherGoesBackAsync, AFailedBlockStopsTheKeyAndChangesNothingAsync,
                 TwoVersionsRunSideBySideAsync, OneKeyReceivesEveryTypeAsync, AVersionIsCheckedBeforeItRunsAsync, CodeThatCannotBeSavedIsRefusedAsync, SavedStateIsTheSameAsJavasAsync, EnumsAreTheSameAsJavasAsync, EnumsAreConvertedAsync, ArraysAreSavedAndCarriedAsync, ADurableActorRunsOnlyWhereItIsStoredAsync, StateWithoutADescriptionIsConvertedIfItsBytesSayEnoughAsync,
                 ManyKeysRunAsync, NothingIsLostRepeatedOrReorderedWhileShardsMoveAsync }) {
