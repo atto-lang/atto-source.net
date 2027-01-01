@@ -375,7 +375,8 @@ public sealed class ActorHttpServer : IAsyncDisposable
                 metadata = new SourceHttpMetadata(http, _sourceStdout, _sourceClient);
                 sourceExchange = new SourceHttpExchange(metadata, timeout.Token);
                 _publishSource(sourceExchange);
-                SourceHttpSelection selected = await sourceExchange.Selection.WaitAsync(timeout.Token);
+                await sourceExchange.Selection.Until(timeout.Token);
+                SourceHttpSelection selected = await sourceExchange.Selection;
                 if (selected.Direct is { } direct)
                 {
                     if (direct.Status is < 200 or > 599 || direct.ContentType.Any(c => c < ' ' || c > '~') ||
@@ -454,7 +455,7 @@ public sealed class ActorHttpServer : IAsyncDisposable
             _actors.PostHostMessage(actor);
             if (responseTicket is not null)
                 responseContinuation = EnqueueResponseContinuationAsync(lease, actor, responseTicket, timeout.Token);
-            await lease.Completion.WaitAsync(timeout.Token);
+            await lease.Completion.Until(timeout.Token);
             Answered(null);
         }
         catch (HttpFramingException failure)
@@ -518,7 +519,7 @@ public sealed class ActorHttpServer : IAsyncDisposable
     {
         try
         {
-            await lease.Completion.WaitAsync(cancellation);
+            await lease.Completion.Until(cancellation);
         }
         catch (Exception)
         {
@@ -604,9 +605,10 @@ public sealed class ActorHttpServer : IAsyncDisposable
                 var transportReady = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
                 Task retirement = DispatchAsync(http, transportReady);
                 actorRetirements.Add(retirement);
-                Task outcome = await Task.WhenAny(retirement, transportReady.Task);
-                if (outcome == retirement) await retirement;
-                if (!await transportReady.Task || _stopping.IsCancellationRequested) return;
+                // Dispatch sets this on every path, before it ends.
+                bool reusable = await transportReady.Task;
+                if (retirement.IsFaulted) await retirement;
+                if (!reusable || _stopping.IsCancellationRequested) return;
                 using var idle = CancellationTokenSource.CreateLinkedTokenSource(_stopping.Token);
                 idle.CancelAfter(_options.RequestTimeout);
                 try

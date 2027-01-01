@@ -455,7 +455,7 @@ public sealed class SourceHttpEnvironment
     }
 
     internal static Task UntilStopped(Task task) => task.IsCompleted || CurrentEnvironment.Value is null ? task
-        : task.WaitAsync(CurrentSourceCancellation());
+        : task.Until(CurrentSourceCancellation()).AsTask();
 
     private async Task StopListenersAsync()
     {
