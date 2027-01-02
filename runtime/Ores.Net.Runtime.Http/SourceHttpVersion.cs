@@ -11,6 +11,10 @@ public sealed class SourceHttpVersion(string name, ActorKind kind, bool serial, 
     private int _running;
 
     public string Name => name;
+    /// <summary>The SHA-256 of the code of this actor type, as <c>oresnet print-actor-code-v1</c> prints it.</summary>
+    public string? Code { get; init; }
+    /// <summary>The same for the code of its program that is outside the actors.</summary>
+    public string? ProgramCode { get; init; }
     internal System.Reflection.Module Module => bind.Method.Module;
     internal ActorHttpEndpoint Endpoint => _endpoint.Value;
 

@@ -1,22 +1,6 @@
 name: Spin HTTP host Native AOT
 on:
-  push:
-    branches: ['feat/spin-http-*', 'ci/spin-http-*']
-  pull_request:
-    paths:
-      - 'runtime/Ores.Net.Runtime/**'
-      - 'runtime/Ores.Net.Runtime.Http/**'
-      - 'verification/Ores.Net.HttpProbe/**'
-      - 'verification/Ores.Net.HttpGuest/**'
-      - 'verification/verify-source-stdout-native-aot.py'
-      - 'verification/verify-http-actors-native-aot.sh'
-      - 'verification/verify-owned-nominal-native-aot.py'
-      - 'verification/verify-scheduler-receipt-native-aot.py'
-      - 'verification/fixtures/hosted-scheduler-receipt-v1/**'
-      - 'compiler/Ores.Net.Compiler/**'
-      - 'compiler/Ores.Net.Compiler.Core/**'
-      - 'verification/Ores.Net.Tests/**'
-      - '.github/workflows/spin-http-native-aot.yml'
+  workflow_call: # from other-systems-nightly.yml
   workflow_dispatch:
 permissions:
   contents: read

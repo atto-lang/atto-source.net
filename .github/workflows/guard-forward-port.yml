@@ -1,13 +1,6 @@
 name: Guard dual-form current-main guest
 on:
-  pull_request:
-    paths:
-      - 'compiler/**'
-      - 'runtime/**'
-      - 'host/**'
-      - 'ci/test-guard-dual-form-net.sh'
-      - 'tests/fixtures/guard-dual-form-v1/**'
-      - '.github/workflows/guard-forward-port.yml'
+  workflow_call: # from other-systems-nightly.yml
   workflow_dispatch:
 permissions:
   contents: read

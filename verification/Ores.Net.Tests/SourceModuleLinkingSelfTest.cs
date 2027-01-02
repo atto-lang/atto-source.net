@@ -878,6 +878,23 @@ internal static class SourceModuleLinkingSelfTest
             File.WriteAllText(providerFile, providerSource);
             Depend("@acme.demo.provider", "declared-provider");
             Reject(CompilePackage, "package that depends on itself", "E_PACKAGE_CYCLE");
+            // The language asks for 64 packages; 128 is the limit here, also in one long ring.
+            foreach (int count in new[] { 64, 128, 129 })
+            {
+                string ring = Path.Combine(root, "ring" + count);
+                for (int at = 0; at < count; at++)
+                {
+                    int next = (at + 1) % count;
+                    Directory.CreateDirectory(Path.Combine(ring, "p" + at));
+                    File.WriteAllText(Path.Combine(ring, "p" + at, ".atto.pkg.toml"),
+                        $"[package]\nname = \"@acme.demo.p{at}\"\nversion = \"1.0.0\"\n[dependencies]\n\"@acme.demo.p{next}\" = {{ path = \"../p{next}\" }}\n");
+                }
+                string ringEntry = Path.Combine(ring, "p0", "main.atto");
+                File.WriteAllText(ringEntry, "pub fnc main(): int { return 42; }");
+                SourceModuleCompilation CompileRing() => OresSourceModuleCompiler.Compile(ringEntry, new[] { Path.Combine(ring, "p0") });
+                if (count > 128) Reject(CompileRing, "more packages than the limit", "E_PACKAGE_LIMIT");
+                else Require(CompileRing().Warnings.Count == 1, $"a ring of {count} packages compiles with one warning");
+            }
             Console.WriteLine("PASS declared path package exports, CIL result and negative graph boundaries");
             Console.WriteLine("PASS compiler-emitted canonical numeric CIL: 30000 parameterized signed-i64 differential results");
             Console.WriteLine("PASS canonical numeric.atto compiler-owned 12 CIL results, six aliases, shadowing and negative imports");

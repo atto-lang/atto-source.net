@@ -13,6 +13,8 @@
   <ItemGroup>
     <ProjectReference Include="../Ores.Net.Compiler.Core/Ores.Net.Compiler.Core.csproj" />
     <ProjectReference Include="../../runtime/Ores.Net.Runtime/Ores.Net.Runtime.csproj" />
+    <!-- Not used by the compiler: `build-actor-image-v1` compiles against it. A native publish drops it. -->
+    <ProjectReference Include="../../runtime/Ores.Net.Runtime.Http/Ores.Net.Runtime.Http.csproj" ReferenceOutputAssembly="false" OutputItemType="Content" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="Never" />
   </ItemGroup>
   <Import Project="../../build/StrictNativeAot.targets" />
   <!-- Opt-in Linux native publish alias; preserve assembly and legacy executable. -->

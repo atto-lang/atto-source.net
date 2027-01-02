@@ -1,13 +1,6 @@
 name: Bounded actor pipe guest CoreCLR and NativeAOT
 on:
-  pull_request:
-    paths:
-      - 'compiler/**'
-      - 'runtime/Ores.Net.Runtime/**'
-      - 'host/Ores.Net.ActorPipeNativeHost/**'
-      - 'tests/fixtures/actor-pipe*.atto'
-      - 'verification/assert-actor-pipe-guest.sh'
-      - '.github/workflows/actor-pipe-guest.yml'
+  workflow_call: # from other-systems-nightly.yml
   workflow_dispatch:
 permissions:
   contents: read

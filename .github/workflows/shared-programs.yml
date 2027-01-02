@@ -1,35 +1,6 @@
 name: .NET shared programs
 on:
-  pull_request:
-    paths: &paths
-      - 'compiler/Ores.Net.Compiler.Core/OwnedNominal*.cs'
-      - 'runtime/Ores.Net.Runtime/Actor*.cs'
-      - 'runtime/Ores.Net.Runtime/HostContinuationScheduler.cs'
-      - 'runtime/Ores.Net.Runtime/SocketReadinessReactor.cs'
-      - 'runtime/Ores.Net.Runtime.Http/Source*.cs'
-      - 'ci/nominal-programs/**'
-      - 'ci/test-nominal-programs.sh'
-      - 'ci/test-shared-programs.sh'
-      - 'scripts/compile-shared-program.sh'
-      - 'fixtures/actor-pools-v1/**'
-      - 'fixtures/actor-tasks-v1/**'
-      - 'fixtures/cleanup-v1/**'
-      - 'fixtures/if-forms-v1/**'
-      - 'fixtures/enum-actors-v1/**'
-      - 'fixtures/option-state-v1/**'
-      - 'fixtures/protocol-actors-v1/**'
-      - 'fixtures/return-owner-v1/**'
-      - 'fixtures/received-mail-v1/**'
-      - 'fixtures/enums-v1/**'
-      - 'fixtures/task-scope-v1/**'
-      - 'fixtures/tasks-v1/**'
-      - 'fixtures/threads-v1/**'
-      - 'fixtures/files-v1/**'
-      - 'stdlib/std/fs.atto'
-      - '.github/workflows/shared-programs.yml'
-  push:
-    branches: [main]
-    paths: *paths
+  workflow_call: # from other-systems-nightly.yml
   workflow_dispatch:
 permissions:
   contents: read

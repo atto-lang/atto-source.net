@@ -500,7 +500,7 @@ public static partial class OresStructuredParser
             Expect(")");
             evaluatedEffects++;
             return new Value(new NominalType("Result", SendAckType, SendErrorType), Access.Owned,
-                $"GuestMailActors.Send<{TypeCode(message.Type)}>({receiver.Code}, {message.Code})", Writable: true);
+                $"GuestMailActors.Send<{TypeCode(message.Type)}>({SendMark(actor.Key, message.Type)}{receiver.Code}, {message.Code})", Writable: true);
         }
 
         private Value MailActorSelfMember(string member)

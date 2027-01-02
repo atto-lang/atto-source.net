@@ -9,7 +9,7 @@ namespace Ores.Net.Compiler;
 /// be admitted separately before they can grant file access.</summary>
 internal sealed class DeclaredPathPackageGraph
 {
-    private const int MaxManifestBytes = 65_536, MaxPackages = 128, MaxDepth = 32;
+    private const int MaxManifestBytes = 65_536, MaxPackages = 128;
     private static readonly UTF8Encoding Utf8 = new(false, true);
     internal sealed record Package(string Directory, string Name,
         Dictionary<string, string> Dependencies, Dictionary<string, string> Namespaces,
@@ -74,8 +74,6 @@ internal sealed class DeclaredPathPackageGraph
     /// <summary><paramref name="active"/> holds the packages that the walk is in, from the root down.</summary>
     private void Visit(Package package, List<string> active)
     {
-        if (active.Count > MaxDepth)
-            throw new FormatException("E_PACKAGE_LIMIT: path dependency graph is too deep");
         if (packages.TryGetValue(package.Name, out var existing))
         {
             if (!pathComparer.Equals(existing.Directory, package.Directory))
