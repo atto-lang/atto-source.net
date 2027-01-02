@@ -102,7 +102,7 @@ these is used:
 1. an `upgrade from (...)` block of the new version that lists the old fields;
 2. a `downgrade to (...)` block of the old version that lists the new fields;
 3. nothing, if every old field still exists and every new one has an `int`,
-   `bool` or `String` literal that no start hook replaces.
+   `double`, `bool` or `String` literal that no start hook replaces.
 
 ```atto
 define actor Store as
@@ -395,7 +395,7 @@ the socket must be closed to other users, or the program does not start.
 - There is no control socket on Windows.
 - The endpoint shares the carriers of `Shared` actors. Up to 6 processors there
   is one, so while such an actor computes without a pause, commands wait.
-- State fields are `int`, `bool`, `String`, enums and `ActorRef`. An enum may hold
+- State fields are `int`, `double`, `bool`, `String`, enums and `ActorRef`. An enum may hold
   the `ActorRef` of a general actor.
 - An enum stores at most 1,024 values, counting every case and the enums inside it.
   The written-out definition of a message or state type has at most 65,536 characters.

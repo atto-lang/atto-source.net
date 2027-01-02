@@ -191,9 +191,10 @@ the other. If both run, the store still stops the earlier one from saving.
 
 `Array<T>` of `int`, `bool` or an enum without payloads, and `InvertedArray<T>` of a
 class with such fields, can be saved on .NET only, because Java does not have them in
-actor state yet. Each message saves the whole array again. A new version carries an
+actor state yet. Arrays and columns of `String` or `double` can be in the state of an
+actor, but not in saved state. Each message saves the whole array again. A new version carries an
 array of the same type; a migration block cannot change one yet. A column starts with
-a letter for its type, so `String` and `double` columns can follow later.
+a letter for its type, so those two can follow later.
 
 An enum is saved as the name of its case and its payload. The backends give an enum
 the same schema unless it is declared in a named module or writes its own numbers
