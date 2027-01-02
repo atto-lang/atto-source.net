@@ -413,15 +413,20 @@ try
     }
     if (validActorCode)
     {
-        Console.Write(OresStructuredParser.EmitOwnedNominalModules(args[1], [Path.GetDirectoryName(Path.GetFullPath(args[1]))!]).ActorCode);
+        var program = OresStructuredParser.EmitOwnedNominalModules(args[1], [Path.GetDirectoryName(Path.GetFullPath(args[1]))!]);
+        foreach (string warning in program.Warnings) Console.Error.WriteLine(warning);
+        Console.Write(program.ActorCode);
         return 0;
     }
     if (validActorUpgradeCheck)
     {
         // Imports are looked up next to each program.
-        IReadOnlyList<SourceActorContract> Actors(string path) => OresStructuredParser.EmitOwnedNominalModules(path,
-            [Path.GetDirectoryName(Path.GetFullPath(path))!], allowLibrary: true).Actors;
-        IReadOnlyList<SourceActorContract> older = Actors(args[1]), newer = Actors(args[2]);
+        OresStructuredParser.OwnedNominalModuleCompilation Compile(string path) => OresStructuredParser.EmitOwnedNominalModules(path,
+            [Path.GetDirectoryName(Path.GetFullPath(path))!], allowLibrary: true);
+        var (before, after) = (Compile(args[1]), Compile(args[2]));
+        // Two versions of one program mostly have the same warnings.
+        foreach (string warning in before.Warnings.Union(after.Warnings)) Console.Error.WriteLine(warning);
+        IReadOnlyList<SourceActorContract> older = before.Actors, newer = after.Actors;
         if (older.Count == 0) throw new FormatException("E_UPGRADE_NO_ACTORS: " + args[1] + " has no actors with receive(ActorMail<T>)");
         int refused = 0;
         foreach (SourceActorContract old in older)
@@ -461,6 +466,7 @@ try
                 throw new ArgumentException("Nominal module source output must have .cs extension");
             var nominal = OresStructuredParser.EmitOwnedNominalModules(args[1],
                 new[] { root }.Concat(dependencies).ToArray(), allowLibrary: nominalModuleCheck);
+            foreach (string warning in nominal.Warnings) Console.Error.WriteLine(warning);
             if (nominalModuleCommand) WriteAtomicSource(output!, nominal.CSharp);
             WriteModuleReceipt(nominalModuleCheck ? "typed-nominal-source-check" : "typed-nominal-static-source",
                 nominal.GraphSha256, nominal.Sources);
@@ -469,6 +475,7 @@ try
         if (output is not null && Path.GetFileName(output) != "OresGenerated.dll")
             throw new ArgumentException("Generated assembly must be named OresGenerated.dll");
         var compilation = OresSourceModuleCompiler.Compile(args[1], new[] { root }.Concat(dependencies).ToArray());
+        foreach (string warning in compilation.Warnings) Console.Error.WriteLine(warning);
         if (output is not null) CilEmitter.EmitLibrary(compilation.Module, output);
         bool usesText = compilation.Module.Helpers.Append(compilation.Module.Main).Any(method =>
             method.ResultType == IrValueType.GuestText || method.Parameters.Contains(IrValueType.GuestText) ||
