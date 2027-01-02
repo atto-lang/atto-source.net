@@ -15,7 +15,7 @@ public sealed record AttoDurableSnapshotV1(string Schema, long Version, byte[] S
 /// <summary>A message with its delivery id, or an output with its output id.</summary>
 public sealed record AttoDurableRecordV1(string Id, byte[] Payload);
 
-/// <param name="Epoch">The caller owns the key until someone activates it again.</param>
+/// <param name="Epoch">New activation or loss of the bound shard claim fences this key.</param>
 /// <param name="Inbox">Accepted messages that have not run, oldest first.</param>
 /// <param name="Outbox">Outputs without a delivery receipt, oldest first.</param>
 public sealed record AttoDurableActivationV1(long Epoch, AttoDurableSnapshotV1 Snapshot,
@@ -327,7 +327,13 @@ public sealed unsafe partial class AttoSqliteActorStoreV1 : IAttoDurableActorSto
 
     private void RequireOwner(AttoDurableAddressV1 a, long epoch)
     {
-        if (Query($"SELECT 1 FROM durable_actors WHERE {Key} AND epoch=?5 AND active=1", At(a, epoch), _ => true).Count != 1)
+        // A successor may own the shard without having activated this key yet.
+        // Local activations have no binding for their epoch.
+        if (Query($"SELECT 1 FROM durable_actors WHERE {Key} AND epoch=?5 AND active=1 "
+            + $"AND NOT EXISTS (SELECT 1 FROM durable_actor_claims c WHERE {Key} AND actor_epoch=?5 "
+            + "AND NOT EXISTS (SELECT 1 FROM durable_shards s WHERE s.tenant=c.tenant AND s.workflow=c.workflow "
+            + "AND s.run=c.run AND s.shard=c.shard AND s.owner=c.owner AND s.epoch=c.shard_epoch))",
+            At(a, epoch), _ => true).Count != 1)
             throw new InvalidOperationException($"epoch {epoch} no longer owns {a.Key}");
     }
 
