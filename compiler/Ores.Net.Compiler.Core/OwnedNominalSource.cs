@@ -3495,6 +3495,7 @@ public static partial class OresStructuredParser
                     IndependentScalarTimer: true, ReportOwner: borrowObserver?.InitializeTemporary(ResponseFuture, Current.Offset) ?? 0);
             }
             if (AtThreadOperation(identifier)) return ThreadOperation();
+            if (AtHostOperation(identifier)) return HostOperationCall(identifier);
             if (identifier == "process" && Current.Text == "." && !currentScope.Imports.ContainsKey(identifier))
             {
                 if (inStateGuard) throw Error("EFFECT", "process operation cannot enter a state guard");
@@ -3595,7 +3596,7 @@ public static partial class OresStructuredParser
                     Expect(".");
                     return HttpClientModuleCall(Name());
                 }
-                if (IsProcessModule(imported.TargetIdentity))
+                if (AtProcessMember(imported, index))
                 {
                     Expect(".");
                     return ProcessModuleCall(imported.TargetIdentity, Name());
