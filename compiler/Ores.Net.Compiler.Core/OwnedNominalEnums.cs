@@ -911,8 +911,7 @@ public static partial class OresStructuredParser
             Expect("then");
             conditionalDepth++;
             var before = LiveBindings();
-            if (returned) returnedAt = index;
-            Value yes = Expression(expected: result);
+            Value yes = ConditionalArm(result, returned);
             var after = LiveBindings();
             Restore(before);
             Value no;
@@ -920,8 +919,7 @@ public static partial class OresStructuredParser
             else
             {
                 if (!Take("else")) throw Error("TYPE", "an if value needs an else part");
-                if (returned) returnedAt = index;
-                no = Expression(expected: result ?? yes.Type);
+                no = ConditionalArm(result ?? yes.Type, returned);
                 Expect("fi");
             }
             conditionalDepth--;
@@ -933,6 +931,46 @@ public static partial class OresStructuredParser
             string shared = yes.Type is { Future: true, Argument.Void: true } ? $"({TypeCode(yes.Type)})" : "";
             return new Value(yes.Type, yes.Type.Owned ? Access.Owned : Access.Value, $"({(negated ? "!" : "")}({test.Code}) ? {shared}{yes.Code} : {shared}{no.Code})",
                 Writable: yes.Type.Owned && !yes.Type.Shared);
+        }
+
+        // An arm holds immutable bindings and expressions, separated by `;` or `,`. Its last
+        // expression is the value, and a `;` after that changes nothing (atto-spec chapter 27).
+        private Value ConditionalArm(NominalType? expected, bool returned)
+        {
+            scopes.Add(new Dictionary<string, Binding>(StringComparer.Ordinal));
+            var before = new StringBuilder();
+            int open = 0;
+            void Bound(string value, string pattern)
+            {
+                before.Append(CultureInfo.InvariantCulture, $"({value} is var {pattern} ? ");
+                open++;
+            }
+            while (true)
+            {
+                if (Current.Text is "const" or "val")
+                {
+                    var (type, local, code) = LocalParts();
+                    Bound($"(({type})({code}))", local);
+                    continue;
+                }
+                if (returned) returnedAt = index;
+                Value value = Expression(expected: expected);
+                bool comma = Take(",");
+                if (!comma) Take(";");
+                if (Current.Text is "elif" or "else" or "fi")
+                {
+                    if (comma) throw Error("TYPE", "a value must follow the comma in this if arm");
+                    RequireUsed(scopes[^1].Values);
+                    LeaveScope();
+                    return open == 0 ? value : value with
+                    {
+                        Code = before + value.Code + string.Concat(Enumerable.Repeat($" : {UnreachedArm})", open)),
+                    };
+                }
+                if (value.Type.Void || MustUse(value.Type) is not null)
+                    throw Error("TYPE", "only a plain value can be discarded in an if value; use `do if` for effects");
+                Bound($"({value.Code})", "_");
+            }
         }
 
         private void SetInitialized(HashSet<string> fields)
