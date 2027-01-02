@@ -10,8 +10,10 @@ const checks=[];
 function check(index,limit,status,value){
   checks.push(`
     result=-777;
-    code=Guest${index}.Run(storage.AsSpan(0,${limit}),ref result);
-    if (code!=${status} || result!=${value}L || storage[1048577]!=101)
+    storage[0]=100;
+    storage[${limit}+1]=101;
+    code=Guest${index}.Run(storage.AsSpan(1,${limit}),ref result);
+    if (code!=${status} || result!=${value}L || storage[0]!=100 || storage[${limit}+1]!=101)
       throw new Exception($"guest ${index} limit ${limit} got {code} {result}");`);
 }
 results.forEach((v,i)=>{
@@ -40,6 +42,8 @@ for(const i of ['-1','1','4294967296','9223372036854775807']){
 }
 check(emit('pub fnc main(): int { val a = [1.0]; let int i = 9223372036854775807; return i + a.size; }'),32,1,-777);
 check(emit('pub fnc main(): int { val a = [1.0]; val b = [2.0]; a.add(3.0); if a[1] neq 3.0 || b[0] neq 2.0 do return 1; fi return 42; }'),128,0,42);
+check(emit('pub fnc main(): int { val a = [1.0]; let int i = 4294967296; a[i] = 0.0; return 0; }'),32,10,-777);
+check(emit('pub fnc main(): int { val a = [1.0]; val b = [2.0]; a.add(3.0); return a.size; }'),79,3,-777);
 emit('fnc recurse(int x): int { return recurse(x); } pub fnc main(): int { val a = [1.0]; return recurse(a.size); }','E_ARRAY_IR');
 emit('pub fnc main(): int { val a = [1.0]; stdio.println(a.size); return 0; }','E_CHECKED_IR_PROFILE');
 writeFileSync('Program.cs',`
@@ -48,12 +52,11 @@ using System.Runtime.CompilerServices;
 using AttoDense;
 if (RuntimeFeature.IsDynamicCodeSupported || RuntimeFeature.IsDynamicCodeCompiled)
     throw new Exception("Native AOT required");
-var storage=new byte[1048578];
-storage[1048577]=101;
+var storage=new byte[1048579];
 long result;
 int code;
 for (int repeat=0; repeat<2; ++repeat) {
 ${checks.join('\n')}
 }
-Console.WriteLine("FP64_NET_NATIVEAOT_PASS dense=74 tape=6 controls=10 denials=6 invocations=${2*checks.length}");
+Console.WriteLine("FP64_NET_NATIVEAOT_PASS dense=74 tape=6 controls=12 denials=6 invocations=${2*checks.length}");
 `);

@@ -8,11 +8,9 @@ tensor="$(cd "${2:?atto-tensor}" && pwd)"
 autograd="$(cd "${3:?atto-autograd}" && pwd)"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
-export NET_BATCH="$work/batch" NET_EMITTER="$work/atto-net-array" WASM_EMITTER="$work/target/debug/attoc"
+export NET_BATCH="$work/batch" NET_EMITTER="$work/atto-net-array" WASM_EMITTER="$work/attoc"
 mkdir "$NET_BATCH"
-cargo build --manifest-path "$frontend/Cargo.toml" --locked --offline --lib --bin attoc --target-dir "$work/target"
-rustc --edition=2021 --extern "atto_compiler=$work/target/debug/libatto_compiler.rlib" \
-  -L "dependency=$work/target/debug/deps" "$here/main.rs" -o "$NET_EMITTER"
+bash "$here/build.sh" "$frontend" "$NET_EMITTER" "$WASM_EMITTER"
 cp "$here/collect.mjs" "$work/collect.mjs"
 chmod +x "$work/collect.mjs"
 (cd "$tensor" && node tests/fp64-dense.mjs "$work/collect.mjs" wasm)
