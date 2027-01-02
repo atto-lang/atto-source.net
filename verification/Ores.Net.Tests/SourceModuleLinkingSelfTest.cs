@@ -332,7 +332,9 @@ internal static class SourceModuleLinkingSelfTest
                 Write("main.ores", "import module std_env from \"" + alias +
                     "\"; pub fnc main():int{return 42;}");
                 Reject(Compile, "std/env comes from the library, never from a project file",
-                    "@atto.std/env.atto: E_CORE_TYPE_LOWERING_UNSUPPORTED");
+                    // Library files end in .atto, so the old ending names no file there.
+                    alias.EndsWith(".ores", StringComparison.Ordinal)
+                        ? "unknown compiler-owned atto.std module" : "@atto.std/env.atto: E_CORE_TYPE_LOWERING_UNSUPPORTED");
             }
 
             // A source actor graph must be denied before even attempting to
