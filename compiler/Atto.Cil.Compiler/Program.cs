@@ -1204,8 +1204,8 @@ internal sealed partial class Parser
                     throw new CompilerError("E_LIMIT", "64 function statement limit");
                 if (EatReturnMarker())
                 {
-                    var expression = ParseReturnExpr();
-                    if (!Eat(";") && expression is not ValueMatch)
+                    var expression = ParseReturnExpr(out bool bare);
+                    if (!Eat(";") && expression is not ValueMatch && !(bare && LineBreak(_position - 1, _position)))
                         throw new CompilerError("E_PARSE", "expected ; after return");
                     statements.Add(new ReturnStmt(expression));
                     if (Peek != "}")
@@ -1236,8 +1236,9 @@ internal sealed partial class Parser
                     var localName = Name();
                     if (!typeFirst && Eat(":")) Require("int");
                     Require("=");
-                    var initializer = ParseExpr(0, 0);
-                    Require(";");
+                    var initializer = ParseScalarRoot(0, out bool bare);
+                    if (!Eat(";") && !(bare && LineBreak(_position - 1, _position)))
+                        throw new CompilerError("E_PARSE", "expected ; after initializer");
                     statements.Add(new LocalBinding(localName, initializer));
                     continue;
                 }
@@ -1970,6 +1971,14 @@ internal sealed partial class Parser
         if (Peek != ")") do
         {
             if (args.Count >= 8) throw new CompilerError("E_LIMIT", "8 call arguments");
+            if (Peek == ":")
+            {
+                var pun = Shorthand();
+                if (!labels.Add(pun.Name)) throw new CompilerError("E_NAMED_DUP", pun.Name);
+                args.Add(pun);
+                named = true;
+                continue;
+            }
             string? label = null;
             if (_position + 1 < _tokens.Count && Peek.Length > 0 &&
                 (Peek[0] is >= 'a' and <= 'z' or '_') &&
@@ -2039,14 +2048,15 @@ internal sealed partial class Parser
         Require(")");
         return new Call(name, values, Intrinsic: true, RecordApply: record);
     }
-    private Expression ParseReturnExpr()
+    private Expression ParseReturnExpr(out bool bare)
     {
+        bare = false;
         if (StartsBareSequence())
         {
             _position++;
             return ParseSequenceItems(0, bareReturn: true);
         }
-        return ParseExpr(0, 0);
+        return ParseScalarRoot(0, out bare);
     }
 
     private Expression ParseSequenceItems(int depth, bool bareReturn = false)
@@ -2204,7 +2214,7 @@ internal sealed partial class Parser
         else if (Eat("("))
         {
             if (Eat(">")) left = ParseSequenceItems(depth);
-            else { left = ParseExpr(0, depth + 1); Require(")"); }
+            else { left = ParseScalarRoot(depth + 1, out _); Require(")"); }
         }
         else if (Eat("-"))
         {
@@ -2475,11 +2485,12 @@ internal sealed class CIL(List<Function> functions, bool allowStdio)
 
     private static (Expression[] Values, int[] Slots) BindCall(Call call, Function target)
     {
-        if (target.Args.Count != call.Args.Count || call.Args.Count > CallScratchWidth)
+        bool directNamed = !call.Intrinsic && call.Args.Any(a => a is NamedActual);
+        if ((!directNamed && target.Args.Count != call.Args.Count) || call.Args.Count > CallScratchWidth)
             throw new CompilerError("E_ARITY", call.Name);
         var values = new Expression[call.Args.Count];
         var slots = new int[call.Args.Count];
-        var occupied = new bool[call.Args.Count];
+        var occupied = new bool[target.Args.Count];
         bool named = false;
         int positional = 0;
         for (int i = 0; i < call.Args.Count; i++)
@@ -2498,12 +2509,14 @@ internal sealed class CIL(List<Function> functions, bool allowStdio)
                 slot = positional++;
                 values[i] = call.Args[i];
             }
-            if (slot >= occupied.Length || occupied[slot])
+            if (slot >= occupied.Length) throw new CompilerError("E_ARITY", call.Name);
+            if (occupied[slot])
                 throw new CompilerError("E_NAMED_DUP", target.Args[slot]);
             occupied[slot] = true;
             slots[i] = slot;
         }
-        if (occupied.Any(x => !x)) throw new CompilerError("E_ARITY", call.Name);
+        int missing = Array.IndexOf(occupied, false);
+        if (missing >= 0) throw new CompilerError("E_NAMED_MISSING", target.Args[missing]);
         return (values, slots);
     }
 
@@ -2800,6 +2813,8 @@ internal sealed class CIL(List<Function> functions, bool allowStdio)
                         throw new CompilerError("E_POINTER_AUTHORITY", "static callable intrinsic cannot bind pointer ABI");
                     if (c.RecordApply && _functions[target].Args.Any(n => n == "_"))
                         throw new CompilerError("E_APPLY_PROFILE", "Record apply requires retained formal names");
+                    if (c.Args.Any(a => a is NamedActual) && (owner.Args.Contains(c.Name) || bound.Contains(c.Name)))
+                        throw new CompilerError("E_NAMED_SHADOW", "named target is shadowed by a scalar");
                     if (c.Args.Any(a => a is NamedActual) && _functions[target].MutableWrite != null)
                         throw new CompilerError("E_POINTER_AUTHORITY", "named scalar call cannot bind mutable pointer ABI");
                     var callPlan = BindCall(c, _functions[target]);
