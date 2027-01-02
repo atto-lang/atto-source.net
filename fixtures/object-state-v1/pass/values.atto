@@ -24,6 +24,7 @@ define class Point as
     self.mood = Mood.Calm; self.ratio = ratio; self.last = None;
   }
   pub move(int by): void { self.x = self.x + by; self.inner.deeper(); }
+  pub last_text(): String { return match self.last over on Some(n) -> "some " + to_string(n), on None -> "none" end; }
   pub text(): String {
     return self.name + " " + to_string(self.x) + "," + to_string(self.y) + " in " + to_string(self.inner.depth);
   }
@@ -34,10 +35,9 @@ define actor Keeper as
     val text = self.handle_state(critical-read |s| -> s.at.text());
     val mood = self.handle_state(critical-read |s| -> s.at.mood);
     val ratio = self.handle_state(critical-read |s| -> s.at.ratio);
-    val last = self.handle_state(critical-read |s| -> s.at.last);
-    val how = match mood over on Mood.Calm -> "calm" on Mood.Busy { level } -> "busy " + to_string(level) end;
-    val end_text = match last over on Some(n) -> "some " + to_string(n) on None -> "none" end;
-    stdio.println(text + " " + how + " " + to_string(ratio) + " " + end_text);
+    val last = self.handle_state(critical-read |s| -> s.at.last_text());
+    val how = match mood over on Mood.Calm -> "calm", on Mood.Busy { level } -> "busy " + to_string(level) end;
+    stdio.println(text + " " + how + " " + to_string(ratio) + " " + last);
   }
   receive(ActorMail<int> mail): void using state.read, state.write {
     val int n = mail.value;
