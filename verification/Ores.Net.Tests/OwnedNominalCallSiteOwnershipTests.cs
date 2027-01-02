@@ -59,6 +59,7 @@ internal static class OwnedNominalCallSiteOwnershipTests
         Suspension();
         Modules();
         Generics();
+        MatchLendsErrors();
         SameAsTheOldSpelling();
         ReturnedOwners();
         TakenValues();
@@ -206,6 +207,34 @@ internal static class OwnedNominalCallSiteOwnershipTests
             """;
         Emit(Shelf("take! item"));
         Reject(Shelf("item"), "OWNERSHIP", "keeps parameter item");
+    }
+
+    // A match without `take!` only reads, also if the function owns an error in its subject.
+    private static void MatchLendsErrors()
+    {
+        static string Guest(string type, string match, string arm) => $$"""
+            fnc check(rebind {{type}} reason): int { match {{match}} over {{arm}} end }
+            pub fnc main(): int { return 1; }
+            """;
+        foreach ((string type, string owning, string reading) in new[]
+        {
+            ("Option<Error>", "on Some(e) -> { throw! e; } on None -> { return 0; }", "on Some(e) -> { return e.message.length; } on None -> { return 0; }"),
+            ("Result<int, Error>", "on Ok(n) -> { return n; } on Err(e) -> { throw! e; }", "on Ok(n) -> { return n; } on Err(e) -> { return e.message.length; }"),
+        })
+        {
+            Emit(Guest(type, "take! reason", owning));
+            Emit(Guest(type, "reason", reading));
+            Reject(Guest(type, "reason", owning), "OWNERSHIP", "consuming position");
+        }
+        // What an arm only read is still there afterwards.
+        Emit("""
+            fnc check(rebind Option<Error> reason): int {
+              let int size = 0;
+              match reason over on Some(e) -> { set size <- e.message.length; } on None -> { }  end
+              match take! reason over on Some(e) -> { throw! e; } on None -> { return size; } end
+            }
+            pub fnc main(): int { return check(None); }
+            """);
     }
 
     // Every set of type arguments gets its own answer.
