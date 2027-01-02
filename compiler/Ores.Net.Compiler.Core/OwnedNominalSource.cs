@@ -384,10 +384,12 @@ public static partial class OresStructuredParser
             internal bool KeptByLambda { get; init; }
             /// <summary>The object went into a lambda, which explains why the name is dead.</summary>
             internal bool MovedIntoLambda { get; set; }
+            /// <summary>Its loan ended before its scope did, at a wait or after its last use.</summary>
+            internal bool LoanExpired { get; set; }
             internal HashSet<string> MovedProjections { get; } = new(StringComparer.Ordinal);
 
-            internal void Borrow(Loan loan) { Held = [loan]; MayOwn = false; Live = true; MovedProjections.Clear(); }
-            internal void Own() { Held = []; MayOwn = DeclaredOwner; Live = true; MovedIntoLambda = false; MovedProjections.Clear(); }
+            internal void Borrow(Loan loan) { Held = [loan]; MayOwn = false; Live = true; LoanExpired = false; MovedProjections.Clear(); }
+            internal void Own() { Held = []; MayOwn = DeclaredOwner; Live = true; LoanExpired = false; MovedIntoLambda = false; MovedProjections.Clear(); }
             internal void RestoreLoans(IReadOnlyList<Loan> held, bool mayOwn) { Held = held; MayOwn = mayOwn; }
         }
 
@@ -2197,7 +2199,8 @@ public static partial class OresStructuredParser
                     if (!binding.Live && !initializes)
                     {
                         borrowObserver?.Read(binding, Current.Offset);
-                        if (binding.Loan is not null || binding.Held.Count != 0)
+                        // It can also have moved on one path and borrow on another.
+                        if (binding.LoanExpired)
                             throw Error("BORROW", "E_BORROW_ACROSS_SUSPENSION: local loan " + name + " expired at a prior await");
                         if (binding.Dropped)
                             throw Error("DROPPED", "scalar " + name + " has already been dropped");
@@ -2223,15 +2226,16 @@ public static partial class OresStructuredParser
         }
 
         private readonly record struct BindingLiveness(bool Live, bool SelectedValueLive, string[] MovedProjections,
-            IReadOnlyList<Loan> Held, bool MayOwn, bool TakenByLambda, bool Pending)
+            IReadOnlyList<Loan> Held, bool MayOwn, bool TakenByLambda, bool Pending, bool LoanExpired)
         {
             internal static BindingLiveness Capture(Binding binding) =>
-                new(binding.Live, binding.SelectedValueLive, binding.MovedProjections.ToArray(), binding.Held, binding.MayOwn, binding.TakenByLambda, binding.Pending);
+                new(binding.Live, binding.SelectedValueLive, binding.MovedProjections.ToArray(), binding.Held, binding.MayOwn, binding.TakenByLambda, binding.Pending, binding.LoanExpired);
 
             internal BindingLiveness Join(BindingLiveness other) => new(
                 Live && other.Live, SelectedValueLive && other.SelectedValueLive,
                 (MovedProjections ?? []).Union(other.MovedProjections ?? [], StringComparer.Ordinal).ToArray(),
-                [.. (Held ?? []).Union(other.Held ?? [])], MayOwn || other.MayOwn, TakenByLambda || other.TakenByLambda, Pending || other.Pending);
+                [.. (Held ?? []).Union(other.Held ?? [])], MayOwn || other.MayOwn, TakenByLambda || other.TakenByLambda, Pending || other.Pending,
+                LoanExpired || other.LoanExpired);
         }
 
         private sealed class LoopFlow(string name, Dictionary<Binding, BindingLiveness> entry)
@@ -2249,7 +2253,7 @@ public static partial class OresStructuredParser
             foreach (var (binding, live) in state)
             {
                 binding.Live = live.Live; binding.Pending = live.Pending; binding.SelectedValueLive = live.SelectedValueLive;
-                binding.TakenByLambda = live.TakenByLambda;
+                binding.TakenByLambda = live.TakenByLambda; binding.LoanExpired = live.LoanExpired;
                 binding.MovedProjections.Clear();
                 binding.MovedProjections.UnionWith(live.MovedProjections ?? []);
                 binding.RestoreLoans(live.Held ?? [], live.MayOwn);
