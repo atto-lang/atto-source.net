@@ -97,12 +97,17 @@ internal static class SharedLibraryImportTests
             "import enum Color from \"./shapes.atto\";" + main + "val Color c = Color.Green(42); match c over on Color.Green(n) -> { return n; } on Color.Red -> { return 1; } end }",
             "import class Square from \"./shapes.atto\"; import interface Area from \"./shapes.atto\"; fnc side(Area a): int { return a.area(); }" + main + "return side(new Square(6)); }",
             "import class Deque from \"atto.alloc/deque\";" + main + "let mut Deque items = new Deque(4); items.push_back(42); return items.pop_back().unwrap(); }",
+            "import class Deque from alloc.deque;" + main + "let mut Deque items = new Deque(4); items.push_back(42); return items.pop_back().unwrap(); }",
+            "import class Deque as Line from alloc.deque;" + main + "let mut Line items = new Line(4); items.push_back(42); return items.pop_back().unwrap(); }",
+            "import enum Rounding from alloc.decimal; import interface Sized from core.collection; fnc count(Sized s): int { return s.len(); }" + main + "val Rounding r = Rounding.Up; match r over on Rounding.Up -> { return 42; } default -> { return 1; } end }",
         })
             if (Refusal(source) is { } error) throw new Exception($"FAILED: {error}\n{source}");
         foreach ((string import, string reason) in new[]
         {
             ("import class Hidden from \"./shapes.atto\";", "does not select a public class Hidden"),
             ("import class Missing from \"./shapes.atto\";", "does not select a public class Missing"),
+            ("import class Missing from alloc.deque;", "does not select a public class Missing"),
+            ("import class Missing from alloc.missing;", "unknown compiler-owned"),
             ("import class Color from \"./shapes.atto\";", "does not select a public class Color"),
             ("import interface Square from \"./shapes.atto\";", "does not select a public interface Square"),
             ("import class Square from \"./shapes.atto\"; define class Square as pub val int n = 1; end", "Square is declared here and also imported"),

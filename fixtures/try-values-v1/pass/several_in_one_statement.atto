@@ -1,0 +1,21 @@
+// A try value may set what an earlier try value of the same statement used: that one is done.
+define class C as
+  pub let int x;
+  constructor(int x) { self.x = x; }
+end
+fnc risky(int n): int { if n > 2 do throw! new Error("big"); fi return n; }
+
+pub susp fnc main(): int {
+  let int k = 1;
+  set k <- (try set k <- 3; k catch (Error e) 0 end) * 10 + (try set k <- k + 1; k catch (Error e) 0 end);
+  if k != 34 do return 1; fi
+  let mut C a = new C(5);
+  set k <- (try set a <- new C(1); a.x catch (Error e) 0 end) + (try set a <- new C(2); a.x catch (Error e) 0 end) * 10 + a.x;
+  if k != 23 do return 3; fi
+  set a <- new C(5);
+  let mut C b = new C(7);
+  let mut C c <- a;
+  set k <- (try set c <- b; c.x catch (Error e) 0 end) * 10 + (try set c <- a; risky(c.x) catch (Error e) c.x end) + c.x;
+  if k != 80 do return 2; fi
+  return 42;
+}

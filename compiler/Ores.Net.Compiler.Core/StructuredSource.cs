@@ -1928,7 +1928,7 @@ public static partial class OresStructuredParser
                 bool packageImport = Take("pkg");
                 if (packageImport && kind != "module")
                     throw Error("E_PACKAGE_SELECTOR_UNSUPPORTED: declared package exports support module selectors");
-                if (kind is "module" or "fnc" or "extension" && !packageImport && Current.Text is "core" or "alloc" or "std" or "actor")
+                if (kind != "builtin_namespace" && !packageImport && Current.Text is "core" or "alloc" or "std" or "actor")
                 {
                     string library = ReadLibraryName();
                     Expect(";");
