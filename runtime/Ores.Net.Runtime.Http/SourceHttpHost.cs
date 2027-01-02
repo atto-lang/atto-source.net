@@ -731,8 +731,8 @@ public sealed class SourceHttpEnvironment
     /// Mail sent meanwhile waits until the actor is ready.</summary>
     public static SourceMailActorRef SpawnMailActor(ActorKind kind, string name, bool serial,
         Func<SourceLocalActorContext, Task<SourceMailActorBehavior>> factory, bool supervised = false, int mailboxCapacity = 0,
-        SourceActorVersion? version = null, Func<string>? initial = null, Func<int, ulong?>? key = null) =>
-        AdmitMailActor(kind, name, serial, factory, supervised, mailboxCapacity, version, initial, key);
+        SourceActorVersion? version = null, Func<string>? initial = null, Func<int, ulong?>? key = null, bool conversation = false) =>
+        AdmitMailActor(kind, name, serial, factory, supervised, mailboxCapacity, version, initial, key, conversation);
 
     /// <summary>Gives out an actor's reference before the actor is spawned.</summary>
     public static SourceMailActorSlot ReserveMailActor(ActorKind kind, string name, bool serial, SourceActorVersion? version = null) =>
@@ -762,9 +762,15 @@ public sealed class SourceHttpEnvironment
         foreach (SourceMailActorRef actor in actors) actor.DropReserved();
     }
 
+    // What a task of the program or of an actor began. A receive has its own.
+    private static readonly AsyncLocal<SourceConversations?> TaskConversations = new();
+    internal static void Converse(Action stop, Task done) => (SourceMailActorRef.Conversations ?? TaskConversations.Value)?.Add(stop, done);
+    /// <summary>For the task that begins here.</summary>
+    internal static SourceConversations OpenConversations() => TaskConversations.Value = new();
+
     private static SourceMailActorRef AdmitMailActor(ActorKind kind, string name, bool serial,
         Func<SourceLocalActorContext, Task<SourceMailActorBehavior>>? factory, bool supervised, int mailboxCapacity,
-        SourceActorVersion? version = null, Func<string>? initial = null, Func<int, ulong?>? key = null)
+        SourceActorVersion? version = null, Func<string>? initial = null, Func<int, ulong?>? key = null, bool conversation = false)
     {
         if (version is { Durable: true })
             throw new InvalidOperationException($"E_PERSISTENCE_IO: actor {name} is durable; start it with AttoDurableKeyedActorsV1, which stores it");
@@ -784,8 +790,9 @@ public sealed class SourceHttpEnvironment
                 var actor = SourceMailActorRef.Spawn(id, environment._runtime, environment._scheduler,
                     kind, name, serial, environment._mailQuiescence,
                     message => _ = environment._stderr?.WriteLineAsync(message, default),
-                    environment.InProcessContext, factory, workers, mailboxCapacity, nested: parent is not null, version, type, key, environment._trial);
+                    environment.InProcessContext, factory, workers, mailboxCapacity, nested: parent is not null, version, type, key, environment._trial, conversation);
                 environment._mailActors.Add(actor);
+                if (conversation) Converse(actor.Stop, actor.Done);
                 return actor;
             }
             catch (InvalidOperationException failure) when (failure.Message.StartsWith("E_SPAWN_", StringComparison.Ordinal) ||
