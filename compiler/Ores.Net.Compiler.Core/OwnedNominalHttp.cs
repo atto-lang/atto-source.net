@@ -623,7 +623,9 @@ public static partial class OresStructuredParser
             {
                 if (Take("{"))
                 {
+                    indexObserver?.EnterBlock(index);
                     bool returns = Statements(0, "}");
+                    indexObserver?.LeaveBlock(index);
                     Expect("}");
                     result = guardResult ?? Void;
                     if (!result.Void && !returns)

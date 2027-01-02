@@ -1,0 +1,49 @@
+define const LIMIT = 10;
+define interface Sized as
+    size(): int;
+end
+define class One implements Sized as
+    pub size(): int { return 1; }
+end
+define class Two implements Sized as
+    pub size(): int { return 2; }
+end
+define class Broken extends Error as pub val int given; end
+define enum Side { Left, Right }
+define actor Printer as
+    receive(ActorMail<String> mail): void { stdio.println(mail.value); }
+end
+fnc size_of(Sized item): int { return item.size() + LIMIT; }
+fnc risky(int n): int {
+    if n > LIMIT { throw! new Broken("too much", n); }
+    return n;
+}
+fnc guarded(int n): int {
+    try { return risky(n); }
+    catch (e) { stdio.println(e.message); }
+    return 0;
+}
+fnc chosen(Side side, int a, int b): int {
+    return match side over
+        on Side.Left -> a
+        on Side.Right -> a + b
+    end;
+}
+fnc spin(int n): int { return n; }
+susp fnc fill(Channel<int> out, int n): void {
+    for (let int i = 0; i < n; i++) { writech out, i; }
+    out.close();
+}
+pub susp fnc main(): int {
+    val printer = spawn Printer();
+    printer.send("hello");
+    val queue = Channel.new<int>(2);
+    val other = Channel.new<int>(1);
+    val filling = task<int> { await fill(queue, 1); return 1; };
+    val first = await select<int> over
+        when readch queue: int got -> got + 1
+        when readch other: int got -> got
+    end;
+    val ready = await filling;
+    return size_of(new One()) + size_of(new Two()) + guarded(first) + chosen(Side.Left, ready, 2);
+}

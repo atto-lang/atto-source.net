@@ -97,6 +97,12 @@ if (args is ["--interfaces"])
     OwnedNominalExtensionTests.Run();
     return;
 }
+if (args is ["--nominal-index"])
+{
+    OwnedNominalIndexTests.Run();
+    ToolHooksCapabilitiesV1Tests.Run();
+    return;
+}
 if (args is ["--lambdas"])
 {
     OwnedNominalLambdaTests.Run();
@@ -1967,6 +1973,7 @@ SuiteLedger.Run("NominalEnumV1GuestTests.Run", () => NominalEnumV1GuestTests.Run
 SuiteLedger.Run("NominalEnumFunctionV2GuestTests.Run", () => NominalEnumFunctionV2GuestTests.Run()); // source-nominal arg/result -> actual private MethodDef call
 SuiteLedger.Run("ExplicitReturnFlowTests.Run", () => ExplicitReturnFlowTests.Run()); // nonvoid explicit + void fallthrough CIL proof
 SuiteLedger.Run("StaticFactsV0Tests.Run", () => StaticFactsV0Tests.Run());
+SuiteLedger.Run("OwnedNominalIndexTests.Run", () => OwnedNominalIndexTests.Run());
 SuiteLedger.Run("ToolHooksCapabilitiesV1Tests.Run", () => ToolHooksCapabilitiesV1Tests.Run());
 SuiteLedger.Run("CoverageCilV1Tests.Run", () => CoverageCilV1Tests.Run());
 SuiteLedger.Run("ValueBoundaryTests.Run", () => ValueBoundaryTests.Run());
