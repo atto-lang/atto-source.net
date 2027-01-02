@@ -53,6 +53,9 @@ internal static class CfgReferenceEvaluator
                     CfgOpcode.EqualI64 => Left() == Right(),
                     CfgOpcode.NotEqualI64 => Left() != Right(),
                     CfgOpcode.LessThanI64 => Left() < Right(),
+                    CfgOpcode.CheckRefinement =>
+                        Left() >= (long)values[op.Arguments![0]] && Left() <= (long)values[op.Arguments[1]]
+                            ? Left() : throw new ArgumentOutOfRangeException("refinement"),
                     CfgOpcode.ArrayIndexValidI64 =>
                         Left() >= 0 && Left() < op.I64Constant!.Value,
                     CfgOpcode.EqualBool => BoolLeft() == BoolRight(),

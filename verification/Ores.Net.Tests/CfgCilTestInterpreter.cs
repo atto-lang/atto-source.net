@@ -110,6 +110,16 @@ internal static class CfgCilTestInterpreter
                     });
                     break;
                 }
+                case Code.Blt:
+                case Code.Bgt:
+                {
+                    long high = stack.Pop(), low = stack.Pop();
+                    if (stack.Count != 0)
+                        throw new FormatException("CFG comparison branch with nonempty stack");
+                    if (ins.OpCode.Code == Code.Blt ? low < high : low > high)
+                        pc = indexes[(Instruction)ins.Operand];
+                    break;
+                }
                 case Code.Br:
                 case Code.Br_S:
                     if (stack.Count != 0)

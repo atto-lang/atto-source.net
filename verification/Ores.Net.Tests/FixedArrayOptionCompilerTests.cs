@@ -115,10 +115,45 @@ internal static class FixedArrayOptionCompilerTests
         throw new Exception("Array<int> forged SSA index survived verifier: " + label);
     }
 
+    private static void CheckDynamicBounds(string expr, string value)
+    {
+        var source = $"pub fnc main():int{{val Array<int> a=[1,2];val int i={value};return {expr};}}";
+        var module = OresStructuredCfgLowering.LowerModule(source);
+        var dir = Directory.CreateTempSubdirectory("atto-bounds-");
+        var loader = new System.Runtime.Loader.AssemblyLoadContext("bounds", isCollectible: true);
+        try
+        {
+            string file = Path.Combine(dir.FullName, "OresGenerated.dll");
+            CilEmitter.EmitLibrary(module, file);
+            using var input = File.OpenRead(file);
+            var run = loader.LoadFromStream(input).GetType("Oreslang.Generated.OresProgram", true)!
+                .GetMethod("Run", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.Public)!;
+            try { run.Invoke(null, null); }
+            catch (System.Reflection.TargetInvocationException e)
+                when (e.InnerException is Ores.Net.Runtime.RefinementViolationException) { return; }
+            throw new Exception($"Expected a checked failure for {expr} at {value}");
+        }
+        finally
+        {
+            loader.Unload();
+            dir.Delete(true);
+        }
+    }
+
     public static void Run()
     {
+        CheckDynamicBounds("a[i]", "-1");
+        CheckDynamicBounds("a[1:2][i]", "1");
+        CheckDynamicBounds("a[1:][i]", "9223372036854775807");
+        CheckDynamicBounds("a[i:].len()", "-3");
+        CheckDynamicBounds("a[1:i].len()", "9223372036854775807");
         var positives = new (string Name, string Source, long Expected)[]
         {
+            ("literal-window", "pub fnc main():int{val Array<int> a=[2,10,7];val int lo=1;return a[0]+a[lo:2][0]+a[:2][1]+a[lo:][1]+a[:].len()+a.slice(-2,3)[1]+a.len();}", 42),
+            ("dynamic-nested", "fnc main():int{val Array<int> a=[1,42,3];val int lo=-2;val int i=0;val v=a[lo:];return v[:1][i];}", 42),
+            ("dynamic-empty", "fnc main():int{val Array<int> a=[1,42,3];val int lo=2;return a[lo:1].last().unwrap_or(42);}", 42),
+            ("dynamic-option", "fnc main():int{val Array<int> a=[1,42,3];val int i=1;return a[i:2].get(9223372036854775807).unwrap_or(42);}", 42),
+            ("endpoints", "fnc main():int{val Array<int> a=[1,20,22];return a[1:].first().unwrap_or(0)+a.last().unwrap_or(0);}", 42),
             ("slice-middle", "fnc main():int{val Array<int> a=Array.of(10,42,30);return a[1:2].get(0).unwrap_or(0);}", 42),
             ("slice-chain", "fnc main():int{val Array<int> a=Array.of(10,42,30);return a[:2][1:].get_copy(0).unwrap_or(0);}", 42),
             ("slice-full", "fnc main():int{val Array<int> a=Array.of(10,42,30);return a[:].slice(-2,2).len()+41;}", 42),

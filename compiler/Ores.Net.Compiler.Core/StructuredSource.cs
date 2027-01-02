@@ -17,13 +17,13 @@ public sealed record StructuredNone(int At) : StructuredExpr(At, IrValueType.Opt
 // Neither a CLR array nor actor-heap allocation is exposed to guest source.
 public sealed record StructuredFixedArray(int At, IReadOnlyList<StructuredExpr> Elements)
     : StructuredExpr(At, IrValueType.FixedArrayI64);
-public sealed record StructuredArraySlice(int At, StructuredExpr Array, long Start, long? End)
+public sealed record StructuredArraySlice(int At, StructuredExpr Array, StructuredExpr Start, StructuredExpr? End)
     : StructuredExpr(At, IrValueType.FixedArrayI64);
-public sealed record StructuredArrayIndex(int At, StructuredExpr Array, long Index)
+public sealed record StructuredArrayIndex(int At, StructuredExpr Array, StructuredExpr Index)
     : StructuredExpr(At, IrValueType.I64);
 public sealed record StructuredArrayLength(int At, StructuredExpr Array)
     : StructuredExpr(At, IrValueType.I64);
-public sealed record StructuredArrayGet(int At, StructuredExpr Array, StructuredExpr Index)
+public sealed record StructuredArrayGet(int At, StructuredExpr Array, StructuredExpr Index, bool Last = false)
     : StructuredExpr(At, IrValueType.OptionI64);
 public sealed record StructuredOptionPresent(int At, StructuredExpr Option)
     : StructuredExpr(At, IrValueType.Bool);
@@ -1197,28 +1197,34 @@ public static partial class OresStructuredParser
         private bool previousWasConst;
         private bool sawTupleDeclaration;
         private bool sawArray;
+        private bool valCandidate;
         private int arrayClose = -1;
 
-        // Lex candidate constant slices and indexes. ArrayPostfix must still prove
+        // Lex candidate literals, slices and indexes. ArrayPostfix must still prove
         // both punctuation offsets against an immutable fixed array.
         private bool ArrayBracket(char ch, int offset)
         {
             if (!allowStaticTupleProjection || !sawArray) return false;
             if (ch == ']') return offset == arrayClose;
-            if (ch != '[' || previousToken is "=" or "return" or "Array") return false;
+            if (ch != '[' || previousToken is "return" or "Array") return false;
+            bool literal = previousToken == "=";
+            if (literal && !valCandidate) return false;
             bool colon = false;
             for (int i = offset + 1; i < source.Length; i++)
             {
                 char c = source[i];
                 if (c == ']')
                 {
-                    if (!colon && (i == offset + 1 || source.AsSpan(i + 1).TrimStart().StartsWith("=") && !source.AsSpan(i + 1).TrimStart().StartsWith("==")))
+                    var after = source.AsSpan(i + 1).TrimStart();
+                    if (!colon && !literal && (i == offset + 1 ||
+                        after.StartsWith("=") && !after.StartsWith("==")))
                         return false;
                     arrayClose = i;
                     return true;
                 }
-                if (c == ':' && !colon) colon = true;
-                else if (!char.IsAsciiDigit(c) && !char.IsWhiteSpace(c) && c != '-') return false;
+                if (c == ':' && !literal && !colon) colon = true;
+                else if (!char.IsAsciiLetterOrDigit(c) && !char.IsWhiteSpace(c)
+                    && c is not ('-' or '_' or '+' or '*' or '/' or '(' or ')' or ',')) return false;
             }
             return false;
         }
@@ -1573,6 +1579,8 @@ public static partial class OresStructuredParser
             previousWasString = tokenText is "String" or "string";
             previousWasSync = tokenText == "sync";
             sawArray |= tokenText == "Array";
+            if (tokenText is ";" or "{" or "}") valCandidate = false;
+            if (tokenText == "val") valCandidate = true;
             sawTupleDeclaration |= previousWasConst && tokenText == "Tuple";
             sawPatternDeclaration |= previousWasConst && tokenText == "Pattern";
             // A single bar is only a candidate union separator in a
@@ -3772,6 +3780,8 @@ public static partial class OresStructuredParser
                 if (!transfer) Expect("=");
                 // Only complete unconditional statement values publish
                 // writes. Conditional expression joins remain fail-closed.
+                if (Current.Text == "[" && type == IrValueType.FixedArrayI64 && kind != StructuredBindingKind.Val)
+                    throw Error("E_SAFE_COLLECTION_ACCESS_UNSUPPORTED: array literal requires val");
                 var initializer = ReadStatementValue(depth + 1, annotated ? type : null,
                     allowWriteback: !transfer && kind != StructuredBindingKind.Const && !commaBindingTerminator);
                 if (transfer) RequireBindingTransferScalar(initializer);
@@ -4622,12 +4632,13 @@ public static partial class OresStructuredParser
         // LLVM's full actor-owned dynamic collection semantics.
         private readonly HashSet<int> verifiedArrayBrackets = new();
 
-        private long SliceBound(int depth) => Expr(depth + 1) switch
+        private StructuredExpr SliceBound(int depth)
         {
-            StructuredInt n => n.Value,
-            StructuredNegate { Value: StructuredInt n } when n.Value >= 0 => -n.Value,
-            _ => throw Error("E_SLICE_BOUND: fixed array requires constant integer bounds")
-        };
+            var value = Expr(depth + 1);
+            Require(value, IrValueType.I64, "E_SLICE_BOUND: expected integer");
+            return value is StructuredNegate { Value: StructuredInt n } && n.Value >= 0
+                ? new StructuredInt(value.Offset, -n.Value) : value;
+        }
 
         private StructuredExpr ArrayPostfix(StructuredExpr array, int depth)
         {
@@ -4638,9 +4649,9 @@ public static partial class OresStructuredParser
             {
                 int start = Current.Offset;
                 index++;
-                long lo = Current.Text == ":" ? 0 : SliceBound(depth);
+                StructuredExpr lo = Current.Text == ":" ? new StructuredInt(start, 0) : SliceBound(depth);
                 bool slice = Take(":");
-                long? hi = !slice || Current.Text == "]" ? null : SliceBound(depth);
+                StructuredExpr? hi = !slice || Current.Text == "]" ? null : SliceBound(depth);
                 verifiedArrayBrackets.Add(start);
                 verifiedArrayBrackets.Add(Current.Offset);
                 Expect("]");
@@ -4665,14 +4676,21 @@ public static partial class OresStructuredParser
             if (Take("slice"))
             {
                 Expect("(");
-                long lo = SliceBound(depth);
+                var lo = SliceBound(depth);
                 Expect(",");
-                long hi = SliceBound(depth);
+                var hi = SliceBound(depth);
                 Expect(")");
                 return ArrayPostfix(new StructuredArraySlice(at, array, lo, hi), depth + 1);
             }
+            if (Take("first") || Take("last"))
+            {
+                Expect("(");
+                Expect(")");
+                return OptionPostfix(new StructuredArrayGet(at, array, new StructuredInt(at, 0),
+                    Last: operation == "last"), depth);
+            }
             if (!Take("get") && !Take("get_copy"))
-                throw Error("E_ARRAY_METHOD_UNSUPPORTED: fixed Array<int> supports len(), slice(int,int), get(int) or get_copy(int)");
+                throw Error("E_ARRAY_METHOD_UNSUPPORTED: fixed Array<int> supports len(), slice(int,int), first(), last(), get(int) or get_copy(int)");
             Expect("(");
             var atIndex = Expr(depth + 1);
             Require(atIndex, IrValueType.I64,
@@ -5086,13 +5104,23 @@ public static partial class OresStructuredParser
                 Expect(")");
                 return TaggedPostfix(inner, depth);
             }
-            if (Take("Array"))
+            if (Current.Text is "Array" or "[")
             {
-                Expect(".");
-                Expect("of");
-                Expect("(");
+                bool literal = Take("[");
+                if (literal && (index < 2 || tokens[index - 2].Text != "="))
+                    throw Error("E_SAFE_COLLECTION_ACCESS_UNSUPPORTED: array literal requires an initializer");
+                if (literal)
+                    verifiedArrayBrackets.Add(offset);
+                else
+                {
+                    Expect("Array");
+                    Expect(".");
+                    Expect("of");
+                    Expect("(");
+                }
+                string close = literal ? "]" : ")";
                 var elements = new List<StructuredExpr>();
-                if (Current.Text != ")")
+                if (Current.Text != close)
                 {
                     do
                     {
@@ -5103,7 +5131,8 @@ public static partial class OresStructuredParser
                         elements.Add(item);
                     } while (Take(","));
                 }
-                Expect(")");
+                if (literal) verifiedArrayBrackets.Add(Current.Offset);
+                Expect(close);
                 return ArrayPostfix(new StructuredFixedArray(
                     offset, Array.AsReadOnly(elements.ToArray())), depth);
             }

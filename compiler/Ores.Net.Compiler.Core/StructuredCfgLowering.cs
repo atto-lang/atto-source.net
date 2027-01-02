@@ -96,8 +96,12 @@ public static partial class OresStructuredCfgLowering
 
     // A closed Option<int> is represented by two separately verified SSA IDs.
     // Its tag occupies ValueId (Bool), payload occupies PayloadId (I64).
+    // An immutable window borrows the owner's verified SSA slots. A static
+    // projection needs only an ArraySegment. Dynamic views also carry two SSA ids.
+    private sealed record ArrayView(ArraySegment<int> Slots, int? Offset = null, int? Length = null);
+
     private readonly record struct Binding(IrValueType Type, int ValueId,
-        int? PayloadId = null, IReadOnlyList<int>? Elements = null);
+        int? PayloadId = null, ArrayView? Elements = null);
 
     private sealed class Block(string name)
     {
@@ -222,7 +226,7 @@ public static partial class OresStructuredCfgLowering
         // Each fixed-array element is its own previously verified SSA i64.
         // This prevents guest pointers, unchecked native loads, aliases,
         // resize or managed CLR arrays in the first immutable value slice.
-        private IReadOnlyList<int> ArrayElements(StructuredExpr array, ref Block block,
+        private ArrayView ArrayElements(StructuredExpr array, ref Block block,
             Dictionary<string, Binding> variables)
         {
             switch (array)
@@ -230,15 +234,30 @@ public static partial class OresStructuredCfgLowering
                 case StructuredArraySlice slice:
                 {
                     var source = ArrayElements(slice.Array, ref block, variables);
-                    int Bound(long n)
+                    if (source.Length is null && slice.Start is StructuredInt start &&
+                        slice.End is null or StructuredInt)
                     {
-                        if (n < -source.Count || n > source.Count)
-                            throw new FormatException("E_SLICE_BOUND: endpoint outside fixed array");
-                        return (int)(n < 0 ? n + source.Count : n);
+                        int count = source.Slots.Count;
+                        int Bound(long n)
+                        {
+                            if (n < -count || n > count)
+                                throw new FormatException("E_SLICE_BOUND: endpoint outside fixed array");
+                            return (int)(n < 0 ? n + count : n);
+                        }
+                        int first = Bound(start.Value);
+                        int last = Bound((slice.End as StructuredInt)?.Value ?? count);
+                        return new ArrayView(source.Slots.Slice(first, Math.Max(0, last - first)));
                     }
-                    int lo = Bound(slice.Start), hi = Bound(slice.End ?? source.Count);
-                    // Project verified SSA ids, keeping all source evaluations in order.
-                    return source.Skip(lo).Take(Math.Max(0, hi - lo)).ToArray();
+                    int zero = Integer(block, 0);
+                    int size = source.Length ?? Integer(block, source.Slots.Count);
+                    int lo = Endpoint(Expression(slice.Start, ref block, variables), size, zero, block);
+                    int hi = slice.End is null ? size :
+                        Endpoint(Expression(slice.End, ref block, variables), size, zero, block);
+                    int width = Emit(block, CfgOpcode.CheckedSubtract, IrValueType.I64, left: hi, right: lo);
+                    int reversed = Emit(block, CfgOpcode.LessThanI64, IrValueType.Bool, left: hi, right: lo);
+                    int offset = source.Offset is int prior
+                        ? Emit(block, CfgOpcode.CheckedAdd, IrValueType.I64, left: prior, right: lo) : lo;
+                    return new ArrayView(source.Slots, offset, Select(block, reversed, zero, width));
                 }
                 case StructuredFixedArray literal:
                 {
@@ -251,20 +270,72 @@ public static partial class OresStructuredCfgLowering
                             throw new FormatException("E_ARRAY_TYPE: expected int value");
                         values[i] = Expression(literal.Elements[i], ref block, variables);
                     }
-                    return Array.AsReadOnly(values);
+                    return new ArrayView(new ArraySegment<int>(values));
                 }
                 case StructuredRead read when read.Type == IrValueType.FixedArrayI64:
                 {
                     if (!variables.TryGetValue(read.Name, out var binding) ||
                         binding.Type != IrValueType.FixedArrayI64 ||
                         binding.Elements is null ||
-                        binding.Elements.Count > OresCfgVerifier.MaxFixedArrayElements)
+                        binding.Elements.Slots.Count > OresCfgVerifier.MaxFixedArrayElements)
                         throw new FormatException("E_ARRAY_OWNER: missing immutable fixed array SSA snapshot");
                     return binding.Elements;
                 }
                 default:
                     throw new FormatException("E_ARRAY_I64_ONLY: unsupported array expression");
             }
+        }
+
+        private int Integer(Block block, long value) =>
+            Emit(block, CfgOpcode.ConstantI64, IrValueType.I64, value: value);
+
+        private int Select(Block block, int test, int yes, int no) =>
+            Emit(block, CfgOpcode.OptionOrI64, IrValueType.I64, left: test, right: yes, arguments: new[] { no });
+
+        private int Endpoint(int value, int length, int zero, Block block)
+        {
+            int negative = Emit(block, CfgOpcode.LessThanI64, IrValueType.Bool, left: value, right: zero);
+            // Select the adjustment before adding, even for Int64.MaxValue.
+            int adjustment = Select(block, negative, length, zero);
+            int normalized = Emit(block, CfgOpcode.CheckedAdd, IrValueType.I64, left: value, right: adjustment);
+            return Emit(block, CfgOpcode.CheckRefinement, IrValueType.I64,
+                left: normalized, arguments: new[] { zero, length });
+        }
+
+        private (int Tag, int Payload) ReadElement(ArrayView view, int index, Block block, bool required)
+        {
+            int zero = Integer(block, 0);
+            int tag;
+            if (view.Length is int length)
+            {
+                int negative = Emit(block, CfgOpcode.LessThanI64, IrValueType.Bool, left: index, right: zero);
+                int relative = Select(block, negative, length, index);
+                tag = Emit(block, CfgOpcode.LessThanI64, IrValueType.Bool, left: relative, right: length);
+            }
+            else
+                tag = Emit(block, CfgOpcode.ArrayIndexValidI64, IrValueType.Bool,
+                    left: index, value: view.Slots.Count);
+            if (required)
+            {
+                int size = view.Length ?? Integer(block, view.Slots.Count);
+                int last = Emit(block, CfgOpcode.CheckedSubtract, IrValueType.I64,
+                    left: size, right: Integer(block, 1));
+                index = Emit(block, CfgOpcode.CheckRefinement, IrValueType.I64,
+                    left: index, arguments: new[] { zero, last });
+            }
+            if (view.Offset is int offset)
+            {
+                // An invalid optional index must not overflow when shifted.
+                int safe = required ? index : Select(block, tag, index, zero);
+                index = Emit(block, CfgOpcode.CheckedAdd, IrValueType.I64, left: offset, right: safe);
+            }
+            int selected = zero;
+            for (int i = 0; i < view.Slots.Count; i++)
+            {
+                int equal = Emit(block, CfgOpcode.EqualI64, IrValueType.Bool, left: index, right: Integer(block, i));
+                selected = Select(block, equal, view.Slots[i], selected);
+            }
+            return (tag, selected);
         }
 
         // Explicit tagged Option<int> representation: no all-bits-value
@@ -296,22 +367,13 @@ public static partial class OresStructuredCfgLowering
                     var elements = ArrayElements(get.Array, ref block, variables);
                     if (get.Index.Type != IrValueType.I64)
                         throw new FormatException("E_ARRAY_INDEX_TYPE: expected int index");
-                    int index = Expression(get.Index, ref block, variables);
-                    int tag = Emit(block, CfgOpcode.ArrayIndexValidI64,
-                        IrValueType.Bool, left: index, value: elements.Count);
-                    int selected = Emit(block, CfgOpcode.ConstantI64,
-                        IrValueType.I64, value: 0);
-                    for (int i = 0; i < elements.Count; i++)
-                    {
-                        int candidate = Emit(block, CfgOpcode.ConstantI64,
-                            IrValueType.I64, value: i);
-                        int equal = Emit(block, CfgOpcode.EqualI64,
-                            IrValueType.Bool, left: index, right: candidate);
-                        selected = Emit(block, CfgOpcode.OptionOrI64,
-                            IrValueType.I64, left: equal, right: elements[i],
-                            arguments: new[] { selected });
-                    }
-                    return (tag, selected);
+                    int index = get.Last
+                        ? elements.Length is int size
+                            ? Emit(block, CfgOpcode.CheckedSubtract, IrValueType.I64,
+                                left: size, right: Integer(block, 1))
+                            : Integer(block, elements.Slots.Count - 1)
+                        : Expression(get.Index, ref block, variables);
+                    return ReadElement(elements, index, block, required: false);
                 }
                 case StructuredRead read when read.Type == IrValueType.OptionI64:
                 {
@@ -435,13 +497,18 @@ public static partial class OresStructuredCfgLowering
                     // Select an existing verified value only after checking the
                     // full i64 index against this window, before any narrowing.
                     var elements = ArrayElements(access.Array, ref block, variables);
-                    if (access.Index < 0 || access.Index >= elements.Count)
-                        throw new FormatException($"E_SAFE_COLLECTION_ACCESS_UNSUPPORTED: index outside fixed array at offset {access.Offset}");
-                    return elements[(int)access.Index];
+                    if (access.Index is StructuredInt constant && elements.Length is null)
+                    {
+                        if (constant.Value < 0 || constant.Value >= elements.Slots.Count)
+                            throw new FormatException($"E_SAFE_COLLECTION_ACCESS_UNSUPPORTED: index outside fixed array at offset {access.Offset}");
+                        return elements.Slots[(int)constant.Value];
+                    }
+                    int index = Expression(access.Index, ref block, variables);
+                    return ReadElement(elements, index, block, required: true).Payload;
                 }
                 case StructuredArrayLength length:
-                    int count = ArrayElements(length.Array, ref block, variables).Count;
-                    return Emit(block, CfgOpcode.ConstantI64, IrValueType.I64, value: count);
+                    var view = ArrayElements(length.Array, ref block, variables);
+                    return view.Length ?? Integer(block, view.Slots.Count);
                 case StructuredInt number:
                     return Emit(block, CfgOpcode.ConstantI64, IrValueType.I64,
                         value: number.Value);
