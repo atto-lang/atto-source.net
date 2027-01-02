@@ -3,7 +3,7 @@ using System.Text;
 namespace Ores.Net.Runtime.Deploy;
 
 /// <summary>An enum value in saved state: its case by name, so that the number of a case does not matter.</summary>
-/// <param name="Parts">The payload: longs, bools, strings and other enum values.</param>
+/// <param name="Parts">The payload: longs, doubles, bools, strings and other enum values.</param>
 internal sealed record AttoDurableEnumV1(AttoDurableEnumTypeV1 Type, int Case, object[] Parts);
 
 /// <summary>
@@ -76,7 +76,10 @@ internal sealed class AttoDurableEnumTypeV1 : AttoDurableTypeV1
                 values[i] = cells[..length].ToString();
                 cells = cells[length..];
             }
-            else values[i] = parts[i].Type == "bool" ? Number(ref cells) != 0 : Number(ref cells);
+            else {
+                var number = Number(ref cells);
+                values[i] = parts[i].Type switch { "bool" => number != 0, "double" => BitConverter.Int64BitsToDouble(number), _ => number };
+            }
         }
         return new(this, at, values);
 
@@ -106,6 +109,7 @@ internal sealed class AttoDurableEnumTypeV1 : AttoDurableTypeV1
                 case AttoDurableEnumV1 inner: Write(cells, inner); break;
                 case string text: Number(cells, text.Length); cells.Append(text); break;
                 case bool flag: Number(cells, flag ? 1 : 0); break;
+                case double number: Number(cells, BitConverter.DoubleToInt64Bits(number)); break;
                 default: Number(cells, (long)part); break;
             }
 

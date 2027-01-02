@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Saved general actors: compile the versions of ledger.atto, gauge.atto and shelf.atto, run the checks on
+# Saved general actors: compile the versions of ledger.atto, gauge.atto, shelf.atto and notes.atto, run the checks on
 # the CLR, and with `native` also as a NativeAOT program.
 #
 #   ci/test-durable-general-actors.sh [KILLS] [native]
@@ -20,7 +20,7 @@ mkdir "$work/ledgers" "$work/source"
 compile() { # NAME [SED]...: fails if an expression changes nothing
   local name=$1 fixture=ledger.atto file expression
   shift
-  case "$name" in Gauge*) fixture=gauge.atto ;; Shelf*) fixture=shelf.atto ;; Echo) fixture=echo.atto ;; esac
+  case "$name" in Gauge*) fixture=gauge.atto ;; Shelf*) fixture=shelf.atto ;; Notes*) fixture=notes.atto ;; Echo) fixture=echo.atto ;; esac
   file=$work/source/$name/$fixture
   mkdir "$work/source/$name"
   cp "$fixtures/$fixture" "$file"
@@ -68,6 +68,9 @@ version ShelfV1
 version ShelfMore 's/let InvertedArray.*/& let int extra = 1;/'
 version ShelfRow 's/pub let bool even;/pub let bool odd;/; s/self\.even/self.odd/; s/row\.even/row.odd/'
 version ShelfUnit 's/Meter, Foot }/Meter, Foot, Inch }/'
+version NotesV1
+version NotesMore 's/let InvertedArray.*/& let int extra = 1;/'
+version NotesRow 's/pub let double price;/pub let double cost;/; s/self\.price/self.cost/; s/item\.price/item.cost/'
 reject ACTOR Spawned 's/^pub fnc main.*/pub susp fnc main(): int { val ledger = await spawn Ledger(); return 0; }/'
 declared='s/define actor Ledger/define durable actor Ledger/'
 reject E_PERSISTENCE_IO DurableSpawned "$declared" 's/^pub fnc main.*/pub susp fnc main(): int { val ledger = await spawn Ledger(); return 0; }/'
