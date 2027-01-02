@@ -464,6 +464,7 @@ public static partial class OresStructuredParser
             if (inStateGuard) throw Error("EFFECT", "actor spawn cannot run under a state guard");
             RequireNotDurable(actor);
             RequireNoOutput(actor);
+            if (indexObserver is not null) SpawnInIndex(actor);
             spawnArguments = true;
             string args = Arguments(actor.Init?.Parameters ?? []);
             var options = ReadSpawnOptions(stage: false);
@@ -497,6 +498,7 @@ public static partial class OresStructuredParser
                     "actor state and methods are not reachable through a reference: " + member);
             if (inStateGuard) throw Error("EFFECT", "actor send cannot run under a state guard");
             if (InMailActorInit) throw Error("STATE", "init cannot send");
+            if (indexObserver is not null) TargetInIndex(actor.Receive, "send");
             Expect("(");
             Value message = Expression(expected: actor.Mail!.Name == "Union" ? null : actor.Mail);
             if (!actor.Contracts.ContainsKey(message.Type))
@@ -595,6 +597,7 @@ public static partial class OresStructuredParser
             {
                 Restore(before);
                 // `on _` and `default` take what no earlier arm has named.
+                int arm = Current.Text == "default" ? index : index - 1;
                 bool rest = Current.Text is "_" or "default" && variants.Count < 2, opens = variants.Count == 0;
                 if (!rest && (Current.Text != first && Current.Text != second || !variants.Add(Current.Text)))
                     throw Error("MATCH", $"{(option ? "Option" : "Result")} match requires one {first} and one {second} arm");
@@ -610,6 +613,8 @@ public static partial class OresStructuredParser
                 else if (Take("(")) { if (!Take("_")) binder = Name(); Expect(")"); }
                 if (binder is null && MustUse(payload) is { } unused) throw Unused(unused);
                 if (binder is not null && payload.Void) throw Error("MATCH", "this arm has no value to bind");
+                indexObserver?.Arm(arm);
+                indexObserver?.ArmBody(index);
                 Expect("->"); Expect("{");
                 string test = rest ? "true" : $"{result}.Is{(ok ? first : second)}()";
                 Line(indentation, $"{(opens ? "if" : "else if")} ({test})");

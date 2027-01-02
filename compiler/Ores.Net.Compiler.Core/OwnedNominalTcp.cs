@@ -178,13 +178,16 @@ public static partial class OresStructuredParser
 
         private void ReadTupleDestructure(int indentation)
         {
+            int head = index;
             bool mutable = Take("let");
             if (!mutable && !Take("const")) Expect("val");
             Expect("(");
             var names = new List<string> { Name() };
             while (Take(",")) names.Add(Name());
             Expect(")"); Expect("=");
+            int from = index;
             Value tuple = Expression();
+            destructured = (head, from, index);
             Expect(";");
             if (tuple.Type == NioSplit)
             {

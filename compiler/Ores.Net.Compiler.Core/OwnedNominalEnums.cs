@@ -717,6 +717,8 @@ public static partial class OresStructuredParser
         private string MatchPattern(Value matched, string subject, MatchCoverage coverage)
         {
             NominalType type = matched.Type;
+            int arm = index;
+            indexObserver?.Arm(arm);
             bool rest = Take("default"); // means the same as `on _`
             if (!rest && !Take("on")) Expect("is");
             if (coverage.Default) throw Error("MATCH", "the arm `on _` must come last");
@@ -826,7 +828,9 @@ public static partial class OresStructuredParser
             // A guarded arm may not run, so it covers nothing.
             if (covered is null) coverage.Default = true;
             else if (coverage.Seen.Contains(covered) || !guarded && !coverage.Seen.Add(covered)) throw Error("DUPLICATE", "match arm " + covered);
+            indexObserver?.ArmBody(index);
             Expect("->");
+            indexObserver?.Arm(-1);
             return tests.Count == 0 ? "true" : string.Join(" && ", tests);
         }
 
@@ -886,8 +890,11 @@ public static partial class OresStructuredParser
         {
             borrowObserver?.Unavailable("match ownership requires its typed arm graph");
             NominalType? result = expectedExpression;
+            int matched = index - 1;
             if (Take("<")) { result = ReadType(); Expect(">"); }
+            indexObserver?.MatchStart(matched, index);
             Value subject = Expression();
+            indexObserver?.MatchSubject(index);
             EnsureReadable(subject);
             if (!Matchable(subject.Type) && !((subject.Type.Option || subject.Type.Result) && EnumOwns(subject.Type)))
                 throw Error("MATCH", "a match expression reads an int, a bool, an enum, or an Option or Result of values that an arm can own");
@@ -905,7 +912,10 @@ public static partial class OresStructuredParser
                 scopes.Add(new Dictionary<string, Binding>(StringComparer.Ordinal));
                 string condition = MatchPattern(subject, local, coverage);
                 if (returned) returnedAt = index;
+                indexObserver?.Statement(index);
+                int answer = index;
                 Value value = Expression(expected: result);
+                if (returned) indexObserver?.Answer(answer, index);
                 RequireRetainableValue(value);
                 result ??= value.Type;
                 RequireType(value, result);
@@ -919,6 +929,7 @@ public static partial class OresStructuredParser
                 else { Join(merged, after); merged = LiveBindings(); }
             }
             conditionalDepth--;
+            indexObserver?.MatchEnd(index);
             Expect("end");
             RequireExhaustive(subject.Type, coverage);
             Restore(merged ?? before);
@@ -931,6 +942,7 @@ public static partial class OresStructuredParser
         private Value ReadConditionalValue(bool negated = false, bool returned = false)
         {
             borrowObserver?.Unavailable("conditional expression requires typed result ownership join");
+            indexObserver?.Gap(IndexObserver.Choices);
             NominalType? result = expectedExpression;
             Value test = Expression(expected: Bool);
             RequireType(test, Bool);

@@ -11,13 +11,16 @@ public static partial class OresStructuredParser
             // It does not wait, so a loan in the code around it stays valid.
             if (inStateGuard)
                 throw Error("EFFECT", "immediate channel admission cannot run under a state guard");
+            int target = index;
             Value channel = Prefix();
             if (!channel.Type.Channel) throw Error("TYPE", "try writech requires a typed channel");
             EnsureReadable(channel);
+            int targetEnd = index;
             Expect(",");
             NominalType payload = channel.Type.Argument!;
             Value value = CheckArgument(Expression(expected: payload), payload,
                 payload.Copy ? ParameterMode.Value : ParameterMode.ImplicitTake);
+            indexObserver?.Give(target, targetEnd, index);
             RequireOneTask(payload);
             return new Value(TryWriteType(payload), Access.Owned,
                 $"{channel.Code}.TryWriteImmediate({value.Code})", Writable: true);
@@ -44,7 +47,9 @@ public static partial class OresStructuredParser
             borrowObserver?.Unavailable("pending channel operation requires its typed receipt");
             if (method!.ActorKey is not null || inStateGuard)
                 throw Error("EFFECT", "a pending channel operation requires a function or a task");
+            int target = index;
             Value channel = Prefix();
+            int targetEnd = index;
             if (!channel.Type.Channel) throw Error("TYPE", "nb readch and nb writech require a typed channel");
             EnsureReadable(channel);
             NominalType payload = channel.Type.Argument!;
@@ -55,6 +60,7 @@ public static partial class OresStructuredParser
             RequireOneTask(payload);
             Value value = CheckArgument(Expression(expected: payload), payload,
                 payload.Copy ? ParameterMode.Value : ParameterMode.ImplicitTake);
+            indexObserver?.Give(target, targetEnd, index);
             return new Value(new NominalType("Future", Void), Access.Owned, $"{channel.Code}.StartWrite({value.Code})", Writable: true);
         }
 
@@ -78,8 +84,18 @@ public static partial class OresStructuredParser
 
         private bool ReadChannelWriteMatch(int indentation)
         {
+            int matched = index - 1;
             if (Take("<")) { Expect("void"); Expect(">"); }
+            indexObserver?.MatchStart(matched, index);
             Value outcome = Expression();
+            indexObserver?.MatchSubject(index);
+            bool returns = ReadMatchArms(outcome, indentation);
+            indexObserver?.MatchEnd(tokens[index - 1].Text == ";" ? index - 2 : index - 1);
+            return returns;
+        }
+
+        private bool ReadMatchArms(Value outcome, int indentation)
+        {
             if (Matchable(outcome.Type)) return ReadEnumMatch(outcome, indentation);
             if (outcome.Type.Option || outcome.Type.Result) return ReadResultMatch(outcome, indentation);
             if (outcome.Type.Name != "TryWriteResult")
@@ -96,6 +112,7 @@ public static partial class OresStructuredParser
             while (Take("on"))
             {
                 Restore(before);
+                int arm = index - 1;
                 string variant = Name();
                 if (variant is not ("Accepted" or "Full" or "Closed") || !variants.Add(variant))
                     throw Error("MATCH", "invalid or duplicate channel probe arm");
@@ -104,6 +121,8 @@ public static partial class OresStructuredParser
                 {
                     Expect("("); binder = Name(); Expect(")");
                 }
+                indexObserver?.Arm(arm);
+                indexObserver?.ArmBody(index);
                 Expect("->"); Expect("{");
                 string condition = $"{result}.Kind == SourceChannelWriteKind.{variant}";
                 Line(indentation, variants.Count == 1 ? $"if ({condition})" : $"else if ({condition})");

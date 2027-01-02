@@ -398,6 +398,36 @@ internal sealed class Columns_u0_Body
         Column_id[at] = Column_id[last];
         count = last;
     }
+    internal void RemoveAt(long index)
+    {
+        int at = Checked(index), last = count - 1;
+        Array.Copy(Column_x, at + 1, Column_x, at, last - at);
+        Array.Copy(Column_v, at + 1, Column_v, at, last - at);
+        Array.Copy(Column_id, at + 1, Column_id, at, last - at);
+        count = last;
+    }
+    internal void Insert(long index, Class_u0_Body row)
+    {
+        int at = Opened(index);
+        row.PutInto(this, at);
+    }
+    internal void Insert(long index, double Local_x, double Local_v, long Local_id)
+    {
+        int at = Opened(index);
+        Column_x[at] = Local_x;
+        Column_v[at] = Local_v;
+        Column_id[at] = Local_id;
+    }
+    private int Opened(long index)
+    {
+        int at = index == count ? count : Checked(index), last = count;
+        if (last == Column_x.Length) Grow();
+        Array.Copy(Column_x, at, Column_x, at + 1, last - at);
+        Array.Copy(Column_v, at, Column_v, at + 1, last - at);
+        Array.Copy(Column_id, at, Column_id, at + 1, last - at);
+        count = last + 1;
+        return at;
+    }
     internal Rows Entries => new(this);
     internal struct Rows(Columns_u0_Body store)
     {
@@ -733,6 +763,33 @@ internal sealed class Columns_u0_Sample
         Column_at[at] = Column_at[last];
         Column_weight[at] = Column_weight[last];
         count = last;
+    }
+    internal void RemoveAt(long index)
+    {
+        int at = Checked(index), last = count - 1;
+        Array.Copy(Column_at, at + 1, Column_at, at, last - at);
+        Array.Copy(Column_weight, at + 1, Column_weight, at, last - at);
+        count = last;
+    }
+    internal void Insert(long index, Class_u0_Sample row)
+    {
+        int at = Opened(index);
+        row.PutInto(this, at);
+    }
+    internal void Insert(long index, double Local_at, double Local_weight)
+    {
+        int at = Opened(index);
+        Column_at[at] = Local_at;
+        Column_weight[at] = Local_weight;
+    }
+    private int Opened(long index)
+    {
+        int at = index == count ? count : Checked(index), last = count;
+        if (last == Column_at.Length) Grow();
+        Array.Copy(Column_at, at, Column_at, at + 1, last - at);
+        Array.Copy(Column_weight, at, Column_weight, at + 1, last - at);
+        count = last + 1;
+        return at;
     }
     internal Rows Entries => new(this);
     internal struct Rows(Columns_u0_Sample store)
