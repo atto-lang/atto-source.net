@@ -562,12 +562,13 @@ public static partial class OresStructuredParser
                 tokens[cursor + 1].Text is "+" or "-" && tokens[cursor + 2].Text == "=");
         }
 
-        // `match` takes an Option or Result it owns. One that is only borrowed stays
-        // where it is, and an arm then borrows the value inside it.
+        // `match x` lends, so an arm borrows the value inside x. `match take! x` and a
+        // fresh value give it to the arm. A named value that no enum can own, such as
+        // one that holds a task, is still taken by its name.
         private bool ReadResultMatch(Value outcome, int indentation)
         {
             bool option = outcome.Type.Option, borrowed = outcome.Mode != Access.Owned &&
-                (outcome.Mode != Access.Place || outcome.Binding is not { Owns: true } || outcome.Path.Length != 0);
+                (EnumOwns(outcome.Type) && MustUse(outcome.Type) is null || outcome.Mode != Access.Place || outcome.Binding is not { Owns: true } || outcome.Path.Length != 0);
             if (borrowed) EnsureReadable(outcome);
             else outcome = ConsumeIntrinsicReceiver(outcome);
             Expect("over");
