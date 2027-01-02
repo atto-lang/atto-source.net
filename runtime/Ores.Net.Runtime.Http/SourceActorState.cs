@@ -18,7 +18,7 @@ public abstract class SourceActorState
     private readonly ActorArenaHandle?[] _text;
     private readonly bool[] _textWritten;
     private ActorContext? _turn;
-    private bool _dirty, _released;
+    private bool _dirty, _released, _writing;
     private readonly SourceActorTargets?[] _targets;
     private readonly object?[]? _stored;
     // The elements of an array field are objects of the program, as in any
@@ -56,18 +56,23 @@ public abstract class SourceActorState
         if (_stored is not null) ImportCommitted(turn, _stored);
     }
 
-    internal void Enter(ActorContext turn)
+    internal void Enter(ActorContext turn, bool write = false)
     {
         turn.ValidateActiveTurn();
         if (_released) throw new InvalidOperationException("Actor state belongs to a retired incarnation");
         if (_turn is not null) throw new InvalidOperationException("Nested actor state access");
         _turn = turn;
+        _writing = write;
     }
 
     internal void Exit()
     {
-        if (!TurnScoped) Commit();
-        _turn = null;
+        try
+        {
+            CloseObjects(_writing);
+            if (!TurnScoped) Commit();
+        }
+        finally { _turn = null; }
     }
 
     internal void Commit()
@@ -232,6 +237,10 @@ public abstract class SourceActorState
     }
 
     protected abstract bool IsText(int field);
+
+    /// <summary>The end of a loan. An object field was a copy for the time of the
+    /// loan, and one that may have changed goes back into its text.</summary>
+    protected virtual void CloseObjects(bool write) { }
 
     /// <summary>The elements of an array field as numbers or text, one array per column.
     /// A new version of the program has array types of its own.</summary>

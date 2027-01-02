@@ -24,7 +24,7 @@ public class SourceLocalActorContext
         var native = state as SourceActorState;
         try
         {
-            native?.Enter(Actor);
+            native?.Enter(Actor, writable);
             try { return callback(state); }
             finally { native?.Exit(); }
         }

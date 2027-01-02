@@ -12,7 +12,7 @@ public static partial class OresStructuredParser
         // Classes that an InvertedArray in some actor state stores.
         private readonly HashSet<string> stateStores = new(StringComparer.Ordinal);
 
-        private bool StateArrayPlace(Binding binding, Value place) => StateArrayType(place.Type) &&
+        private bool StateArrayPlace(Binding binding, Value place) => (StateArrayType(place.Type) || ClassName(place.Type)) &&
             classes.TryGetValue(binding.Type.Name, out Class? owner) && owner.NativeState;
 
         private void RequireStateStore(Field state)
