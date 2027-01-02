@@ -444,11 +444,11 @@ public static partial class OresStructuredParser
 
         // Preserve the native category for .NET tooling. Include a portable
         // category for callers that compare the same rejection across backends.
-        private FormatException Error(string code, string message, string? category = null)
+        private FormatException Error(string code, string message, string? category = null, int? offset = null)
         {
             category ??= code is "BORROW" or "MOVED" or "OWNERSHIP" or "MUTABILITY" ? "E_" + code : null;
             string prefix = category is null ? "" : category + ": ";
-            string location = category is null ? $"at offset {Current.Offset}" : Location(Current.Offset);
+            string location = category is null ? $"at offset {Current.Offset}" : Location(offset ?? Current.Offset);
             return new($"NET_NOMINAL_{code}: {currentScope.Unit.Identity}: {prefix}{message} {location}");
         }
 
@@ -2175,7 +2175,7 @@ public static partial class OresStructuredParser
                 throw Error("BORROW", "mutation conflicts with an existing loan");
         }
 
-        private Binding Lookup(string name, bool allowReinitialize = false)
+        private Binding Lookup(string name, bool allowReinitialize = false, int? useOffset = null)
         {
             for (int i = scopes.Count - 1; i >= 0; i--)
                 if (scopes[i].TryGetValue(name, out Binding? binding))
@@ -2197,7 +2197,7 @@ public static partial class OresStructuredParser
                             throw Error("BORROW", "E_BORROW_ACROSS_SUSPENSION: local loan " + name + " expired at a prior await");
                         if (binding.Dropped)
                             throw Error("DROPPED", "scalar " + name + " has already been dropped");
-                        throw Error("MOVED", binding.MovedIntoLambda ? $"`{name}` moved into a lambda, which keeps it now" : "owner " + name + " has already moved");
+                        throw Error("MOVED", binding.MovedIntoLambda ? $"`{name}` moved into a lambda, which keeps it now" : "owner " + name + " has already moved", offset: useOffset);
                     }
                     if (taskCaptureScope >= 0 && i < taskCaptureScope)
                     {
@@ -2860,7 +2860,7 @@ public static partial class OresStructuredParser
                 // move. Only a direct binding assignment has this right;
                 // projection and compound targets still require a live base.
                 place = index + 1 < tokens.Count && tokens[index + 1].Text is "<-" or "="
-                    ? BindingPlace(Lookup(Name(), allowReinitialize: true))
+                    ? BindingPlace(Lookup(Name(), allowReinitialize: true, useOffset: tokens[placeStart].Offset))
                     : Prefix();
             }
             finally { parsingAssignmentTarget = false; }
@@ -2875,12 +2875,12 @@ public static partial class OresStructuredParser
             bool fixedField = InitializesFixedField(place);
             if (!fixedField && !place.Rebind && place.Path.Length != 0 &&
                 (place.ReadonlyIntermediate || place.Binding is { Owns: true, Writable: false }))
-                throw Error("MUTABILITY", "interior assignment requires writable referent authority");
+                throw Error("MUTABILITY", "interior assignment requires writable referent authority", offset: tokens[placeStart].Offset);
             if (!fixedField && !place.Rebind)
                 throw Error("OWNERSHIP", "assignment requires a rebindable place",
-                    place.Path.Length == 0 ? "E_IMMUTABLE_REBIND" : "E_MUTABILITY");
+                    place.Path.Length == 0 ? "E_IMMUTABLE_REBIND" : "E_MUTABILITY", tokens[placeStart].Offset);
             if (HasConflictingLoan(place, mutable: true))
-                throw Error("BORROW", "assignment conflicts with an active loan");
+                throw Error("BORROW", "assignment conflicts with an active loan", offset: tokens[placeStart].Offset);
             if (Take("++") || Take("--"))
             {
                 if (place.Type != Int && place.Type != Double) throw Error("TYPE", "increment requires int or double");
@@ -3277,6 +3277,8 @@ public static partial class OresStructuredParser
             }
             if (Take("take!"))
             {
+                // Prefix consumes the operand before checking the outstanding loans.
+                int transferOffset = tokens[index - 1].Offset;
                 Value operand;
                 guardMoveDepth++;
                 try { operand = Prefix(); }
@@ -3286,7 +3288,7 @@ public static partial class OresStructuredParser
                 if (operand.Type.Targets && operand.Path.Length == 0 && binding is not null)
                 {
                     bool parameterOfInit = InMailActorInit && scopes[0].ContainsValue(binding);
-                    if (!binding.Owns && !parameterOfInit) throw Error("OWNERSHIP", "take! requires an owning local place", "E_BORROW");
+                    if (!binding.Owns && !parameterOfInit) throw Error("OWNERSHIP", "take! requires an owning local place", "E_BORROW", transferOffset);
                     binding.Live = false;
                     RecordExceptionalMove(binding);
                     return new Value(operand.Type, Access.Value, operand.Code);
@@ -3310,7 +3312,7 @@ public static partial class OresStructuredParser
                     if (binding.MovedProjections.Any(path => Overlaps(path, operand.Path)))
                         throw Error("MOVED", $"`{binding.Name}{operand.Path}` has already moved");
                     if (HasConflictingLoan(operand, mutable: true))
-                        throw Error("BORROW", $"cannot move `{binding.Name}{operand.Path}` while it is borrowed");
+                        throw Error("BORROW", $"cannot move `{binding.Name}{operand.Path}` while it is borrowed", offset: transferOffset);
                     if (binding.Type == SelectResultType && operand.Path == ".value")
                     {
                         if (!binding.SelectedValueLive) throw Error("MOVED", "selection value already moved");
@@ -3329,11 +3331,11 @@ public static partial class OresStructuredParser
                     return operand with { Mode = Access.Value, Binding = null, Rebind = false, Writable = false };
                 }
                 if (binding is null || !binding.Owns || operand.Mode != Access.Place)
-                    throw Error("OWNERSHIP", "take! requires an owning local place", "E_BORROW");
+                    throw Error("OWNERSHIP", "take! requires an owning local place", "E_BORROW", transferOffset);
                 EnsureReadable(operand);
                 int reportOwner = borrowObserver?.Move(binding, Current.Offset) ?? 0;
                 if (HasConflictingLoan(operand, mutable: true))
-                    throw Error("BORROW", "cannot move an owner borrowed by an active loan");
+                    throw Error("BORROW", "cannot move an owner borrowed by an active loan", offset: transferOffset);
                 binding.Live = false;
                 RecordExceptionalMove(binding, reportOwner);
                 return new Value(operand.Type, Access.Owned, $"OwnedMove.Take(ref {operand.Code})",
@@ -3546,11 +3548,12 @@ public static partial class OresStructuredParser
                     method.MutableReceiver);
             }
             if (AtPairFactory) return PairFactory();
+            int identifierOffset = Current.Offset;
             string identifier = QualifierOrName();
             if (Current.Text == "{" && !scopes.Any(scope => scope.ContainsKey(identifier)) && classes.ContainsKey(currentScope.Canonical(identifier)))
                 return StructLiteral(currentScope.Canonical(identifier));
             if (Current.Text == "(" && scopes.Any(scope => scope.TryGetValue(identifier, out Binding? local) && local.Type.Callable))
-                return BindingPlace(Lookup(identifier));
+                return BindingPlace(Lookup(identifier, useOffset: identifierOffset));
             if (Current.Text is "." or "<" && !scopes.Any(scope => scope.ContainsKey(identifier)) &&
                 (FindEnum(identifier) ?? GenericEnumToBuild(currentScope.Canonical(identifier))) is { } declaredEnum && Current.Text == ".")
                 return EnumLiteral(declaredEnum, returned: returned);
@@ -3728,7 +3731,7 @@ public static partial class OresStructuredParser
                 return CallLocalActorHelper(localHelper);
             if (!isLocal && Current.Text == "(" && OnlyAnExtension(identifier))
                 throw Error("NAME", $"E_UNBOUND: {identifier} is an extension; call it on a value, like `value.{identifier}(...)`");
-            return BindingPlace(Lookup(identifier));
+            return BindingPlace(Lookup(identifier, useOffset: identifierOffset));
         }
 
         private static Value BindingPlace(Binding binding) => new(binding.Type,
