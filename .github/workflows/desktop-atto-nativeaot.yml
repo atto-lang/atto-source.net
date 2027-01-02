@@ -1,19 +1,6 @@
 name: attolang-desktop-scalar-nativeaot
 on:
-  pull_request:
-    paths:
-      - 'tests/fixtures/desktop-scalar-nativeaot.atto'
-      - '.github/workflows/desktop-atto-nativeaot.yml'
-      - 'compiler/**'
-      - 'host/**'
-      - 'runtime/**'
-  push:
-    paths:
-      - 'tests/fixtures/desktop-scalar-nativeaot.atto'
-      - '.github/workflows/desktop-atto-nativeaot.yml'
-      - 'compiler/**'
-      - 'host/**'
-      - 'runtime/**'
+  workflow_call: # from other-systems-nightly.yml
   workflow_dispatch:
 permissions:
   contents: read

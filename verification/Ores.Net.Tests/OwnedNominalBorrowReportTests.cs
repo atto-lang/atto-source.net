@@ -42,6 +42,13 @@ internal static class OwnedNominalBorrowReportTests
         RequireOps(negative, "Borrow", "Suspend");
         if (Operations(negative).Contains("EndBorrow", StringComparer.Ordinal))
             throw new Exception("A loan needed after await was falsely retired");
+        // These have no graph, and still say that the wait is the problem.
+        foreach (string body in new[] {
+            "val n = 0; if p.value > 1 do await process.sleep_async(1); fi return view.value; }",
+            "let n = 0; while n < 3 do set n <- n + 1; await process.sleep_async(1); done return view.value; }" })
+            RequireVerdict(Report(prefix + body).Single(), "reject", "E_LOAN_SUSPEND");
+        RequireVerdict(Report(Item + "pub susp fnc main() -> int { let mut Item p = new Item(21); val view = borrow! mut p; " +
+            "await process.sleep_async(1); return view.value; }").Single(), "reject", "E_LOAN_SUSPEND");
 
         // The callee holds this loan while its caller is parked. A graph that
         // ends it before Suspend would let the verifier certify a hidden loan.

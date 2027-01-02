@@ -13,19 +13,23 @@ public static partial class OresStructuredParser
         private static bool IsThread(NominalType type) => type.Name is CreatedThread or StartedThread;
 
         /// <summary>Why a value of this type cannot be dropped, if it cannot.</summary>
-        private static string? MustUse(NominalType type) => type switch
+        private string? MustUse(NominalType type) => type switch
         {
+            _ when UnfinishedProtocol(type) is { } unfinished => unfinished,
             { Name: CreatedThread } => "E_THREAD: a created thread must be run",
             { Name: StartedThread } => "E_THREAD: a thread handle must be joined",
-            { Option: true } or { Result: true } => MustUse(type.Argument!),
+            { Option: true } or { Result: true } or { Future: true } => MustUse(type.Argument!),
             _ => null
         };
 
+        private FormatException Unused(string reason) => Error(reason.StartsWith("E_THREAD", StringComparison.Ordinal) ? "THREAD" : "PROTOCOL", reason);
+
         private void RequireUsed(IEnumerable<Binding> leaving)
         {
+            if (InProtocolCode) return;
             foreach (Binding binding in leaving)
-                if (binding.Pending && MustUse(binding.Type) is { } reason)
-                    throw Error("THREAD", $"{reason} on every path, and `{binding.Name}` is not");
+                if (binding.Pending && binding.DeclaredOwner && MustUse(binding.Type) is { } reason)
+                    throw Unused($"{reason} on every path, and `{binding.Name}` is not");
         }
 
         // What a `return` leaves: everything in this function, task or lambda.
@@ -40,6 +44,8 @@ public static partial class OresStructuredParser
 
         private void RequireUsedHere(Binding binding)
         {
+            if (MustFinish(binding.Type))
+                throw Unused($"{MustUse(binding.Type)}, and a task or a lambda cannot take `{binding.Name}`");
             if (MustUse(binding.Type) is not null)
                 throw Error("THREAD", $"E_THREAD: a task or a lambda cannot take `{binding.Name}`; the code that made a thread also runs and joins it");
         }
@@ -47,7 +53,7 @@ public static partial class OresStructuredParser
         // Scalars, strings, and what is built only from them.
         private bool CrossesThreads(NominalType type, HashSet<string>? visited = null)
         {
-            if (type == Int || type == Bool || type == Text || type.Void) return true;
+            if (type == Int || type == Double || type == Bool || type == Text || type.Void) return true;
             visited ??= new(StringComparer.Ordinal);
             if (type.Product) return type.Elements.All(element => CrossesThreads(element, visited));
             if (type.Result) return CrossesThreads(type.Argument!, visited) && CrossesThreads(type.Error!, visited);
@@ -105,7 +111,7 @@ public static partial class OresStructuredParser
             Expect(",");
             NominalType parameter = entry.Parameters[0].Type, result = entry.Result;
             if (!CrossesThreads(parameter) || !CrossesThreads(result))
-                throw Error("THREAD", "E_THREAD: only int, bool, string and owned values built from them can move into or out of a thread");
+                throw Error("THREAD", "E_THREAD: only int, double, bool, string and owned values built from them can move into or out of a thread");
             Value argument = CheckArgument(Expression(expected: parameter), parameter, parameter.Copy ? ParameterMode.Value : ParameterMode.ImplicitTake);
             if (Current.Text != ")") throw Error("THREAD", "E_THREAD: thread.create takes a function and its one argument");
             Expect(")");

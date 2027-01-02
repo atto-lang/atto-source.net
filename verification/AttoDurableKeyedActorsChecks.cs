@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using Atto.Generated;
 using Ores.Net.Runtime;
@@ -39,7 +40,7 @@ internal static partial class AttoDurableKeyedActorsChecks
     /// <summary>Fails or watches chosen calls of the real store.</summary>
     private sealed class Faults(IAttoDurableActorStoreV1 real) : IAttoDurableActorStoreV1
     {
-        public bool BeforeCommit, AfterCommit, Acknowledging, Reading;
+        public bool BeforeCommit, AfterCommit, Acknowledging, Reading, Removing;
         public int Commits;
 
         private static void Fail(ref bool armed, string how)
@@ -62,7 +63,11 @@ internal static partial class AttoDurableKeyedActorsChecks
             Commits++;
             Fail(ref AfterCommit, "connection lost");
         }
-        public AttoDurableReceiptPassV1 BeginReceiptPass(long now, long acceptedUntil) => real.BeginReceiptPass(now, acceptedUntil);
+        public AttoDurableReceiptPassV1 BeginReceiptPass(long now, long acceptedUntil)
+        {
+            Fail(ref Removing, "no such table");
+            return real.BeginReceiptPass(now, acceptedUntil);
+        }
         public AttoDurableReceiptPassV1? ForgetReceipts(string t, string d, string a, AttoDurableReceiptPassV1 pass, int limit) =>
             real.ForgetReceipts(t, d, a, pass, limit);
         public IReadOnlyList<string> SavedByOthers(string t, string d, string a, string schema, string after, int limit) =>
@@ -77,6 +82,7 @@ internal static partial class AttoDurableKeyedActorsChecks
             Fail(ref Reading, "cannot read");
             return real.SavedStates(t, d, a);
         }
+        public AttoDurableBacklogV1 Backlog(string t, string d, string a) => real.Backlog(t, d, a);
         public IReadOnlyList<AttoDurableWaitingMessagesV1> WaitingMessages(string t, string d, string a) => real.WaitingMessages(t, d, a);
         public void Acknowledge(AttoDurableAddressV1 a, long epoch, string outputId)
         {
@@ -147,6 +153,58 @@ internal static partial class AttoDurableKeyedActorsChecks
         throw new Exception("durable: not refused: " + label);
     }
 
+    private static void ShardClaimFencesBeforeActivation()
+    {
+        var file = NewFile();
+        using var writer = new AttoSqliteActorStoreV1(file);
+        using var mover = new AttoSqliteActorStoreV1(file);
+        var key = new AttoDurableAddressV1("tenant", "domain", "counter", "k");
+        var lease = TimeSpan.FromMinutes(1);
+        var first = writer.Share("tenant", "domain", "counter", "A", 1, lease, []).Claims.Single();
+        Require(writer.Bootstrap(key, "counter", [0]), "provision");
+        var active = writer.Activate(key, first);
+        Require(writer.Enqueue(key, new("one", [1])) && writer.Enqueue(key, new("two", [2])), "inputs");
+        Equal(first, mover.Share("tenant", "domain", "counter", "A", 1, lease, []).Claims.Single(), "renew");
+        writer.Commit(key, active.Epoch, "one", new("counter", 1, [1]), [new("one/0", [1])]);
+        void Commit(long epoch) => writer.Commit(key, epoch, "two", new("counter", 2, [2]), []);
+
+        var again = mover.Share("tenant", "domain", "counter", "A", 1, lease, [0]).Claims.Single();
+        Require(again.Epoch > first.Epoch, "new epoch");
+        Refused<InvalidOperationException>(() => Commit(active.Epoch), "same owner, newer shard");
+        Refused<InvalidOperationException>(() => writer.Acknowledge(key, active.Epoch, "one/0"), "old ack");
+        Refused<InvalidOperationException>(() => writer.Activate(key, first), "old activation");
+        var renewed = writer.Activate(key, again);
+        mover.Leave("tenant", "domain", "counter", "A");
+        Refused<InvalidOperationException>(() => Commit(renewed.Epoch), "owner left");
+        var replacement = mover.Share("tenant", "domain", "counter", "B", 1, lease, []).Claims.Single();
+        Refused<InvalidOperationException>(() => Commit(renewed.Epoch), "transfer before activation");
+        var next = mover.Activate(key, replacement);
+        Require(next.Snapshot.State is [1] && next.Inbox is [{ Id: "two" }] && next.Outbox is [{ Id: "one/0" }],
+            "committed state, pending input and output preserved");
+        mover.Acknowledge(key, next.Epoch, "one/0");
+        mover.Commit(key, next.Epoch, "two", new("counter", 2, [2]), []);
+        mover.Leave("tenant", "domain", "counter", "B");
+        var local = writer.Activate(key);
+        Require(local.Snapshot.State is [2] && local.Inbox.Count == 0 && local.Outbox.Count == 0, "settled once");
+
+        var high = new AttoDurableAddressV1("tenant", "domain", "shrink", "high");
+        var orphan = writer.Share("tenant", "domain", "shrink", "C", 2, TimeSpan.FromMilliseconds(1), [])
+            .Claims.Single(c => c.Shard == 1);
+        Require(writer.Bootstrap(high, "counter", [0]), "provision before resizing");
+        var before = writer.Activate(high, orphan);
+        Require(writer.Enqueue(high, new("late", [1])), "input before resizing");
+        Thread.Sleep(20);
+        var sole = mover.Share("tenant", "domain", "shrink", "D", 1, lease, []).Claims.Single();
+        Require(!writer.Holds("tenant", "domain", "shrink", orphan), "retired shard");
+        Refused<InvalidOperationException>(() => writer.Commit(high, before.Epoch, "late", new("counter", 1, [1]), []),
+            "obsolete shard after resize");
+        var recovered = mover.Activate(high, sole);
+        Require(recovered.Snapshot.Version == 0 && recovered.Inbox is [{ Id: "late" }], "recover resized key");
+        mover.Leave("tenant", "domain", "shrink", "D");
+        var grown = writer.Share("tenant", "domain", "shrink", "C", 2, lease, []).Claims;
+        Require(grown.Any(c => c.Shard == 1 && c.Epoch > orphan.Epoch), "regrown shard has a later epoch");
+    }
+
     private static void StateAndUnreadMessagesSurviveARestart()
     {
         var file = NewFile();
@@ -174,6 +232,40 @@ internal static partial class AttoDurableKeyedActorsChecks
             Equal(Durable.Closed, h.Table.Tell("k", "m5"), "closed");
             Equal(Durable.Closed, h.Table.DispatchNext(0).Status, "closed to turns");
         }
+    }
+
+    private static void TheReportShowsWhatWaitsAndWhatStopped()
+    {
+        using var h = new Host(NewFile());
+        h.Store.Removing = true; // the first turn looks for old ids
+        foreach (var key in (string[])["a", "b", "c"]) h.Table.Tell(key, "m1", 1);
+        h.RunAll();
+        Equal("no such table", h.Table.Report(0).RemovalProblem, "why ids stay");
+        h.Store.BeforeCommit = true;
+        h.Table.Tell("b", "m2", 2);
+        h.RunAll();
+        h.Table.Tell("b", "m3", 3);
+        h.Store.Acknowledging = true;
+        h.Table.Tell("c", "m2", 2);
+        h.RunAll();
+        h.Table.Tell("a", "m2", 2);
+        h.RunAll();
+        var all = h.Table.Report(9);
+        Require(all.StoppedKeys.Select(one => one.Key).Order().SequenceEqual(["b", "c"]), "who stopped");
+        foreach (var one in all.StoppedKeys) {
+            Equal(h.Table.ShardOf(one.Key), one.Shard, "its shard");
+            Equal(h.Table.KeyStatus(one.Key).Reason, one.Reason, "why");
+        }
+        Equal(1, h.Table.Report(1).StoppedKeys.Count, "no more than asked for");
+        Equal((4, 1L, 2L, 2L, 1L), (all.Shards, all.Active, all.Stopped, all.WaitingMessages, all.WaitingOutputs), "the numbers");
+        // 7 accepted, 6 run and one of them in vain, 5 delivered and one of them in vain
+        Equal((7L + 6 + 5, 2L), (all.Saves.Count, all.Saves.Failed), "saves");
+        Require(all.Saves.Nanoseconds > 0, "they took time");
+        h.Table.Resume("b", AttoDurableResumeV1.Retry);
+        h.Table.Resume("c", AttoDurableResumeV1.Retry);
+        h.RunAll();
+        all = h.Table.Report(9);
+        Equal((0L, 0L, 0L), (all.Stopped, all.WaitingMessages, all.WaitingOutputs), "nothing waits");
     }
 
     private static void AMoveKeepsStateAndOrder()
@@ -1128,25 +1220,34 @@ internal static partial class AttoDurableKeyedActorsChecks
         }
     }
 
-    /// <summary>Senders, two carriers and a mover race over one file. Every reply arrives once, in order.</summary>
+    /// <summary>
+    /// Senders, two carriers and a mover race over one file. Every reply arrives once, in order.
+    /// The senders go on until the shards have moved often enough, so a slow mover has time for it.
+    /// </summary>
     private static void NothingIsLostRepeatedOrReorderedWhileShardsMove()
     {
         using var h = new Host(NewFile());
         var keys = Enumerable.Range(0, 8).Select(i => "key-" + i).ToArray();
-        const int each = 12;
-        var (moves, clock) = (0, Stopwatch.StartNew());
-        bool Late() => clock.Elapsed > TimeSpan.FromSeconds(60);
-        var (sent, sending) = (new int[2], 2); // to each key
-        // They go on until shards have moved often enough, however slow the machine is.
+        const int each = 12, enoughMoves = 11;
+        var (sending, moves, accepted) = (2, 0, 0);
+        var sent = new int[keys.Length];
+        var clock = Stopwatch.StartNew();
+        int Unanswered() { lock (h.Out) return Volatile.Read(ref accepted) - h.Out.Count; }
+        bool MoreMoves() => Volatile.Read(ref moves) < enoughMoves && clock.Elapsed < TimeSpan.FromSeconds(40);
         var senders = Enumerable.Range(0, 2).Select(half => Task.Run(() => {
-            for (var n = 1; n <= each || Volatile.Read(ref moves) <= 10 && !Late(); n++) {
-                for (var k = half; k < keys.Length; k += 2) Equal(Durable.Ok, h.Table.Tell(keys[k], "m" + n, n), "accepted");
-                Volatile.Write(ref sent[half], n);
+            for (var n = 1; n <= each || MoreMoves(); n++) {
+                // Enough to keep the actors busy, and not more than they can answer.
+                while (n > each && Unanswered() > 2 * keys.Length && MoreMoves()) Thread.Sleep(1);
+                for (var k = half; k < keys.Length; k += 2) {
+                    Equal(Durable.Ok, h.Table.Tell(keys[k], "m" + n, n), "accepted");
+                    sent[k] = n; // each key has a single sender, read only after the join
+                    Interlocked.Increment(ref accepted);
+                }
             }
             Interlocked.Decrement(ref sending);
         })).ToArray();
-        int Count() { lock (h.Out) return h.Out.Count; }
-        bool Done() => Volatile.Read(ref sending) == 0 && Count() >= keys.Length / 2 * sent.Sum() || Late() || senders.Any(sender => sender.IsFaulted);
+        bool Done() => Volatile.Read(ref sending) == 0 && Unanswered() <= 0
+            || clock.Elapsed > TimeSpan.FromSeconds(60) || senders.Any(sender => sender.IsFaulted);
         var carriers = Enumerable.Range(0, 2).Select(_ => Task.Run(() => {
             while (!Done()) for (var s = 0; s < 4; s++) h.Table.DispatchNext(s);
         })).ToArray();
@@ -1157,12 +1258,34 @@ internal static partial class AttoDurableKeyedActorsChecks
             Thread.Sleep(1);
         }
         Require(Task.WaitAll([.. senders, .. carriers], 60_000), "finished");
-        for (var k = 0; k < keys.Length; k++)
-            Require(h.Of(keys[k]).SequenceEqual(Replies(Enumerable.Range(1, sent[k % 2]).Select(n => ("m" + n, (long)n)).ToArray())),
-                keys[k] + ": " + string.Join(' ', h.Of(keys[k])));
-        Require(moves > 10, $"shards moved while busy: {moves}");
+        for (var k = 0; k < keys.Length; k++) {
+            var expected = Replies(Enumerable.Range(1, sent[k]).Select(n => ("m" + n, (long)n)).ToArray());
+            Require(sent[k] >= each && h.Of(keys[k]).SequenceEqual(expected), $"{keys[k]}, {sent[k]} sent: {string.Join(' ', h.Of(keys[k]))}");
+        }
+        Require(moves >= enoughMoves, $"shards moved while busy: {moves}");
         for (var s = 0; s < 4; s++) h.Table.DispatchNext(s);
         Require(h.Actors() <= keys.Length, "no actor left behind: " + h.Actors());
+    }
+
+    /// <summary>
+    /// Processes that start together all find a new file, and one of them prepares it. Connections
+    /// lock each other out in the same way, so threads show it too.
+    /// </summary>
+    private static void ANewFileIsOpenedTogether()
+    {
+        for (var round = 0; round < 40; round++) {
+            var file = NewFile();
+            var failures = new ConcurrentQueue<string>();
+            using var ready = new Barrier(6);
+            var owners = Enumerable.Range(0, 6).Select(_ => new Thread(() => {
+                ready.SignalAndWait();
+                try { using var store = new AttoSqliteActorStoreV1(file); }
+                catch (InvalidOperationException failure) { failures.Enqueue(failure.Message); }
+            })).ToList();
+            owners.ForEach(owner => owner.Start());
+            owners.ForEach(owner => owner.Join());
+            Equal("", string.Join("; ", failures), "every owner opens the new file");
+        }
     }
 
     /// <summary>
@@ -1237,7 +1360,10 @@ internal static partial class AttoDurableKeyedActorsChecks
     {
         _folder = Directory.CreateTempSubdirectory("atto-durable-").FullName;
         try {
+            ShardClaimFencesBeforeActivation();
+            ANewFileIsOpenedTogether();
             StateAndUnreadMessagesSurviveARestart();
+            TheReportShowsWhatWaitsAndWhatStopped();
             AMoveKeepsStateAndOrder();
             ATakeoverRunsTheUnfinishedMessageAgain();
             AReplacedProcessCannotSaveOrSend();

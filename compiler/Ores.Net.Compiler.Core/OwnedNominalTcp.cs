@@ -198,6 +198,11 @@ public static partial class OresStructuredParser
                 Line(indentation, $"SourceNioWriter {writer.Code} = {temporary}.TakeWriter();");
                 return;
             }
+            if (protocolParts.ContainsKey(tuple.Type.Name))
+            {
+                BindStep(tuple, names, mutable, indentation);
+                return;
+            }
             if (tuple.Type.Product)
             {
                 DestructureProduct(tuple, names, mutable, indentation);

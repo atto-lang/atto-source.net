@@ -1,4 +1,4 @@
-// expect: enum fields are int, bool, String, an enum, an object, an interface, an Array, an Option, a Result or the ActorRef of a general actor
+// expect: enum fields are int, double, bool, String, an enum, an object, an interface, an Array, an Option, a Result or the ActorRef of a general actor
 define class Box as
   pub let int value;
   pub constructor(int value) { self.value = value; }

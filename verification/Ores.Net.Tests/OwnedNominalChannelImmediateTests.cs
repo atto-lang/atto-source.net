@@ -83,6 +83,26 @@ internal static class OwnedNominalChannelImmediateTests
                 return 0;
             }
             """, "NET_NOMINAL_INIT");
+        const string bounded = """
+            define serial actor Sink as
+              mailbox{capacity: 2, overflow: #reject}
+              receive(ActorMail<int> mail) -> void { return; }
+            end
+            pub susp fnc main() -> int {
+              val sink = await spawn Sink();
+              val accepted = sink.try_send_result(42);
+              stop! sink;
+              await sink.get_done();
+              if accepted.is_ok() do return 42; fi
+              return 0;
+            }
+            """;
+        if (!OresStructuredParser.EmitOwnedNominalCSharp(bounded).Contains("mailboxCapacity: 2", StringComparison.Ordinal))
+            throw new Exception("Declared mailbox capacity missing at spawn");
+        foreach (string field in new[] { "let", "val", "var" })
+            Reject(bounded.Replace("receive(ActorMail", field + " int count = 0; receive(ActorMail"), "E_ACTOR_FIELD");
+        Reject(bounded.Replace("capacity: 2", "capacity: 2, capacity: 1"), "E_MAILBOX");
+
         const string mail = """
             define class Ping implements UnaryRequest<int> as
               pub val int n;
@@ -110,6 +130,15 @@ internal static class OwnedNominalChannelImmediateTests
               return first.unwrap();
             }
             """;
+        string aliases = mail.Replace("reader.request(", "reader.ask(").Replace("mail.respond_with(", "mail.reply(");
+        OresStructuredParser.EmitOwnedNominalCSharp(aliases);
+        string timed = aliases.Replace("ask(new Ping(42))", "ask(new Ping(42), timeout_ms: 5000)");
+        if (!OresStructuredParser.EmitOwnedNominalCSharp(timed).Contains("5000", StringComparison.Ordinal))
+            throw new Exception("Dropped ask deadline");
+        Reject(timed.Replace("timeout_ms: 5000", "timeout_ms: true"), "NET_NOMINAL_TYPE");
+        Reject(timed.Replace("timeout_ms: 5000", "5000"), "timeout_ms");
+        Reject(aliases.Replace("reply(request.n)", "reply(false)"), "NET_NOMINAL_TYPE");
+        Reject(aliases.Replace("new Ping(42)", "42"), "NET_NOMINAL_ACTOR");
         string dispatch = OresStructuredParser.EmitOwnedNominalCSharp(mail);
         if (!dispatch.Contains(".Is<", StringComparison.Ordinal) ||
             !dispatch.Contains(".Value<", StringComparison.Ordinal))

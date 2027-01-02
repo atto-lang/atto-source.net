@@ -143,8 +143,8 @@ internal static class OwnedNominalGenericTests
         Reject(Functions + Entry("return apply(|int x| -> x > 1, 2);"), "TYPE");
         Emit("fnc first(fnc(int, int) => (int, int) f): int { val (a, b) = f(1, 2); return a; }" + Entry("return first(|int a, int b| : (int, int) -> (b, a));"));
         // `(a, b)` is a tuple, and a tuple can be taken apart into fixed or changing names.
-        Has(Entry("let (a, b) = (1, 2 * 3); a = a + b; val t = (true, false, true); return t[0] ? a : b;"), "new GuestTuple3<bool>(true, false, true)");
-        Reject(Entry("val (a, b) = (1, 2); a = 3; return a;"), "OWNERSHIP");
+        Has(Entry("let (a, b) = (1, 2 * 3); set a <- a + b; val t = (true, false, true); return t[0] ? a : b;"), "new GuestTuple3<bool>(true, false, true)");
+        Reject(Entry("val (a, b) = (1, 2); set a <- 3; return a;"), "OWNERSHIP");
         Reject(Entry("val (a, b) = (1, true, 2); return a;"), "TYPE");
         Reject(Entry("val (a, b) = (1, 2, 3); return a;"), "TYPE");
     }
@@ -158,7 +158,7 @@ internal static class OwnedNominalGenericTests
         Reject(Entry(step + "set n <- 5; return f();"), "CAPTURE");
         Reject(Entry("let String s = \"a\"; val f = || : void -> { set s <- s + \"b\"; }; set s <- \"c\"; f(); return 0;"), "CAPTURE");
         Reject(Entry("let int n = 0; if n == 0 do " + step[15..] + "val int a = f(); fi return n;"), "CAPTURE");
-        Reject(Entry("let int n = 0; for (let int i = 0; i < 2; i++) do " + step[15..] + "val int a = f(); done return 1;"), "OWNERSHIP");
+        Reject(Entry("let int n = 0; for (let int i = 0; i < 2; i++) do " + step[15..] + "val int a = f(); done return 1;"), "MOVED");
         Reject(Entry("val int n = 0; " + step[15..] + "return f();"), "OWNERSHIP");
         // The result type comes from the first return, and every path has to return.
         Emit(Entry("val f = |int n| -> { if n < 0 do return \"neg\"; fi return \"pos\"; }; return f(1) == \"pos\" ? 1 : 0;"));

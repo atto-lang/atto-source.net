@@ -31,7 +31,7 @@ pub susp fnc main(): int {
   stdio.println(await run<int, int>(4, later));
   stdio.println(await run(4, |int x| -> x + k));
   stdio.println(await run<int, int>(4, susp |int x| -> slow(x + k)));
-  set k = 100;
+  set k <- 100;
   stdio.println(await both(|int x| -> x + k));
   stdio.println(await apply<int, int>(fetch, 7));
   await tell(log);
