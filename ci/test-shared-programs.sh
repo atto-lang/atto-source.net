@@ -14,6 +14,8 @@
 #   // never: text             no line contains this
 #   // threads: own:Busy=2     while it runs, so many of its threads have this
 #                              name (on Linux, where others can see the names)
+#   // before: command         runs in a new empty folder, in which the program then starts
+#   // after: command          has to succeed there when the program has ended
 #   // stop: text              it gets SIGTERM once it has printed this line
 # and its reject/ programs start with the error that the compiler must give:
 #   // expect: text
@@ -54,10 +56,23 @@ settings() { # settings FLAGS: the variables that mean the same on .NET
     printf 'ATTO_TEST_PROGRAM=1\n'
 }
 
+permissions() { # permissions FLAGS: the options that are the same on .NET
+    local word
+    for word in $1; do
+        case "$word" in --allow-read=* | --allow-write* | --deny-read* | --deny-write*) printf '%s\n' "$word" ;; esac
+    done
+}
+
 run_once() { # run_once NAME FILE PROGRAM LOG FLAGS
     local name="$1" file="$2" log="$4" flags="$5" status=0 pid end want seen count text
+    local folder="$4.folder"
+    mkdir "$folder"
+    if ! (cd "$folder" && bash -euo pipefail -c "$(said before "$file")") > "$log" 2>&1; then
+        fail "$name" 'its folder could not be made' "$log"
+        return
+    fi
     # shellcheck disable=SC2046
-    env $(settings "$flags") "$3" > "$log" 2>&1 &
+    (cd "$folder" && exec env $(settings "$flags") "$3" $(permissions "$flags")) > "$log" 2>&1 &
     pid=$!
     end=$((SECONDS + 120))
     want="$(said threads "$file")"
@@ -109,6 +124,9 @@ run_once() { # run_once NAME FILE PROGRAM LOG FLAGS
             return
         fi
     done <<< "$(said never "$file")"
+    if ! (cd "$folder" && bash -euo pipefail -c "$(said after "$file")") >> "$log" 2>&1; then
+        fail "$name" "its folder is not as expected afterwards ($flags)" "$log"
+    fi
 }
 
 one() { # one SUITE KIND NAME

@@ -406,6 +406,7 @@ public sealed class SourceHttpEnvironment
             finally
             {
                 if (environment._cleanupLimit is { } limit) reactor.Cancel(limit);
+                environment._files.Dispose();
                 ExceptionDispatchInfo? failure = null;
                 IDisposable[] resources;
                 lock (environment._processResources)
@@ -634,6 +635,15 @@ public sealed class SourceHttpEnvironment
         if (result.Error is null) lock (environment._processResources) environment._processResources.Add(result.Value);
         return result;
     }
+
+    private readonly SourceFiles _files = new();
+
+    /// <summary>host_fs of the library file std.fs. A failure is an Error with the name of an FsErrorKind as its message.</summary>
+    public static Task<string> ReadTextAsync(string path) =>
+        CurrentProcess()._files.RunAsync(files => files.ReadText(path), CurrentSourceCancellation());
+
+    public static Task WriteTextAsync(string path, string text) =>
+        CurrentProcess()._files.RunAsync(files => { files.WriteText(path, text); return ""; }, CurrentSourceCancellation());
 
     public static SourceOperation<SourceSqliteConnection, SourceDbError> OpenSqliteReadonly(string path)
     {
