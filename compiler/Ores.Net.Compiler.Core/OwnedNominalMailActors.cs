@@ -490,6 +490,21 @@ public static partial class OresStructuredParser
 
         private Value MailActorReferenceMember(Value receiver, LocalActor actor, string member)
         {
+            if (member is "register_name" or "unregister_name" or "lookup_name")
+            {
+                if (actor.Isolated || inStateGuard || InMailActorInit)
+                    throw Error("ACTOR", "E_ACTOR_DIRECTORY: trusted local actor required");
+                Expect("(");
+                Value key = Expression();
+                RequireType(key, Text);
+                Expect(")");
+                evaluatedEffects++;
+                if (member == "lookup_name")
+                    return new Value(new NominalType("Result", receiver.Type, SendErrorType), Access.Owned,
+                        $"GuestMailActors.Lookup({receiver.Code}, {key.Code})", Writable: true);
+                string remove = member == "unregister_name" ? "true" : "false";
+                return new Value(Bool, Access.Value, $"{receiver.Code}.BindName({key.Code}, {remove})");
+            }
             if (member is "watch" or "logical_id" or "incarnation")
             {
                 WatchArguments();
@@ -841,6 +856,13 @@ public static partial class OresStructuredParser
         private void EmitMailActorCoreTypes() => output.AppendLine("""
             internal static class GuestMailActors
             {
+                internal static GuestResult<SourceMailActorRef, SourceSendError> Lookup(SourceMailActorRef actor, string key)
+                {
+                    var found = actor.LookupName(key);
+                    return found is null
+                        ? GuestResult<SourceMailActorRef, SourceSendError>.Err(new SourceSendError(3, "actor unavailable"))
+                        : GuestResult<SourceMailActorRef, SourceSendError>.Ok(found);
+                }
                 internal static GuestResult<SourceSendAck, SourceSendError> Send<T>(SourceMailActorRef actor, T message) where T : notnull
                 {
                     var outcome = actor.Send(message);

@@ -95,6 +95,7 @@ public sealed class SourceMail : SourceLocalActorContext
 /// receive sends is counted before that receive ends, so zero is quiescence.</summary>
 internal sealed class SourceMailQuiescence
 {
+    internal readonly Dictionary<string, SourceMailActorRef> Directory = new(StringComparer.Ordinal);
     private readonly object _gate = new();
     private long _pending;
     private TaskCompletionSource? _idle;
@@ -228,6 +229,31 @@ public sealed partial class SourceMailActorRef
     private long _incarnation = 1;
     public long Incarnation { get { lock (_gate) return _incarnation; } }
     public ActorWatch Watch() => new(this);
+
+    public bool BindName(string key, bool remove)
+    {
+        if (System.Text.Encoding.UTF8.GetByteCount(key) is 0 or > 128) return false;
+        var names = _quiescence.Directory;
+        lock (names)
+        {
+            if (remove) return names.GetValueOrDefault(key) == this && names.Remove(key);
+            if (Done.IsCompleted) return false;
+            foreach (var entry in names.Where(item => item.Value.Done.IsCompleted).ToArray())
+                names.Remove(entry.Key);
+            return names.Count < 256 && names.TryAdd(key, this);
+        }
+    }
+
+    public SourceMailActorRef? LookupName(string key)
+    {
+        var names = _quiescence.Directory;
+        lock (names)
+        {
+            if (!names.TryGetValue(key, out var target) || target.Done.IsCompleted ||
+                target.Type != Type || target._name != _name) return null;
+            return target;
+        }
+    }
 
     public sealed class ActorWatch
     {
