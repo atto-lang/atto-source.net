@@ -138,7 +138,7 @@ public static partial class OresStructuredParser
                     if (Writes(classes.GetValueOrDefault(type.Name), part)) return true;
                     if (body[next + 2].Text == "(")
                     {
-                        if (type.Array ? part is "add" or "set" or "pop" : type.Inverted ? part is "add" or "push" or "set" or "erase_swap" : classes.TryGetValue(type.Name, out Class? target) &&
+                        if (type.Array ? part is "add" or "set" or "pop" : type.Inverted ? part is "add" or "push" or "set" or "erase_swap" or "insert" or "remove_at" : classes.TryGetValue(type.Name, out Class? target) &&
                             MethodsNamed(target, part) is { } methods && methods.Any(method => method.MutableReceiver)) return true;
                         type = null;
                         break;
