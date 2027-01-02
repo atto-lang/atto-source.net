@@ -2,7 +2,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Text;
 
-namespace Ores.Net.Runtime;
+namespace Ores.Net.Runtime.Deploy;
 
 /// <param name="Node">Where it stopped.</param>
 public sealed record AttoDurableStoppedKeyV1(string Key, int Shard, string Node, string Reason);
