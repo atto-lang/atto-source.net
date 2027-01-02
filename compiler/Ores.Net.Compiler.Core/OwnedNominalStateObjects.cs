@@ -58,7 +58,7 @@ public static partial class OresStructuredParser
             Method made = ReadMethod(null, false, named: "atto_state_value_" + functions.Count.ToString(CultureInfo.InvariantCulture));
             if (!functions.TryAdd(currentScope.Canonical(made.Name), made)) throw Error("DUPLICATE", "function " + made.Name);
             index = end;
-            return CallableCode(made) + "()";
+            return "NominalProgram." + CallableCode(made) + "()";
         }
 
         private void EmitStateObject(Field field, int at)

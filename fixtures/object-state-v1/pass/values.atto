@@ -15,7 +15,7 @@ define class Point as
   pub let int x;
   pub let int y;
   pub let String name;
-  pub let Inner inner;
+  pub let mut Inner inner;
   pub let Mood mood;
   pub let double ratio;
   pub let Option<int> last;

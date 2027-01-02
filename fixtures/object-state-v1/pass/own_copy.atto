@@ -10,17 +10,17 @@ define class Point as
   constructor(int x) { self.x = x; self.note = Some("n"); }
 end
 define class Pair as
-  pub let Point left;
+  pub let mut Point left;
   constructor(int x) { self.left = new Point(x); }
 end
 define actor Keeper as
   state { let Point at = new Point(1); let Pair pair = new Pair(2); }
   receive(ActorMail<int> mail): void using state.read {
-    let Point mine = self.handle_state(critical-read |s| -> copy! s.at);
+    let mut Point mine = self.handle_state(critical-read |s| -> copy! s.at);
     mine.x = mail.value;
     val kept = self.handle_state(critical-read |s| -> s.at.x);
     stdio.println("copy " + to_string(mine.x) + " kept " + to_string(kept));
-    let Pair both = self.handle_state(critical-read |s| -> copy!! s.pair);
+    let mut Pair both = self.handle_state(critical-read |s| -> copy!! s.pair);
     both.left.x = mail.value + 10;
     val left = self.handle_state(critical-read |s| -> s.pair.left.x);
     stdio.println("deep " + to_string(both.left.x) + " kept " + to_string(left));
