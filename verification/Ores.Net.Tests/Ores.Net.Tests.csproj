@@ -31,6 +31,8 @@
     <Compile Include="../ActorGenerationCohortChecks.cs" Link="ActorGenerationCohortChecks.cs" />
     <Compile Include="../ActorMigrationBlockChecks.cs" Link="ActorMigrationBlockChecks.cs" />
     <Compile Include="../AttoDurableKeyedActorsChecks.cs" Link="AttoDurableKeyedActorsChecks.cs" />
+    <Compile Include="../../runtime/Ores.Net.Runtime.Http/AttoSupervisorBoundaryV1.cs" Link="AttoSupervisorBoundaryV1.cs" />
+    <Compile Include="../../runtime/Ores.Net.Runtime.Http/AttoActorBoundaryCheckV1.cs" Link="AttoActorBoundaryCheckV1.cs" />
     <Compile Include="../fixtures/actor-migration-v1/*.g.cs" LinkBase="actor-migration-v1" />
     <Compile Include="../fixtures/actor-upgrade-v1/*.g.cs" LinkBase="actor-upgrade-v1" />
     <Compile Include="../fixtures/owned-generics-v1/*.g.cs" LinkBase="owned-generics-v1" />

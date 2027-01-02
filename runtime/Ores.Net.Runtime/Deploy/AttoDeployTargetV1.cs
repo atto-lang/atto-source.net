@@ -41,6 +41,18 @@ public interface IAttoRestartDeployTargetV1 : IAttoDeployTargetV1
     /// Called at most once, before there is any actor and before any other change.
     /// False, without any effect, if it does not fit this program.</summary>
     bool TryBegin(object image);
+
+    /// <summary>Whether what its actors save is still there for the next process.
+    /// Then the endpoint also records a version before it runs anything, until
+    /// that version has left or is the recorded stable one.</summary>
+    bool StateOutlivesProcess => false;
+
+    /// <summary>Takes in a loaded image that an earlier process was trying when it
+    /// ended, only so that the stable version can go on with what it saved.
+    /// Called after <see cref="TryBegin"/>. The image gets no traffic, and
+    /// <see cref="IAttoDeployTargetV1.Retire"/> says when it is not needed any more.
+    /// False, without any effect, if the stable version cannot go on from it.</summary>
+    bool TryTakeBack(object image) => false;
 }
 
 /// <summary>A target that knows which code its versions have, so that an operator can
