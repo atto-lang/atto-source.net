@@ -579,7 +579,8 @@ internal static class DeployScenarios
             {
                 string path = Path.Combine(folder, name + ".atto");
                 File.WriteAllText(path, source);
-                Contains(await Operator.Together(2, [app], "stage", "--source", path, "--compiler", "atto-net"), "E_UPGRADE_NO_ACTORS");
+                string answer = await Operator.Together(2, [app], "stage", "--source", path, "--compiler", "atto-net");
+                if (!answer.Contains("E_UPGRADE_NO_ACTORS", StringComparison.Ordinal)) throw new Failed(name + ": " + answer);
             }
         }
         finally { Directory.Delete(folder, recursive: true); }
