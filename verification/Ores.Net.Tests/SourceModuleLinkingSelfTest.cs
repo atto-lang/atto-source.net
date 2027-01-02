@@ -318,9 +318,9 @@ internal static class SourceModuleLinkingSelfTest
             Write("whole.atto", "define module app.start as fnc help(): int { return 42; } pub fnc main(): int { return help(); } end");
             Require(OresSourceModuleCompiler.Compile(Path.Combine(root, "whole.atto"), new[] { root }).Module.Helpers.Count == 1, "a module that fills the entry file may hold main");
 
-            // std/env is staged but is NOT yet compiler-linked on .NET.
-            // Reserved library roots MUST fail before consulting project files,
-            // including a locally planted, same-named shadow module.
+            // std/env is a library unit, but the scalar compiler cannot lower its Results yet.
+            // The refusal must name the library's own file: a file with the same name in the
+            // project is never read in its place.
             Directory.CreateDirectory(Path.Combine(root, "std"));
             Write("std/env.atto", "define module std_env as " +
                 "pub fnc get(String name):Option<String>{return Some(\"SHADOWED\");} end");
@@ -331,8 +331,12 @@ internal static class SourceModuleLinkingSelfTest
             {
                 Write("main.ores", "import module std_env from \"" + alias +
                     "\"; pub fnc main():int{return 42;}");
-                Reject(Compile, "compiler-owned std/env must fail closed before .NET linker admission",
-                    "unsupported compiler-owned AttoLang library namespace");
+                Reject(Compile, "std/env comes from the library, never from a project file",
+                    // Library files end in .atto, so the old ending names no file there.
+                    alias.EndsWith(".ores", StringComparison.Ordinal) ? "unknown compiler-owned atto.std module"
+                        // The older spelling of the library's name was never a name of a file in it.
+                        : alias.StartsWith("ores.", StringComparison.Ordinal) ? "unsupported compiler-owned AttoLang library namespace"
+                        : "@atto.std/env.atto: E_CORE_TYPE_LOWERING_UNSUPPORTED");
             }
 
             // A source actor graph must be denied before even attempting to

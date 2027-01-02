@@ -1,0 +1,4 @@
+// expect: E_HOST_OPERATION: only atto.std/env can call env.get, so import that file
+pub fnc main(): int {
+  return env.get("PATH").is_some() ? 42 : 1;
+}
