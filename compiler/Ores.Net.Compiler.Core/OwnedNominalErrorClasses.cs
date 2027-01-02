@@ -36,7 +36,7 @@ public static partial class OresStructuredParser
                 throw Error("CLASS", "an error class has only fields; it cannot have methods or a constructor yet");
             NominalType type = ReadType();
             if (!type.Scalar && !(type.Enum && EnumOf(type).Plain))
-                throw Error("CLASS", "a field of an error class is an int, a bool, a String or an enum without fields");
+                throw Error("CLASS", "a field of an error class is an int, a double, a bool, a String or an enum without fields");
             string name = Name();
             string? initial = Take("=") ? FieldDefault(type) : null;
             Expect(";");

@@ -20,11 +20,11 @@ public static partial class OresStructuredParser
             ValidateType(state.Type);
             Class element = classes[state.Type.Argument!.Name];
             if (element.Fields.Find(field => field.Type == Text) is { } text)
-                throw Error("STATE", $"an InvertedArray in actor state holds int, bool and plain enum fields; {text.Name} of {PlainName(element.Name)} is a String");
+                throw Error("STATE", $"an InvertedArray in actor state holds int, double, bool and plain enum fields; {text.Name} of {PlainName(element.Name)} is a String");
         }
 
-        private static string ToNumber(NominalType type, string code) => type == Int ? code : type == Bool ? $"{code} ? 1L : 0L" : code + ".Tag";
-        private string FromNumber(NominalType type, string code) => type == Int ? code : type == Bool ? code + " != 0" : $"new {TypeCode(type)}({code})";
+        private static string ToNumber(NominalType type, string code) => type == Int ? code : type == Double ? DoubleBits(code) : type == Bool ? $"{code} ? 1L : 0L" : code + ".Tag";
+        private string FromNumber(NominalType type, string code) => type == Int ? code : type == Double ? DoubleOfBits(code) : type == Bool ? code + " != 0" : $"new {TypeCode(type)}({code})";
 
         /// <summary>How the state copies its arrays out and back in, for a restart or for another version of the program.</summary>
         private void EmitStateArrayCopies(Class state)

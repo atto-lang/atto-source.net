@@ -52,7 +52,7 @@ public static partial class OresStructuredParser
             if (owner.Fields.Count == 0) throw Error("INVERTED", name + " has no fields");
             foreach (Field field in owner.Fields)
                 if (!field.Type.Scalar && !(field.Type.Enum && EnumOf(field.Type).Plain) || field.Default is "default!" or "null!")
-                    throw Error("INVERTED", $"field {field.Name} of {name} cannot be a column; columns hold int, bool, String or a plain enum");
+                    throw Error("INVERTED", $"field {field.Name} of {name} cannot be a column; columns hold int, double, bool, String or a plain enum");
         }
 
         private void ValidateStore(NominalType type)
