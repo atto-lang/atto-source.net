@@ -530,11 +530,12 @@ public static partial class OresStructuredParser
             {
                 // A non-suspending handler may subscribe without awaiting the timer.
                 string task;
-                if (Current.Text == "process")
+                bool sleep = Current.Text == "process";
+                if (sleep)
                 {
                     Expect("process"); Expect("."); Expect("sleep_async");
                     string delay = Arguments([new Parameter("milliseconds", Int, ParameterMode.Value)]);
-                    task = $"SourceHttpEnvironment.SleepAsync({delay})";
+                    task = delay;
                 }
                 else
                 {
@@ -551,7 +552,8 @@ public static partial class OresStructuredParser
                 RequireType(failure, Int);
                 Expect(")");
                 if (!actor.Contracts.ContainsKey(Int)) throw Error("TYPE", "E_ACTOR_PIPE: expected int mail");
-                return new Value(Int, Access.Value, $"SourceMailActorRef.PipeToSelf({task}, {success.Code}, {failure.Code})");
+                string operation = sleep ? "PipeSleep" : "PipeToSelf";
+                return new Value(Int, Access.Value, $"SourceMailActorRef.{operation}({task}, {success.Code}, {failure.Code})");
             }
             Value first = Expression();
             if (member == "cancel_timer")

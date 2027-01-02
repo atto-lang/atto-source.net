@@ -41,6 +41,13 @@ public sealed partial class SourceMailActorRef
         }
     }
 
+    // The receive frame may retire immediately after subscribing. A direct
+    // sleep belongs to the actor and must not resume on that frame's scheduler.
+    public static long PipeSleep(long delay, long success, long failure) =>
+        delay is >= 0 and <= 86_400_000
+            ? ScheduleMail(null, delay, success, false, false)
+            : ScheduleMail(null, 0, failure, false, false);
+
     public static long PipeToSelf(Task task, long success, long failure)
     {
         var owner = TimerOwner();
