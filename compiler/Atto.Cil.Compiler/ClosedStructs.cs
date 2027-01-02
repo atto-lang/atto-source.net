@@ -352,7 +352,8 @@ internal sealed class ClosedStructs(List<string> tokens, List<int> offsets, stri
                 string? label = null;
                 if (char.IsAsciiLetter(Current[0]) || Current[0] == '_')
                 {
-                    if (tokens[pos + 1] is ":" or "=" && !Pair(":", ":"))
+                    // An owner followed by ::make starts a positional value.
+                    if (tokens[pos + 1] == "=" || (tokens[pos + 1] == ":" && tokens[pos + 2] != ":"))
                     {
                         label = Name(); Advance(); named = true;
                     }
