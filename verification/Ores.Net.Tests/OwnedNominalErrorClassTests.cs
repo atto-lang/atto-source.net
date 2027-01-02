@@ -24,7 +24,7 @@ internal static class OwnedNominalErrorClassTests
         fnc apply<T>(T value, (fnc(T) => T) change): T { return change(value); }
         fnc open<T>(Box<T> box): int { return 1; }
         fnc size<T>(Array<T> items): int { return items.size; }
-        fnc keep<T>(take! Array<T> items): int { return items.size; }
+        fnc keep<T>(rebind Array<T> items): int { return items.size; }
         fnc one(): int { return 1; }
 
         """;

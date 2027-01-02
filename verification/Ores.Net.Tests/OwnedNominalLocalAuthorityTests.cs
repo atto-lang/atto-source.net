@@ -8,13 +8,13 @@ internal static class OwnedNominalLocalAuthorityTests
           pub update(mut self)(): void { set self.value <- 42; }
           pub inspect(): int { return self.value; }
         end
-        fnc write(borrow! mut Boxed target): void { set target.value <- 42; }
+        fnc write(mut Boxed target): void { set target.value <- 42; }
         define class Holder as pub let mut Boxed item; end
         fnc forward(mut Boxed target): void { write(target); }
         fnc make(): Boxed { return new Boxed(); }
         fnc holder(): Holder { return new Holder(new Boxed()); }
         fnc read(Boxed item): int { return item.value; }
-        fnc process(borrow! Boxed item): int { return read(item); }
+        fnc process(Boxed item): int { return read(item); }
         define class Marker as pub final int id = 7; end
         define class Snapshot as
           pub val Shared<Marker> witness;
@@ -62,8 +62,8 @@ internal static class OwnedNominalLocalAuthorityTests
         Emit("const mut int x = 42; return x;");
         RejectMissingMutableArgument("val x = new Boxed(); write(x); return x.value;");
         RejectMissingMutableArgument("val x = new Holder(new Boxed()); write(x.item); return x.item.value;");
-        RejectMissingMutableArgument("write(new Boxed()); return 42;");
-        RejectMissingMutableArgument("val x = new Boxed(); write(take! x); return 42;");
+        Emit("write(new Boxed()); return 42;");
+        Emit("val x = new Boxed(); write(take! x); return 42;");
         Emit("val x = new Holder(new Boxed()); write(borrow! x.item); return x.item.value;");
         Emit("val x = new Boxed(); forward(borrow! x); return x.value;");
         Emit("val x = new Boxed(); val writer = borrow! mut x; write(writer); return writer.value;");
@@ -90,7 +90,7 @@ internal static class OwnedNominalLocalAuthorityTests
     {
         const string helpers = """
             fnc inspect(Boxed first, Boxed second): int { return first.value + second.value; }
-            fnc consume(Boxed first, take! Boxed second): int { return first.value + second.value; }
+            fnc consume(Boxed first, rebind Boxed second): int { return first.value + second.value; }
             fnc update(Boxed first, mut Boxed second): int { set second.value <- 42; return first.value; }
             fnc step(mut Boxed counter, int digit): int {
                 set counter.value <- counter.value * 10 + digit;
@@ -147,7 +147,7 @@ internal static class OwnedNominalLocalAuthorityTests
             define class PairOwners as pub val Boxed left; pub val Boxed right; end
             define class OtherOwner as
                 pub val int number;
-                pub inspect(take! OtherOwner other): int { return self.number + other.number; }
+                pub inspect(rebind OtherOwner other): int { return self.number + other.number; }
             end
             """;
         string Compile(string body) => OresStructuredParser.EmitOwnedNominalCSharp(Definitions + declarations +

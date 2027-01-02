@@ -116,15 +116,15 @@ internal static class OwnedNominalInterfaceTests
             Entry("val Result<Chunk, String> r = Ok(new Chunk()); return size(r) + size(r);"), ".Peek()");
         Reject(chunk + "fnc steal(Result<Chunk, String> r): Chunk { match r over on Ok(c) -> { return take! c; } on Err(e) -> { return new Chunk(); } end }" +
             Entry("return 0;"), "OWNERSHIP");
-        Has(chunk + "fnc own(take! Option<Chunk> o): Chunk { match o over on Some(c) -> { return take! c; } on None -> { return new Chunk(); } end }" +
+        Has(chunk + "fnc own(rebind Option<Chunk> o): Chunk { match o over on Some(c) -> { return take! c; } on None -> { return new Chunk(); } end }" +
             Entry("val c = own(Some(new Chunk())); return c.size;"), ".Unwrap()");
         // Small sums are copied out of a borrow; others still have to be moved.
         Has("fnc same(Option<int> o): Option<int> { return o; }" + Entry("return same(Some(1)).unwrap_or(0);"), ".Copy()");
         Reject(chunk + "fnc same(Option<Chunk> o): Option<Chunk> { return o; }" + Entry("return 0;"), "OWNERSHIP");
         // unwrap_or only reads, so a borrowed option works, more than once.
         Has("fnc both(Option<int> o): int { return o.unwrap_or(1) + o.unwrap_or(2); }" + Entry("val Option<int> o = Some(3); return both(o) + o.unwrap_or(4);"), ".UnwrapOr(1L)", ".UnwrapOr(2L)");
-        Reject("fnc eat(take! Option<int> o): int { return 1; }" + Entry("let Option<int> o = Some(3); return o.unwrap_or(eat(take! o));"), "MOVED");
-        Reject("fnc eat(take! Option<int> o): int { return 1; }" + Entry("let Option<int> o = Some(3); val int n = eat(take! o); return o.unwrap_or(n);"), "MOVED");
+        Reject("fnc eat(rebind Option<int> o): int { return 1; }" + Entry("let Option<int> o = Some(3); return o.unwrap_or(eat(take! o));"), "MOVED");
+        Reject("fnc eat(rebind Option<int> o): int { return 1; }" + Entry("let Option<int> o = Some(3); val int n = eat(take! o); return o.unwrap_or(n);"), "MOVED");
     }
 
     private static void Constructors()

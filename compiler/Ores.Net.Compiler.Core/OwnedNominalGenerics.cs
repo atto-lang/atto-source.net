@@ -73,6 +73,7 @@ public static partial class OresStructuredParser
                     if (kind != TemplateKind.Function && limits.ContainsValue("Sendable"))
                         throw Error("GENERIC", "only a function can limit a type parameter to Sendable: a class is checked where its suspending methods are called");
                     var template = new Template(kind, scope, index, parameters, isPublic, suspend) { Limits = limits };
+                    if (kind == TemplateKind.Function) CheckGenericParameters(template);
                     if (!templates.TryAdd(name, template))
                     {
                         Template first = templates[name];

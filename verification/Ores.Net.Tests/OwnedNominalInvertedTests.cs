@@ -121,9 +121,9 @@ internal static class OwnedNominalInvertedTests
         Reject(Points("for (const p of ps) { ps.push(p.x, 2); } return 0;"), "BORROW");
         Reject(Points("for (borrow! mut p of ps) { ps.erase_swap(0); } return 0;"), "BORROW");
         Reject(Points("val q = keep(ps[0]); return q.x;", "fnc keep(Point p): Point { return p; }"), "OWNERSHIP");
-        Reject(Points("return eat(ps[0]);", "fnc eat(take! Point p): int { return p.x; }"), "INVERTED");
-        Reject(Points("return eat(take! ps[0]);", "fnc eat(take! Point p): int { return p.x; }"), "OWNERSHIP");
-        Reject(Points("two(borrow! ps[0], borrow! ps[1]); return 0;", "fnc two(borrow! mut Point a, borrow! mut Point b): void { return; }"), "BORROW");
+        Reject(Points("return eat(ps[0]);", "fnc eat(rebind Point p): int { return p.x; }"), "INVERTED");
+        Reject(Points("return eat(take! ps[0]);", "fnc eat(rebind Point p): int { return p.x; }"), "OWNERSHIP");
+        Reject(Points("two(borrow! ps[0], borrow! ps[1]); return 0;", "fnc two(mut Point a, mut Point b): void { return; }"), "BORROW");
         Reject(Points("return make()[0].x;", "fnc make(): InvertedArray<Point> { return new InvertedArray<Point>(); }"), "INVERTED");
         Reject(Points("val b = new Box(ps[0]); return 0;", "define class Box as pub val Point p; end"), "INVERTED");
         Reject(Points("return swap(ps[0]);", "fnc swap(rebind Point p): int { return p.x; }"), "INVERTED");
