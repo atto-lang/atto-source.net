@@ -98,6 +98,21 @@ EXPECTED = {
     "spawn-inside-actor": (0, ["true"]),
     "supervised-children": (0, ["360"] + ["leaf stops"] * 8 + ["root stops", "tally stops"]),
     "text-state": (0, ["ab", "abcdefghijklmnopqrstuvwxyz0123456789-é", "abcdefghijklmnopqrstuvwxyz0123456789-é"]),
+    "text-array-state": (0, ["first was renamed by 牛乳を買う, twice",
+                             "[ ] renamed by b, twice; [ ] b!; 牛乳を買う,,b,,",
+                             "first was renamed by b, twice",
+                             "[x] renamed by c, twice; [ ] b!; [ ] c!; 牛乳を買う,,b,,c,,",
+                             "first was renamed by c, twice",
+                             "[ ] renamed by d, twice; [ ] d!; [ ] c!; gone,,b,,c,,d,,",
+                             "first was renamed by d, twice",
+                             "[x] renamed by e, twice; [ ] e!; [ ] c!; gone,,b,,c,,d,,e,,",
+                             "one e,b,",
+                             "first was 牛乳を買う!",
+                             "[x] renamed by e, twice; [ ] e!; [ ] c!; one e,b,",
+                             "left one e,b,"]),
+    "text-array-state-restart": (0, ["turn 1, 40 row 0 of 1+1 / row 39 of 1", "turn 1,turn 2, 80 row 0 of 1+1+2 / row 39 of 2",
+                                     "turn 1,turn 2,turn 5, 120 row 0 of 1+1+2+5 / row 39 of 5"]),
+    "text-array-state-reuse": (0, ["173231622 " + "0123456789abcdef" * 16, "0123456789abcdef" * 16 + "2190005"]),
 }
 # While they wait, these programs may keep at most 6 MiB on the .NET heap. The
 # Strings that wait in them are 8 MB (saved) and 24 MB (queued).
@@ -121,8 +136,8 @@ return 71;
 STDIN = {"stage-failed-turn-send": "a\nthrow\n"}
 REJECTED = {
     "array-state-escape": "STATE", "array-state-grown-in-loop": "BORROW", "array-state-migration": "STATE",
-    "array-state-moved-out": "OWNERSHIP", "array-state-replaced-in-loop": "BORROW", "array-state-text": "STATE",
-    "array-state-text-rows": "STATE", "array-state-write-in-read": "BORROW",
+    "array-state-moved-out": "OWNERSHIP", "array-state-replaced-in-loop": "BORROW", "array-state-objects": "STATE",
+    "array-state-write-in-read": "BORROW",
     "class-mail-changed": "BORROW", "class-mail-assigned": "OWNERSHIP",
     "actor-message-mismatch": "TYPE", "actor-ref-state-access": "PRIVATE", "bare-receive-type": "",
     "critical-read-mutation": "OWNERSHIP", "critical-state-escape": "STATE", "critical-suspension": "STATE",

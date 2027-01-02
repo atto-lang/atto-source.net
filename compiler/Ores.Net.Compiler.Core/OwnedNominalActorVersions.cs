@@ -32,7 +32,7 @@ public static partial class OresStructuredParser
 
         // An array of values that a program of another version can read.
         private bool StateArrayType(NominalType type) => type.Inverted || type.Array && type.Argument is { } element &&
-            (element == Int || element == Double || element == Bool || element.Enum && EnumOf(element).Plain);
+            (element == Int || element == Double || element == Bool || element == Text || element.Enum && EnumOf(element).Plain);
 
         private void ReadMailMigration(string key)
         {
