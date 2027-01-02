@@ -182,7 +182,7 @@ internal static class OwnedNominalArrowTests
         Accept("let String s = \"a\"; let String t = \"b\"; set s <- t; set t <- \"c\"; return s eq \"b\" ? 1 : 0;");
         Accept("let String t = \"b\"; val s = take! t; set t <- \"c\"; return s eq \"b\" && t eq \"c\" ? 1 : 0;");
         Reject("let String t = \"b\"; val bool c = t eq \"b\"; if c do val s = take! t; fi return t eq \"b\" ? 1 : 0;", "MOVED");
-        Reject("let String t = \"b\"; let n = 0; while n < 2 do val s = take! t; set n <- n + 1; done return n;", "OWNERSHIP", "repeating loop");
+        Reject("let String t = \"b\"; let n = 0; while n < 2 do val s = take! t; set n <- n + 1; done return n;", "MOVED", "repeating loop");
         Reject("val n = 1; set n <- n; return n;", "OWNERSHIP");
     }
 

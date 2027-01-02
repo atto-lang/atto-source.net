@@ -297,7 +297,7 @@ internal static class OwnedNominalCallSiteOwnershipTests
             })
                 Reject(Body(type, value, use), "MOVED");
             string loop = "let int i = 0; while i < 2 do keep(take! a);{0} set i++; done";
-            Reject(Body(type, value, string.Format(loop, "")), "OWNERSHIP", "repeating loop");
+            Reject(Body(type, value, string.Format(loop, "")), "MOVED", "repeating loop");
             Emit(Body(type, value, string.Format(loop, $" a = {value};")));
         }
     }

@@ -2216,7 +2216,7 @@ public static partial class OresStructuredParser
             foreach (var (binding, live) in entry)
             {
                 if (RepeatingMove(binding, live))
-                    throw Error("OWNERSHIP", "outer owner consumed inside a repeating loop");
+                    throw Error("MOVED", "outer owner consumed inside a repeating loop");
                 // The body was checked with the loans that exist at its start.
                 if (binding.Held.Any(loan => !(live.Held ?? []).Any(known => known.Root == loan.Root && known.Path == loan.Path)) ||
                     binding.Type == BytesType && binding.MayOwn != live.MayOwn)
@@ -3247,9 +3247,12 @@ public static partial class OresStructuredParser
                     if (binding is not null && StateArrayPlace(binding, operand))
                         throw Error("OWNERSHIP", "an array cannot be moved out of actor state; change it in place, or put another one there");
                     borrowObserver?.Unavailable("partial move requires the projected ownership graph");
-                    if (binding is null || !(binding.Owns || binding == selfBinding || inStateGuard && binding.Writable || InStageActor && !inStateGuard && binding.Type.Name == "ActorMail" && operand.Path == ".value") || HasConflictingLoan(operand, mutable: true) ||
-                        binding.MovedProjections.Any(path => Overlaps(path, operand.Path)))
-                        throw Error("OWNERSHIP", "projection move requires its live unborrowed owner or exclusive state place");
+                    if (binding is null || !(binding.Owns || binding == selfBinding || inStateGuard && binding.Writable || (InMailActor || InStageActor && !inStateGuard) && binding.Type.Name == "ActorMail" && operand.Path == ".value"))
+                        throw Error("OWNERSHIP", "projection move requires its live owner or exclusive state place");
+                    if (binding.MovedProjections.Any(path => Overlaps(path, operand.Path)))
+                        throw Error("MOVED", $"`{binding.Name}{operand.Path}` has already moved");
+                    if (HasConflictingLoan(operand, mutable: true))
+                        throw Error("BORROW", $"cannot move `{binding.Name}{operand.Path}` while it is borrowed");
                     if (binding.Type == SelectResultType && operand.Path == ".value")
                     {
                         if (!binding.SelectedValueLive) throw Error("MOVED", "selection value already moved");
