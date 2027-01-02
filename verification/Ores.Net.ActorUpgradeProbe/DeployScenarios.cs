@@ -629,7 +629,7 @@ internal static class DeployScenarios
         ("the receipt of the last promotion survives a restart", "crew", 30000, other => WithStore(async (store, start) =>
         {
             string second = other.Digests("crew-v2"), third = other.Digests("crew-v3"), epoch = "";
-            (string Space, string Sequence) traffic = default, promote = default, canary = default;
+            (string Space, string Sequence) traffic = ("", ""), promote = ("", ""), canary = ("", "");
             async Task Recalled(Operator app, (string Space, string Sequence) id, string kind, string version, string what)
             {
                 Reply kept = await app.Ask("receipt", "Worker", id.Space, id.Sequence);
