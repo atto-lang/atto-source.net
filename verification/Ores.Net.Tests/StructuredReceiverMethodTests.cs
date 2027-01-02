@@ -150,7 +150,7 @@ internal static class StructuredReceiverMethodTests
         Rejects(X + "pub mtd (X", "Expected ')'");
 
         // An instance is not a value.
-        foreach (string use in new[] { "return x;", "val y = x; return 42;", "x = new X(); return 42;", "return x.f(x);",
+        foreach (string use in new[] { "return x;", "val y = x; return 42;", "set x <- new X(); return 42;", "return x.f(x);",
             "if x == x { return 1; } return 42;" })
             Rejects(f + New + use + " }", "E_UNSUPPORTED: 'x' is a class instance");
         Rejects(f + New + "val x = new X(); return 42; }", "Duplicate local binding");

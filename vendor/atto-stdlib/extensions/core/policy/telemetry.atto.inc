@@ -61,8 +61,8 @@
         let int scalar = points.get(i);
         if !is_hex_lower(scalar) then return false; fi
         if scalar != 48; do
-          if i >= 3 && i <= 34 then trace_nonzero = true; fi
-          if i >= 36 && i <= 51 then parent_nonzero = true; fi
+          if i >= 3 && i <= 34 then set trace_nonzero <- true; fi
+          if i >= 36 && i <= 51 then set parent_nonzero <- true; fi
         fi
       fi
     }
