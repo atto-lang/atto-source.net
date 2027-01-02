@@ -43,8 +43,42 @@ internal static class OwnedNominalCoverageTests
             .Select(row => row.Split(' ') is var part ? part[0] + " " + part[2] : "").Order(StringComparer.Ordinal)), "the index has other statements");
 
         Calls(path, rows);
+        Files();
         Refusals();
         Console.WriteLine($"PASS nominal coverage: {sites.Length} sites as in atto-source.cranelift");
+    }
+
+    private static string[] Rows(JsonElement map) => [.. map.GetProperty("sites").EnumerateArray().Select(site =>
+    {
+        string id = site.GetProperty("semantic_id").GetString()!;
+        Require(id.StartsWith(site.GetProperty("file").GetString() + "::", StringComparison.Ordinal), id);
+        return $"{id} {site.GetProperty("kind").GetString()} {site.GetProperty("line").GetInt32()}:{site.GetProperty("column").GetInt32()}";
+    })];
+
+    private static string Sha256(string text) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
+
+    // Every file of a program has its own sites, also when two have a function of the same name.
+    private static void Files()
+    {
+        string root = Path.Combine(AppContext.BaseDirectory, "owned-coverage-v1", "files"), main = Path.Combine(root, "main.atto");
+        string[] expected = [.. File.ReadAllLines(root + ".sites").Select(row => row[..row.LastIndexOf(' ')])];
+        using var covered = JsonDocument.Parse(OresStructuredParser.EmitNominalCoverage(main, "main.atto", new string('0', 64)).Map);
+        Require(Rows(covered.RootElement).SequenceEqual(expected), "sites of three files\n" + string.Join('\n', Rows(covered.RootElement)));
+        using var called = JsonDocument.Parse(OresStructuredParser.EmitNominalCalls(main, "main.atto", new string('0', 64)).Map);
+        Require(Rows(called.RootElement).SequenceEqual(expected.Where(row => row.Contains(" function ", StringComparison.Ordinal))), "functions of three files");
+
+        // What sha256sum prints for the files, sorted by name, and the digest of that.
+        string listed = string.Concat(new[] { "lib/util.atto", "main.atto", "other/more.atto" }.Select(unit => $"{Sha256(File.ReadAllText(Path.Combine(root, unit)))}  {unit}\n"));
+        foreach (var map in new[] { covered, called })
+            Require(map.RootElement.GetProperty("build").GetProperty("source_tree").GetString() == "sha256:" + Sha256(listed), "source_tree of three files");
+
+        foreach (string unit in new[] { "lib/util.atto", "main.atto", "other/more.atto" })
+        {
+            string[] statements = [.. OresStructuredParser.NominalIndexFacts(Path.Combine(root, unit), unit, null, out _).Split('\n', StringSplitOptions.RemoveEmptyEntries)
+                .Select(line => JsonDocument.Parse(line).RootElement).Where(row => row.GetProperty("kind").GetString() == "site")
+                .Select(row => $"{unit}::{row.GetProperty("id").GetString()} region {row.GetProperty("line").GetInt32()}:{row.GetProperty("col").GetInt32()}").Order(StringComparer.Ordinal)];
+            Require(statements.SequenceEqual(expected.Where(row => row.StartsWith(unit + "::", StringComparison.Ordinal) && row.Contains("/site/", StringComparison.Ordinal))), "the index of " + unit + " has other statements");
+        }
     }
 
     private static void Calls(string path, string[] rows)
@@ -100,8 +134,29 @@ internal static class OwnedNominalCoverageTests
             File.WriteAllText(file, string.Concat(Enumerable.Range(0, 512).Select(at => $"fnc f{at}(): int {{ return {at}; }}\n")) + "pub fnc main(): int { return f1(); }\n");
             try { OresStructuredParser.EmitNominalCalls(file, "p.atto", new string('0', 64)); throw new Exception("Nominal coverage v1 regression: accepted 513 functions"); }
             catch (FormatException error) { Require(error.Message == "E_PROFILE_UNSUPPORTED: more than 512 functions", error.Message); }
+            // The functions of a module, and of a library that is imported.
+            string[] Sites(string source)
+            {
+                File.WriteAllText(file, source);
+                using var map = JsonDocument.Parse(OresStructuredParser.EmitNominalCoverage(file, "p.atto", new string('0', 64)).Map);
+                return [.. Rows(map.RootElement).Where(row => !row.Contains("/coverage/", StringComparison.Ordinal))];
+            }
+            string module = "define module m as\n  pub fnc one(int n): int { if n > 0 { return n; } return 1; }\n  pub fnc same<T>(T value): T { return value; }\nend\n";
+            string[] found = Sites(module + "pub fnc main(): int { return m.one(3) + m.same<int>(0); }\n"), known =
+            [
+                "p.atto::m.one/1 function 2:11", "p.atto::m.one/1/g0 branch 2:34", "p.atto::m.one/1/site/0 region 2:29", "p.atto::m.one/1/site/1 region 2:40",
+                "p.atto::m.one/1/site/2 region 2:52", "p.atto::m.same/1 function 3:11", "p.atto::m.same/1/site/0 region 3:33", "p.atto::main/0 function 5:9", "p.atto::main/0/site/0 region 5:23",
+            ];
+            Require(found.SequenceEqual(known), "a module\n" + string.Join('\n', found));
+            Refuse(module + "pub fnc main(): int { return m.one(3); }\n", "E_COVERAGE_UNSUPPORTED: m.same/1 is generic and never used");
+            Require(OresStructuredParser.NominalIndexFacts(file, "p.atto", null, out _).Contains("\"id\":\"m.same/1\"", StringComparison.Ordinal), "the index has a generic function of a module without a use");
+            found = Sites("import class Deque from \"atto.alloc/deque\";\npub fnc main(): int {\n  let mut Deque d = new Deque(4);\n  return 0;\n}\n");
+            Require(found.SequenceEqual(["p.atto::main/0 function 2:9", "p.atto::main/0/site/0 region 3:3", "p.atto::main/0/site/1 region 4:3"]), "a library has no sites\n" + string.Join('\n', found));
+
             File.WriteAllText(Path.Combine(root, "one.atto"), "pub fnc one(): int { return 1; }\n");
-            Refuse("import fnc one from \"./one.atto\";\npub fnc main(): int { return one(); }\n", "E_COVERAGE_UNSUPPORTED: imports and modules");
+            File.WriteAllText(file, "import fnc one from \"./one.atto\";\npub fnc main(): int { return one(); }\n");
+            try { OresStructuredParser.EmitNominalCoverage(file, "other/p.atto", new string('0', 64)); throw new Exception("Nominal coverage v1 regression: a file without a name"); }
+            catch (FormatException error) { Require(error.Message.StartsWith("E_COVERAGE_DEPENDENCY_UNVERIFIED", StringComparison.Ordinal), error.Message); }
         }
         finally { Directory.Delete(root, recursive: true); }
     }

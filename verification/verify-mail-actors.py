@@ -110,6 +110,7 @@ EXPECTED = {
                              "first was 牛乳を買う!",
                              "[x] renamed by e, twice; [ ] e!; [ ] c!; one e,b,",
                              "left one e,b,"]),
+    "text-array-state-full": (0, ["1 turn 1, 1 item 1", "2 turn 5, 2 item 5"]),
     "text-array-state-restart": (0, ["turn 1, 40 row 0 of 1+1 / row 39 of 1", "turn 1,turn 2, 80 row 0 of 1+1+2 / row 39 of 2",
                                      "turn 1,turn 2,turn 5, 120 row 0 of 1+1+2+5 / row 39 of 5"]),
     "text-array-state-reuse": (0, ["173231622 " + "0123456789abcdef" * 16, "0123456789abcdef" * 16 + "2190005"]),

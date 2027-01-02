@@ -99,8 +99,11 @@ public static partial class OresStructuredParser
 
         // The name of each imported file below the root, by the identity that the linker gives it.
         internal IReadOnlyDictionary<string, string> indexUnits = new Dictionary<string, string>();
-        private string UnitOf(string identity) => indexUnits[identity.Split('#')[0]];
-        private bool InEntryFile(string identity) => identity.Split('#')[0] == entryScope.Unit.Identity;
+        private string UnitOf(string identity) => indexUnits[FileOf(identity)];
+        private bool InEntryFile(string identity) => FileOf(identity) == entryScope.Unit.Identity;
+        // A file below the root, so not a library.
+        private bool InProgram(string identity) => indexUnits.ContainsKey(FileOf(identity));
+        private static string FileOf(string identity) => identity.Split('#')[0];
         private string ModulePrefix(string identity) => sourceByIdentity.TryGetValue(identity, out SourceScope? scope) && scope.ModuleName is { } module ? module + "."
             : identity.IndexOf('#') is var at and >= 0 ? identity[(at + 1)..] + "." : "";
 
@@ -156,7 +159,7 @@ public static partial class OresStructuredParser
             if (indexObserver is not { } observer) return;
             declaredAt = -1;
             destructured = null;
-            if (!InEntryFile(declaration.Unit) || InProtocolCode) { observer.End(index); return; }
+            if (!(coverage is null ? InEntryFile(declaration.Unit) : InProgram(declaration.Unit)) || InProtocolCode) { observer.End(index); return; }
             string name = IndexName(declaration);
             int at = index;
             while (at > 0 && (tokens[at].Text != name || tokens[at + 1].Text is not ("(" or "<"))) at--;
@@ -311,24 +314,25 @@ public static partial class OresStructuredParser
             return (parameters, Joined(close + 2, end));
         }
 
-        /// <summary>The generic declarations of the entry file that the program does not use, so nothing checked them.</summary>
-        private IEnumerable<(string Key, string Owner, int Name, bool Suspend)> UnusedGenerics(HashSet<int> known)
+        /// <summary>The generic declarations of a file that the program does not use, so nothing checked them.</summary>
+        private IEnumerable<(string Key, string Owner, int Name, bool Suspend, List<Token> Tokens)> UnusedGenerics(string file, HashSet<(string, int)> known)
         {
-            List<Token> source = entryScope.Tokens;
             foreach (var (name, template) in templates.SelectMany(pair => pair.Value.Overloads.Append((Name: pair.Key, Template: pair.Value)))
                 .Concat(classes.SelectMany(type => type.Value.GenericMethods.SelectMany(generic => generic.Value.Select(one => (Name: generic.Key, Template: one))))))
             {
-                if (template.Scope.Unit.Identity.Split('#')[0] != entryScope.Unit.Identity || template.Kind != TemplateKind.Function) continue;
+                if (FileOf(template.Scope.Unit.Identity) != file || template.Kind != TemplateKind.Function) continue;
+                List<Token> source = template.Scope.Tokens;
                 int at = template.Body;
                 while (at > 0 && (!PlainName(name).StartsWith(source[at].Text, StringComparison.Ordinal) || source[at + 1].Text != "<")) at--;
                 string owner = template.Owner is { } type ? IndexClass(type.Name) : "", written = source[at].Text;
-                if (at > 0 && !known.Contains(at))
-                    yield return ($"{ModulePrefix(template.Scope.Unit.Identity)}{(owner.Length == 0 ? "" : owner + ".")}{written}", owner.Length == 0 ? "top" : "class:" + owner, at, template.Suspend);
+                if (at > 0 && !known.Contains((template.Scope.Unit.Identity, at)))
+                    yield return ($"{ModulePrefix(template.Scope.Unit.Identity)}{(owner.Length == 0 ? "" : owner + ".")}{written}", owner.Length == 0 ? "top" : "class:" + owner, at, template.Suspend, source);
             }
             foreach (var (name, template) in templates)
             {
-                if (template.Scope.Unit.Identity.Split('#')[0] != entryScope.Unit.Identity || template.Kind != TemplateKind.Class ||
+                if (FileOf(template.Scope.Unit.Identity) != file || template.Kind != TemplateKind.Class ||
                     instanceOf.Values.Contains(name)) continue;
+                List<Token> source = template.Scope.Tokens;
                 string owner = PlainName(name), prefix = ModulePrefix(template.Scope.Unit.Identity);
                 int depth = 0;
                 for (int at = template.Body; source[at].Text.Length != 0 && depth >= 0; at++)
@@ -339,7 +343,7 @@ public static partial class OresStructuredParser
                     if (depth != 0 || word is not [var first, ..] || !(char.IsAsciiLetter(first) || first == '_') || source[at - 1].Text is "new" or "." or "=" ||
                         source[at + 1].Text is not ("(" or "<") || BodyAfter(source, at) is not { } open) continue;
                     bool suspends = source[(at - 3)..at].Any(token => token.Text == "susp");
-                    yield return ($"{prefix}{owner}.{word}", "class:" + owner, at, suspends);
+                    yield return ($"{prefix}{owner}.{word}", "class:" + owner, at, suspends, source);
                     at = open - 1;
                 }
             }
@@ -360,22 +364,23 @@ public static partial class OresStructuredParser
         }
 
         /// <summary>One record a line for everything that was read in the entry file.</summary>
-        internal string IndexRecords(string source, string unit, string root) => IndexRecords(new IndexWriter(source, unit));
+        internal string IndexRecords(string source, string unit, string root) => IndexRecords(new IndexWriter(source, unit), entryScope.Unit.Identity);
 
-        private string IndexRecords(IndexWriter writer)
+        private string IndexRecords(IndexWriter writer, string file)
         {
-            foreach (IndexObserver.Body body in indexObserver!.Bodies.OrderBy(body => sourceByIdentity[((Method)body.Method).Unit].Tokens[body.At].Offset))
+            IndexObserver.Body[] bodies = [.. indexObserver!.Bodies.Where(body => FileOf(((Method)body.Method).Unit) == file)];
+            foreach (IndexObserver.Body body in bodies.OrderBy(body => sourceByIdentity[((Method)body.Method).Unit].Tokens[body.At].Offset))
             {
                 var method = (Method)body.Method;
-                writer.Function(body, sourceByIdentity[method.Unit].Tokens, method.Owner is { } owner ? "class:" + IndexClass(owner)
+                writer.Function(body, sourceByIdentity[method.Unit], method.Owner is { } owner ? "class:" + IndexClass(owner)
                     : method.ActorKey is { } key ? "actor:" + PlainName(key) : "top",
                     IndexType(method.Result), method.Suspend, selfBinding: method is { Owner: { } known, Static: false } ? IndexClass(known)
                     // `mtd (self: Counter) add()` outside the actor names its receiver.
                     : method.ActorHelper && sourceByIdentity[method.Unit].Tokens[body.At - 1].Text == ")" ? PlainName(method.ActorKey!) : null);
             }
-            var checkedAt = indexObserver.Bodies.Where(body => sourceByIdentity[((Method)body.Method).Unit].Tokens == entryScope.Tokens).Select(body => body.At).ToHashSet();
-            foreach (var (key, owner, name, suspend) in UnusedGenerics(checkedAt))
-                writer.Declaration(key, owner, name, suspend, entryScope.Tokens);
+            var checkedAt = bodies.Select(body => (((Method)body.Method).Unit, body.At)).ToHashSet();
+            foreach (var (key, owner, name, suspend, tokens) in UnusedGenerics(file, checkedAt))
+                writer.Declaration(key, owner, name, suspend, tokens);
             return writer.Text;
         }
 
@@ -446,8 +451,9 @@ public static partial class OresStructuredParser
                 for (int index = 0; index < parameters.Count; index++) Binding(parameters[index].Name, parameters[index].Type, "param", index);
             }
 
-            internal void Function(IndexObserver.Body body, List<Token> tokens, string owner, string result, bool suspends, string? selfBinding)
+            internal void Function(IndexObserver.Body body, SourceScope scope, string owner, string result, bool suspends, string? selfBinding)
             {
+                List<Token> tokens = scope.Tokens;
                 string id = body.Key;
                 // An instance of a generic declaration: its signature is what the source has.
                 var written = body.Gaps.Contains(IndexObserver.Instances) ? Signature(tokens, body.At) : default;
@@ -804,7 +810,7 @@ public static partial class OresStructuredParser
                 void Counter(char kind, int token, string key, string what, int at)
                 {
                     (int shownLine, int shownColumn) = Position(tokens[at].Offset);
-                    Counters.Add((Marker(kind, token), new CoverageSiteV1(id + key, what, id, shownLine, shownColumn)));
+                    Counters.Add((Marker(kind, scope.Ordinal, token), new CoverageSiteV1(id + key, what, id, shownLine, shownColumn) { Unit = unit }));
                 }
                 Counter('f', body.Start, "", "function", body.At);
                 int events = 1, statements = 0;

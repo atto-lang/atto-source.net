@@ -199,6 +199,29 @@ public abstract class SourceActorState
 
     internal void ChangingArray() => BeforeWrite();
 
+    /// <summary>The text that the arrays of one actor may hold together, in bytes of UTF-8.
+    /// The same limit as in native programs.</summary>
+    public const long MaximumTextBytes = 64 * 1024 * 1024;
+
+    // How many bytes may still be stored before the arrays are counted again. Text that goes
+    // away is only noticed then. At least this much is free after a count, so that an actor
+    // near its limit does not count for each change.
+    private const long TextBetweenCounts = 1024 * 1024;
+    private long _textRoom = MaximumTextBytes;
+
+    internal void KeepText(string text) => KeepTextBytes(System.Text.Encoding.UTF8.GetByteCount(text));
+
+    internal void KeepTextBytes(long bytes)
+    {
+        _textRoom -= bytes;
+        if (_textRoom >= 0) return;
+        long held = bytes;
+        foreach (SourceStateArray? array in _arrays) held += array?.HeldText ?? 0;
+        if (held > MaximumTextBytes)
+            throw new InvalidOperationException($"The arrays in actor state hold at most {MaximumTextBytes >> 20} MB of text");
+        _textRoom = Math.Max(MaximumTextBytes - held, TextBetweenCounts);
+    }
+
     protected string ReadText(int field)
     {
         var (length, flags) = Cell(field);

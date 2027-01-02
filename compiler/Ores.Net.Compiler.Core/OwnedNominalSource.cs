@@ -77,9 +77,10 @@ public static partial class OresStructuredParser
         {
             internal ResolvedSourceUnit Unit { get; } = unit;
             internal List<Token> Tokens { get; } = tokens;
+            internal int Ordinal { get; } = ordinal;
             /// <summary>Modules declared in the same file. A local variable may reuse such a name.</summary>
             internal HashSet<string> SiblingModules { get; } = new(StringComparer.Ordinal);
-            internal string Canonical(string local) => "u" + ordinal.ToString(CultureInfo.InvariantCulture) + "_" + local;
+            internal string Canonical(string local) => "u" + Ordinal.ToString(CultureInfo.InvariantCulture) + "_" + local;
             internal Dictionary<string, ResolvedSourceImport> Imports { get; } =
                 BuildImports(unit.Imports);
             internal string? ModuleName { get; set; }
@@ -1753,7 +1754,7 @@ public static partial class OresStructuredParser
 
                 """);
             // An array that actor state may own says so before it changes.
-            string writing = stateArrays ? " { Writing();" : " =>", growing = stateArrays ? " { Growing(items.Count);" : " =>", end = stateArrays ? " }" : "";
+            string writing = stateArrays ? " { KeepingElement(value); Writing();" : " =>", growing = stateArrays ? " { KeepingElement(value); Growing(items.Count);" : " =>", end = stateArrays ? " }" : "";
             output.AppendLine($$"""
                 internal sealed partial class GuestArray<T>
                 {
