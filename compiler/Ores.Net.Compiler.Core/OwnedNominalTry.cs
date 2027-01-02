@@ -154,11 +154,12 @@ public static partial class OresStructuredParser
         private void KeepEarlierReads(int indentation)
         {
             int start = index, first = start;
+            // The head of an `if` runs once. A loop reads its head again each time.
+            if (Current.Text is "if" or "ifnot" or "unless") first++;
             for (; !(tokens[first].Text == "try" && !ChannelWord(tokens[first + 1].Text)); first++)
                 if (tokens[first].Text is "" or ";" or "{" or "}" or "=>" or "->" or "fnc" or "do" or "then" or "over" or "if" or "match" or
                     "while" or "for" or "loop" or "end" or "catch" or "finally") return;
-            if (first == start) return;
-            HashSet<string>? changed = null;
+                        HashSet<string>? changed = null;
             for (int at = AfterTarget(start, first); at < first; at++)
             {
                 string word = tokens[at].Text;
