@@ -21,6 +21,7 @@ on:
       - 'runtime/Ores.Net.Runtime.Http/ActorHttp*.cs'
       - 'compiler/Ores.Net.Compiler.Core/OwnedNominalHttp.cs'
       - 'compiler/Ores.Net.Compiler.Core/ActorCodeDigests.cs'
+      - 'compiler/Ores.Net.Compiler/ActorProgramImage.cs'
       - 'verification/Ores.Net.ActorCodeProbe/**'
       - 'ci/test-general-actor-upgrade.sh'
       - 'verification/Ores.Net.ActorUpgradeProbe/**'
