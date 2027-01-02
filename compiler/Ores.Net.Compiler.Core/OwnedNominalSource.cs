@@ -468,13 +468,20 @@ public static partial class OresStructuredParser
         private string Name()
         {
             string word = Current.Text;
+            // `shared` and `untrusted` are words of an actor header only. After a dot, the reader
+            // of the member reports a name that nothing can have.
+            bool allowed = word is "shared" or "untrusted" ||
+                (word is "do" or "done") && (tokens[index + 1].Text is "(" or "<") ||
+                index > 0 && tokens[index - 1].Text == ".";
+            if (ModuleKeywords.Contains(word) && !allowed)
+                throw Error("NAME", "E_RESERVED: expected an unreserved source identifier, and '" + word + "' is a reserved word");
             if (word.Length is < 1 or > 128 ||
                 !(char.IsAsciiLetter(word[0]) || word[0] == '_') ||
                 word.Any(c => !(char.IsAsciiLetterOrDigit(c) || c is '_' or Mark)) ||
                 PrimitiveSpelling.IsSized(word) ||
                 word is "self" or "new" or "val" or "let" or "const" or "int" or "bool" or "void" or "String" or "string" or
                     "define" or "class" or "pub" or "private" or "return" or "fnc" or "mtd" or "as" or
-                    "end" or "mut" or "if" or "then" or "else" or "do" or "fi" or "true" or "false" or
+                    "end" or "mut" or "if" or "then" or "else" or "fi" or "true" or "false" or
                     "Shared" or "Array" or "Option" or "Result" or "Some" or "None" or "Ok" or "Err" or "is" or "eq" or "neq" or "set")
                 throw Error("NAME", "expected an unreserved source identifier");
             index++;
@@ -2613,6 +2620,10 @@ public static partial class OresStructuredParser
                     Expect(";");
                     if (call.Type == DeliveryReportType) throw Error("UNUSED", "a DeliveryReport must be read");
                     if (MustUse(call.Type) is { } unused) throw Unused(unused);
+                    // An error that nobody looks at is a bug (atto-spec pipeline-effect-proof-v1,
+                    // "Static must-handle policy"). The answer to a send or a reply may go unused.
+                    if (call.Type.Result && call.Type.Error != SendErrorType && call.Type != new NominalType("Result", Bool, RequestErrorType))
+                        throw Error("UNUSED", "E_UNUSED: a Result must be used: match it, return it, or call unwrap or is_err");
                     Line(indentation, call.Type.Void ? call.Code + ";" : "_ = " + call.Code + ";");
                 }
             }
@@ -2782,7 +2793,7 @@ public static partial class OresStructuredParser
             return (TypeCode(type), binding.Code, value.Code);
         }
 
-        /// <summary>`set a &lt;- b`, and the older `a = b` without `set`. An arrow always needs `set`.</summary>
+        /// <summary>`set a &lt;- b` for a variable, and `self.f = b` for a field. An arrow always needs `set`.</summary>
         private string Assignment(bool set)
         {
             borrowObserver?.Unavailable("assignment ownership graph requires explicit reinitialization");
@@ -2800,6 +2811,7 @@ public static partial class OresStructuredParser
             }
             finally { parsingAssignmentTarget = false; }
             if (!set && Current.Text == "<-") throw ArrowNeedsSet(place.Element is not null);
+            if (Current.Text == "=" && index == placeStart + 1) throw Error("ASSIGN_NEEDS_ARROW", AssignNeedsArrow(tokens[placeStart].Text));
             if (place.Type.Row)
             {
                 if (!Take("<-")) Expect("=");
@@ -2873,6 +2885,8 @@ public static partial class OresStructuredParser
             return place.Type == BytesType
                 ? $"GuestBytes.Replace(ref {place.Code}, {value.Code})" : $"{place.Code} = {value.Code}";
         }
+
+        private static string AssignNeedsArrow(string name) => OresStructuredParser.AssignNeedsArrow(name);
 
         private FormatException ArrowNeedsSet(bool element) => Error("ARROW_NEEDS_SET", element
             ? "an element is replaced with `=`, as in `items[0] = value`"
@@ -3363,7 +3377,8 @@ public static partial class OresStructuredParser
                 string args = Arguments([new Parameter("payload", outputType, outputType.Copy ? ParameterMode.Value : ParameterMode.ImplicitTake)]);
                 return new Value(new NominalType("Future", Void), Access.Owned, $"{CurrentActorMail().Code}.Emit<{TypeCode(outputType)}>({args})");
             }
-            if (Take("task")) return ReadSourceTask();
+            // `task.can_admit(...)` names the library that `import task from std.task;` binds.
+            if (tokens[index + 1].Text != "." && Take("task")) return ReadSourceTask();
             if (Current.Text == "Future" && tokens[index + 1].Text == "." && !currentScope.Imports.ContainsKey("Future")) return FutureFunction();
             if (Take("Channel"))
             {

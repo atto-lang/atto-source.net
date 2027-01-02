@@ -633,7 +633,8 @@ public static partial class OresParser
             {
                 if(arrowed)Expect("set");
                 string local=ReadVerifiedName();
-                if(arrowed){Expect("<");Expect("-");}else Expect("=");
+                if(!arrowed)throw new FormatException(OresStructuredParser.AssignNeedsArrow(local));
+                Expect("<");Expect("-");
                 if(!strictMutable.TryGetValue(local,out var type))
                     throw new FormatException("E_VERIFY_UNSUPPORTED: assignment requires mutable binding");
                 var value=VerifiedExpression(0);Expect(";");

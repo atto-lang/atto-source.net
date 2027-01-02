@@ -1,6 +1,6 @@
 // Every checked operation, in a block the image probe calls with edge values.
 define serial actor Arithmetic as
-  let int result = 0;
+  state { let int result = 0; }
 
   upgrade from (int op, int a, int b) as |old, s| -> {
     s.result = if old.op eq 0 then old.a + old.b

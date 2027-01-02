@@ -54,9 +54,9 @@ export function lower(source) {
     need(';');
   }
   if (!fields.size) fail('E_INIT_SCHEMA', 'empty schema');
-  need('let int');
+  need('state { let int');
   const state = id();
-  need(';');
+  need('; }');
   // Every actor reaches its state through handle_state, on_start included.
   if (tokens.some((t, j) => t === state && tokens[j - 1] === '.' && tokens[j - 2] === 'self'))
     fail('E_SEALED', 'use self.handle_state to reach ' + state);

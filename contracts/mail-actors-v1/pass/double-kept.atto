@@ -12,7 +12,7 @@ define actor Printer receives String as
   receive(ActorMail<String> mail): void { stdio.println(mail.value); return; }
 end
 define actor Waiter receives double as
-  val ActorRef<Printer> printer;
+  state { val ActorRef<Printer> printer; }
   init(ActorRef<Printer> printer): void using state.write {
     self.handle_state(critical-write |s| -> { set s.printer <- printer; });
   }
@@ -28,10 +28,12 @@ define actor Waiter receives double as
   }
 end
 define actor World receives int as
-  let double last = -0.0;
-  let Array<double> seen = new Array<double>();
-  let InvertedArray<Body> bodies = new InvertedArray<Body>();
-  val ActorRef<Printer> printer;
+  state {
+    let double last = -0.0;
+    let Array<double> seen = new Array<double>();
+    let InvertedArray<Body> bodies = new InvertedArray<Body>();
+    val ActorRef<Printer> printer;
+  }
   init(ActorRef<Printer> printer): void using state.write {
     self.handle_state(critical-write |s| -> { set s.printer <- printer; });
   }
@@ -57,7 +59,7 @@ define actor World receives int as
   }
 end
 define actor Fan receives double as
-  val ActorTargets<double> targets;
+  state { val ActorTargets<double> targets; }
   init(ActorTargets<double> list): void using state.write { self.handle_state(critical-write |s| -> { s.targets = list; }); }
   receive(ActorMail<double> mail): void using state.read { if self.targets.broadcast(mail.value * 2).admitted_count neq 2 do panic! new Error("refused"); fi }
 end

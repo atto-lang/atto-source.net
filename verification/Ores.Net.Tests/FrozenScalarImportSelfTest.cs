@@ -123,7 +123,7 @@ internal static class FrozenScalarImportSelfTest
             "val int x=y; val int y=40; return web.answer(x,-2);",
             "val int x=20; val int x=40; return web.answer(x,-2);",
             "val int web=40; return web.answer(web,-2);",
-            "val int x=40; x=41; return web.answer(x,-2);",
+            "val int x=40; set x <- 41; return web.answer(x,-2);",
             "return web.answer(web.missing(40,-2),0);",
             "return web.answer("+new string('(',17)+"40"+new string(')',17)+",-2);",
             "return web.answer("+string.Join("+",System.Linq.Enumerable.Repeat("1",65))+",-2);"

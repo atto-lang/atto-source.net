@@ -30,6 +30,9 @@ public sealed record AttoDurableSavedStatesV1(string Schema, long Actors, byte[]
 /// </summary>
 public sealed record AttoDurableWaitingMessagesV1(long Messages, byte[] Greatest);
 
+/// <summary>What waits for all actors of one type: messages to run, and outputs to deliver.</summary>
+public sealed record AttoDurableBacklogV1(long Messages, long Outputs);
+
 /// <summary>A pass over old messages: it goes on after one message number, up to the last one.</summary>
 public readonly record struct AttoDurableReceiptPassV1(long After, long Last);
 
@@ -60,6 +63,8 @@ public interface IAttoDurableActorStoreV1
     IReadOnlyList<AttoDurableSavedStatesV1> SavedStates(string tenant, string domain, string actorType);
     /// <summary>The unconsumed messages of one actor type, by first payload byte. Only reads.</summary>
     IReadOnlyList<AttoDurableWaitingMessagesV1> WaitingMessages(string tenant, string domain, string actorType);
+    /// <summary>Only reads.</summary>
+    AttoDurableBacklogV1 Backlog(string tenant, string domain, string actorType);
     /// <summary>Up to <paramref name="limit"/> keys after <paramref name="after"/>, in order, saved with another schema. Only reads.</summary>
     IReadOnlyList<string> SavedByOthers(string tenant, string domain, string actorType, string schema, string after, int limit);
     /// <summary>Replace the state by the same state in another schema, without consuming a message. Otherwise like Commit.</summary>
@@ -251,6 +256,14 @@ public sealed unsafe partial class AttoSqliteActorStoreV1 : IAttoDurableActorSto
                 + "WHERE tenant=?1 AND workflow=?2 AND run=?3 GROUP BY code_generation) g ON a.rowid=g.id "
                 + "ORDER BY a.code_generation",
                 [tenant, domain, actorType], row => new AttoDurableSavedStatesV1(row.Text(0), row.Int(1), row.Blob(2)));
+    }
+
+    public AttoDurableBacklogV1 Backlog(string tenant, string domain, string actorType)
+    {
+        const string of = " WHERE tenant=?1 AND workflow=?2 AND run=?3 AND ";
+        lock (_gate)
+            return Query($"SELECT (SELECT count(*) FROM durable_inbox{of}consumed=0), (SELECT count(*) FROM durable_outbox{of}receipt_id IS NULL)",
+                [tenant, domain, actorType], row => new AttoDurableBacklogV1(row.Int(0), row.Int(1))).Single();
     }
 
     public IReadOnlyList<AttoDurableWaitingMessagesV1> WaitingMessages(string tenant, string domain, string actorType)

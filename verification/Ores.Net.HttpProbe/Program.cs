@@ -6,6 +6,8 @@ using Ores.Net.Runtime;
 using Ores.Net.Runtime.Http;
 
 if (await SourceHttpRegressionProbe.TryRunChildAsync(args)) return;
+if (await SourceHttpProxyProbe.TryRunChildAsync(args)) return;
+if (args is ["proxy"]) { await SourceHttpProxyProbe.RunAsync(); return; }
 
 static void Require(bool value, string label)
 { if (!value) throw new Exception("HTTP probe failed: " + label); }
@@ -664,4 +666,5 @@ await SourceHttpEnvironment.RunAsync(async () =>
 }, processIo: true);
 Console.WriteLine("ATTO_NET_TYPED_CHANNEL_IMMEDIATE_RECOVERY_PASS");
 await SourceHttpRegressionProbe.RunAsync();
+await SourceHttpProxyProbe.RunAsync();
 Console.WriteLine("PASS .NET HTTP real sockets: fresh shared/private actors, transfer/claim revocation, arena body, one writer, HEAD, limits, concurrency, faults, deadlines, finalization and zero native leaks");

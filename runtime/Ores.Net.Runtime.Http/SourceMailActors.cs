@@ -339,7 +339,7 @@ public sealed class SourceMailActorRef
         ActorRuntime.ActorWorkersSupervisor? workers = null, int mailboxCapacity = 0, bool nested = false, SourceActorVersion? version = null, string type = "", Func<int, ulong?>? key = null)
     {
         var actor = new SourceMailActorRef(runtime, name, serial ? 1 : MaximumLiveReceives,
-            mailboxCapacity == 0 ? DataCapacity : Math.Min(DataCapacity, mailboxCapacity), quiescence, report, enter, factory, version) { Id = id, Workers = workers, Type = type, _key = key };
+            mailboxCapacity == 0 ? DataCapacity : Math.Min(1024, mailboxCapacity), quiescence, report, enter, factory, version) { Id = id, Workers = workers, Type = type, _key = key };
         // The DATA bound is enforced here. The runtime mailbox stays wider so
         // full DATA can never refuse a resumption or a stop.
         string? own = kind == ActorKind.Private ? name : null;
@@ -503,7 +503,7 @@ public sealed class SourceMailActorRef
             }
             catch (Exception error) when (error is OutOfMemoryException or OverflowException)
             {
-                return Refuse(1, "FULL: no memory for a message to actor " + _name);
+                return Refuse(4, "QUOTA: no memory for a message to actor " + _name);
             }
             if (_queued >= _capacity) return Refuse(1, "FULL: mailbox of actor " + _name + " is full");
             long sequence = _nextSequence;
@@ -518,7 +518,7 @@ public sealed class SourceMailActorRef
                 try { _objects.Add(sequence, SourceQueuedMessage.Store(text ?? codec.Encode(message), codec, _runtime)); }
                 catch (Exception error) when (error is InvalidOperationException or OutOfMemoryException or OverflowException)
                 {
-                    return Refuse(1, "FULL: no memory for a message to actor " + _name);
+                    return Refuse(4, "QUOTA: no memory for a message to actor " + _name);
                 }
             }
             else _objects.Add(sequence, message);

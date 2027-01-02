@@ -76,7 +76,7 @@ internal static class UntrustedMeteredCfgTests
             string FileAt(string name) => Path.Combine(root, name + ".dll");
             string Loop(int n) => "fnc main():int{let int i=0;" +
                 "while i<" + n.ToString(System.Globalization.CultureInfo.InvariantCulture) +
-                "{i=i+1;}return i;}";
+                "{set i <- i+1;}return i;}";
             Check("fnc main():int{return 42;}", FileAt("acyclic"),
                 expected: 42, mustTrap: false);
             foreach (int iterations in new[] { 0, 1, 127, 128, 129, 511, 512, 513 })

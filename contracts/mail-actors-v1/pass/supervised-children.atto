@@ -1,8 +1,7 @@
 // A receive starts children and keeps going. Children outlive the turn that
 // started them, and stop before the actor that started them.
 define actor Tally as
-  let int total = 0;
-  let int left = 8;
+  state { let int total = 0; let int left = 8; }
   receive(ActorMail<int> mail): void using state.read, state.write {
     val int left = self.handle_state(critical-write |s| -> { set s.total <- s.total + mail.value; set s.left <- s.left - 1; return s.left; });
     if left eq 0 do stdio.println(self.handle_state(critical-read |s| -> s.total)); fi
@@ -10,8 +9,7 @@ define actor Tally as
   tear_down(): void { stdio.println("tally stops"); }
 end
 define actor Leaf as
-  let int id;
-  let ActorRef<Tally> tally;
+  state { let int id; let ActorRef<Tally> tally; }
   init(int id, ActorRef<Tally> tally): void using state.write {
     self.handle_state(critical-write |s| -> { set s.id <- id; set s.tally <- tally; });
   }
@@ -24,7 +22,7 @@ define actor Leaf as
   tear_down(): void { stdio.println("leaf stops"); }
 end
 define actor Root as
-  let ActorRef<Tally> tally;
+  state { let ActorRef<Tally> tally; }
   init(ActorRef<Tally> tally): void using state.write {
     self.handle_state(critical-write |s| -> { set s.tally <- tally; });
   }
