@@ -12,7 +12,7 @@ fnc choose(bool lhs, bool rhs):bool {
 fnc main():int {
     let int n = 0;
     while n < 2 and (n < 3 or false) {
-        n = n + 1;
+        set n <- n + 1;
     }
     if (true or overflow_if_called()) and choose(true, false) and n == 2 {
         return (false xor true) ? 42 : 7;
