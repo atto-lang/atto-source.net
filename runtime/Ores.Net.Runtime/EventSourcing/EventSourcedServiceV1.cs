@@ -18,7 +18,10 @@ public sealed class EventSourcedServiceV1 : IAsyncDisposable
     private readonly HashSet<EventSourcedAsyncActorV1> _open = [];
     private readonly ActorRuntime _runtime;
     private readonly ActorRef _storage;
-    private readonly ConcurrentQueue<(EventSourcedNativeV1.Actor Actor, TaskCompletionSource Done)> _work = new();
+    /// <summary>Without an actor, renew the leases.</summary>
+    private readonly ConcurrentQueue<(EventSourcedNativeV1.Actor? Actor, TaskCompletionSource Done)> _work = new();
+    private readonly CancellationTokenSource _ends = new();
+    private readonly Task _renewing;
     private int _waiting;
     private bool _closing;
     private readonly Lazy<Task> _closed;
@@ -45,9 +48,25 @@ public sealed class EventSourcedServiceV1 : IAsyncDisposable
         }
         _ = runtime.ObserveTermination(_storage).ContinueWith(_ => Stopped(), CancellationToken.None,
             TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+        _renewing = store.OnNodes ? Task.Run(RenewAsync) : Task.CompletedTask;
     }
 
-    /// <summary>Takes an actor from its last owner and recovers its state.</summary>
+    /// <summary>The native library knows when a lease needs it, and does nothing before.</summary>
+    private async Task RenewAsync()
+    {
+        using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(50));
+        try
+        {
+            while (await timer.WaitForNextTickAsync(_ends.Token).ConfigureAwait(false))
+                await Work(null).WaitAsync(_ends.Token).ConfigureAwait(false);
+        }
+        catch (Exception) { } // The service or its runtime has ended.
+    }
+
+    /// <summary>
+    /// Takes an actor from its last owner and recovers its state. On several computers, this waits
+    /// until the last owner has closed the actor or its lease is over.
+    /// </summary>
     /// <exception cref="EventSourcedExceptionV1">It cannot start, for example because its data is damaged.</exception>
     public Task<EventSourcedAsyncActorV1<TState, TCommand>> OpenAsync<TState, TCommand>(EventSourcedProgramV1<TState, TCommand> program, string key) =>
         OpenAsync(new EventSourcedAsyncActorV1<TState, TCommand>(this, program, key));
@@ -64,6 +83,11 @@ public sealed class EventSourcedServiceV1 : IAsyncDisposable
             _open.Add(actor);
         }
         var opened = await actor.OpenAsync().ConfigureAwait(false);
+        while (opened is { Status: EventSourcedStatusV1.Unavailable, Detail: "HELD" })
+        {
+            await Task.Delay(100).ConfigureAwait(false);
+            opened = await actor.OpenAsync().ConfigureAwait(false);
+        }
         if (opened.Status == EventSourcedStatusV1.Committed) return actor;
         await actor.DisposeAsync().ConfigureAwait(false);
         throw new EventSourcedExceptionV1(opened.Detail);
@@ -75,7 +99,7 @@ public sealed class EventSourcedServiceV1 : IAsyncDisposable
     }
 
     /// <summary>Does the work that an actor waits for, in the storage actor.</summary>
-    internal Task Work(EventSourcedNativeV1.Actor actor)
+    internal Task Work(EventSourcedNativeV1.Actor? actor)
     {
         var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         _work.Enqueue((actor, done));
@@ -88,8 +112,14 @@ public sealed class EventSourcedServiceV1 : IAsyncDisposable
         do
         {
             _work.TryDequeue(out var next);
-            EventSourcedNativeV1.Work(next.Actor);
-            next.Done.SetResult();
+            try
+            {
+                if (next.Actor is null) Store.Renew();
+                else EventSourcedNativeV1.Work(next.Actor);
+                next.Done.SetResult();
+            }
+            // The store was disposed too early. Its actors can still finish.
+            catch (ObjectDisposedException error) when (next.Actor is null) { next.Done.SetException(error); }
         } while (Interlocked.Decrement(ref _waiting) != 0);
     }
 
@@ -102,6 +132,7 @@ public sealed class EventSourcedServiceV1 : IAsyncDisposable
             open = [.. _open];
             _open.Clear();
         }
+        _ends.Cancel();
         foreach (var actor in open) actor.Stopped();
     }
 
@@ -118,6 +149,9 @@ public sealed class EventSourcedServiceV1 : IAsyncDisposable
         }
         // Not under the lock: the runtime has locks of its own, and it calls Stopped.
         await Task.WhenAll(open.Select(actor => actor.DisposeAsync().AsTask())).ConfigureAwait(false);
+        // Not before, because the last commands also need the lease.
+        await _ends.CancelAsync().ConfigureAwait(false);
+        await _renewing.ConfigureAwait(false);
         try { await _runtime.DrainAndStop(_storage).ConfigureAwait(false); }
         catch (InvalidOperationException) { return; } // The runtime has ended, and its carriers too.
         Carriers.Dispose();

@@ -16,7 +16,7 @@ public static partial class OresParser
         static FormatException Deny() => new("E_DURABLE_SCALAR_SCHEMA_V1");
         if (source is null || source.Length > 16384) throw Deny();
         var tokens = new List<string>();
-        var lexer = new Regex(@"\G(?:[A-Za-z_][A-Za-z_0-9]*|[0-9]+|[:;=\-])", RegexOptions.CultureInvariant);
+        var lexer = new Regex(@"\G(?:[A-Za-z_][A-Za-z_0-9]*|[0-9]+|[{};=\-])", RegexOptions.CultureInvariant);
         for (int p = 0; p < source.Length;)
         {
             if (source[p] is ' ' or '\t' or '\r' or '\n') { p++; continue; }
@@ -45,10 +45,13 @@ public static partial class OresParser
         Take("define","durable","actor");Sized(Name());Take("as");
         var names=new HashSet<string>(StringComparer.Ordinal);
         var tags=new List<byte>();var payload=new List<byte>();
-        while(Peek()=="state")
+        bool block=Peek()=="state";
+        if(block)Take("state","{");
+        while(block&&Peek()!="}")
         {
             if(tags.Count>=256)throw Deny();
-            Take("state");string name=Name();if(!names.Add(name))throw Deny();Sized(name);Take(":");string type=Next();Take("=");
+            if(Peek()=="val")Next();else Take("let");
+            string type=Next();string name=Name();if(!names.Add(name))throw Deny();Sized(name);Take("=");
             if(type=="int")
             {
                 bool negative=Peek()=="-";if(negative)Next();string literal=Next();
@@ -64,6 +67,7 @@ public static partial class OresParser
             else throw Deny();
             Take(";");
         }
+        if(block)Take("}");
         Take("end");if(i!=tokens.Count)throw Deny();
         var initial=new List<byte>(Encoding.ASCII.GetBytes("ATTOST01"));initial.Add(1);Le(initial,Hash(signature.ToArray()),8);Le(initial,(ulong)tags.Count,2);initial.AddRange(payload);Le(initial,Hash(initial.ToArray()),8);
         string hex=Convert.ToHexString(initial.ToArray());

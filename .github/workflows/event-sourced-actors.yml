@@ -40,6 +40,8 @@ jobs:
           - {part: async, sanitize: "", os: ubuntu-24.04}
           - {part: async-native, sanitize: "", os: ubuntu-24.04}
           - {part: async-native, sanitize: "", os: ubuntu-24.04-arm}
+          - {part: nodes, sanitize: "", os: ubuntu-24.04}
+          - {part: nodes-native, sanitize: "", os: ubuntu-24.04}
           - {part: async-power, sanitize: "", os: ubuntu-24.04}
           - {part: compare, sanitize: "", os: ubuntu-24.04}
           - {part: power, sanitize: "", os: ubuntu-24.04}
@@ -48,13 +50,22 @@ jobs:
         with:
           persist-credentials: false
       - id: llvm
-        run: echo "commit=$(cat verification/fixtures/event-sourced-actor-v1/SOURCE)" >> "$GITHUB_OUTPUT"
+        run: |
+          echo "commit=$(cat verification/fixtures/event-sourced-actor-v1/SOURCE)" >> "$GITHUB_OUTPUT"
+          echo "eventlog=$(cat verification/fixtures/event-sourced-actor-v1/EVENTLOG_SOURCE)" >> "$GITHUB_OUTPUT"
       # The C++ runtime and its tests are shared with this repository.
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           repository: atto-lang/atto-source.llvm
           ref: ${{ steps.llvm.outputs.commit }}
           path: llvm
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        if: startsWith(matrix.part, 'nodes')
+        with:
+          repository: atto-open-infra/atto-eventlog.rs
+          ref: ${{ steps.llvm.outputs.eventlog }}
+          path: eventlog
           persist-credentials: false
       - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
         with:
@@ -80,6 +91,8 @@ jobs:
         env:
           ES_SANITIZE: ${{ matrix.sanitize }}
           ES_STEPS: 20000
+          EVENTLOG: ${{ github.workspace }}/eventlog
+          ATTO_CHAOS_SECONDS: 60
           PART: ${{ matrix.part }}
         run: |
           set -euo pipefail
