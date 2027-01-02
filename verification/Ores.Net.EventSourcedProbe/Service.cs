@@ -475,7 +475,9 @@ internal static class Checks
             var committed = statuses.TakeWhile(status => status == Status.Committed).Count();
             var unknown = statuses.Skip(committed).TakeWhile(status => status == Status.OutcomeUnknown).Count();
             That(unknown <= 1 && committed + unknown > 0 && statuses.Skip(committed + unknown).All(status => status == Status.Unavailable), string.Join(' ', statuses));
-            Is(await host.Service.CommitAsync("late", Transfer(ada, bob, 1)), Status.Unavailable, 0, "STOPPED");
+            // Ada may not have heard yet that the runtime has ended. Then the reply names nobody.
+            var late = await host.Service.CommitAsync("late", Transfer(ada, bob, 1));
+            That(late is { Status: Status.Unavailable, Part: null or 0, Detail: "STOPPED", Replies.Count: 0 }, $"nothing is accepted any more, but {late}");
             await host.Service.DisposeAsync();
             host.Store.Dispose();
 
