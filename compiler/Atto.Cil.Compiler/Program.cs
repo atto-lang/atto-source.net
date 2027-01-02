@@ -3053,10 +3053,21 @@ internal sealed class CIL(List<Function> functions, bool allowStdio)
         // Only methods with a reordered call receive additional i64 stack locals.
         // Scratch never overlaps ordinary, match or loop locals.
         var callSig = new BlobBuilder();
+        const int NamedLocalSlots = 4;
         const int callLocalCount = CallScratchBase + CallScratchWidth * CallScratchLevels;
         var callLocals = new BlobEncoder(callSig).LocalVariableSignature(callLocalCount);
         for (int i = 0; i < callLocalCount; i++) callLocals.AddVariable().Type().Int64();
         var callSigHandle = metadata.AddStandaloneSignature(metadata.GetOrAddBlob(callSig));
+        // Lowered select arms bind more than four names. The extra names live after
+        // every scratch range, and the method reserves exactly as many as it has.
+        StandaloneSignatureHandle WideLocals(int names)
+        {
+            int count = callLocalCount + names - NamedLocalSlots;
+            var blob = new BlobBuilder();
+            var wide = new BlobEncoder(blob).LocalVariableSignature(count);
+            for (int i = 0; i < count; i++) wide.AddVariable().Type().Int64();
+            return metadata.AddStandaloneSignature(metadata.GetOrAddBlob(blob));
+        }
         static bool ContainsLoop(Expression e) => e switch
         {
             RecurLoop => true,
@@ -3207,7 +3218,8 @@ internal sealed class CIL(List<Function> functions, bool allowStdio)
                 {
                     case LocalBinding l:
                         Generate(l.Initializer, f, il, bindings, 0);
-                        int slot = bindings.Count;
+                        int slot = bindings.Count < NamedLocalSlots
+                            ? bindings.Count : callLocalCount + bindings.Count - NamedLocalSlots;
                         il.StoreLocal(slot);
                         bindings.Add(l.Name, slot);
                         break;
@@ -3286,7 +3298,8 @@ internal sealed class CIL(List<Function> functions, bool allowStdio)
                 }
             }
             bodyOffsets.Add(bodyStream.AddMethodBody(il, maxStack: f.ParameterTypes is null ? 64 : 256,
-                localVariablesSignature: _reorderedOwners.Contains(f.Name) ? callSigHandle :
+                localVariablesSignature: bindings.Count > NamedLocalSlots ? WideLocals(bindings.Count) :
+                    _reorderedOwners.Contains(f.Name) ? callSigHandle :
                     f.Body.Any(StatementLoop) ? loopSigHandle : localSigHandle));
         }
         int nextParameter = 1;
