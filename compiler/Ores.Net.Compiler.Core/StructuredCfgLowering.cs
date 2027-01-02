@@ -430,6 +430,15 @@ public static partial class OresStructuredCfgLowering
         {
             switch (expression)
             {
+                case StructuredArrayIndex access:
+                {
+                    // Select an existing verified value only after checking the
+                    // full i64 index against this window, before any narrowing.
+                    var elements = ArrayElements(access.Array, ref block, variables);
+                    if (access.Index < 0 || access.Index >= elements.Count)
+                        throw new FormatException($"E_SAFE_COLLECTION_ACCESS_UNSUPPORTED: index outside fixed array at offset {access.Offset}");
+                    return elements[(int)access.Index];
+                }
                 case StructuredArrayLength length:
                     int count = ArrayElements(length.Array, ref block, variables).Count;
                     return Emit(block, CfgOpcode.ConstantI64, IrValueType.I64, value: count);

@@ -19,6 +19,8 @@ public sealed record StructuredFixedArray(int At, IReadOnlyList<StructuredExpr> 
     : StructuredExpr(At, IrValueType.FixedArrayI64);
 public sealed record StructuredArraySlice(int At, StructuredExpr Array, long Start, long? End)
     : StructuredExpr(At, IrValueType.FixedArrayI64);
+public sealed record StructuredArrayIndex(int At, StructuredExpr Array, long Index)
+    : StructuredExpr(At, IrValueType.I64);
 public sealed record StructuredArrayLength(int At, StructuredExpr Array)
     : StructuredExpr(At, IrValueType.I64);
 public sealed record StructuredArrayGet(int At, StructuredExpr Array, StructuredExpr Index)
@@ -1195,20 +1197,26 @@ public static partial class OresStructuredParser
         private bool previousWasConst;
         private bool sawTupleDeclaration;
         private bool sawArray;
-        private int sliceClose = -1;
+        private int arrayClose = -1;
 
-        // Lex only potential constant slices. ArrayPostfix must still prove
+        // Lex candidate constant slices and indexes. ArrayPostfix must still prove
         // both punctuation offsets against an immutable fixed array.
-        private bool SliceBracket(char ch, int offset)
+        private bool ArrayBracket(char ch, int offset)
         {
             if (!allowStaticTupleProjection || !sawArray) return false;
-            if (ch == ']') return offset == sliceClose;
-            if (ch != '[') return false;
+            if (ch == ']') return offset == arrayClose;
+            if (ch != '[' || previousToken is "=" or "return" or "Array") return false;
             bool colon = false;
             for (int i = offset + 1; i < source.Length; i++)
             {
                 char c = source[i];
-                if (c == ']' && colon) { sliceClose = i; return true; }
+                if (c == ']')
+                {
+                    if (!colon && (i == offset + 1 || source.AsSpan(i + 1).TrimStart().StartsWith("=") && !source.AsSpan(i + 1).TrimStart().StartsWith("==")))
+                        return false;
+                    arrayClose = i;
+                    return true;
+                }
                 if (c == ':' && !colon) colon = true;
                 else if (!char.IsAsciiDigit(c) && !char.IsWhiteSpace(c) && c != '-') return false;
             }
@@ -1334,8 +1342,8 @@ public static partial class OresStructuredParser
                 insideConditionalSelectorList = false;
                 conditionalSelectorBracket = true;
             }
-            bool sliceBracket = SliceBracket(ch, offset);
-            if (!sliceBracket && !ownedNominal && !conditionalSelectorBracket && !patternBracket && !booleanPackBracket &&
+            bool arrayBracket = ArrayBracket(ch, offset);
+            if (!arrayBracket && !ownedNominal && !conditionalSelectorBracket && !patternBracket && !booleanPackBracket &&
                 !(allowStaticTupleProjection && sawTupleDeclaration))
                 SafeCollectionSourceAdmission.RejectUnverifiedBracket(ch, offset);
             // Injection changes ownership and lifetime authority. The scalar
@@ -1534,7 +1542,7 @@ public static partial class OresStructuredParser
             else if (ch is '⧖' or '∂') index++;
             else if (conditionalSelectorBracket || patternBracket || booleanPackBracket || "()+-*/{}:;=<>.,?~&".IndexOf(ch) >= 0 ||
                 (ch == '|' && (precededByString || ownedUnwind || scalarAliasLexicalCandidate)) ||
-                sliceBracket || (allowStaticTupleProjection && sawTupleDeclaration && ch is ('[' or ']')) ||
+                arrayBracket || (allowStaticTupleProjection && sawTupleDeclaration && ch is ('[' or ']')) ||
                 (moduleMode && "[]/>!|&".IndexOf(ch) >= 0)) index++;
             else throw new FormatException($"Invalid character at offset {offset}");
             // Longest contiguous conditional-return marker; no trivia synthesis.
@@ -1753,7 +1761,7 @@ public static partial class OresStructuredParser
             var program = ReadDeclarations(true);
             foreach (var token in tokens)
             {
-                if (token.Text is "[" or "]" && !verifiedTupleBrackets.Contains(token.Offset) && !verifiedSliceBrackets.Contains(token.Offset) &&
+                if (token.Text is "[" or "]" && !verifiedTupleBrackets.Contains(token.Offset) && !verifiedArrayBrackets.Contains(token.Offset) &&
                     !verifiedBooleanPackBrackets.Contains(token.Offset) && !verifiedPatternBrackets.Contains(token.Offset) &&
                     !verifiedConditionalSelectorBrackets.Contains(token.Offset))
                     SafeCollectionSourceAdmission.RejectUnverifiedBracket(token.Text[0], token.Offset);
@@ -4610,7 +4618,7 @@ public static partial class OresStructuredParser
         // The signed index is evaluated once, and no address/loan escapes.
         // This does not enable mutable Array<T>, general copy traits, or
         // LLVM's full actor-owned dynamic collection semantics.
-        private readonly HashSet<int> verifiedSliceBrackets = new();
+        private readonly HashSet<int> verifiedArrayBrackets = new();
 
         private long SliceBound(int depth) => Expr(depth + 1) switch
         {
@@ -4629,12 +4637,17 @@ public static partial class OresStructuredParser
                 int start = Current.Offset;
                 index++;
                 long lo = Current.Text == ":" ? 0 : SliceBound(depth);
-                if (!Take(":"))
-                    throw Error("E_SAFE_COLLECTION_ACCESS_UNSUPPORTED: use typed checked get/get_copy");
-                long? hi = Current.Text == "]" ? null : SliceBound(depth);
-                verifiedSliceBrackets.Add(start);
-                verifiedSliceBrackets.Add(Current.Offset);
+                bool slice = Take(":");
+                long? hi = !slice || Current.Text == "]" ? null : SliceBound(depth);
+                verifiedArrayBrackets.Add(start);
+                verifiedArrayBrackets.Add(Current.Offset);
                 Expect("]");
+                if (!slice)
+                {
+                    if (Current.Text == "[")
+                        throw Error("E_SAFE_COLLECTION_ACCESS_UNSUPPORTED: scalar array element is not indexable");
+                    return new StructuredArrayIndex(start, array, lo);
+                }
                 return ArrayPostfix(new StructuredArraySlice(start, array, lo, hi), depth + 1);
             }
             if (!Take("."))

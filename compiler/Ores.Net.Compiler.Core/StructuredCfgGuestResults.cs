@@ -81,6 +81,7 @@ public static partial class OresStructuredCfgLowering
                 StructuredOptionOr or => [or.Option, or.Fallback],
                 StructuredOptionUnwrap unwrap => [unwrap.Option],
                 StructuredArraySlice slice => [slice.Array],
+                StructuredArrayIndex index => [index.Array],
                 StructuredArrayLength length => [length.Array],
                 StructuredFixedArray literal => literal.Elements,
                 StructuredArrayGet get => [get.Array, get.Index],

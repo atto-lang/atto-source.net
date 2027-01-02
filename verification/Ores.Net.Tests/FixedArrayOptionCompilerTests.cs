@@ -124,6 +124,10 @@ internal static class FixedArrayOptionCompilerTests
             ("slice-full", "fnc main():int{val Array<int> a=Array.of(10,42,30);return a[:].slice(-2,2).len()+41;}", 42),
             ("slice-reversed", "fnc main():int{val Array<int> a=Array.of(1,2);return a[2:1].get(0).unwrap_or(42);}", 42),
             ("slice-end", "fnc main():int{val Array<int> a=Array.of(1,2);return a[2:].len()+42;}", 42),
+            ("checked-index", "fnc main():int{val Array<int> a=Array.of(42);return a[0];}", 42),
+            ("inline-index", "fnc main():int{return Array.of(42)[0];}", 42),
+            ("slice-index", "fnc main():int{val Array<int> a=Array.of(1,42,3);return a[1:2][0];}", 42),
+            ("mixed-index", "fnc main():int{val Array<int> a=Array.of(21);return a[0]+a.get_copy(0).unwrap_or(0);}", 42),
             ("single", "fnc main():int{val Array<int> a=Array.of(42);return a.get(0).unwrap_or(0);}", 42),
             ("copy-first", "fnc main():int{val Array<int> a=Array.of(42);return a.get_copy(0).unwrap_or(0);}", 42),
             ("copy-zero-present", "fnc main():int{val Array<int> a=Array.of(0);if a.get_copy(0).is_some(){return 42;}return 0;}", 42),
@@ -188,7 +192,7 @@ internal static class FixedArrayOptionCompilerTests
             ("copy-index-extra-args", "fnc main():int{val Array<int> a=Array.of(42);return a.get_copy(0,1).unwrap_or(0);}"),
             ("copy-implicit-option-to-int", "fnc main():int{val Array<int> a=Array.of(42);return a.get_copy(0);}"),
             ("copy-no-mutation", "fnc main():int{val Array<int> a=Array.of(42);a.set(0,9);return a.get_copy(0).unwrap_or(0);}"),
-            ("copy-no-unsafe-brackets", "fnc main():int{val Array<int> a=Array.of(42);return a[0]+a.get_copy(0).unwrap_or(0);}"),
+            ("copy-no-unsafe-brackets", "fnc main():int{val Array<int> a=Array.of(42);return a[1]+a.get_copy(0).unwrap_or(0);}"),
             ("copy-no-unknown-method", "fnc main():int{val Array<int> a=Array.of(42);return a.get_copy_unchecked(0).unwrap_or(0);}"),
             ("copy-no-map", "fnc main():int{val Map<int,int> m=Map.of();return m.get_copy(0).unwrap_or(0);}"),
             ("index-no-args", "fnc main():int{val Array<int> a=Array.of(42);return a.get().unwrap_or(0);}"),
@@ -196,11 +200,11 @@ internal static class FixedArrayOptionCompilerTests
             ("slice-low", "fnc main():int{val Array<int> a=Array.of(42);return a[-2:].len();}"),
             ("slice-high", "fnc main():int{val Array<int> a=Array.of(42);return a[:4294967297].len();}"),
             ("slice-write", "fnc main():int{val Array<int> a=Array.of(42);a[:]=a;return 42;}"),
-            ("unchecked-index", "fnc main():int{val Array<int> a=Array.of(42);return a[0];}"),
+            ("unchecked-index", "fnc main():int{val Array<int> a=Array.of(42);return a[:0][0];}"),
             ("unchecked-negative-index", "fnc main():int{val Array<int> a=Array.of(42);return a[-1];}"),
             ("unchecked-equal-length-index", "fnc main():int{val Array<int> a=Array.of(42);return a[1];}"),
             ("unchecked-i64-max-index", "fnc main():int{val Array<int> a=Array.of(42);return a[9223372036854775807];}"),
-            ("unchecked-inline-array", "fnc main():int{return Array.of(42)[0];}"),
+            ("unchecked-inline-array", "fnc main():int{return Array.of(42)[1];}"),
             ("unchecked-array-write", "fnc main():int{val Array<int> a=Array.of(42);a[0]=9;return 42;}"),
             ("unchecked-double-index", "fnc main():int{val Array<int> a=Array.of(42);return a[0][0];}"),
             ("unchecked-array-literal", "fnc main():int{return [42][0];}"),
@@ -230,7 +234,7 @@ internal static class FixedArrayOptionCompilerTests
             && entry.Name != "unchecked-array-literal"))
             DenyBracketInBothModes(source, name);
         DenyBracketInBothModes(
-            "fnc main():int{val Array<int> a=Array.of(42);return a.get_copy(0).unwrap_or(0)+a[0];}",
+            "fnc main():int{val Array<int> a=Array.of(42);return a.get_copy(0).unwrap_or(0)+a[1];}",
             "bracket after a checked Option access");
 
         var valid = OresCfgVerifier.Verify(Forge(new CfgInstruction(2,
@@ -275,7 +279,7 @@ internal static class FixedArrayOptionCompilerTests
         foreach (var (source, diagnostic) in new (string, string)[]
         {
             ("fnc main():int{let Array<int> a=Array.of(42);return 42;}", "E_ARRAY_IMMUTABLE_ONLY"),
-            ("fnc main():int{val Array<int> a=Array.of(42);return a[0];}", "E_SAFE_COLLECTION_ACCESS_UNSUPPORTED"),
+            ("fnc main():int{val Array<int> a=Array.of(42);return a[1];}", "E_SAFE_COLLECTION_ACCESS_UNSUPPORTED"),
             ("fnc main():int{val Array<int> a=Array.of(0,1,2,3,4,5,6,7,8);return 42;}", "E_ARRAY_SIZE"),
             ("fnc main():int{val Array<int> a=Array.of(42);return a.get_copy(true).unwrap_or(0);}", "Array<int>.get_copy index must be int"),
         })
