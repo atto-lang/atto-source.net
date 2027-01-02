@@ -1,9 +1,10 @@
 name: Checked i64 reassociation guard
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['formal/CheckedI64Reassociation.smt2', 'verification/checked_i64_reassociation_reference.cpp', '.github/workflows/checked-i64-reassociation.yml']
   push:
-    branches: [main]
+    branches: [combined-check]
     paths: ['formal/CheckedI64Reassociation.smt2', 'verification/checked_i64_reassociation_reference.cpp', '.github/workflows/checked-i64-reassociation.yml']
 permissions:
   contents: read

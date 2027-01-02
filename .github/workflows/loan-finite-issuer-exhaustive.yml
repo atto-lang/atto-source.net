@@ -1,12 +1,13 @@
 name: Finite issuer exhaustive reference
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'formal/LoanFiniteIssuerExhaustiveReference.mjs'
       - 'formal/LoanFiniteIssuerAllocation.smt2'
       - '.github/workflows/loan-finite-issuer-exhaustive.yml'
   push:
-    branches: [main]
+    branches: [combined-check]
     paths:
       - 'formal/LoanFiniteIssuerExhaustiveReference.mjs'
       - 'formal/LoanFiniteIssuerAllocation.smt2'

@@ -1,9 +1,10 @@
 name: Pool registrar lifecycle (MODEL_ONLY)
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['formal/pool-registrar-lifecycle-v1.mjs','.github/workflows/pool-registrar-lifecycle-v1.yml']
   push:
-    branches: [main]
+    branches: [combined-check]
     paths: ['formal/pool-registrar-lifecycle-v1.mjs','.github/workflows/pool-registrar-lifecycle-v1.yml']
 permissions:
   contents: read

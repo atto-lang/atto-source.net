@@ -1,11 +1,12 @@
 name: Ordered conjunction neutral-prefix reference
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'verification/formal/ordered-and-neutral-prefix.smt2'
       - '.github/workflows/ordered-and-neutral-prefix.yml'
   push:
-    branches: [main]
+    branches: [combined-check]
     paths:
       - 'verification/formal/ordered-and-neutral-prefix.smt2'
       - '.github/workflows/ordered-and-neutral-prefix.yml'

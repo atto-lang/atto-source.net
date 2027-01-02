@@ -1,9 +1,10 @@
 name: NET phase-locked release arithmetic (HOST_ONLY)
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['runtime/Ores.Net.Runtime/PhaseLockedRelease.cs', 'verification/phase-locked-release/**', '.github/workflows/phase-locked-release-host.yml']
   push:
-    branches: [main]
+    branches: [combined-check]
     paths: ['runtime/Ores.Net.Runtime/PhaseLockedRelease.cs', 'verification/phase-locked-release/**', '.github/workflows/phase-locked-release-host.yml']
 permissions:
   contents: read

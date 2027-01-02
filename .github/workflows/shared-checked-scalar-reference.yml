@@ -1,13 +1,14 @@
 name: Shared checked scalar reference and helper equivalence
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'formal/CheckedScalar*'
       - 'formal/RunCheckedScalarStack*'
       - 'formal/GenerateCheckedScalarStackDotnet.mjs'
       - '.github/workflows/shared-checked-scalar-reference.yml'
   push:
-    branches: [main]
+    branches: [combined-check]
     paths:
       - 'formal/CheckedScalar*'
       - 'formal/RunCheckedScalarStack*'

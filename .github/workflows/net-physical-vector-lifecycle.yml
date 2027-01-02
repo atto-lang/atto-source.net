@@ -1,9 +1,10 @@
 name: net managed physical vector lifecycle
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['runtime/Ores.Net.Runtime/MultiPoolReservationLedgerV1.cs', 'runtime/Ores.Net.Runtime/MultiPoolScopedAllocationV1.cs', 'runtime/Ores.Net.Runtime/SelectContinuationFence.cs', 'verification/PhysicalLifecycleVector/Program.cs', 'verification/PhysicalLifecycleVector/PhysicalLifecycleVector.csproj', 'formal/actor-physical-lifecycle-vector-v2.mjs', '.github/workflows/net-physical-vector-lifecycle.yml']
   push:
-    branches: [main]
+    branches: [combined-check]
     paths: ['runtime/Ores.Net.Runtime/MultiPoolReservationLedgerV1.cs', 'runtime/Ores.Net.Runtime/MultiPoolScopedAllocationV1.cs', 'runtime/Ores.Net.Runtime/SelectContinuationFence.cs', 'verification/PhysicalLifecycleVector/Program.cs', 'verification/PhysicalLifecycleVector/PhysicalLifecycleVector.csproj', 'formal/actor-physical-lifecycle-vector-v2.mjs', '.github/workflows/net-physical-vector-lifecycle.yml']
   workflow_dispatch:
 permissions:

@@ -147,6 +147,8 @@ public sealed partial class AttoDurableKeyedActorsV1 : IDisposable
         public AttoDurableSnapshotV1? Unstarted = saved.Snapshot;
         public object? Actor;
         public readonly Queue<AttoDurableRecordV1> Pending = new(saved.Inbox);
+        /// <summary>The number of its last turn.</summary>
+        public long Used;
     }
 
     /// <summary>
@@ -161,6 +163,7 @@ public sealed partial class AttoDurableKeyedActorsV1 : IDisposable
         public readonly long Epoch = epoch;
         public readonly Dictionary<string, Active> Active = new(StringComparer.Ordinal);
         public Active? Running;
+        public long Turns;
         /// <summary>A move found the shard busy. Until this time no new message starts, so the next attempt succeeds.</summary>
         public long HeldUntil;
     }
@@ -186,6 +189,7 @@ public sealed partial class AttoDurableKeyedActorsV1 : IDisposable
     private readonly IAttoDurableActorStoreV1 _store;
     private readonly string _tenant, _domain, _actorType;
     private readonly TimeSpan _drainDeadline;
+    private readonly int _idleKeys;
     private const long MostBetweenPasses = 3_600_000;
     private readonly long _remember; // milliseconds, or negative for ever
     /// <summary>Held by the thread that removes receipts. It guards the two below.</summary>
@@ -227,9 +231,13 @@ public sealed partial class AttoDurableKeyedActorsV1 : IDisposable
     /// <param name="share">
     /// Share the shards with other processes that use the same store. Null if this is the only one.
     /// </param>
+    /// <param name="idleKeys">
+    /// How many keys without work each shard keeps in memory. Of more, the one that was idle for longest
+    /// is dropped; its next message loads it again, which costs a write.
+    /// </param>
     public AttoDurableKeyedActorsV1(IAttoDurableActorStoreV1 store, string tenant, string domain, string actorType,
         int shardCount, IReadOnlyList<IAttoDurableNodeV1> nodes, Action<string, string, object> sink, TimeSpan? drainDeadline = null,
-        IAttoDurableCodeV1? newer = null, TimeSpan? remember = null, AttoDurableShareV1? share = null)
+        IAttoDurableCodeV1? newer = null, TimeSpan? remember = null, AttoDurableShareV1? share = null, int idleKeys = 256)
     {
         _store = store ?? throw new ArgumentNullException(nameof(store));
         ArgumentException.ThrowIfNullOrWhiteSpace(tenant);
@@ -241,6 +249,8 @@ public sealed partial class AttoDurableKeyedActorsV1 : IDisposable
         (_tenant, _domain, _actorType) = (tenant, domain, actorType);
         _sink = sink ?? throw new ArgumentNullException(nameof(sink));
         _drainDeadline = drainDeadline ?? DefaultDrainDeadline;
+        ArgumentOutOfRangeException.ThrowIfNegative(idleKeys);
+        _idleKeys = idleKeys;
         if (remember is { } time && time != Timeout.InfiniteTimeSpan) ArgumentOutOfRangeException.ThrowIfLessThan(time, TimeSpan.FromMilliseconds(1), nameof(remember));
         _remember = (long)(remember ?? TimeSpan.FromDays(7)).TotalMilliseconds;
         if (share is not null) _share = Sharing.Of(share, store);
@@ -625,11 +635,24 @@ public sealed partial class AttoDurableKeyedActorsV1 : IDisposable
                 }
                 // The commit may still have happened. Only a new activation can tell.
                 catch (Exception failure) { return StopOrLose(s, tenure, key, failure); }
+                a.Used = ++tenure.Turns;
                 if (a.Pending.Count != 0) s.Schedule(key);
+                else DropIdle(tenure);
                 return new(AttoDurableStatusV1.Ok, key);
             }
         }
         finally { Interlocked.Decrement(ref tenure.Owner.Turns); }
+    }
+
+    /// <summary>Under the shard's lock, while none of its actors runs.</summary>
+    private void DropIdle(Tenure tenure)
+    {
+        if (tenure.Active.Count <= _idleKeys) return;
+        var idle = tenure.Active.Where(one => one.Value.Pending.Count == 0).ToArray();
+        if (idle.Length <= _idleKeys) return;
+        var (key, oldest) = idle.MinBy(one => one.Value.Used);
+        tenure.Active.Remove(key);
+        Retire(tenure.Owner.At, oldest.Actor, faulted: false);
     }
 
     /// <summary>Under the shard's lock. The caller gives back the turn of the owner.</summary>

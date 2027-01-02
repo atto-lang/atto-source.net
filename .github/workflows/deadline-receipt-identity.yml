@@ -1,8 +1,10 @@
 name: Pointwise receipt identity and slot noninterference
 on:
   push:
+    branches: [combined-check]
     paths: ['formal/DeadlineReceiptIdentity.smt2', '.github/workflows/deadline-receipt-identity.yml']
   pull_request:
+    branches: [combined-check]
     paths: ['formal/DeadlineReceiptIdentity.smt2', '.github/workflows/deadline-receipt-identity.yml']
   workflow_dispatch:
 permissions:

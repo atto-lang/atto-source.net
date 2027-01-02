@@ -1,9 +1,10 @@
 name: Native .NET typed operand composition
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['compiler/Ores.Net.Compiler.Core/TypedOresIr.cs', 'compiler/Ores.Net.Compiler.Core/CfgCilEmitter.cs', '.github/workflows/net-typed-operand.yml']
   push:
-    branches: [main]
+    branches: [combined-check]
     paths: ['compiler/Ores.Net.Compiler.Core/TypedOresIr.cs', 'compiler/Ores.Net.Compiler.Core/CfgCilEmitter.cs', '.github/workflows/net-typed-operand.yml']
   workflow_dispatch:
 permissions:

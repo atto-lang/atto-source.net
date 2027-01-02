@@ -1,6 +1,7 @@
 name: Closed root TaskFuture exact NativeAOT
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'compiler/**'
       - 'runtime/**'

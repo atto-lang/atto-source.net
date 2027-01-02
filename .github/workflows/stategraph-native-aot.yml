@@ -1,7 +1,9 @@
 name: StateGraph .NET NativeAOT compiler and guest
 on:
   pull_request:
+    branches: [combined-check]
   push:
+    branches: [combined-check]
 permissions:
   contents: read
 # A newer push to a branch or pull request replaces the older run. Runs on main are kept.

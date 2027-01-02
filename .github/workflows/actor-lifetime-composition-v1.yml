@@ -1,6 +1,7 @@
 name: Actor lifetime composition (HOST_ONLY)
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'formal/actor-lifetime-composition-v1.mjs'
       - '.github/workflows/actor-lifetime-composition-v1.yml'

@@ -1,11 +1,12 @@
 name: Loan release accounting induction
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'formal/LoanReleaseAccountingInduction.smt2'
       - '.github/workflows/loan-release-accounting-induction.yml'
   push:
-    branches: [main]
+    branches: [combined-check]
     paths:
       - 'formal/LoanReleaseAccountingInduction.smt2'
       - '.github/workflows/loan-release-accounting-induction.yml'

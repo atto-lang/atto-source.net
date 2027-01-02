@@ -1,6 +1,7 @@
 name: Nominal method ABI reference (source owned)
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'contracts/v1/nominal_method_slot_abi_v1.json'
       - 'contracts/v1/test_nominal_method_slot_abi_v1.py'

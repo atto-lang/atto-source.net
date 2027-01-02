@@ -405,7 +405,16 @@ public sealed class SourceHttpEnvironment
             try { await monitor.ConfigureAwait(false); }
             finally
             {
+                // A cancelled task ends before its last continuation has run,
+                // and a scheduler cannot close before that.
+                foreach (HostContinuationScheduler? used in new[] { scheduler, clientScheduler, tcpScheduler })
+                {
+                    if (used?.WhenIdle() is not { IsCompleted: false } idle) continue;
+                    environment.LimitCleanup();
+                    await idle.WaitAsync(environment._cleanup.Token).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+                }
                 if (environment._cleanupLimit is { } limit) reactor.Cancel(limit);
+                await environment._files.DisposeAsync().ConfigureAwait(false);
                 ExceptionDispatchInfo? failure = null;
                 IDisposable[] resources;
                 lock (environment._processResources)
@@ -635,6 +644,15 @@ public sealed class SourceHttpEnvironment
         return result;
     }
 
+    private readonly SourceFiles _files = new();
+
+    /// <summary>host_fs of the library file std.fs. A failure is an Error with the name of an FsErrorKind as its message.</summary>
+    public static Task<string> ReadTextAsync(string path) =>
+        CurrentProcess()._files.RunAsync(files => files.ReadText(path), CurrentSourceCancellation());
+
+    public static Task WriteTextAsync(string path, string text) =>
+        CurrentProcess()._files.RunAsync(files => { files.WriteText(path, text); return ""; }, CurrentSourceCancellation());
+
     public static SourceOperation<SourceSqliteConnection, SourceDbError> OpenSqliteReadonly(string path)
     {
         SourceHttpEnvironment environment = CurrentProcess();
@@ -671,7 +689,8 @@ public sealed class SourceHttpEnvironment
     }
 
     public static async Task<SourceLocalActorRef> SpawnLocalActorAsync(ActorKind kind, SourceActorRequestContract[] contract,
-        Func<SourceLocalActorContext, SourceLocalActorBehavior> factory, bool supervised = false, int mailboxCapacity = 0)
+        Func<SourceLocalActorContext, SourceLocalActorBehavior> factory, bool supervised = false, int mailboxCapacity = 0,
+        bool conversation = false)
     {
         SourceHttpEnvironment environment = CurrentProcess();
         ActorRuntime.ActorWorkersSupervisor? workers = environment.SelectWorkers(supervised, mailboxCapacity, stage: false);
@@ -683,7 +702,7 @@ public sealed class SourceHttpEnvironment
                 SourceLocalActorBehavior behavior = environment.InProcessContext(() => factory(context));
                 return new SourceLocalActorBehavior(mail => environment.InProcessContext(() => { behavior.RunReceive(mail); return true; }),
                     behavior.TearDown is null ? null : teardown => environment.InProcessContext(() => { behavior.TearDown(teardown); return true; }));
-            }, workers, mailboxCapacity);
+            }, workers, mailboxCapacity, conversation);
         }
         catch (InvalidOperationException failure) when (failure.Message.StartsWith("E_SPAWN_", StringComparison.Ordinal) ||
             failure.Message.StartsWith("E_SUPERVISOR_", StringComparison.Ordinal))

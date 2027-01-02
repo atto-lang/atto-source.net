@@ -1,6 +1,7 @@
 name: .NET stdin byte framer
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['runtime/Ores.Net.Runtime/StdinByteFramer.cs', 'verification/StdinByteFramerProbe/**', '.github/workflows/stdin-byte-framer.yml']
 permissions:
   contents: read

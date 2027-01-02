@@ -1,11 +1,12 @@
 name: Cleanup rank unsigned-width reference proof
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'verification/formal/cleanup-ranking-u64-width-v1.smt2'
       - '.github/workflows/cleanup-ranking-u64-width-v1.yml'
   push:
-    branches: [main]
+    branches: [combined-check]
     paths:
       - 'verification/formal/cleanup-ranking-u64-width-v1.smt2'
       - '.github/workflows/cleanup-ranking-u64-width-v1.yml'

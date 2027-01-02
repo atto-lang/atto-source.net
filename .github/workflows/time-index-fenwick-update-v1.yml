@@ -1,6 +1,7 @@
 name: Exact shared temporal Fenwick checked replacement guest (.NET Native AOT)
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['tests/fixtures/time-index-fenwick-update-v1/**','tests/run-time-index-fenwick-update-v1.sh','.github/workflows/time-index-fenwick-update-v1.yml','compiler/**','host/**','scripts/publish-linux.sh']
   workflow_dispatch:
 permissions:

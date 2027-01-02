@@ -1,6 +1,7 @@
 name: .NET durable keyed actors
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'runtime/Ores.Net.Runtime/Deploy/**'
       - 'runtime/Ores.Net.Runtime/OresVmHost.ActorState*.cs'

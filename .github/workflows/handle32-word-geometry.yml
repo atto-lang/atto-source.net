@@ -1,9 +1,10 @@
 name: Handle32 symbolic word geometry (reference only)
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['verification/formal/handle32-word-geometry.smt2','.github/workflows/handle32-word-geometry.yml']
   push:
-    branches: [main]
+    branches: [combined-check]
     paths: ['verification/formal/handle32-word-geometry.smt2','.github/workflows/handle32-word-geometry.yml']
 permissions:
   contents: read

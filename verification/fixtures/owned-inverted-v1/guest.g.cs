@@ -50,7 +50,7 @@ internal sealed partial class GuestOption<T>
     internal static GuestOption<T> None() => new(false, default!);
     internal bool IsNone() => !present;
     internal bool IsSome() => present;
-    internal bool SomeIs(T other) => present && System.Collections.Generic.EqualityComparer<T>.Default.Equals(value, other);
+    internal bool SomeIs(T other) => present && Ores.Net.Runtime.AttoDouble.Same(value, other);
     /// <summary>The value, left in place; only copyable values are read this way.</summary>
     internal GuestOption<T> Copy() => new(present, value);
     internal T Peek() => present ? value : throw new InvalidOperationException("None");
@@ -82,7 +82,7 @@ internal sealed partial class GuestResult<T, E>
     internal static GuestResult<T, E> Err(E error) => new(2, default!, error);
     internal bool IsErr() => tag == 2;
     internal bool IsOk() => tag == 1;
-    internal bool OkIs(T other) => tag == 1 && System.Collections.Generic.EqualityComparer<T>.Default.Equals(value, other);
+    internal bool OkIs(T other) => tag == 1 && Ores.Net.Runtime.AttoDouble.Same(value, other);
     internal bool ErrIs(Func<E, bool> test) => tag == 2 && test(error);
     internal GuestResult<T, E> Copy() => new(tag, value, error);
     internal T Peek() => tag == 1 ? value : throw new InvalidOperationException("Err or consumed Result");

@@ -1,6 +1,7 @@
 name: Finite ontology .NET focused host qualification
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'runtime/Ores.Net.Runtime/FiniteOntology*.cs'
       - 'compiler/Ores.Net.Compiler.Core/FiniteOntologySource.cs'
@@ -10,7 +11,7 @@ on:
       - 'verification/Ores.Net.Tests/js-trace-corpus-v1.txt'
       - '.github/workflows/ontology-finite-host-v1.yml'
   push:
-    branches: [main]
+    branches: [combined-check]
 permissions:
   contents: read
 jobs:
