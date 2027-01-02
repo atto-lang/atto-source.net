@@ -4093,12 +4093,14 @@ public static partial class OresStructuredParser
                     continue;
                 }
                 if (indexObserver is not null) FieldInIndex(receiver, owner, member, dot);
+                // `take! a.b.c`: every object on the way has one owner, which is this local.
+                bool inner = receiver.MoveCode is not null && receiver.Binding is { Owns: true } && !receiver.Type.Shared;
                 receiver = new Value(field.Type, field.Type.Scalar ? Access.Value : Access.Borrow,
                     code + FieldIdentifier(member), receiver.Binding,
                     receiver.Writable && field.Writable, receiver.Writable && field.Rebind,
                     receiver.Path + "." + field.Name,
-                    MoveCode: field.Type.Owned && receiver.Path.Length == 0 &&
-                        (receiver.Binding is { Owns: true } || inStateGuard && receiver.Binding is { Writable: true })
+                    MoveCode: field.Type.Owned && (inner || receiver.Path.Length == 0 &&
+                        (receiver.Binding is { Owns: true } || inStateGuard && receiver.Binding is { Writable: true }))
                             ? $"OwnedMove.Take(ref {code}{FieldIdentifier(member)})" : TakeOwnField(receiver, field, code + FieldIdentifier(member)),
                     ReturnedReadBorrow: receiver.ReturnedReadBorrow,
                     ReadonlyIntermediate: field.Rebind && receiver.Path.Length != 0 && !receiver.Writable &&

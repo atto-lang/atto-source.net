@@ -572,10 +572,17 @@ public static partial class OresStructuredParser
         // `match x` lends, so an arm borrows the value inside x. `match take! x` and a
         // fresh value give it to the arm. A named value that no enum can own, such as
         // one that holds a task, is still taken by its name.
+        // Without `take!`, an arm only reads what it names. A value that has to be
+        // joined or finished is still taken by its name.
+        private bool LendsToArms(NominalType type) => MustUse(type) is null && ArmsCanRead(type);
+
+        private bool ArmsCanRead(NominalType type) => type.Void || type == ErrorValue || IsErrorClass(type) || EnumOwns(type) ||
+            type.Option && ArmsCanRead(type.Argument!) || type.Result && ArmsCanRead(type.Argument!) && ArmsCanRead(type.Error!);
+
         private bool ReadResultMatch(Value outcome, int indentation)
         {
             bool option = outcome.Type.Option, borrowed = outcome.Mode != Access.Owned &&
-                (EnumOwns(outcome.Type) && MustUse(outcome.Type) is null || outcome.Mode != Access.Place || outcome.Binding is not { Owns: true } || outcome.Path.Length != 0);
+                (LendsToArms(outcome.Type) || outcome.Mode != Access.Place || outcome.Binding is not { Owns: true } || outcome.Path.Length != 0);
             if (borrowed) EnsureReadable(outcome);
             else outcome = ConsumeIntrinsicReceiver(outcome);
             Expect("over");

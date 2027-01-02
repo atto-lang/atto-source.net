@@ -116,7 +116,8 @@ public static partial class OresStructuredParser
         /// Whether the statement so far names anything that the <c>try</c> could change before
         /// it is read. What cannot change is a local that nothing can set, and its methods. A
         /// number, bool or text in a local changes only where its name is assigned: a lambda
-        /// that changes it takes it over.
+        /// that changes it takes it over. The same holds for which object a local names, and
+        /// the loan of the earlier argument keeps the <c>try</c> from changing that object.
         /// </summary>
         private bool ReadsBefore(int start)
         {
@@ -136,7 +137,7 @@ public static partial class OresStructuredParser
                 if (!self && binding is null) continue;
                 bool method = tokens[at + 1].Text == "." && tokens[at + 3].Text == "(";
                 if (tokens[at + 1].Text == "." && !method) return true;
-                if (binding is { Mutable: true } && !(binding.Type.Scalar && !(changed ??= ChangedInTry()).Contains(word))) return true;
+                if (binding is { Mutable: true } && !((binding.Type.Scalar || binding.Type.Owned) && !(changed ??= ChangedInTry()).Contains(word))) return true;
             }
             return false;
         }
