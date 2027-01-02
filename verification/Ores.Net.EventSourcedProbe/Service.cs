@@ -13,6 +13,7 @@ using Bank = Ores.Net.Runtime.EventSourcing.EventSourcedAsyncActorV1<
     Atto.Generated.EventSourced_BankAccount.Account, Atto.Generated.EventSourced_BankAccount.Command, Atto.Generated.EventSourced_BankAccount.Receipt>;
 using Reply = Ores.Net.Runtime.EventSourcing.EventSourcedReplyV1<Atto.Generated.EventSourced_BankAccount.Account>;
 using Status = Ores.Net.Runtime.EventSourcing.EventSourcedStatusV1;
+using Together = Ores.Net.Runtime.EventSourcing.EventSourcedTransactionReplyV1;
 
 switch (args)
 {
@@ -123,6 +124,10 @@ internal static class Checks
             ("closing the service finishes the queues", true, ClosedService),
             ("a runtime that ends first answers everybody", true, EndedRuntimes),
             ("an actor that cannot start says why", false, CannotStart),
+            ("transactions that share actors all finish", true, Transactions),
+            ("a transaction waits in every queue, or in none", true, TransactionQueues),
+            ("a runtime that ends first answers transactions", true, EndedTransactions),
+            ("an actor with a new owner stops a transaction", false, TransactionOwners),
         ];
         for (var i = 0; i < checks.Length; i++)
         {
@@ -356,6 +361,148 @@ internal static class Checks
         Is(await again.SubmitAsync("d", Deposit(3)), Status.Committed, 3, duplicate: true);
         for (var i = 0; i < queued.Length; i++) Is(await again.SubmitAsync($"e-{i}", Deposit(4)), Status.Committed, 4 + i, duplicate: i < stored);
         return (wrote, committed, unknown, waited.Length - committed - unknown);
+    }
+
+    private static EventSourcedCommandV1[] Transfer(Bank from, Bank to, long amount) => [from.Command(Withdraw(amount)), to.Command(Deposit(amount))];
+    private static void Is(Together reply, Status status, int? part = null, string detail = "", bool? duplicate = null) =>
+        That(reply.Status == status && reply.Part == part && reply.Detail == detail
+            && (duplicate is null ? reply.Replies.Count == 0 : reply.Replies.All(one => one.Duplicate == duplicate && one.Status == status)), $"{status} {part} {detail} {duplicate}, but {reply}");
+
+    private static async Task Transactions(string file)
+    {
+        await using var host = new Host(file);
+        var accounts = await Task.WhenAll(Enumerable.Range(0, 4).Select(i => host.Open($"a{i}")));
+        foreach (var account in accounts)
+        {
+            await account.SubmitAsync("open", Opening("A"));
+            await account.SubmitAsync("in", Deposit(1000));
+        }
+        // Each caller has another order of the same accounts, and single commands come between.
+        await Task.WhenAll(Enumerable.Range(0, 8).Select(caller => Task.Run(async () =>
+        {
+            for (var i = 0; i < 12; i++)
+            {
+                var (from, to) = (accounts[(caller + i) % 4], accounts[(caller + i + 1 + i % 3) % 4]);
+                var alone = to.SubmitAsync($"alone-{caller}-{i}", Deposit(1));
+                Is(await host.Service.CommitAsync($"t-{caller}-{i}", Transfer(from, to, 1)), Status.Committed, duplicate: false);
+                That(alone.IsCompleted && (await alone).Status == Status.Committed, "the command before it came first");
+            }
+        })));
+        That(accounts.Sum(account => account.State.balance) == 4000 + 96, "no money is lost");
+
+        var (ada, bob) = (accounts[0], accounts[1]);
+        ada.TakeEffects();
+        long before = ada.State.balance, other = bob.State.balance;
+        var done = await host.Service.CommitAsync("t", Transfer(ada, bob, 5));
+        Is(done, Status.Committed, duplicate: false);
+        That(ada.State.balance == before - 5 && bob.State.balance == other + 5 && done.Replies[0].Version == ada.Version, "the states after the reply");
+        That(ada.TakeEffects() is [{ Operation: "t" }], "its effects are there");
+        Is(await host.Service.CommitAsync("t", [.. Transfer(ada, bob, 5).Reverse()]), Status.Committed, duplicate: true);
+        Is(await host.Service.CommitAsync("t", Transfer(ada, bob, 6)), Status.Conflict, 0, "OPERATION_CONFLICT");
+        for (var i = 0; i < 2; i++) Is(await host.Service.CommitAsync("no", Transfer(ada, bob, 1_000_000)), Status.Refused, 0, "not enough money", duplicate: i == 1);
+        That(ada.State.balance == before - 5 && bob.State.balance == other + 5 && ada.TakeEffects().Count == 0, "a refusal changes nothing");
+        Is(await host.Service.CommitAsync("f", Transfer(ada, ada, 1)), Status.Fault, 1, "SAME_ACTOR_TWICE");
+        Is(await host.Service.CommitAsync("f"), Status.Fault, null, "INVALID_TRANSACTION");
+        var bad = await host.Service.CommitAsync("f", ada.Command(Deposit(1)), bob.EncodedCommand(new byte[] { 9 }));
+        That(bad is { Status: Status.Fault, Part: 1, Replies.Count: 0 } && bad.Detail.StartsWith("INVALID_COMMAND", StringComparison.Ordinal), $"a fault, but {bad}");
+        Is(await host.Service.CommitAsync("f", Transfer(ada, bob, 1)), Status.Committed, duplicate: false);
+        await using var second = new EventSourcedServiceV1(host.Runtime, host.Store);
+        Is(await second.CommitAsync("g", Transfer(ada, bob, 1)), Status.Fault, 0, "DIFFERENT_STORES");
+    }
+
+    private static async Task TransactionQueues(string file)
+    {
+        await using var host = new Host(file, queue: 2);
+        var (ada, bob, eve) = (await host.Open("ada"), await host.Open("bob"), await host.Open("eve"));
+        foreach (var account in new[] { ada, bob, eve }) await account.SubmitAsync("in", Deposit(10));
+        Task<Together> moving;
+        Task<Reply> after, more, free;
+        using (new Gate("t"))
+        {
+            moving = host.Service.CommitAsync("t", Transfer(ada, bob, 4));
+            await Gate.Held();
+            after = bob.SubmitAsync("after", Withdraw(14));
+            more = bob.SubmitAsync("more", Deposit(1));
+            // Ada has room, and Bob has not. So Ada must not wait for this one.
+            Is(await host.Service.CommitAsync("full", Transfer(ada, bob, 1)), Status.Unavailable, 1, "FULL");
+            free = ada.SubmitAsync("free", Deposit(1));
+            That((await ada.SubmitAsync("g", Deposit(1))).Detail == "FULL", "the one that was refused has its place until its turn");
+            That(!moving.IsCompleted && !after.IsCompleted && !free.IsCompleted, "both wait for the transaction");
+        }
+        Is(await moving, Status.Committed, duplicate: false);
+        That((await after).State is { balance: 0 }, "the next command sees the transaction");
+        That((await more).State is { balance: 1 }, "and then the one after it");
+        That((await free).State is { balance: 7 }, "Ada goes on after the one that was refused");
+        // After a reply there is room again, every time.
+        for (var i = 0; i < 20; i++)
+        {
+            Is(await host.Service.CommitAsync($"u-{i}", Transfer(ada, eve, 1), Transfer(eve, ada, 1)), Status.Fault, 2, "SAME_ACTOR_TWICE");
+            Is(await host.Service.CommitAsync($"v-{i}", i % 2 == 0 ? Transfer(ada, eve, 1) : Transfer(eve, ada, 1)), Status.Committed, duplicate: false);
+            var all = new[] { ada, eve }.SelectMany(account => Enumerable.Range(0, 3).Select(n => account.SubmitAsync($"{n}-{i}", Deposit(1)))).ToArray();
+            foreach (var one in all) That((await one).Status == Status.Committed, "one runs, and two wait");
+        }
+        // A closed actor finishes the transactions that it has.
+        var last = host.Service.CommitAsync("last", Transfer(ada, eve, 1));
+        await eve.DisposeAsync();
+        Is(await last, Status.Committed, duplicate: false);
+        Is(await host.Service.CommitAsync("late", Transfer(ada, eve, 1)), Status.Unavailable, 1, "CLOSED");
+        That((await ada.SubmitAsync("on", Deposit(1))).Status == Status.Committed, "Ada goes on");
+    }
+
+    private static async Task EndedTransactions(string file)
+    {
+        for (var round = 0; round < (Host.OnNodes(file) ? 4 : 20); round++)
+        {
+            var (database, key) = (Host.OnNodes(file) ? file : $"{file}-{round}", $"ada-t-{round}");
+            var host = new Host(database);
+            var (ada, bob) = (await host.Open(key), await host.Open(key + "-other"));
+            await ada.SubmitAsync("in", Deposit(100));
+            await bob.SubmitAsync("in", Deposit(100));
+            Task<Together>[] moves;
+            Task<Reply> alone;
+            Task ended;
+            using (new Gate("t-0"))
+            {
+                moves = [.. Enumerable.Range(0, 20).Select(i => host.Service.CommitAsync($"t-{i}", Transfer(i % 2 == 0 ? ada : bob, i % 2 == 0 ? bob : ada, 7)))];
+                await Gate.Held();
+                alone = ada.SubmitAsync("alone", Deposit(1));
+                ended = Task.Factory.StartNew(host.Runtime.Dispose, TaskCreationOptions.LongRunning);
+                await Task.Delay(round * 3);
+            }
+            await ended;
+            var statuses = (await Task.WhenAll(moves)).Select(reply => reply.Status).ToArray();
+            await alone;
+            var committed = statuses.TakeWhile(status => status == Status.Committed).Count();
+            var unknown = statuses.Skip(committed).TakeWhile(status => status == Status.OutcomeUnknown).Count();
+            That(unknown <= 1 && committed + unknown > 0 && statuses.Skip(committed + unknown).All(status => status == Status.Unavailable), string.Join(' ', statuses));
+            Is(await host.Service.CommitAsync("late", Transfer(ada, bob, 1)), Status.Unavailable, 0, "STOPPED");
+            await host.Service.DisposeAsync();
+            host.Store.Dispose();
+
+            await using var next = new Host(database);
+            (ada, bob) = (await next.Open(key), await next.Open(key + "-other"));
+            long stored = bob.Version - 2;
+            That(stored >= committed && stored <= committed + unknown, $"{stored} are stored, {committed} and maybe {unknown} should be");
+            That(ada.State.balance + bob.State.balance - (ada.Version - 2 - stored) == 200, "both halves or none");
+            for (var i = 0; i < moves.Length; i++)
+                Is(await next.Service.CommitAsync($"t-{i}", Transfer(i % 2 == 0 ? ada : bob, i % 2 == 0 ? bob : ada, 7)), Status.Committed, duplicate: i < stored);
+        }
+    }
+
+    private static async Task TransactionOwners(string file)
+    {
+        await using var host = new Host(file);
+        var (ada, bob) = (await host.Open("ada"), await host.Open("bob"));
+        await ada.SubmitAsync("in", Deposit(10));
+        var now = await host.Open("bob");
+        Is(await host.Service.CommitAsync("t", Transfer(ada, bob, 1)), Status.Stale, 1, "STALE_EPOCH");
+        Is(await host.Service.CommitAsync("t", Transfer(ada, bob, 1)), Status.Unavailable, 1, "STALE_EPOCH");
+        Is(await host.Service.CommitAsync("t", Transfer(ada, now, 1)), Status.Committed, duplicate: false);
+        // The disk fails for good: nobody knows what it has, so both stop.
+        TestLibrary.Fail(3, 1);
+        Is(await host.Service.CommitAsync("u", Transfer(ada, now, 1)), Status.OutcomeUnknown, null, "COMMIT_FAILED");
+        foreach (var account in new[] { ada, now }) That((await account.SubmitAsync("next", Deposit(1))).Status == Status.Unavailable, "both have stopped");
+        Is(await host.Service.CommitAsync("u", Transfer(await host.Open("ada"), await host.Open("bob"), 1)), Status.Committed, duplicate: true);
     }
 
     private static async Task CannotStart(string file)

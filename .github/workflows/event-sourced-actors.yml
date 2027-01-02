@@ -9,6 +9,7 @@ on:
       - 'scripts/build-event-sourced-*.sh'
       - 'scripts/native-image-tools.sh'
       - 'ci/test-event-sourced-actors.sh'
+      - 'ci/event-sourced-transactions.mjs'
       - 'verification/Ores.Net.EventSourcedProbe/**'
       - 'verification/fixtures/event-sourced-actor-v1/**'
       - '.github/workflows/event-sourced-actors.yml'
