@@ -82,10 +82,67 @@ internal static class EventSourcedActorTests
                 throw new Exception($"event-sourced actors: the class of {name} has another name");
         Equal(Fixture("csharp_names.g.cs"), EventSourcedActorEmitter.EmitHostCSharp(EventSourcedActor.Parse(Fixture("csharp_names.atto"))));
         CSharpTypes();
+        Programs(Fixture("bank_account.atto").Replace("define enum AccountCommand", "define pub enum AccountCommand", StringComparison.Ordinal)
+            .Replace("define durable", "define pub durable", StringComparison.Ordinal), Fixture("publishing_account.atto"));
+
         Console.WriteLine($"PASS EventSourcedActorTests accepted={accepted} refused={refused}");
     }
 
     /// <summary>The bytes are those of "Event-sourced actor storage v2". The actor's names all need care in C#.</summary>
+    /// <summary>What a program sees of an actor that it imports. ci/test-event-sourced-actors.sh runs such programs.</summary>
+    private static void Programs(string bank, string publishing)
+    {
+        const string main = """
+            import class BankAccount from "./bank.atto";
+            import enum AccountCommand from "./bank.atto";
+            import transaction from std.distributed.transaction;
+            pub susp fnc main(): int {
+              const alice = BankAccount.ref_for("alice");
+              const result = await transaction.commit("1", [
+                alice.command(AccountCommand.Withdraw({ amount: 5 })),
+                alice.command(AccountCommand.Close),
+              ]);
+              return 0;
+            }
+            """;
+        string folder = Directory.CreateTempSubdirectory("atto-event-sourced-").FullName;
+        try
+        {
+            string Compile(string actor, string program = main, string? second = null)
+            {
+                File.WriteAllText(Path.Combine(folder, "bank.atto"), actor);
+                File.WriteAllText(Path.Combine(folder, "main.atto"), program);
+                if (second is not null) File.WriteAllText(Path.Combine(folder, "second.atto"), second);
+                try { return OresStructuredParser.EmitOwnedNominalModules(Path.Combine(folder, "main.atto"), [folder]).CSharp; }
+                catch (FormatException refused) { return refused.Message; }
+            }
+            void Contains(string found, string expected)
+            {
+                if (!found.Contains(expected, StringComparison.Ordinal))
+                    throw new Exception($"event-sourced program: expected '{expected}', got {found[..Math.Min(found.Length, 400)]}");
+            }
+            string code = Compile(bank);
+            Contains(code, "actors: [EventSourcedActor0.Program]");
+            // The actor's name and its stored type, as every compiler writes them into a request.
+            Contains(code, "9:demo.bank19:BankAccount.account");
+            Contains(code, string.Join(", ", EventSourcedActorEmitter.ReplayRules(EventSourcedActor.Parse(bank))));
+            Contains(Compile(bank.Replace("balance + amount", "nothing + amount", StringComparison.Ordinal)), "bank.atto: E_EVENT_SOURCED_ACTOR: ");
+            Contains(Compile(bank.Replace("define pub enum", "define enum", StringComparison.Ordinal)), "E_EVENT_SOURCED_CALL: BankAccount is public, so its commands must be too");
+            Contains(Compile(publishing), "E_EVENT_SOURCED_CALL: BankAccount publishes messages");
+            Contains(Compile(bank, """
+                import class BankAccount as One from "./bank.atto";
+                import class BankAccount as Two from "./second.atto";
+                pub fnc main(): int { return 0; }
+                """, bank), "E_DUPLICATE_NAME: BankAccount is declared in two files of one namespace");
+            // A word in a comment is not an actor.
+            if (Compile("define pub class BankAccount as pub val int n; end // actor A implements EventSourced", """
+                import class BankAccount from "./bank.atto";
+                pub fnc main(): int { return (new BankAccount(3)).n; }
+                """).Contains("EventSourcedActor0", StringComparison.Ordinal)) throw new Exception("event-sourced program: a comment became an actor");
+        }
+        finally { Directory.Delete(folder, true); }
+    }
+
     private static void CSharpTypes()
     {
         static void Same<T>(EventSourcedTypeV1<T> type, T value, string hex)

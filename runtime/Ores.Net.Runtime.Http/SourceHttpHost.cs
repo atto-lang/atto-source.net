@@ -5,6 +5,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading.Channels;
 using Ores.Net.Runtime.Deploy;
+using Ores.Net.Runtime.EventSourcing;
 
 namespace Ores.Net.Runtime.Http;
 
@@ -123,13 +124,33 @@ public sealed class SourceHttpEnvironment
     public static Task<long> RunProcessAsync(Func<Task<long>> main, bool outboundHttp = false, bool tcpNetwork = false) =>
         RunGuestMainAsync(main, processIo: true, outboundHttp, tcpNetwork);
 
+    /// <summary>For a program that sends commands to its own event-sourced actors. <c>--journal</c> says where they are kept.</summary>
+    public static async Task<long> RunProcessAsync(Func<Task<long>> main, IReadOnlyList<EventSourcedProgramV1> actors,
+        bool outboundHttp = false, bool tcpNetwork = false)
+    {
+        EventSourcedCallsV1 calls;
+        try
+        {
+            IReadOnlyList<string> journals = SourceProcessLaunch.ReadJournals();
+            if (journals.Count == 0)
+                throw new EventSourcedExceptionV1("this program has event-sourced actors: start it with --journal PATH, which keeps them");
+            calls = new(journals, actors);
+        }
+        catch (EventSourcedExceptionV1 failure)
+        {
+            await Console.Error.WriteLineAsync(failure.Code).ConfigureAwait(false);
+            return 1;
+        }
+        using (calls) return await RunGuestMainAsync(main, processIo: true, outboundHttp, tcpNetwork, calls).ConfigureAwait(false);
+    }
+
     // Supervisor admission may fail even in a source using no stdio API. Keep
     // the ordinary smaller stdout quota but report checked guest errors.
     public static Task<long> RunActorProgramAsync(Func<Task<long>> main) =>
         RunGuestMainAsync(main, processIo: false, outboundHttp: false, tcpNetwork: false);
 
     private static async Task<long> RunGuestMainAsync(Func<Task<long>> main, bool processIo,
-        bool outboundHttp, bool tcpNetwork)
+        bool outboundHttp, bool tcpNetwork, EventSourcedCallsV1? actors = null)
     {
         ArgumentNullException.ThrowIfNull(main);
         try
@@ -157,7 +178,7 @@ public sealed class SourceHttpEnvironment
                     CurrentEnvironment.Value?.FailMain();
                 }
                 if (CurrentEnvironment.Value is { } environment) environment._succeeded = result == 0;
-            }, processIo, outboundHttp, tcpNetwork, sourceErrors: true);
+            }, processIo, outboundHttp, tcpNetwork, sourceErrors: true, actors: actors);
             return terminated ? 143L : result;
         }
         // A panic does not count as a program that completed.
@@ -182,7 +203,7 @@ public sealed class SourceHttpEnvironment
     }
 
     private static async Task<bool> RunCoreAsync(Func<Task> main, bool processIo, bool outboundHttp = false,
-        bool tcpNetwork = false, bool sourceErrors = false, bool durable = false)
+        bool tcpNetwork = false, bool sourceErrors = false, bool durable = false, EventSourcedCallsV1? actors = null)
     {
         ArgumentNullException.ThrowIfNull(main);
         var defaults = new ActorDispatcherOptions();
@@ -249,7 +270,7 @@ public sealed class SourceHttpEnvironment
                     await SourceSchedulerReceipt.ReportFailureAsync("startup capture", failure).ConfigureAwait(false);
                 }
             }
-            terminated = await RunHostedAsync(main, processIo, outboundHttp, tcpNetwork, sourceErrors, durable, runtime, reactor).ConfigureAwait(false);
+            terminated = await RunHostedAsync(main, processIo, outboundHttp, tcpNetwork, sourceErrors, durable, runtime, reactor, actors).ConfigureAwait(false);
             completed = true;
         }
         catch (Exception failure) { guestFailure = ExceptionDispatchInfo.Capture(failure); }
@@ -304,7 +325,7 @@ public sealed class SourceHttpEnvironment
     internal const int MaximumSourceTasks = 4096;
 
     private static async Task<bool> RunHostedAsync(Func<Task> main, bool processIo, bool outboundHttp,
-        bool tcpNetwork, bool sourceErrors, bool durable, ActorRuntime runtime, SocketReadinessReactor reactor)
+        bool tcpNetwork, bool sourceErrors, bool durable, ActorRuntime runtime, SocketReadinessReactor reactor, EventSourcedCallsV1? actors)
     {
         // Every admitted source task can become ready in the same turn, next
         // to its scope's own completion. A smaller reservation would refuse a
@@ -320,6 +341,7 @@ public sealed class SourceHttpEnvironment
         using var tcpScheduler = tcpNetwork ? runtime.CreateHostContinuationScheduler(1024) : null;
         var tcp = tcpScheduler is null ? null : new SourceTcpHost(reactor, tcpScheduler, rootCancellation.Token);
         var environment = new SourceHttpEnvironment(runtime, stdout, stderr, scheduler, reactor, rootCancellation, client, tcp);
+        if (actors is not null) environment._files.Use(actors);
         if (SourceActorOperator.Installing.Value is { } actorOperator)
         {
             // Guest code must not find the operator in its own context.
@@ -654,6 +676,9 @@ public sealed class SourceHttpEnvironment
 
     public static Task WriteTextAsync(string path, string text) =>
         CurrentProcess()._files.RunAsync(files => { files.WriteText(path, text); return ""; }, CurrentSourceCancellation());
+
+    /// <summary>host_actors of the library file std.distributed.transaction.</summary>
+    public static Task<string> CallActorsAsync(string request) => CurrentProcess()._files.CallAsync(request, CurrentSourceCancellation());
 
     public static SourceOperation<SourceSqliteConnection, SourceDbError> OpenSqliteReadonly(string path)
     {
