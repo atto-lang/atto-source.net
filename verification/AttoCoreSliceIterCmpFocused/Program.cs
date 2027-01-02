@@ -1,4 +1,6 @@
 using System.Security.Cryptography;
+using System.Numerics;
+using System.Text;
 using Mono.Cecil;
 using Ores.Net.Compiler;
 
@@ -26,6 +28,58 @@ internal static class AttoCoreSliceIterCmpFocused
         throw new InvalidOperationException("CORE_SIC_CIL: import was not rejected: " + context);
     }
 
+    private static MethodDefinition Helper(TypeDefinition program, string unit, string name)
+    {
+        var digest = Convert.ToHexStringLower(SHA256.HashData(
+            Encoding.UTF8.GetBytes("@atto.core/" + unit + ".atto\0" + name)));
+        return program.Methods.Single(method => method.Name == "helper_m_" + digest);
+    }
+
+    private static void BoundaryCases(TypeDefinition program)
+    {
+        var sliceRange = Helper(program, "slice", "valid_range");
+        var sliceIndex = Helper(program, "slice", "valid_index");
+        var split = Helper(program, "slice", "can_split_at");
+        var iterRange = Helper(program, "iter", "valid_range");
+        var next = Helper(program, "iter", "next_index_or_negative_one");
+        var back = Helper(program, "iter", "next_back_index_or_negative_one");
+        var advance = Helper(program, "iter", "advance_cursor_or_negative_one");
+        long[] values = [long.MinValue, -1, 0, 1, 2, long.MaxValue - 1, long.MaxValue];
+        bool Fits(long start, long count, long limit) =>
+            start >= 0 && count >= 0 && limit >= 0 && (BigInteger)start + count <= limit;
+        foreach (long start in values)
+        foreach (long count in values)
+        {
+            bool index = start >= 0 && start < count;
+            Check(CfgCilTestInterpreter.Evaluate(sliceIndex, [start, count]) == (index ? 1 : 0),
+                $"index {start}, {count}");
+            bool splitAt = start >= 0 && count >= 0 && count <= start;
+            Check(CfgCilTestInterpreter.Evaluate(split, [start, count]) == (splitAt ? 1 : 0),
+                $"split {start}, {count}");
+            foreach (long limit in values)
+            {
+                bool valid = Fits(start, count, limit);
+                long expectedAdvance = valid ? start + count : -1;
+                Check(CfgCilTestInterpreter.Evaluate(sliceRange, [start, count, limit]) == (valid ? 1 : 0),
+                    $"slice range {start}, {count}, {limit}");
+                Check(CfgCilTestInterpreter.Evaluate(iterRange, [start, count, limit]) == (valid ? 1 : 0),
+                    $"iter range {start}, {count}, {limit}");
+                Check(CfgCilTestInterpreter.Evaluate(advance, [limit, start, count]) == expectedAdvance,
+                    $"advance {limit}, {start}, {count}");
+                foreach (long consumed in values)
+                {
+                    bool visit = valid && consumed >= 0 && consumed < count;
+                    long expectedNext = visit ? start + consumed : -1;
+                    long expectedBack = visit ? start + (count - 1 - consumed) : -1;
+                    Check(CfgCilTestInterpreter.Evaluate(next, [start, count, consumed, limit]) == expectedNext,
+                        $"next {start}, {count}, {consumed}, {limit}");
+                    Check(CfgCilTestInterpreter.Evaluate(back, [start, count, consumed, limit]) == expectedBack,
+                        $"back {start}, {count}, {consumed}, {limit}");
+                }
+            }
+        }
+    }
+
     private static int Main()
     {
         string root = Path.Combine(Path.GetTempPath(),
@@ -39,16 +93,20 @@ internal static class AttoCoreSliceIterCmpFocused
             File.WriteAllText(entryPath, originalSource);
             SourceModuleCompilation compiled =
                 OresSourceModuleCompiler.Compile(entryPath, new[] { root });
-            Check(compiled.Sources.Count == 4,
-                "exactly entry and three compiler-owned Atto core sources");
-            foreach (string stem in new[] { "slice", "iter", "cmp" })
+            Check(compiled.Sources.Count == 5,
+                "entry, three compatibility modules and one shared bounds source");
+            foreach (string stem in new[] { "slice", "iter", "cmp", "index_bounds" })
             {
                 string identity = "@atto.core/" + stem + ".atto";
                 var matches = compiled.Sources.Where(x => x.Path == identity).ToArray();
                 Check(matches.Length == 1, identity + " canonical unique identity");
-                byte[] bytes = File.ReadAllBytes(stem == "cmp"
-                    ? Path.Combine("library", "core", "cmp.atto")
-                    : Path.Combine("library", "atto.core", stem + ".atto"));
+                string sourceDirectory = stem switch
+                {
+                    "cmp" => Path.Combine("library", "core"),
+                    "index_bounds" => Path.Combine("stdlib", "core"),
+                    _ => Path.Combine("library", "atto.core")
+                };
+                byte[] bytes = File.ReadAllBytes(Path.Combine(sourceDirectory, stem + ".atto"));
                 string digest = Convert.ToHexStringLower(SHA256.HashData(bytes));
                 Check(matches[0].Sha256 == digest, identity + " pinned source SHA-256");
             }
@@ -61,6 +119,7 @@ internal static class AttoCoreSliceIterCmpFocused
                 var main = type.Methods.Single(m => m.Name == "Run");
                 Check(CfgCilTestInterpreter.Evaluate(main) == 42,
                     "real compiler-owned Atto slice/iter/cmp CIL guest returns 42");
+                BoundaryCases(type);
             }
 
             foreach (string unsafePath in new[]

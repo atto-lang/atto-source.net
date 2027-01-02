@@ -5,6 +5,8 @@ on:
     paths:
       - 'core/tests/slice_iter_cmp_smoke.atto'
       - 'library/atto.core/**'
+      - 'stdlib/core/index_bounds.atto'
+      - 'vendor/atto-stdlib/lock.json'
       - 'compiler/Ores.Net.Compiler.Core/**'
       - 'verification/AttoCoreSliceIterCmpFocused/**'
       - '.github/workflows/atto-core-sic-cil.yml'
