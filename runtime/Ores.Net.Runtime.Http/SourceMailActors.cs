@@ -128,7 +128,7 @@ public sealed partial class SourceMailActorRef
     private int _restartLimit = MaximumRestarts;
     private bool _configured;
 
-    public sealed class RestartBudget
+    public sealed class RestartBudget(int strategy = 0)
     {
         private readonly Queue<long> _history = [];
 
@@ -148,25 +148,39 @@ public sealed partial class SourceMailActorRef
         internal bool Admit(SourceMailActorRef child, int limit, long window)
         {
             if (limit < 0) return false; // Temporary children have no restart decision.
-            SourceMailActorRef[] stop;
+            SourceMailActorRef[] affected;
+            bool restart;
             lock (_history)
             {
                 if (_failed) return false;
                 long now = System.Diagnostics.Stopwatch.GetTimestamp();
                 while (_history.TryPeek(out long oldest) && now - oldest >= window) _history.Dequeue();
-                if (_history.Count < limit)
+                restart = _history.Count < limit;
+                if (restart)
                 {
                     _history.Enqueue(now);
-                    return true;
+                    if (strategy == 0) return true;
                 }
-                if (_children.Count == 0) return false;
-                _failed = true;
-                stop = _children.ToArray();
+                else
+                {
+                    if (_children.Count == 0) return false;
+                    _failed = true;
+                }
+                affected = _children.ToArray();
             }
-            // Stop can take a sibling's gate. Never hold the budget lock here.
-            for (int i = stop.Length - 1; i >= 0; i--)
-                if (stop[i] != child) stop[i].Stop();
-            return false;
+            // The sibling gates must be taken outside the budget lock.
+            for (int i = affected.Length - 1; i >= 0; i--)
+            {
+                var peer = affected[i];
+                if (peer == child)
+                {
+                    if (restart && strategy == 2) break;
+                    continue;
+                }
+                if (!restart || peer._restartLimit < 0) peer.Stop();
+                else peer.RequestSiblingRestart();
+            }
+            return restart;
         }
     }
 
@@ -180,7 +194,7 @@ public sealed partial class SourceMailActorRef
         _budget = budget;
         _configured = true;
     }
-    private enum Token : byte { Start, Int, Bool, Object, Resume, Pump, Stop, Upgrade, Snapshot, Limit }
+    private enum Token : byte { Start, Int, Bool, Object, Resume, Pump, Stop, Upgrade, Snapshot, Limit, SiblingRestart }
 
     private readonly object _gate = new();
     private readonly ActorRuntime _runtime;
@@ -855,6 +869,41 @@ public sealed partial class SourceMailActorRef
         catch (InvalidOperationException) { try { _runtime.Stop(_actor); } catch (InvalidOperationException) { } }
     }
 
+    private bool _groupPosted;
+    private bool _groupAfterStart;
+
+    private void RequestSiblingRestart()
+    {
+        lock (_gate)
+        {
+            if (_ended || _stopping || _groupPosted) return;
+            _groupPosted = true;
+            try { _runtime.PostHostMessage(_actor, [(byte)Token.SiblingRestart]); }
+            catch (InvalidOperationException) { _groupPosted = false; }
+        }
+    }
+
+    // Restart on the owning lane. The control turn holds one outstanding
+    // unit until the existing cancellation and cleanup path settles it.
+    private void RestartSibling(ActorContext context)
+    {
+        lock (_gate)
+        {
+            _groupPosted = false;
+            if (_ended || _stopping || _budget.IsFailed || _recovering is not null) return;
+            if (_exclusive is not null) { _groupAfterStart = true; return; }
+            RetireAlarms();
+            ++_outstanding;
+            _quiescence.Add();
+        }
+        _recovering = new InvalidOperationException("supervised sibling restart");
+        ++_recoveries;
+        if (_live.Count == 0) { Recovered(context); return; }
+        LimitRecovery(_recoveries);
+        _ending.Cancel();
+        SchedulePump();
+    }
+
     private void Dispatch(ActorContext context, ReadOnlyMemory<byte> memory)
     {
         ReadOnlySpan<byte> bytes = memory.Span;
@@ -862,6 +911,7 @@ public sealed partial class SourceMailActorRef
         switch (token)
         {
             case Token.Start: Start(context); return;
+            case Token.SiblingRestart: RestartSibling(context); return;
             case Token.Pump: Pump(context); return;
             case Token.Upgrade: Upgrade(context); return;
             case Token.Snapshot: StageResult(context); return;
@@ -1184,6 +1234,7 @@ public sealed partial class SourceMailActorRef
         context.StageHostReply(() => _ready.TrySetResult(),
             () => _ready.TrySetException(new InvalidOperationException("Actor " + _name + " start was discarded")));
         if (_stopRequested) BeginTearDown(context);
+        else if (_groupAfterStart) { _groupAfterStart = false; RequestSiblingRestart(); }
     }
 
     private void BeginTearDown(ActorContext context)
