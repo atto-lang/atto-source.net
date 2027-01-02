@@ -1,13 +1,6 @@
 name: Atto .NET core slice/iter/cmp typed CIL guest
 on:
-  pull_request:
-    paths:
-      - 'core/**'
-      - 'library/atto.core/**'
-      - 'compiler/Ores.Net.Compiler.Core/StructuredModuleLinking.cs'
-      - 'compiler/Ores.Net.Compiler.Core/Ores.Net.Compiler.Core.csproj'
-      - 'verification/Ores.Net.Tests/SourceModuleLinkingSelfTest.cs'
-      - '.github/workflows/atto-core-slice-iter-cmp-net.yml'
+  workflow_call: # from other-systems-nightly.yml
   workflow_dispatch:
 permissions:
   contents: read
