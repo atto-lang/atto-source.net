@@ -36,6 +36,39 @@ function descriptor(field){
 }
 try{
   const first=emit(source);assert.deepEqual(first,emit(source));
+  const schema='define durable actor Counter as state { let int count: 0; let int limit: 1000; } end';
+  const previous='define durable actor Counter as state { let int count = 0; let int limit = 1000; } end';
+  function codec(text,ok=true){
+    const input=join(dir,'schema.atto');
+    writeFileSync(input,text);
+    const output=join(dir,'schema.cs');
+    rmSync(output,{force:true});
+    const r=run(cli,['emit-durable-scalar-codec-v1',input,'--out',output]);
+    assert.equal(r.status,ok?0:1,r.stderr);
+    assert.equal(existsSync(output),ok);
+    if(!ok){assert.ok(r.stderr.trim());return;}
+    return readFileSync(output);
+  }
+  assert.deepEqual(codec(schema),codec(previous));
+  for(const bad of [schema.replace('limit','count'),schema.replace('1000','9223372036854775808'),
+    schema.replace('}',''),schema.replace('1000','load()')])codec(bad,false);
+  const canonical=`define durable actor Counter as
+  state {
+    let int count: 0;
+  }
+  receive(ActorMail<int> mail): void using state.write {
+    self.handle_state(critical-write |s| -> { set s.count += mail.value; });
+  }
+end`;
+  const expanded=canonical.replace('+=','<- s.count +');
+  for(const text of [canonical,expanded])assert.deepEqual(first,emit(text));
+  for(const bad of [
+    canonical.replace(' using state.write',''),canonical.replace('state.write','state.read'),
+    canonical.replace('): void',') -> void'),canonical.replace('set ', ''),
+    canonical.replace('+=','+ ='),expanded.replace('<-','< -'),
+    canonical.replace('critical-write','critical-read'),canonical.replace('s.count','self.count'),
+    expanded.replace('s.count +','s.balance +'),canonical.replace('+=','= s.count +'),
+  ])emit(bad,true,false);
   assert.notDeepEqual(first,emit(source.replaceAll('count','balance').replaceAll('mail','event')));
   for(const bad of [
     source.replace('durable actor','actor'),source.replace('durable actor','persistent actor'),

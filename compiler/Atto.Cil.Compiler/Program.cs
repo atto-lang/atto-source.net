@@ -176,6 +176,7 @@ internal enum CheckedType { Int, Bool, Void, Float }
 internal sealed record Function(string Name, List<string> Args,
     CheckedType ReturnType, List<Statement> Body, long? MutableWrite = null, bool MutableScalar = false, bool CompilerGenerated = false, PointPlacement? Placement = null, IReadOnlyList<CheckedType>? ParameterTypes = null)
 {
+    internal int StructLocals { get; init; }
     internal CheckedType ParameterType(int index) => ParameterTypes?[index] ?? CheckedType.Int;
 }
 
@@ -3218,7 +3219,7 @@ internal sealed class CIL(List<Function> functions, bool allowStdio)
                 {
                     case LocalBinding l:
                         Generate(l.Initializer, f, il, bindings, 0);
-                        int slot = bindings.Count < NamedLocalSlots
+                        int slot = bindings.Count < NamedLocalSlots || f.StructLocals > 0
                             ? bindings.Count : callLocalCount + bindings.Count - NamedLocalSlots;
                         il.StoreLocal(slot);
                         bindings.Add(l.Name, slot);
@@ -3297,10 +3298,24 @@ internal sealed class CIL(List<Function> functions, bool allowStdio)
                         throw new CompilerError("E_INTERNAL", "unchecked statement");
                 }
             }
+            var signatureHandle = f.StructLocals == 0 && bindings.Count > NamedLocalSlots ? WideLocals(bindings.Count) :
+                _reorderedOwners.Contains(f.Name) ? callSigHandle :
+                f.Body.Any(StatementLoop) ? loopSigHandle : localSigHandle;
+            if (f.StructLocals > 21)
+            {
+                // Only the straight-line closed struct profile can opt in. Do not
+                // change the match, call or loop scratch layout of ordinary methods.
+                if (f.StructLocals > ClosedStructs.MaxStructLocals || f.Body.Count != f.StructLocals + 1 ||
+                    f.Body[^1] is not ReturnStmt || f.Body.Take(f.StructLocals).Any(s => s is not LocalBinding) ||
+                    signatureHandle != localSigHandle)
+                    throw new CompilerError("E_INTERNAL", "invalid closed struct locals");
+                var flat = new BlobBuilder();
+                var flatLocals = new BlobEncoder(flat).LocalVariableSignature(f.StructLocals);
+                for (int i = 0; i < f.StructLocals; i++) flatLocals.AddVariable().Type().Int64();
+                signatureHandle = metadata.AddStandaloneSignature(metadata.GetOrAddBlob(flat));
+            }
             bodyOffsets.Add(bodyStream.AddMethodBody(il, maxStack: f.ParameterTypes is null ? 64 : 256,
-                localVariablesSignature: bindings.Count > NamedLocalSlots ? WideLocals(bindings.Count) :
-                    _reorderedOwners.Contains(f.Name) ? callSigHandle :
-                    f.Body.Any(StatementLoop) ? loopSigHandle : localSigHandle));
+                localVariablesSignature: signatureHandle));
         }
         int nextParameter = 1;
         for (int i = 0; i < _functions.Count; i++)
