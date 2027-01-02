@@ -22,13 +22,17 @@ namespace Ores.Net.Runtime.Deploy;
 /// </summary>
 internal sealed partial class AttoDeployStoreV1 : IDisposable
 {
+    /// <summary>The operation that promoted an image: its ID, its kind and the epoch that it expected.</summary>
+    internal sealed record Promotion(ulong Namespace, ulong Sequence, string Kind, ulong Epoch);
+
     /// <param name="Build">The build of the program that the image was promoted on.</param>
     /// <param name="Starts">Starts with this image since the last good one.</param>
     /// <param name="Signature">Empty if nobody had to sign the image.</param>
-    internal sealed record Promoted(string Build, string Type, string Sha256, ulong Starts, string Signature)
+    /// <param name="By">Null if it is not known.</param>
+    internal sealed record Promoted(string Build, string Type, string Sha256, ulong Starts, string Signature, Promotion? By)
     {
         internal string Text => string.Create(CultureInfo.InvariantCulture,
-            $"atto-deploy-record/1\nbase\t{Build}\ntype\t{Type}\nimage\t{Sha256}\nstarts\t{Starts}\n{(Signature.Length == 0 ? "" : $"signature\t{Signature}\n")}end\n");
+            $"atto-deploy-record/1\nbase\t{Build}\ntype\t{Type}\nimage\t{Sha256}\nstarts\t{Starts}\n{(Signature.Length == 0 ? "" : $"signature\t{Signature}\n")}{(By is null ? "" : $"operation\t{By.Namespace}:{By.Sequence}\t{By.Kind}\t{By.Epoch}\n")}end\n");
     }
 
     private const long MaximumImage = 256L << 20;
@@ -74,10 +78,22 @@ internal sealed partial class AttoDeployStoreV1 : IDisposable
         }
         catch (Exception failure) when (failure is IOException or UnauthorizedAccessException) { throw new InvalidDataException(damaged.Message, failure); }
         string[] words = text.Split('\n', '\t');
+        if (words.Length is not (11 or 13 or 15 or 17) || !AttoDeployEndpointV1.Digest(words[6]) || !Number(words[8], out ulong starts)) throw damaged;
+        // The signature may be missing, and so may the operation.
+        string signature = words[9] == "signature" ? words[10] : "";
+        string[] by = words[(signature.Length == 0 ? 9 : 11)..];
+        Promotion? promotion = null;
+        if (by.Length == 6 && by[1].Split(':') is [var space, var sequence])
+        {
+            if (by[2] is not ("promote" or "canary-start") || !Number(space, out ulong first) || !Number(sequence, out ulong second) || second == 0 || !Number(by[3], out ulong epoch)) throw damaged;
+            promotion = new(first, second, by[2], epoch);
+        }
         // Only the exact bytes that WriteAsync produces are accepted.
-        return words.Length is 11 or 13 && AttoDeployEndpointV1.Digest(words[6]) && ulong.TryParse(words[8], NumberStyles.None, CultureInfo.InvariantCulture, out ulong starts) &&
-            new Promoted(words[2], words[4], words[6], starts, words.Length == 13 ? words[10] : "") is var record && record.Text == text ? record : throw damaged;
+        var record = new Promoted(words[2], words[4], words[6], starts, signature, promotion);
+        return record.Text == text ? record : throw damaged;
     }
+
+    private static bool Number(string text, out ulong value) => ulong.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out value);
 
     internal async Task WriteAsync(string cohort, Promoted record)
     {
