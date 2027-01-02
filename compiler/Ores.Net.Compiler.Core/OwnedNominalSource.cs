@@ -2845,6 +2845,7 @@ public static partial class OresStructuredParser
             {
                 if (!binding.DeclaredOwner) throw Error("OWNERSHIP", "replacement requires an owning local");
                 if (binding.Pending && MustFinish(place.Type)) throw Unused(MustUse(place.Type)!);
+                foreach ((_, HashSet<Binding> replaced) in tryScopes) replaced.Add(binding);
                 string replacement = ReplaceLocal(place, value);
                 binding.Own();
                 binding.SelectedValueLive = true;

@@ -398,7 +398,7 @@ public static partial class OresStructuredParser
 
         // The first scope of each `try` body around this place that catches every error.
         // The code after the catch sees what is outside.
-        private readonly List<int> tryScopes = [];
+        private readonly List<(int Scope, HashSet<Binding> Replaced)> tryScopes = [];
 
         private bool CatchesErrors(int body)
         {
@@ -418,11 +418,13 @@ public static partial class OresStructuredParser
         }
 
         // An exception may leave a thread handle behind, but not a conversation. What the code
-        // after a catch can still see may be finished there. No catch stops a `raise!`.
+        // after a catch can still see may be finished there, unless the body replaced it: to the
+        // catch, its old value has moved. No catch stops a `raise!`.
         private void RequireFinished(bool raises)
         {
             if (protocolParts.Count == 0 || InProtocolCode) return;
-            foreach (Binding binding in scopes.Skip(raises ? 0 : tryScopes.LastOrDefault()).SelectMany(scope => scope.Values))
+            (int outside, HashSet<Binding>? replaced) = raises ? default : tryScopes.LastOrDefault();
+            foreach (Binding binding in scopes.Skip(outside).SelectMany(scope => scope.Values).Concat(replaced ?? []))
                 if (binding.Pending && binding.DeclaredOwner && MustFinish(binding.Type))
                     throw Error("PROTOCOL", $"{MustUse(binding.Type)} before the exception, and `{binding.Name}` is not");
         }

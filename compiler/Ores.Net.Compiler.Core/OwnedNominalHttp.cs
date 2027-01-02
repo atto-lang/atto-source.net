@@ -825,7 +825,7 @@ public static partial class OresStructuredParser
             borrowObserver?.TryStart(scopes.Count - 1);
             bool successReturns;
             int outerTries = tryScopes.Count;
-            if (CatchesErrors(index)) tryScopes.Add(scopes.Count - 1);
+            if (CatchesErrors(index)) tryScopes.Add((scopes.Count - 1, []));
             try { successReturns = Statements(indentation + 1, "}"); }
             catch { exceptionalFlows.Remove(interrupted); throw; }
             finally { exceptionalFlows.Remove(before); tryScopes.RemoveRange(outerTries, tryScopes.Count - outerTries); }
