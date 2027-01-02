@@ -1,12 +1,6 @@
 name: Root Task-i64 canonical forward-port guest
 on:
-  pull_request:
-    paths:
-      - 'compiler/**'
-      - 'runtime/**'
-      - 'host/**'
-      - 'ci/test-root-task-forward-port.sh'
-      - '.github/workflows/root-task-forward-port.yml'
+  workflow_call: # from other-systems-nightly.yml
   workflow_dispatch:
 permissions:
   contents: read

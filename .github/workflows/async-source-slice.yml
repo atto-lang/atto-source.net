@@ -1,18 +1,8 @@
 name: Async Task/Future source slice (exploratory NativeAOT)
 
 on:
-  push:
-    branches: ['interop/async-source-slice-20261027']
-  pull_request:
-    paths:
-      - 'runtime/Ores.Net.Runtime/OresTaskScope.cs'
-      - 'compiler/Ores.Net.Compiler/**'
-      - 'compiler/Ores.Net.Compiler.Core/OresAsyncSourceSlice.cs'
-      - 'verification/Ores.Net.Tests/**'
-      - 'verification/assert-async-source-slice.ps1'
-      - 'docs/ASYNC_TASK_SOURCE_SLICE_*.md'
-      - 'runtime/Ores.Net.Runtime/SelectContinuationFence.cs'
-      - '.github/workflows/async-source-slice.yml'
+  workflow_call: # from other-systems-nightly.yml
+  workflow_dispatch:
 
 permissions:
   contents: read

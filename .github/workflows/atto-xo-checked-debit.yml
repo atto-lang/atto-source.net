@@ -1,16 +1,7 @@
 name: Atto-XO checked debit CIL and native guest
 
 on:
-  pull_request:
-    paths:
-      - 'compiler/**'
-      - 'runtime/**'
-      - 'host/**'
-      - 'scripts/publish-macos.sh'
-      - 'verification/assert-macos-native-release.sh'
-      - 'contracts/atto-xo-checked-debit-v1/**'
-      - 'ci/test-atto-xo-checked-debit.sh'
-      - '.github/workflows/atto-xo-checked-debit.yml'
+  workflow_call: # from other-systems-nightly.yml
   workflow_dispatch:
 
 permissions:

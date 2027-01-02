@@ -1,13 +1,6 @@
 name: Frozen package and task integration guest
 on:
-  pull_request:
-    paths:
-      - 'compiler/**'
-      - 'runtime/**'
-      - 'host/**'
-      - 'ci/test-frozen-task-integration.sh'
-      - 'verification/frozen-package-cli-fixtures.py'
-      - '.github/workflows/frozen-task-integration.yml'
+  workflow_call: # from other-systems-nightly.yml
   workflow_dispatch:
 permissions:
   contents: read
