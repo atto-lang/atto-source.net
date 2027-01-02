@@ -436,7 +436,7 @@ internal static class Checks
         // After a reply there is room again, every time.
         for (var i = 0; i < 20; i++)
         {
-            Is(await host.Service.CommitAsync($"u-{i}", Transfer(ada, eve, 1), Transfer(eve, ada, 1)), Status.Fault, 2, "SAME_ACTOR_TWICE");
+            Is(await host.Service.CommitAsync($"u-{i}", [.. Transfer(ada, eve, 1), .. Transfer(eve, ada, 1)]), Status.Fault, 2, "SAME_ACTOR_TWICE");
             Is(await host.Service.CommitAsync($"v-{i}", i % 2 == 0 ? Transfer(ada, eve, 1) : Transfer(eve, ada, 1)), Status.Committed, duplicate: false);
             var all = new[] { ada, eve }.SelectMany(account => Enumerable.Range(0, 3).Select(n => account.SubmitAsync($"{n}-{i}", Deposit(1)))).ToArray();
             foreach (var one in all) That((await one).Status == Status.Committed, "one runs, and two wait");
