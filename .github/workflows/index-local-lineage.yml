@@ -4,7 +4,7 @@ on:
     paths:
       - 'compiler/**'
       - 'verification/index-local-lineage-model.mjs'
-      - 'verification/test-index-local-lineage.py'
+      - 'tools/index-lineage-check/**'
       - '.github/workflows/index-local-lineage.yml'
   workflow_dispatch:
 permissions:
@@ -36,7 +36,9 @@ jobs:
           test -z "$(git status --porcelain --untracked-files=all)"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           dotnet build compiler/Ores.Net.Compiler/Ores.Net.Compiler.csproj -c Release
-          python3 verification/test-index-local-lineage.py compiler/Ores.Net.Compiler/bin/Release/net10.0/linux-x64/oresnet.dll
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/index-lineage-check"
+          cargo test --locked --manifest-path tools/index-lineage-check/Cargo.toml
+          cargo run --release --locked --manifest-path tools/index-lineage-check/Cargo.toml -- compiler/Ores.Net.Compiler/bin/Release/net10.0/linux-x64/oresnet.dll
           node verification/index-local-lineage-model.mjs
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           git diff --exit-code HEAD --
