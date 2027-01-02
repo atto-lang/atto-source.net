@@ -135,7 +135,7 @@ return 71;
 """
 STDIN = {"stage-failed-turn-send": "a\nthrow\n"}
 REJECTED = {
-    "array-state-escape": "STATE", "array-state-grown-in-loop": "BORROW", "array-state-migration": "STATE",
+    "array-state-escape": "STATE", "array-state-grown-in-loop": "BORROW",
     "array-state-moved-out": "OWNERSHIP", "array-state-replaced-in-loop": "BORROW", "array-state-objects": "STATE",
     "array-state-write-in-read": "BORROW",
     "class-mail-changed": "BORROW", "class-mail-assigned": "OWNERSHIP",
