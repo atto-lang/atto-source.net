@@ -369,7 +369,7 @@ public static partial class OresStructuredParser
                     Expect(")");
                 }
                 Expect(","); Expect("restart"); Expect(":"); Expect("#");
-                int allowed = Take("temporary") ? 0 : Take("transient") ? limit :
+                int allowed = Take("temporary") ? -1 : Take("transient") ? limit :
                     throw Error("ACTOR", "E_SUPERVISOR_CHILD: unsupported restart mode");
                 Expect(")"); Expect(";");
                 if (name == supervisorName || supervisedChildren.Count >= 256 ||
@@ -407,7 +407,14 @@ public static partial class OresStructuredParser
 
         private Value SupervisorChild()
         {
-            Expect("."); Expect("child"); Expect("(");
+            Expect(".");
+            if (Take("is_failed"))
+            {
+                if (method is null || !IsSupervisorMain(method) || !Take("(") || !Take(")"))
+                    throw Error("ACTOR", "E_SUPERVISOR: is_failed takes no arguments in main");
+                return new Value(Bool, Access.Value, "__restartBudget.IsFailed");
+            }
+            Expect("child"); Expect("(");
             if (method is null || !IsSupervisorMain(method) || !Current.Text.StartsWith('"'))
                 throw Error("ACTOR", "E_SUPERVISOR_CHILD: expected direct child literal in main");
             string name = ReadTextLiteral()[1..^1];
