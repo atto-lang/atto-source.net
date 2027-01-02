@@ -3,8 +3,8 @@ using System.Runtime.Loader;
 using System.Text.RegularExpressions;
 using Ores.Net.Compiler;
 
-/// <summary>int, i64 and int64 are one type with no import; other sized names
-/// are reserved and refused by name, never widened.</summary>
+/// <summary>int, i64 and int64 are one type with no import; i32 and int32 share checked local arithmetic.
+/// Other sized names and unverified ABIs remain reserved.</summary>
 internal static class PreludeWidthTests
 {
     private static readonly string[] Same = ["int", "i64", "int64"];
@@ -37,7 +37,27 @@ internal static class PreludeWidthTests
             var canonical = name.Replace("uint", "u", StringComparison.Ordinal)
                 .Replace("int", "i", StringComparison.Ordinal);
             var expected = $"E_CORE_TYPE_LOWERING_UNSUPPORTED: core/primitive/{canonical} ";
-            Deny($"{Keep}fnc main(): int {{ val {name} n = 42; return keep(42); }}", expected);
+            if (canonical == "i32")
+            {
+                Check($"{Keep}fnc main(): int {{ val {name} n = 40; return n + 2; }}");
+                Check($"{Keep}fnc main(): int {{ let n: {name} = -2147483648; set n <- n + 2147483647; return n + 43; }}");
+                Check($"{Keep}fnc main(): int {{ val {name} n = 2147483647; return n - 2147483605; }}");
+                foreach (string bad in new[] { "2147483648", "-2147483649", "2147483647 + 1 - 1" })
+                    Deny($"{Keep}fnc main(): int {{ val {name} n = {bad}; return n; }}", "E_I32_RANGE");
+                DenyAny($"{Keep}fnc main(): int {{ val {name} n = true; return n; }}");
+                DenyAny($"{Keep}fnc main(): int {{ let {name} n = 1; set n <- 2147483648; return n; }}");
+                foreach (string body in new[] {
+                    $"let {name} n = 2147483647; set n <- n + 1; return n;",
+                    $"val {name} n = -2147483648; return -n;",
+                    $"val {name} n = -2147483648; return n - 1;",
+                    $"val {name} n = 50000; return n * n;",
+                    $"val {name} n = 2147483647; val x = n; return x + 1 - 1;"
+                })
+                    if (Execute($"{Keep}fnc main(): int {{ {body} }}") is not OverflowException)
+                        throw new Exception("Missing int32 overflow for " + body);
+            }
+            else
+                Deny($"{Keep}fnc main(): int {{ val {name} n = 42; return keep(42); }}", expected);
             Deny($"fnc id({name} n): int {{ return 42; }} fnc main(): int {{ return 42; }}", expected);
             Deny($"fnc id(): {name} {{ return 42; }} fnc main(): int {{ return 42; }}", expected);
             Deny($"{Keep}fnc main(): int {{ val int {name} = 42; return keep(42); }}", expected);
