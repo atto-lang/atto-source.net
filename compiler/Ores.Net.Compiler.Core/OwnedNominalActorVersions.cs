@@ -127,8 +127,8 @@ public static partial class OresStructuredParser
             Line(0, "}");
         }
 
-        private string DecodeOption(NominalType type, string text) => $"GuestCells.Decode<{TypeCode(type)}>({text}, {CellReader(type)})";
-        private string EncodeOption(NominalType type, string code) => $"GuestCells.Encode<{TypeCode(type)}>({code}, {CellWriter(type)})";
+        private string DecodeOption(NominalType type, string text) => $"GuestStateCells.Decode<{TypeCode(type)}>({text}, {CellReader(type)})";
+        private string EncodeOption(NominalType type, string code) => $"GuestStateCells.Encode<{TypeCode(type)}>({code}, {CellWriter(type)})";
 
         private string StoredCode(NominalType type, string code) => type == Int || type == Text ? code : type == Double ? DoubleBits(code) : type == Bool ? $"({code} ? 1L : 0L)" :
             type.Option ? EncodeOption(type, code) : type.ActorReference ? code + ".Id" : EnumOf(type).Plain ? code + ".Tag" : code + ".Encode()";

@@ -525,6 +525,12 @@ public static partial class OresStructuredParser
                         cells = cells[length..];
                         return value;
                     }
+                }
+                """);
+            if (storesOptions) output.AppendLine("""
+
+                internal static class GuestStateCells
+                {
                     internal static string Encode<T>(T value, Action<StringBuilder, T> write)
                     {
                         var cells = new StringBuilder();

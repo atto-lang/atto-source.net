@@ -108,6 +108,10 @@ internal static class GeneralActorMigrationBlockTests
             }
             """);
         Refused(Held, "upgrade from (int count) as |old, s| -> { s.held = Some(helper(old.count)); s.sink = None; }", "E_UPGRADE_MIGRATE_IMPURE");
+        // Only the version before it has an Option.
+        Accepted("let int total = 0;", """
+            upgrade from (Option<int> held) as |old, s| -> { s.total = match old.held over on Some(v) -> v, on None -> 0 end; }
+            """);
 
         // No literal names an actor, and only a general actor has a number to store.
         Refused("let Link link = Link.To { sink: 1, tries: 1 };", "", "NET_NOMINAL_INIT");
