@@ -391,6 +391,22 @@ def main():
   </ItemGroup>
 </Project>"""))
         publish_guest("panic-bypasses-catch", expected_exit=None)
+
+        # The historical path surface forwards to the embedded common-source unit.
+        compatibility_fixture = repo / "tests/fixtures/path_sync_telemetry_policy_v1.atto"
+        result = subprocess.run(
+            [args.dotnet, "run", "--project", str(compiler), "-c", "Release",
+             "--no-build", "--", "emit-owned-nominal-modules-csharp",
+             str(compatibility_fixture), "--root", str(repo), "--out", str(generated)],
+            capture_output=True, text=True, timeout=45)
+        assert result.returncode == 0, result.stderr
+        receipt = json.loads(result.stdout)
+        canonical = repo / "stdlib/alloc/path_lexical.atto"
+        assert any(record["path"] == "@atto.alloc/path_lexical.atto" and
+                   record["sha256"] == hashlib.sha256(canonical.read_bytes()).hexdigest()
+                   for record in receipt["sources"]), receipt
+        publish_guest("path-sync-telemetry-compatibility", expected_exit=0)
+
         project.write_text(standalone)
 
         package = work / "package"

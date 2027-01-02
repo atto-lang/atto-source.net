@@ -4,6 +4,10 @@ on:
     branches: [combined-check]
     paths:
       - 'stdlib/path.atto'
+      - 'stdlib/alloc/path_lexical.atto'
+      - 'vendor/atto-stdlib/upstream/stdlib/alloc/path_lexical.atto'
+      - 'vendor/atto-stdlib/lock.json'
+      - 'verification/path-compatibility-source.mjs'
       - 'stdlib/sync.atto'
       - 'stdlib/telemetry.atto'
       - 'contracts/atto-std-pure-policy-parity-v1.json'
@@ -42,6 +46,8 @@ jobs:
           test -z "$(git status --porcelain --untracked-files=all)"
           for path in \
             stdlib/path.atto stdlib/sync.atto stdlib/telemetry.atto \
+            stdlib/alloc/path_lexical.atto vendor/atto-stdlib/lock.json \
+            vendor/atto-stdlib/upstream/stdlib/alloc/path_lexical.atto \
             contracts/atto-std-pure-policy-parity-v1.json \
             tests/fixtures/atto_std_pure_policy_guest_v1.atto; do
             test -f "$path"

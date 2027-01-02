@@ -1,5 +1,40 @@
 # .NET NativeAOT native Atto std/path, std/sync and std/telemetry
 
+## Shared lexical path compatibility (January 2027)
+
+The historical `stdlib/path.atto` source now delegates 20 matching
+functions and two Windows conveniences to `atto.alloc/path_lexical`.
+Its public two-argument `Path` constructor, factory, and 12 methods remain
+available. The lexical implementation is the existing byte-identical
+common-source unit, pinned to commit
+`126e079ff634f2f312c1483abc54b64e29d5da60` and tree
+`8a6d8c7a1ec1ef27f8a647668a2a1e937ef8ff9f`. Its SHA-256 is
+`361a31e041aeddf30ceeffb5407de465b5f5b8f0e8d1aa835bce0c4040e10e25`.
+
+The nominal compiler can resolve both the relative compatibility file and
+the compiler-owned lexical unit in one graph. The 65-case relative import
+fixture uses explicit module imports, including a direct legacy constructor
+check. The NativeAOT verification runner now publishes and executes this
+fixture and verifies that its graph contains the pinned lexical source.
+The 134-vector source checker also verifies the forwarding signatures and
+canonical lock bytes before evaluating the scalar policy subset.
+
+Local qualification used SDK 10.0.405 and a Release typed nominal compiler.
+The exact 65-case fixture exited 0 in both managed and macOS ARM64 NativeAOT
+execution. Its imported graph SHA-256 was
+`e57b0d685fd278dd3d04868a7564bf276990f8cf072b4922be1777e9049dddb6`.
+The pinned common-source path guest (with the compiler-owned import prefix)
+also returned 42 in both execution modes. Its graph SHA-256 was
+`883ce21c5015401acf30c87093caeef16d8de3a6475f2b5e59703c7b96f2d671`.
+These were actual generated C# guest builds, using the corresponding
+Release runtime assemblies. All 134 source-model vectors passed.
+
+The 134-case `std/path` guest and platform-specific filesystem capability
+remain separate qualification items. The older sections below record
+historical source-only evidence for the earlier implementation.
+
+## Historical implementation and evidence
+
 This backend owns its own `.atto` modules `stdlib/path.atto`,
 `stdlib/sync.atto` and `stdlib/telemetry.atto`. These are deliberately
 independent of the Java and LLVM files. The lexical path parser accepts

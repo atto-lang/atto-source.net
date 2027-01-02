@@ -4,6 +4,10 @@ on:
     branches: [combined-check]
     paths:
       - 'stdlib/path.atto'
+      - 'stdlib/alloc/path_lexical.atto'
+      - 'vendor/atto-stdlib/upstream/stdlib/alloc/path_lexical.atto'
+      - 'vendor/atto-stdlib/lock.json'
+      - 'verification/path-compatibility-source.mjs'
       - 'stdlib/sync.atto'
       - 'stdlib/telemetry.atto'
       - 'tests/fixtures/path_sync_telemetry_policy_v1.atto'
@@ -43,7 +47,7 @@ jobs:
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '22'
-      - name: Execute 65-case fixture coverage and five mutation negatives
+      - name: Execute 65-case fixture coverage and six mutation negatives
         run: |
           set -euo pipefail
           node verification/atto-std-path-sync-telemetry-source-audit.mjs --self-test

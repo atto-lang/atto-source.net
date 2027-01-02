@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import { readFileSync, lstatSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { runInNewContext } from "node:vm";
+import { readPinnedPath, verifyPathForwarders } from "./path-compatibility-source.mjs";
 
 if (process.env.ATTO_REQUIRE_COMPILER_GUEST === "1" ||
     process.env.ATTO_REQUIRE_NATIVE_GUEST === "1") {
@@ -37,6 +38,9 @@ assert.deepEqual(Object.keys(contract.api).sort(), ["path","sync","telemetry"]);
 assert.equal(Object.values(contract.api).reduce((n, f) => n + Object.keys(f).length,0),28);
 const files = Object.fromEntries(Object.keys(contract.api).map(
   key => [key,strictSource("stdlib/" + key + ".atto")]));
+const compatibility = files.path.text;
+files.path = { text: readPinnedPath() };
+verifyPathForwarders(compatibility, files.path.text);
 const deps = {
   path: ["is_separator","is_ascii_letter"],
   sync: ["mutex_acquire_admissible","mutex_queue_admissible",
@@ -116,7 +120,10 @@ test("all 28 backend-native Atto policy APIs match the 134 shared source vectors
   console.log("ATTO_STD_134_SOURCE_MODEL_ONLY|guest=NOT_EXECUTED" +
     "|contract_blob=" + pinnedBlob);
 });
-test("five negative mutants cannot receive a source-model PASS",()=>{
+test("six negative mutants cannot receive a source-model PASS",()=>{
+  assert.throws(() => verifyPathForwarders(compatibility.replace(
+    "return lexical.is_separator(scalar, windows);", "return false;"), files.path.text),
+    "broken compatibility forwarding");
   const mutated = (module,before,after) => {
     assert.ok(files[module].text.includes(before),"mutation anchor must exist");
     return { ...files,
