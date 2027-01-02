@@ -886,22 +886,29 @@ internal static partial class Checks
         Same(Outputs("a", "a"), h.Of("k" + (keys - 1)), "the last key");
     }
 
+    /// <summary>The sender goes on until the shards have moved often enough, so a slow mover has time for it.</summary>
     private static async Task NothingIsLostRepeatedOrReorderedWhileShardsMoveAsync()
     {
         await using var h = await Host.OpenAsync(NewFile(), V1, V2);
         var keys = Enumerable.Range(0, 8).Select(i => "key-" + i).ToArray();
-        var texts = Enumerable.Range(1, 12).Select(n => n % 4 == 0 ? "wait" : "t" + n).ToArray();
-        var (moves, clock) = (0, Stopwatch.StartNew());
-        bool Late() => clock.Elapsed > TimeSpan.FromSeconds(100);
-        var sent = 0; // to each key
-        // It goes on until shards have moved often enough, however slow the machine is.
+        const int each = 12, enoughMoves = 11;
+        var (sent, moves) = (0, 0);
+        static string TextOf(int n) => n % 4 == 0 ? "wait" : "t" + n;
+        var clock = Stopwatch.StartNew();
+        int Unanswered() => Volatile.Read(ref sent) - h.Out.Count / 3;
+        bool MoreMoves() => Volatile.Read(ref moves) < enoughMoves && clock.Elapsed < TimeSpan.FromSeconds(60);
         var sender = Task.Run(async () => {
-            for (var n = 0; n < texts.Length || Volatile.Read(ref moves) <= 10 && !Late(); n++) {
-                foreach (var key in keys) await h.TellAsync(key, n, texts[n % texts.Length]);
-                Volatile.Write(ref sent, n + 1);
+            for (var n = 1; n <= each || MoreMoves(); n++) {
+                // Enough to keep the actors busy, and not more than they can answer.
+                while (n > each && Unanswered() > 2 * keys.Length && MoreMoves()) await Task.Delay(1);
+                foreach (var key in keys) {
+                    await h.TellAsync(key, n - 1, TextOf(n));
+                    Interlocked.Increment(ref sent);
+                }
             }
         });
-        bool Done() => sender.IsCompleted && h.Out.Count >= keys.Length * sent * 3 || Late();
+        bool Done() => sender.IsCompleted && h.Out.Count >= sent * 3
+            || clock.Elapsed > TimeSpan.FromSeconds(100) || sender.IsFaulted;
         var carriers = Enumerable.Range(0, 2).Select(_ => Task.Run(async () => { while (!Done()) for (var s = 0; s < 4; s++) await h.Table.DispatchNextAsync(s); })).ToArray();
         for (var i = 0; !Done(); i++) {
             var (_, owner, epoch, _) = h.Table.Placement(i % 4);
@@ -910,9 +917,10 @@ internal static partial class Checks
             await Task.Delay(3);
         }
         await Task.WhenAll([sender, .. carriers]).WaitAsync(TimeSpan.FromSeconds(60));
-        var all = Enumerable.Range(0, sent).Select(n => texts[n % texts.Length]).ToArray();
-        foreach (var key in keys) Same(Outputs(all), h.Of(key), key);
-        Require(moves > 10, "shards moved while busy: " + moves);
+        var texts = Enumerable.Range(1, sent / keys.Length).Select(TextOf).ToArray();
+        Require(texts.Length >= each, "messages for each key: " + texts.Length);
+        foreach (var key in keys) Same(Outputs(texts), h.Of(key), key);
+        Require(moves >= enoughMoves, "shards moved while busy: " + moves);
     }
 
     /// <summary>
