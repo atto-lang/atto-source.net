@@ -99,7 +99,7 @@ public sealed unsafe partial class AttoSqliteActorStoreV1 : IAttoDurableActorSto
 {
     private const int MaxPayloadBytes = 16 * 1024 * 1024;
     private const string Key = "tenant=?1 AND workflow=?2 AND run=?3 AND node=?4";
-    private const int Row = 100, Done = 101, ReadWriteCreate = 6, FullMutex = 0x10000;
+    private const int Row = 100, Done = 101, Busy = 5, Waits = 25_000, ReadWriteCreate = 6, FullMutex = 0x10000;
     private static readonly UTF8Encoding Utf8 = new(false, true);
 
     private readonly object _gate = new();
@@ -112,7 +112,7 @@ public sealed unsafe partial class AttoSqliteActorStoreV1 : IAttoDurableActorSto
         try {
             if (status != 0) throw Failure("open");
             _ = Native.BusyHandler(_db, &Wait, IntPtr.Zero);
-            Execute("PRAGMA journal_mode=WAL");
+            UseLog();
             Execute("PRAGMA synchronous=FULL");
             Execute("PRAGMA fullfsync=ON"); // macOS: a plain fsync may stay in the drive's cache
             Execute("PRAGMA foreign_keys=ON");
@@ -159,6 +159,21 @@ public sealed unsafe partial class AttoSqliteActorStoreV1 : IAttoDurableActorSto
     }
 
     /// <summary>
+    /// A new file gets its write-ahead log. While another process does the same, SQLite says that
+    /// the file is locked and does not ask <see cref="Wait"/>, so this tries again for as long.
+    /// </summary>
+    private void UseLog()
+    {
+        for (var times = 0; ; times++) {
+            try {
+                Execute("PRAGMA journal_mode=WAL");
+                return;
+            }
+            catch (InvalidOperationException) when ((Native.ErrorCode(_db) & 0xff) == Busy && times < Waits) { _ = Native.Sleep(1); }
+        }
+    }
+
+    /// <summary>
     /// Another connection is writing. SQLite's own waits grow to 100 ms. A process that saves one message
     /// after the other leaves the file free for much less than that in between, so the others would hardly
     /// ever get it. This gives up after about 30 seconds.
@@ -166,7 +181,7 @@ public sealed unsafe partial class AttoSqliteActorStoreV1 : IAttoDurableActorSto
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     private static int Wait(IntPtr _, int times)
     {
-        if (times >= 25_000) return 0;
+        if (times >= Waits) return 0;
         _ = Native.Sleep(1);
         return 1;
     }
@@ -478,6 +493,8 @@ public sealed unsafe partial class AttoSqliteActorStoreV1 : IAttoDurableActorSto
         internal static partial int Close(IntPtr database);
         [LibraryImport(Library, EntryPoint = "sqlite3_errmsg")]
         internal static partial IntPtr ErrorMessage(IntPtr database);
+        [LibraryImport(Library, EntryPoint = "sqlite3_errcode")]
+        internal static partial int ErrorCode(IntPtr database);
         [LibraryImport(Library, EntryPoint = "sqlite3_busy_handler")]
         internal static partial int BusyHandler(IntPtr database, delegate* unmanaged[Cdecl]<IntPtr, int, int> handler, IntPtr context);
         [LibraryImport(Library, EntryPoint = "sqlite3_sleep")]

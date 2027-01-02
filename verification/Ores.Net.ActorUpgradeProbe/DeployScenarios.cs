@@ -31,7 +31,7 @@ internal sealed class Operator(App app, string socket, Func<string, string> imag
 
     internal static bool HasCommand => Command is not null;
 
-    private static async Task<(int Code, string Text)> Run(string[] arguments, string? directory = null)
+    internal static async Task<(int Code, string Text)> Run(string[] arguments, string? directory = null)
     {
         var start = new ProcessStartInfo(Command!, arguments) { RedirectStandardOutput = true, RedirectStandardError = true };
         if (directory is not null) start.Environment["ATTO_DEPLOY_DIR"] = directory;
@@ -516,8 +516,61 @@ internal static class DeployScenarios
         finally { Directory.Delete(work, recursive: true); }
     }
 
+    private static async Task ReleasesASource(Operator app)
+    {
+        string Source(string name) => Path.GetFullPath(Path.Combine(app.Image(name), "..", "..", "source", name, "program.atto"));
+        async Task<string> Command(int code, params string[] rest)
+        {
+            var (actual, text) = await Operator.Run([.. rest, "--compiler", "atto-net", "--socket", app.Socket]);
+            Same(actual, code, $"{string.Join(' ', rest)}\n{text}\nexit status");
+            return text;
+        }
+        Same(await app.Work(), All("v1"), "before");
+        string text = await Command(0, "changed", "--source", Source("crew-v2"));
+        Same(text.Contains("changed\tWorker") && text.Contains("main\tunchanged"), true, text);
+        await Command(0, "release", "--from", Source("crew"), "--source", Source("crew-v2"));
+        Same(await app.Work(), All("v2"), "after");
+        text = await Command(0, "changed", "--source", Source("crew-v2"));
+        Same(text.Contains("unchanged\tWorker") && text.Contains("unchanged\tLate"), true, text);
+        // The way back is a release of the old source. Nothing else is left to do after it.
+        await Command(0, "release", "--from", Source("crew-v2"), "--source", Source("crew"));
+        Same(await app.Work(), All("v1"), "back");
+        await app.App.Finish();
+    }
+
+    // Always what the compiler prints for the source that the version was built from.
+    private static async Task TellsItsCode(Operator app, string program, string next, string changing, string other)
+    {
+        string Printed(string name, string of) => File.ReadLines(Path.GetFullPath(Path.Combine(app.Image(name), "..", "..", name + ".code")))
+            .Single(line => line.StartsWith(of + "\t", StringComparison.Ordinal))[(of.Length + 1)..];
+        string main = Printed(program, "main"), before = Printed(program, "actor\t" + changing), after = Printed(next, "actor\t" + changing), kept = Printed(program, "actor\t" + other);
+        Same(before == after, false, "the new version has other code");
+        async Task Is(string changed, string what)
+        {
+            Same((await app.Ask("inspect")).Get("main_code"), main, what + ": main");
+            Same(Show(await app.Inspect(changing), "stable_code", "candidate_code"), changed, what);
+            Same(Show(await app.Inspect(other), "stable_code", "candidate_code"), kept + " -", what + ": another type");
+            Same((await app.Inspect("Broken")).ContainsKey("stable_code"), false, what + ": a target that cannot tell");
+        }
+        await Is(before + " -", "at the start");
+        await app.Stage(0, next, changing);
+        await Is($"{before} {after}", "staged");
+        await app.Deploy(0, "rollback", changing);
+        await app.Deploy(0, "abort", changing);
+        await Is(before + " -", "given up");
+        await app.Stage(0, next, changing);
+        await app.Traffic(0, "100", changing);
+        await app.Deploy(0, "promote", changing);
+        await Is(after + " -", "promoted");
+        await app.App.Kill();
+    }
+
     internal static readonly (string Name, string Program, int Drain, Func<Operator, Task> Run)[] Each =
     [
+        ("a process tells which code it runs", "crew", 30000, app => TellsItsCode(app, "crew", "crew-built", "Worker", "Late")),
+        ("a server tells which code it runs", "web", 30000, app => TellsItsCode(app, "web", "web-v2", "Counter", "Solo")),
+        // ATTO_NET names the compiler that atto-deploy runs.
+        .. Operator.HasCommand && Environment.GetEnvironmentVariable("ATTO_NET") is { Length: > 0 } ? new (string, string, int, Func<Operator, Task>)[] { ("a release builds the new source", "crew", 30000, ReleasesASource) } : [],
         ("only signed versions are taken", "crew", 30000, SignedOnly),
         .. Operator.HasCommand ? new (string, string, int, Func<Operator, Task>)[] { ("a process that restarts in the middle of a canary takes the version back from all", "crew", 30000, RestartInCanary) } : [],
         .. Crash is null ? [] : new (string, string, int, Func<Operator, Task>)[] { ("no crash while the store is written loses a version", "crew", 30000, other => Crashes(other, Crash)) },

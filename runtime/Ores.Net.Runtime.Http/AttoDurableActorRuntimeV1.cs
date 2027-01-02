@@ -74,7 +74,7 @@ public sealed class AttoDurableActorRuntimeV1 : IAsyncDisposable
             if (version.Messages is null || version.Messages.Any(message => !Scalar(message.Definition)))
                 throw Refuse("it receives a type that cannot be saved yet: only int, bool and String can");
             if (version.Fields.FirstOrDefault(field => TypeName(field.Type) is null) is { } other)
-                throw Refuse($"state field {other.Name} cannot be saved yet: only int, bool, String, enums of these, and arrays of numbers, bools and plain enums can");
+                throw Refuse($"state field {other.Name} cannot be saved yet: only int, double, bool, String, enums of these, and arrays can, if their elements have no array or payload");
             Version = version;
             _fieldTypes = [.. version.Fields.Select(field => TypeName(field.Type)!)];
             // A block may read an enum that no field of this version has.
@@ -91,7 +91,7 @@ public sealed class AttoDurableActorRuntimeV1 : IAsyncDisposable
         /// <summary>A type as a descriptor has it, or null if its values cannot be saved.</summary>
         private string? TypeName(string definition)
         {
-            if (Scalar(definition)) return definition;
+            if (definition == "double" || Scalar(definition)) return definition;
             if (AttoDurableTypeV1.Of(definition) is not { } known) return null;
             return _types.TryAdd(known.Name, known) || _types[known.Name].Definition == known.Definition ? known.Name : null;
         }
@@ -126,10 +126,13 @@ public sealed class AttoDurableActorRuntimeV1 : IAsyncDisposable
                 Version.Resume, Version.Restart, [], []);
 
         internal AttoDurableFieldV1[] FieldsOf(object?[] values) => values.Select((value, i) => new AttoDurableFieldV1(Version.Fields[i].Name,
-            _types.TryGetValue(_fieldTypes[i], out var known) ? known.Value(value!) : _fieldTypes[i] == "bool" ? (long)value! != 0 : value!)).ToArray();
+            _types.TryGetValue(_fieldTypes[i], out var known) ? known.Value(value!) : _fieldTypes[i] switch {
+                "bool" => (long)value! != 0, "double" => BitConverter.Int64BitsToDouble((long)value!), _ => value!
+            })).ToArray();
 
         internal object?[] Kept(AttoDurableFieldV1[] fields) => fields.Select(field => field.Value switch {
             bool flag => flag ? 1L : 0L,
+            double number => BitConverter.DoubleToInt64Bits(number),
             AttoDurableEnumV1 one => one.Type.Kept(one),
             AttoDurableArrayV1 array => array.Type.Kept(array),
             _ => field.Value
