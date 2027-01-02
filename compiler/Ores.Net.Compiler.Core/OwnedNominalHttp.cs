@@ -743,6 +743,7 @@ public static partial class OresStructuredParser
             {
                 borrowObserver?.EndLoan(loan, Current.Offset);
                 loan.Borrower!.Live = false;
+                loan.Borrower.LoanExpired = true;
             }
         }
 

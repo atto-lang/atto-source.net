@@ -127,6 +127,7 @@ public static partial class OresStructuredParser
                     continue;
                 borrowObserver?.EndLoan(loan, Current.Offset);
                 borrower.Live = false;
+                borrower.LoanExpired = true;
             }
         }
     }

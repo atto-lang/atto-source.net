@@ -115,6 +115,10 @@ start counter-serial counter 's/define actor/define serial actor/'
 start lists lists
 start lists-next lists 's/"one"/"two"/'
 # The columns are other ones now, so the old elements do not fit.
+start lists-moved lists 's/"one"/"three"/; s/s\.seen/s.numbers/g; s/s\.rows/s.items/g; s/s\.words/s.texts/g' \
+  's/^  state {.*/  state { let Array<String> texts = new Array<String>(); let int extra = 5; let Array<int> numbers = new Array<int>(); let Array<bool> flags = new Array<bool>(); let InvertedArray<Row> items = new InvertedArray<Row>(); }\n  upgrade from (Array<int> seen, InvertedArray<Row> rows, Array<String> words) as |old, s| -> { s.numbers = take! old.seen; s.items = take! old.rows; s.texts = copy! old.words; }\n  downgrade to (Array<int> seen, InvertedArray<Row> rows, Array<String> words) as |cur, s| -> { s.seen = take! cur.numbers; s.rows = take! cur.items; s.words = take! cur.texts; drop! cur.extra; drop! cur.flags; }/'
+start lists-fails lists 's/"one"/"four"/' 's/^  state { \(.*\) }/  state { \1 let int extra = 1; }\n  upgrade from (Array<int> seen, InvertedArray<Row> rows, Array<String> words) as |old, s| -> { s.extra = Integer.div_trunc(1, 1 - 1); }/'
+start lists-empty lists 's/"one"/"five"/' 's/^  state {.*/&\n  upgrade from (Array<int> seen, InvertedArray<Row> rows, Array<String> words, Array<int> extra) as |old, s| -> { s.seen = new Array<int>(); s.rows = new InvertedArray<Row>(); s.words = new Array<String>(); drop! old.seen; drop! old.rows; drop! old.words; drop! old.extra; }/'
 start lists-row lists 's/pub let bool even;/pub let bool odd;/; s/self\.even/self.odd/; s/row\.even/row.odd/'
 start lists-words lists 's/let Array<String> words = new Array<String>/let Array<int> words = new Array<int>/; s/words\.add(.*/words.add(1);/; s/words\.set(0, "lost")/words.set(0, 9)/; s/s\.words\[i\] neq "word " + to_string(i + 1)/s.words[i] neq 1/; s/WRONG " + s\.words\[i\]/WRONG"/'
 start lists-more lists 's/let Array<int> seen = [^;]*;/& let Array<int> extra = new Array<int>();/'

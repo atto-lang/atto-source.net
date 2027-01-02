@@ -30,9 +30,19 @@ public static partial class OresStructuredParser
         /// <summary>At <c>try</c>, which before a channel word is one attempt at it.</summary>
         private bool AtTryBlock => Current.Text == "try" && !ChannelWord(tokens[index + 1].Text);
 
+        private FormatException TwoChannelWords(string hint = "") =>
+            Error("TRY", "E_CHANNEL_WORD: only one of do, nb and try can stand before a channel operation" + hint);
+
+        /// <summary>After <c>try</c>: <c>try nb readch ch</c> is no body that starts a read.</summary>
+        private void RefuseSecondChannelWord()
+        {
+            if (Current.Text is "nb" or "nb!" && tokens[index + 1].Text is "readch" or "writech") throw TwoChannelWords();
+        }
+
         /// <summary>After <c>do try</c>.</summary>
         private void RequireTryBody()
         {
+            RefuseSecondChannelWord();
             if (ChannelWord(Current.Text))
                 throw TryError($"'try {Current.Text}' is one attempt that does not wait; begin the body with 'do {Current.Text}'");
             if (Current.Text == "{") throw TryError("'do try' takes no braces; write 'do try … end'");
@@ -61,6 +71,7 @@ public static partial class OresStructuredParser
         /// <summary>After <c>try</c>, where a value is expected.</summary>
         private Value ReadTryValue(int start, bool returned)
         {
+            RefuseSecondChannelWord();
             if (Current.Text == "{") throw TryError("'try { … }' is a statement and gives no value; write 'try … end'");
             if (inStateGuard) throw TryError("a try value cannot stand inside critical state code; compute it before");
             borrowObserver?.Unavailable("a try value requires its typed exception graph");
