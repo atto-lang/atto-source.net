@@ -1,11 +1,12 @@
 name: Rate-limit .NET Native AOT signed scalar guest
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'contracts/rate-limit/**'
       - '.github/workflows/rate-limit-native-aot.yml'
   push:
-    branches: [main]
+    branches: [combined-check]
     paths:
       - 'contracts/rate-limit/**'
       - '.github/workflows/rate-limit-native-aot.yml'

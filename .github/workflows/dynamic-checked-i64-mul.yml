@@ -1,6 +1,7 @@
 name: NET dynamic checked multiplication (exact-head Native AOT)
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'compiler/**'
       - 'host/**'

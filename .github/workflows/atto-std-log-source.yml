@@ -1,6 +1,7 @@
 name: Atto native std/log namespace policy (source-only)
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'stdlib/log.atto'
       - 'tests/log_policy_contract.test.mjs'

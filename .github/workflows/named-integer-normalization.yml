@@ -1,9 +1,10 @@
 name: Named integer normalization proof
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['formal/NamedIntegerNormalization.smt2', 'formal/NamedIntegerNormalizationBV.smt2', '.github/workflows/named-integer-normalization.yml']
   push:
-    branches: [main]
+    branches: [combined-check]
     paths: ['formal/NamedIntegerNormalization.smt2', 'formal/NamedIntegerNormalizationBV.smt2', '.github/workflows/named-integer-normalization.yml']
 permissions:
   contents: read

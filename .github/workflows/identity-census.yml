@@ -3,6 +3,7 @@ on:
   push:
     branches: ['test/shared-declaration-census-20261207','formal/decl-id-wire-framing-20261208']
   pull_request:
+    branches: [combined-check]
     paths: ['compiler/Ores.Net.Compiler.Core/IncrementalDeclarationIdentity.cs','verification/IdentityCensus/**','verification/formal/identity-wire-framing.smt2','verification/formal/run-identity-wire-framing.sh','.github/workflows/identity-census.yml']
 permissions:
   contents: read

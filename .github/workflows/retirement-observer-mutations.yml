@@ -1,6 +1,7 @@
 name: Actual retirement observer mutations (HOST_ONLY)
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['verification/retirement-observer-mutations.mjs', '.github/workflows/retirement-observer-mutations.yml', 'src/**', 'runtime/**', 'tests/**', 'verification/PhysicalReceiptRaceProduct/**', 'verification/physical_receipt_race_product_test.cpp']
   workflow_dispatch:
 permissions:

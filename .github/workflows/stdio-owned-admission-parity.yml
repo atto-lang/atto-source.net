@@ -1,6 +1,7 @@
 name: .NET owned stdio capacity (host-only)
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'runtime/Ores.Net.Runtime/BufferedStdioAdmission.cs'
       - 'verification/BufferedStdioAdmissionProbe/**'

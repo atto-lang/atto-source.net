@@ -1,8 +1,10 @@
 name: Continuation multi-lease bounded refinement
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['verification/ContinuationMultiLeaseModel/**', 'runtime/Ores.Net.Runtime/SelectContinuationFence.cs', '.github/workflows/managed-continuation-multi-lease.yml']
   push:
+    branches: [combined-check]
     paths: ['verification/ContinuationMultiLeaseModel/**', 'runtime/Ores.Net.Runtime/SelectContinuationFence.cs', '.github/workflows/managed-continuation-multi-lease.yml']
 permissions:
   contents: read

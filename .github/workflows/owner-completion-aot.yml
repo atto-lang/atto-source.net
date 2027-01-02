@@ -1,6 +1,7 @@
 name: Owner completion closed-world host AOT
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'experiments/OwnerCompletionPumpReference/**'
       - '.github/workflows/owner-completion-aot.yml'

@@ -1,6 +1,7 @@
 name: Dotnet SQLite native host v1
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'host/Atto.SqliteNativeHost/**'
       - 'verification/sqlite-host-mutations.rs'

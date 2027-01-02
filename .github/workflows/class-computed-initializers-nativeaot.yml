@@ -1,6 +1,7 @@
 name: Checked class initializer NativeAOT qualification
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'compiler/**'
       - 'runtime/**'

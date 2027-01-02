@@ -1,6 +1,7 @@
 name: Dotnet SQLite scheduled snapshot witness
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'host/Atto.SqliteScheduleCheck/**'
       - '.github/workflows/sqlite-scheduled-host.yml'

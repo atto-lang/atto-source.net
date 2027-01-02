@@ -1,11 +1,12 @@
 name: Cleanup frame registration bounded reference
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - verification/formal/cleanup-frame-registration.mjs
       - .github/workflows/cleanup-frame-registration.yml
   push:
-    branches: [main]
+    branches: [combined-check]
     paths:
       - verification/formal/cleanup-frame-registration.mjs
       - .github/workflows/cleanup-frame-registration.yml

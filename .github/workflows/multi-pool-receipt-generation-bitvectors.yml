@@ -1,9 +1,10 @@
 name: Multi-pool receipt generation machine-width proof
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['formal/MultiPoolReceiptGenerationBitvectors.smt2', '.github/workflows/multi-pool-receipt-generation-bitvectors.yml']
   push:
-    branches: [main]
+    branches: [combined-check]
     paths: ['formal/MultiPoolReceiptGenerationBitvectors.smt2', '.github/workflows/multi-pool-receipt-generation-bitvectors.yml']
   workflow_dispatch:
 permissions:

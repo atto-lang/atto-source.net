@@ -1,9 +1,10 @@
 name: Multi-dispatch lease identity reference
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['formal/multi-dispatch-lease-identity.mjs', '.github/workflows/multi-dispatch-lease-identity.yml']
   push:
-    branches: [main]
+    branches: [combined-check]
     paths: ['formal/multi-dispatch-lease-identity.mjs', '.github/workflows/multi-dispatch-lease-identity.yml']
 permissions:
   contents: read

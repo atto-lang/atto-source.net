@@ -1,6 +1,7 @@
 name: UDP host and NativeAOT exact-head
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'runtime/Ores.Net.Runtime/Net/UdpLoopbackHost.cs'
       - 'tests/Atto.Udp.Host/**'

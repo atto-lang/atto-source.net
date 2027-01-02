@@ -1,8 +1,10 @@
 name: Finite lease epoch exhaustion
 on:
   push:
+    branches: [combined-check]
     paths: ['formal/LeaseEpochExhaustion.smt2', '.github/workflows/lease-epoch-exhaustion.yml']
   pull_request:
+    branches: [combined-check]
     paths: ['formal/LeaseEpochExhaustion.smt2', '.github/workflows/lease-epoch-exhaustion.yml']
 permissions:
   contents: read

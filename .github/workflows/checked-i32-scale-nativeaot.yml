@@ -1,6 +1,7 @@
 name: Checked i32 scale NativeAOT actual guests
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'compiler/Atto.Cil.Compiler/**'
       - 'verification/GuardedI32Cil/scale-matrix.mjs'

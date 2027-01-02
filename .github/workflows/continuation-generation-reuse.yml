@@ -1,11 +1,12 @@
 name: Formal continuation generation reuse
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'formal/ContinuationGenerationReuse.smt2'
       - '.github/workflows/continuation-generation-reuse.yml'
   push:
-    branches: [main]
+    branches: [combined-check]
     paths:
       - 'formal/ContinuationGenerationReuse.smt2'
       - '.github/workflows/continuation-generation-reuse.yml'

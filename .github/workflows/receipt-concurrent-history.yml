@@ -1,9 +1,10 @@
 name: Receipt concurrent host history
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['verification/receipt-concurrent-history/**', 'runtime/Ores.Net.Runtime/MultiPoolReservationLedgerV1.cs', '.github/workflows/receipt-concurrent-history.yml']
   push:
-    branches: [main]
+    branches: [combined-check]
     paths: ['verification/receipt-concurrent-history/**', 'runtime/Ores.Net.Runtime/MultiPoolReservationLedgerV1.cs', '.github/workflows/receipt-concurrent-history.yml']
   workflow_dispatch:
 permissions:

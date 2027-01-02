@@ -1,5 +1,12 @@
 # Oreslang five-backend security and private-CI parity contract
 
+> **Changed in this repository, 2 January 2027:** the `backend-private-ci-contract`
+> workflow, its checker and its test are removed. They accepted only the private
+> `ores-truffle-oreslang` repository, so they could not pass after the move to the public
+> atto-lang organization. The manifest and the guest admission harness stay. The harness
+> test now runs in `guest-capability-admission.yml`. The text below describes the setup
+> of October 2026.
+
 This document accompanies the **identical** `contracts/private-ci-security.v1.json` and
 `scripts/check_backend_private_ci_contract.py` in these five privately
 owned repositories: `oreslang-source.java`, `oreslang-source.llvm`,
