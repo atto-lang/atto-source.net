@@ -1581,7 +1581,8 @@ public static partial class OresStructuredParser
             sawArray |= tokenText is "Array" or "FixedArray";
             if (tokenText is ";" or "{" or "}") valCandidate = false;
             if (tokenText == "val") valCandidate = true;
-            sawTupleDeclaration |= previousWasConst && tokenText == "Tuple";
+            sawTupleDeclaration |= previousWasConst && tokenText == "Tuple" ||
+                valCandidate && previousToken == "=" && tokenText == "(";
             sawPatternDeclaration |= previousWasConst && tokenText == "Pattern";
             // A single bar is only a candidate union separator in a
             // standalone type declaration. Reader checks exact token usage.
@@ -2827,6 +2828,11 @@ public static partial class OresStructuredParser
         // their wrapper kind is separate from Record and struct.
         private bool StartsNamedAggregate()
         {
+            // A comma after the first scalar distinguishes a tuple from a
+            // grouped expression. The aggregate reader checks every field.
+            if (Current.Text == "val" && index + 5 < tokens.Count &&
+                tokens[index + 2].Text == "=" && tokens[index + 3].Text == "(" &&
+                tokens[index + 5].Text == ",") return true;
             if (Current.Text != "const" || index + 3 >= tokens.Count) return false;
             string kind = tokens[index + 1].Text;
             if (kind is not ("Record" or "Tuple" or "struct"))
@@ -2876,9 +2882,10 @@ public static partial class OresStructuredParser
 
         private (StructuredStmt Statement, bool Returns) NamedAggregate(int depth, int at)
         {
-            Expect("const");
-            bool explicitWrapper = Current.Text is "Record" or "Tuple" or "struct";
-            string wrapper = explicitWrapper ? Current.Text : "Record";
+            bool tupleLiteral = Take("val");
+            if (!tupleLiteral) Expect("const");
+            bool explicitWrapper = !tupleLiteral && Current.Text is ("Record" or "Tuple" or "struct");
+            string wrapper = tupleLiteral ? "Tuple" : explicitWrapper ? Current.Text : "Record";
             if (explicitWrapper) index++;
             string? alias = null;
             bool introduce = false;
@@ -2936,7 +2943,7 @@ public static partial class OresStructuredParser
             }
             bool dottedRecord = wrapper == "Record" && Current.Text == "." && index + 1 < tokens.Count && tokens[index + 1].Text == "{";
             if (dottedRecord) Expect(".");
-            if (!explicitWrapper && Current.Text == "(")
+            if (!tupleLiteral && !explicitWrapper && Current.Text == "(")
             {
                 if (tokens[index + 1].Text == ")") wrapper = "Tuple";
                 else if (tokens[index + 1].Text == ":") { /* explicit marked Record */ }
@@ -4687,11 +4694,14 @@ public static partial class OresStructuredParser
                 return array;
             int at = Current.Offset;
             string operation = Current.Text;
-            if (Take("len"))
+            if (Take("len") || Take("is_empty"))
             {
                 Expect("(");
                 Expect(")");
-                return new StructuredArrayLength(at, array);
+                var size = new StructuredArrayLength(at, array);
+                if (operation == "is_empty")
+                    return CheckedBinary(at, StructuredOperator.EqualI64, size, new StructuredInt(at, 0), IrValueType.Bool);
+                return size;
             }
             if (Take("slice"))
             {
@@ -5213,6 +5223,25 @@ public static partial class OresStructuredParser
                 string field;
                 if (aggregate.Wrapper == "Tuple")
                 {
+                    bool range = Current.Text == "[" && (tokens[index + 1].Text == ":" ||
+                        index + 2 < tokens.Count && tokens[index + 2].Text == ":" ||
+                        index + 3 < tokens.Count && tokens[index + 1].Text == "-" && tokens[index + 3].Text == ":");
+                    if (Current.Text == "." && tokens[index + 1].Text == "len")
+                    {
+                        Expect("."); Expect("len"); Expect("("); Expect(")");
+                        return new StructuredInt(offset, aggregate.Values.Count);
+                    }
+                    if (range || Current.Text == "." && tokens[index + 1].Text == "slice")
+                    {
+                        // Project the existing constant fields in slot order.
+                        // Never reinterpret a mixed tuple as an integer array.
+                        if (aggregate.Values.Count > OresCfgVerifier.MaxFixedArrayElements ||
+                            aggregate.Values.Values.Any(v => v is not StructuredInt))
+                            throw Error("Tuple windows require homogeneous integer literals");
+                        var slots = Enumerable.Range(0, aggregate.Values.Count)
+                            .Select(i => aggregate.Values[i.ToString(CultureInfo.InvariantCulture)]).ToArray();
+                        return ArrayPostfix(new StructuredFixedArray(offset, slots), depth + 1);
+                    }
                     int openAt = Current.Offset;
                     Expect("[");
                     if (!int.TryParse(Current.Text, NumberStyles.None, CultureInfo.InvariantCulture,

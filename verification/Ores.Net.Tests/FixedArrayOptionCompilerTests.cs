@@ -149,6 +149,10 @@ internal static class FixedArrayOptionCompilerTests
         CheckDynamicBounds("a[1:i].len()", "9223372036854775807");
         var positives = new (string Name, string Source, long Expected)[]
         {
+            ("tuple-view", "fnc main():int{val a=(1,42,3);return a[1:2][0];}", 42),
+            ("tuple-method", "fnc main():int{val a=(1,42,3);return a.slice(-2,3)[0]+a.len()-3;}", 42),
+            ("tuple-field", "fnc main():int{val a=(true,42);return a[1];}", 42),
+            ("empty-view", "fnc main():int{val Array<int> a=[1,2];if a[1:1].is_empty() do return 42; fi return 0;}", 42),
             ("static-length", "fnc main():int{val FixedArray<int,3> a=[1,42,3];return a[1:2][0];}", 42),
             ("literal-window", "pub fnc main():int{val Array<int> a=[2,10,7];val int lo=1;return a[0]+a[lo:2][0]+a[:2][1]+a[lo:][1]+a[:].len()+a.slice(-2,3)[1]+a.len();}", 42),
             ("dynamic-nested", "fnc main():int{val Array<int> a=[1,42,3];val int lo=-2;val int i=0;val v=a[lo:];return v[:1][i];}", 42),
@@ -233,6 +237,8 @@ internal static class FixedArrayOptionCompilerTests
             ("copy-no-map", "fnc main():int{val Map<int,int> m=Map.of();return m.get_copy(0).unwrap_or(0);}"),
             ("index-no-args", "fnc main():int{val Array<int> a=Array.of(42);return a.get().unwrap_or(0);}"),
             ("index-extra-args", "fnc main():int{val Array<int> a=Array.of(42);return a.get(0,1).unwrap_or(0);}"),
+            ("tuple-escape", "fnc main():int{val a=(1,42);return a[0:1][1];}"),
+            ("tuple-mixed-range", "fnc main():int{val a=(true,42);return a[:][1];}"),
             ("short-fixed", "fnc main():int{val FixedArray<int,2> a=[42];return a[0];}"),
             ("long-fixed", "fnc main():int{val FixedArray<int,1> a=[42,9];return a[0];}"),
             ("negative-fixed", "fnc main():int{val FixedArray<int,-1> a=[];return 42;}"),
