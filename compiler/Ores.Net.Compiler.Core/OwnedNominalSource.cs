@@ -211,7 +211,7 @@ public static partial class OresStructuredParser
         }
 
         private bool HasPublicType(string kind, string name) =>
-            templates.TryGetValue(name, out Template? template) ? template.Public && template.Kind.ToString().Equals(kind, StringComparison.OrdinalIgnoreCase)
+            templates.TryGetValue(name, out Template? template) ? template.Public && (template.Struct ? "struct" : template.Kind.ToString()).Equals(kind, StringComparison.OrdinalIgnoreCase)
             : enums.TryGetValue(name, out EnumDeclaration? choice) ? choice.Public && kind == "enum"
             : classes.TryGetValue(name, out Class? type) && type.Public && type.Interface == (kind == "interface") && type.Struct == (kind == "struct") && kind != "enum";
 
@@ -3676,8 +3676,9 @@ public static partial class OresStructuredParser
             if (ConstantAhead(out int length) is { } constant) return UseConstant(constant, length);
             if (AtReadEnvironment()) return ReadEnvironmentCall();
             string identifier = QualifierOrName();
-            if (Current.Text == "{" && !scopes.Any(scope => scope.ContainsKey(identifier)) && classes.ContainsKey(currentScope.Canonical(identifier)))
-                return StructLiteral(currentScope.Canonical(identifier));
+            if (Current.Text is "{" or "<" && !scopes.Any(scope => scope.ContainsKey(identifier)) &&
+                StructLiteralOf(currentScope.Canonical(identifier)) is { } literal)
+                return literal;
             if (Current.Text == "(" && scopes.Any(scope => scope.TryGetValue(identifier, out Binding? local) && local.Type.Callable))
                 return BindingPlace(Lookup(identifier));
             if (Current.Text is "." or "<" && !scopes.Any(scope => scope.ContainsKey(identifier)) &&
@@ -3821,7 +3822,7 @@ public static partial class OresStructuredParser
                 if ((enums.GetValueOrDefault(targetScope.Canonical(member)) ?? GenericEnumToBuild(targetScope.Canonical(member))) is { } importedEnum &&
                     Current.Text == ".")
                     return EnumLiteral(importedEnum, returned: returned);
-                if (Current.Text == "{" && classes.ContainsKey(targetScope.Canonical(member))) return StructLiteral(targetScope.Canonical(member));
+                if (StructLiteralOf(targetScope.Canonical(member)) is { } built) return built;
                 if (Current.Text == "." && classes.TryGetValue(targetScope.Canonical(member), out Class? importedClass))
                 {
                     if (!importedClass.Public) throw Error("VISIBILITY", "private imported class");
