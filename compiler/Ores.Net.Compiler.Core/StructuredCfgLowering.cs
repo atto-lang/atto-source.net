@@ -231,6 +231,17 @@ public static partial class OresStructuredCfgLowering
         {
             switch (array)
             {
+                case StructuredArrayCopy copy:
+                {
+                    var source = ArrayElements(copy.Array, ref block, variables);
+                    // Copy immutable SSA values into independent, zero-based slots.
+                    if (source.Length is null)
+                        return new ArrayView(new ArraySegment<int>(source.Slots.ToArray()));
+                    var values = new int[source.Slots.Count];
+                    for (int i = 0; i < values.Length; i++)
+                        values[i] = ReadElement(source, Integer(block, i), block, required: false).Payload;
+                    return new ArrayView(new ArraySegment<int>(values), Integer(block, 0), source.Length);
+                }
                 case StructuredArraySlice slice:
                 {
                     var source = ArrayElements(slice.Array, ref block, variables);
@@ -1151,6 +1162,9 @@ public static partial class OresStructuredCfgLowering
             // A header declaration exists only within this loop. No synthetic
             // heap state or source rewriting; only typed block parameters.
             var loopVariables = new Dictionary<string, Binding>(variables, StringComparer.Ordinal);
+            if (statement.TraversalSource is { } source)
+                origin = EmitStatements(new[] { source }, origin, loopVariables, localExit)
+                    ?? throw new FormatException("Array traversal source must fall through");
             if (statement.Initializer is { } initializer)
                 origin = EmitStatements(new[] { initializer }, origin, loopVariables, localExit)
                     ?? throw new FormatException("For initializer must fall through");

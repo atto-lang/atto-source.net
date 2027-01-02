@@ -19,6 +19,8 @@ public sealed record StructuredFixedArray(int At, IReadOnlyList<StructuredExpr> 
     : StructuredExpr(At, IrValueType.FixedArrayI64);
 public sealed record StructuredArraySlice(int At, StructuredExpr Array, StructuredExpr Start, StructuredExpr? End)
     : StructuredExpr(At, IrValueType.FixedArrayI64);
+public sealed record StructuredArrayCopy(int At, StructuredExpr Array)
+    : StructuredExpr(At, IrValueType.FixedArrayI64);
 public sealed record StructuredArrayIndex(int At, StructuredExpr Array, StructuredExpr Index)
     : StructuredExpr(At, IrValueType.I64);
 public sealed record StructuredArrayLength(int At, StructuredExpr Array)
@@ -108,7 +110,10 @@ public sealed record StructuredIf(int At, StructuredExpr Condition,
     : StructuredStmt(At);
 public sealed record StructuredWhile(int At, StructuredExpr Condition,
     IReadOnlyList<StructuredStmt> Body, StructuredStmt? Initializer = null,
-    StructuredSet? Update = null) : StructuredStmt(At);
+    StructuredSet? Update = null) : StructuredStmt(At)
+{
+    public StructuredLet? TraversalSource { get; init; }
+}
 // Lexical loop transfers share the same typed CFG/SSA environment.
 public sealed record StructuredBreak(int At) : StructuredStmt(At);
 public sealed record StructuredContinue(int At) : StructuredStmt(At);
@@ -3983,6 +3988,8 @@ public static partial class OresStructuredParser
                 namedAggregateScopes.Add(new Dictionary<string, NamedAggregateType>(StringComparer.Ordinal));
                 try
                 {
+                    if (!parenthesized && index + 1 < tokens.Count && tokens[index + 1].Text == "in")
+                        return ArrayIteration(depth, at);
                     StructuredStmt? initializer = null;
                     if (Take(";")) { }
                     else if (Current.Text == "let")
@@ -4659,6 +4666,42 @@ public static partial class OresStructuredParser
         // LLVM's full actor-owned dynamic collection semantics.
         private readonly HashSet<int> verifiedArrayBrackets = new();
 
+        private (StructuredStmt, bool) ArrayIteration(int depth, int at)
+        {
+            string item = Name();
+            Expect("in");
+            if (scopes.Any(scope => scope.ContainsKey(item)) ||
+                aggregateScopes.Any(scope => scope.ContainsKey(item)))
+                throw Error("Duplicate iteration binding");
+            var source = Expr(depth + 1);
+            Require(source, IrValueType.FixedArrayI64, "Expected fixed array for iteration");
+            scopes[^1].Add(item, new LocalBinding(IrValueType.I64, StructuredBindingKind.Val, null));
+            if (loopDepth >= MaxDepth) throw Error("Loop nesting limit exceeded");
+            loopDepth++;
+            IReadOnlyList<StructuredStmt> statements;
+            try { (statements, _) = Block(depth + 1); }
+            finally { loopDepth--; }
+
+            // Freeze the window before entering the loop, including dynamic endpoints.
+            string window = "$window_" + at;
+            string position = "$cursor_" + at;
+            var view = new StructuredRead(at, window, IrValueType.FixedArrayI64);
+            var cursor = new StructuredRead(at, position, IrValueType.I64);
+            var init = new StructuredLet(at, position, IrValueType.I64, new StructuredInt(at, 0));
+            var test = CheckedBinary(at, StructuredOperator.LessThanI64, cursor,
+                new StructuredArrayLength(at, view), IrValueType.Bool);
+            var step = new StructuredSet(at, position, CheckedBinary(at, StructuredOperator.Add,
+                cursor, new StructuredInt(at, 1), IrValueType.I64));
+            var body = new List<StructuredStmt> {
+                new StructuredLet(at, item, IrValueType.I64,
+                    new StructuredArrayIndex(at, view, cursor), StructuredBindingKind.Val)
+            };
+            body.AddRange(statements);
+            return (new StructuredWhile(at, test, body, init, step) {
+                TraversalSource = new StructuredLet(at, window, source.Type, source, StructuredBindingKind.Val)
+            }, false);
+        }
+
         private StructuredExpr SliceBound(int depth)
         {
             var value = Expr(depth + 1);
@@ -4694,6 +4737,12 @@ public static partial class OresStructuredParser
                 return array;
             int at = Current.Offset;
             string operation = Current.Text;
+            if (Take("to_array"))
+            {
+                Expect("(");
+                Expect(")");
+                return ArrayPostfix(new StructuredArrayCopy(at, array), depth + 1);
+            }
             if (Take("len") || Take("is_empty"))
             {
                 Expect("(");
@@ -4720,7 +4769,7 @@ public static partial class OresStructuredParser
                     Last: operation == "last"), depth);
             }
             if (!Take("get") && !Take("get_copy"))
-                throw Error("E_ARRAY_METHOD_UNSUPPORTED: fixed Array<int> supports len(), slice(int,int), first(), last(), get(int) or get_copy(int)");
+                throw Error("E_ARRAY_METHOD_UNSUPPORTED: fixed Array<int> supports len(), is_empty(), to_array(), slice(int,int), first(), last(), get(int) or get_copy(int)");
             Expect("(");
             var atIndex = Expr(depth + 1);
             Require(atIndex, IrValueType.I64,

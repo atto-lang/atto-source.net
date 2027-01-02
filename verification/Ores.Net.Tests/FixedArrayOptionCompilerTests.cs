@@ -149,6 +149,12 @@ internal static class FixedArrayOptionCompilerTests
         CheckDynamicBounds("a[1:i].len()", "9223372036854775807");
         var positives = new (string Name, string Source, long Expected)[]
         {
+            ("iterate", "fnc main():int{val Array<int> a=[1,20,22];let int s=0;for x in a[1:]{set s <- s+x;}return s;}", 42),
+            ("frozen", "fnc main():int{val Array<int> a=[1,20,22];let int i=1;let int s=0;for x in a[i:]{set i <- 3;set s <- s+x;}return s;}", 42),
+            ("empty-loop", "fnc main():int{val Array<int> a=[1,20,22];for x in a[2:1]{return x;}return 42;}", 42),
+            ("copy", "fnc main():int{val Array<int> a=[1,20,22];val b=a[1:].to_array();return b[1];}", 22),
+            ("copy-runtime", "fnc main():int{val Array<int> a=[1,20,22];let int i=1;val b=a[i:].to_array();return b[0]+b[1];}", 42),
+            ("copy-empty", "fnc main():int{val Array<int> a=[1,20,22];return a[1:1].to_array().len();}", 0),
             ("tuple-view", "fnc main():int{val a=(1,42,3);return a[1:2][0];}", 42),
             ("tuple-method", "fnc main():int{val a=(1,42,3);return a.slice(-2,3)[0]+a.len()-3;}", 42),
             ("tuple-field", "fnc main():int{val a=(true,42);return a[1];}", 42),
@@ -237,6 +243,9 @@ internal static class FixedArrayOptionCompilerTests
             ("copy-no-map", "fnc main():int{val Map<int,int> m=Map.of();return m.get_copy(0).unwrap_or(0);}"),
             ("index-no-args", "fnc main():int{val Array<int> a=Array.of(42);return a.get().unwrap_or(0);}"),
             ("index-extra-args", "fnc main():int{val Array<int> a=Array.of(42);return a.get(0,1).unwrap_or(0);}"),
+            ("immutable-item", "fnc main():int{val Array<int> a=[1,20,22];for x in a{set x <- 1;}return 0;}"),
+            ("escaped-item", "fnc main():int{val Array<int> a=[1,20,22];for x in a{}return x;}"),
+            ("bad-copy", "fnc main():int{val Array<int> a=[1,20,22];return a.to_array(1)[0];}"),
             ("tuple-escape", "fnc main():int{val a=(1,42);return a[0:1][1];}"),
             ("tuple-mixed-range", "fnc main():int{val a=(true,42);return a[:][1];}"),
             ("short-fixed", "fnc main():int{val FixedArray<int,2> a=[42];return a[0];}"),
