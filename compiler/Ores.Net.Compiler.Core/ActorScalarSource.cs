@@ -200,7 +200,10 @@ public static partial class OresParser
             var name = Name();
             Expect("as");
             var fields = new List<ActorScalarField>();
-            while (At().Text is "let" or "val")
+            if (At().Text is "let" or "val")
+                throw Error("E_ACTOR_FIELD: an actor keeps its fields in a state block: state { let int count = 0; }");
+            Expect("state", "{");
+            while (!Take("}"))
             {
                 var mutable = Take("let");
                 if (!mutable) Expect("val");

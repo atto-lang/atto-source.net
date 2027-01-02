@@ -102,7 +102,8 @@ public static partial class OresStructuredParser
             bool generalAsync = !unary && (!suspend || helpers.Count != 0 ||
                 Enumerable.Range(receive.BodyStart + 1, receive.BodyEnd - receive.BodyStart - 2)
                     .Any(at => tokens[at - 1].Text == "." && tokens[at + 1].Text == "(" &&
-                        tokens[at].Text is "start" or "write" or "write_bytes" or "finish" or "read_chunk" or "abort"));
+                        tokens[at].Text is "start" or "write" or "write_bytes" or "finish" or "read_chunk" or "abort"
+                            or "relay" or "relay_response" or "tunnel" or "forward"));
             if (!httpActors.TryAdd(key, new HttpActor(key, receive, isolated, unary, serial, state, onStart, generalAsync, helpers)))
                 throw Error("DUPLICATE", "HTTP actor " + key);
             usesHttp = true;
@@ -225,9 +226,10 @@ public static partial class OresStructuredParser
                         $"new SourceHttpHandler(NominalProgram.BindHttpActor({encoded}))", Writable: true);
                 }
                 case "listen":
+                case "listen_proxy":
                 {
                     if (!method!.Suspend || method.ActorKey is not null)
-                        throw Error("EFFECT", "http.listen requires the suspended root supervisor");
+                        throw Error("EFFECT", $"http.{intrinsic} requires the suspended root supervisor");
                     string arguments = Arguments([
                         new Parameter("address", Text, ParameterMode.Value),
                         new Parameter("port", Int, ParameterMode.Value),
@@ -236,7 +238,7 @@ public static partial class OresStructuredParser
                         new Parameter("timeout", Int, ParameterMode.Value)
                     ]);
                     return new Value(HttpServer, Access.Owned,
-                        $"SourceHttpEnvironment.Listen({arguments})", Writable: true);
+                        $"SourceHttpEnvironment.{(intrinsic == "listen" ? "Listen" : "ListenProxy")}({arguments})", Writable: true);
                 }
                 case "claim":
                 {
@@ -484,6 +486,25 @@ public static partial class OresStructuredParser
                     string arguments = Arguments([new Parameter("bytes", new NominalType("Array", Int), ParameterMode.Borrow)],
                         receiver, mutableReceiver: true);
                     return new Value(ResponseFuture, Access.Owned, $"{receiver.Code}.WriteBytes({arguments}.Entries)",
+                        BorrowedResponseFuture: receiver.Mode == Access.Borrow);
+                }
+                case "relay":
+                case "relay_response":
+                case "tunnel":
+                {
+                    // The host moves the octets, so none of them becomes a guest value.
+                    EnsureWritable(receiver);
+                    var maximum = new Parameter("max_bytes", Int, ParameterMode.Value);
+                    string arguments = Arguments(member switch
+                    {
+                        "relay" => [new Parameter("status", Int, ParameterMode.Value),
+                            new Parameter("media", Text, ParameterMode.Value),
+                            new Parameter("body", ClientBody, ParameterMode.Take), maximum],
+                        "relay_response" => [new Parameter("response", ClientResponse, ParameterMode.Take), maximum],
+                        _ => [new Parameter("authority", Text, ParameterMode.Value), new Parameter("idle_ms", Int, ParameterMode.Value)]
+                    }, receiver, mutableReceiver: true);
+                    string operation = member switch { "relay" => "Relay", "relay_response" => "RelayResponse", _ => "Tunnel" };
+                    return new Value(ResponseFuture, Access.Owned, $"{receiver.Code}.{operation}({arguments})",
                         BorrowedResponseFuture: receiver.Mode == Access.Borrow);
                 }
                 case "finish":
