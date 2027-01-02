@@ -840,7 +840,7 @@ internal static partial class AttoDurableKeyedActorsChecks
             h.RunAll();
             Equal(AttoDurableKeyStateV1.Stopped, h.Table.KeyStatus("k").State, "on the old version");
             d.Stage("v2");
-            if (canary) d.Do(new AttoDeployChangeV1.StartCanary(new([10_000], 1, 60_000, 0)));
+            if (canary) d.Do(new AttoDeployChangeV1.StartCanary(new([10_000], 1, 60_000, 0, Held: false)));
             else d.Traffic(10_000);
             h.Table.Tell("other", "m1", 4);
             h.RunAll();
