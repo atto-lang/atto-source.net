@@ -10,7 +10,8 @@ internal static class AttoSemanticNegativeGateTests
     private sealed record Case(string Id, string Source, string GitBlob,
         string? RequiredDiagnostic, bool SemanticCredit);
 
-    // Same source bytes/Git object IDs as Java #2656 and LLVM #1573.
+    // Same source bytes/Git object IDs as Java #2656 and LLVM #1573, except that
+    // the two reassignments are written `set x <- 8`.
     private static readonly Case[] Negative =
     {
         new("removed-modulo", "pub fnc main(): int { return 9 % 2; }\n",
@@ -23,12 +24,12 @@ internal static class AttoSemanticNegativeGateTests
             "7ee99948018e927cce74c9ad0edc1975e4251689",
             "Integer XOR requires canonical scalar syntax (language version 2)", true),
         new("type-first-reassignment",
-            "pub fnc main(): int { int x = 7; x = 8; return x; }\n",
-            "b118f53e68565dcb9e6acd58deb8ee47dca67606",
+            "pub fnc main(): int { int x = 7; set x <- 8; return x; }\n",
+            "b3fd88c54a84b7b24383f08e44acbb26b54af312",
             null, false),
         new("typed-const-reassignment",
-            "pub fnc main(): int { const int x = 7; x = 8; return x; }\n",
-            "784ebd47a50211e6f00cb732cc74319ed1e58fac",
+            "pub fnc main(): int { const int x = 7; set x <- 8; return x; }\n",
+            "c2260a4afa1788fccd1717597522d239c16f4e64",
             null, false),
         new("legacy-async-modifier",
             "// Legacy async is forbidden for functions; use suspends instead.\n"

@@ -134,12 +134,30 @@ internal static class OwnedNominalArrowTests
     {
         const string two = "let Item a = new Item(1); let mut Item b = new Item(2); let n = 0; ";
         // The second pass would write to b while a borrows it.
-        Reject(two + "while n < 2 do set b.x <- n; set a <- b; set n <- n + 1; done return look(a);", "BORROW", "loop starts again");
+        Reject(two + "while n < 2 do set b.x <- n; set a <- b; set n <- n + 1; done return look(a);", "BORROW", "active loan");
         Accept(two + "while n < 2 do set b.x <- n; set a <- b; set n <- n + look(a); set a <- new Item(1); set n <- n + 1; done return look(a);");
         Accept(two + "while n < 2 do let Item i <- b; set n <- n + look(i); done return n;");
         // A loan from before the loop is still there on every pass.
         Accept(two + "set a <- b; while n < 2 do set n <- n + look(a); done return n;");
         Reject(two + "set a <- b; while n < 2 do bump(borrow! b); set n <- n + 1; done return look(a);", "BORROW");
+        // A loan from one pass is there when the next one starts.
+        Accept(two + "while n < 2 do set n <- n + 1; set a <- b; done return look(a) + look(b);");
+        Accept(two + "loop { set a <- b; set n <- n + 1; if n > 2 do break; fi } return look(a);");
+        Accept(two + "for (let k = 0; k < 2; set k <- k + 1) { set a <- b; } return look(a);");
+        Accept(two + "while n < 2 do set n <- n + 1; if n == 1 do set a <- b; continue; fi done return look(a);");
+        Accept(two + "while n < 2 do let k = 0; while k < 2 do set a <- b; set k <- k + 1; done set n <- n + 1; done return look(a);");
+        Reject(two + "while n < 2 do set n <- n + look(a); bump(borrow! b); set a <- b; done return n;", "BORROW");
+        Reject(two + "while n < 2 do set n <- n + 1; set a <- b; done bump(borrow! b); return look(a);", "BORROW");
+        Reject(two + "while n < 2 do set n <- n + 1; set a <- b; done val s = new Shelf(take! a); return s.item.x;", "OWNERSHIP");
+        Reject(two + "while n < 2 do set n <- n + 1; val s = new Shelf(take! a); set a <- b; done return look(a);", "OWNERSHIP");
+        Reject(two + "while n < 2 do set n <- n + 1; set a <- b; val s = new Shelf(take! b); set b <- new Item(4); done return look(a);", "BORROW");
+        // The lender ends with its pass.
+        Reject(two + "while n < 2 do let Item i = new Item(3); set a <- i; set n <- n + 1; done return n;", "BORROW", "loop starts again");
+        // Each loop finds a loan of its own, so the source is read more than twice.
+        const string nested = two + "let Item c = new Item(3); let mut Item d = new Item(4); while n < 4 do set n <- n + 1; set a <- b; while n < 2 do set n <- n + 1; set c <- d; done done ";
+        Accept(nested + "return look(a) + look(c);");
+        Reject(nested + "bump(borrow! b); return look(a);", "BORROW");
+        Reject(nested + "bump(borrow! d); return look(c);", "BORROW");
         // break leaves with the loan, also when the lender is gone.
         Reject(two + "while n < 2 do let Item i = new Item(3); set a <- i; break; done return look(a);", "LIFETIME");
         Reject(two + "while n < 2 do set a <- b; break; done bump(borrow! b); return look(a);", "BORROW");
@@ -182,7 +200,7 @@ internal static class OwnedNominalArrowTests
         Accept("let String s = \"a\"; let String t = \"b\"; set s <- t; set t <- \"c\"; return s eq \"b\" ? 1 : 0;");
         Accept("let String t = \"b\"; val s = take! t; set t <- \"c\"; return s eq \"b\" && t eq \"c\" ? 1 : 0;");
         Reject("let String t = \"b\"; val bool c = t eq \"b\"; if c do val s = take! t; fi return t eq \"b\" ? 1 : 0;", "MOVED");
-        Reject("let String t = \"b\"; let n = 0; while n < 2 do val s = take! t; set n <- n + 1; done return n;", "OWNERSHIP", "repeating loop");
+        Reject("let String t = \"b\"; let n = 0; while n < 2 do val s = take! t; set n <- n + 1; done return n;", "MOVED", "repeating loop");
         Reject("val n = 1; set n <- n; return n;", "OWNERSHIP");
     }
 
