@@ -53,6 +53,8 @@ public static partial class OresStructuredParser
             // A lambda can leave out the parameter types that the other arguments give.
             foreach (var (formal, from) in functions)
             {
+                // With nothing left to find, its body can say `Some(7)`: the formal gives the type.
+                if (template.Parameters.All(found.ContainsKey)) break;
                 if (FunctionFormal(formal) is not { } signature) continue;
                 lambdaParameters = [.. signature.Parameters.Select(at => TypeInTemplate(at))];
                 index = from;
@@ -129,13 +131,13 @@ public static partial class OresStructuredParser
             void Unify(int at, NominalType actual)
             {
                 List<Token> types = template.Scope.Tokens;
+                while (types[at].Text is "take!" or "borrow!" or "share!" or "copy!" or "mut" or "rebind") at++;
                 if (actual.Callable && FunctionFormal(at) is { } signature)
                 {
                     foreach (var (parameter, type) in signature.Parameters.Zip(ParameterTypes(actual))) Unify(parameter, type);
                     Unify(signature.Result, actual.Argument!);
                     return;
                 }
-                while (types[at].Text is "take!" or "borrow!" or "share!" or "copy!" or "mut" or "rebind") at++;
                 string word = types[at].Text;
                 if (template.Parameters.Contains(word) && types[at + 1].Text != "<")
                 {
@@ -203,9 +205,13 @@ public static partial class OresStructuredParser
         {
             if (AtLambda(tokens, from) || tokens[from].Text is "None" or "Ok" or "Err" or "[" or "fnc" || LeavesArgumentsOpen(from, to)) return false;
             for (int at = from; at < to; at++)
+            {
+                // `try readch ch` is one attempt and writes no statements.
+                if (tokens[at].Text == "try" && !ChannelWord(tokens[at + 1].Text)) return false;
                 // The fields of a variant are not a block: `Poll.Ready { value: 4 }`.
                 if (!(tokens[at].Text == "{" && at - 2 > from && tokens[at - 2].Text == ".") &&
                     tokens[at].Text is "await" or "{" or "|" or "spawn" or "select" or "match" or "trap" or "trap!" or "nb" or "->") return false;
+            }
             return true;
         }
 

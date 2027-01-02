@@ -687,6 +687,10 @@ public static partial class OresStructuredParser
         private static bool CopyableSum(NominalType type) => (type.Option || type.Result) &&
             type.Argument!.Copy && (type.Error is null || type.Error.Copy);
 
+        // The same at any depth, such as an Option of an Option<int>. Its copy copies every level.
+        private static bool PlainSum(NominalType type) => (type.Option || type.Result) &&
+            (type.Argument!.Copy || PlainSum(type.Argument)) && (type.Error is null || type.Error.Copy || PlainSum(type.Error));
+
         private Value EnumCaseMember(Value receiver, string member)
         {
             EnumDeclaration declared = EnumOf(receiver.Type);
@@ -1024,6 +1028,7 @@ public static partial class OresStructuredParser
             borrowObserver?.Unavailable("early return requires its typed result edge");
             NominalType type = operand.Type, returned = method!.Result;
             if (!type.Result && !type.Option) throw Error("TYPE", "postfix ? requires a Result or Option");
+            if (tryValue is not null) throw TryError("postfix ? would leave the function from inside a try value; write 'do try … end'");
             if (inStateGuard || returned.Option != type.Option || returned.Result != type.Result || type.Result && returned.Error != type.Error)
                 throw Error("TYPE", "postfix ? requires a callable that returns the same error type");
             if (conditionalDepth != 0 || effectsBefore != hoistedEffects)

@@ -307,7 +307,15 @@ Deploy = new SourceActorDeploy("/run/shop/ctl", ProgramActors.Versions, SourceAc
 
 - **What is kept.** `stage` copies the image into the store, so the original file
   can go away. `promote`, and a canary that promotes, record which copy is current.
-  Actor state, operation receipts and versions that were never promoted are not kept.
+  Actor state and versions that were never promoted are not kept.
+- **One receipt survives:** that of the `promote` or `canary-start` behind the
+  recorded version. After a restart `receipt` still answers for its ID, with
+  `before_restart 1`, and the same `promote` sent again runs nothing. All other
+  old IDs are `OUTCOME_UNKNOWN`. A runtime built before this existed reports such
+  a record as damaged and runs the version that it was built with.
+- **Saved actors** keep their state, so `stage` also records the version that is being
+  tried, as `COHORT+SHA256.record`, until it has left or its promotion is recorded.
+  See [DURABLE_KEYED_ACTORS_V1](DURABLE_KEYED_ACTORS_V1.md).
 - **At start** the copy is loaded only if it still has the recorded SHA-256. A
   version that cannot be used is reported on standard error, and the type starts
   as it was built.
