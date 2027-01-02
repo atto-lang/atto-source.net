@@ -1,5 +1,5 @@
 define serial actor Counter as
-  let int count = 3;
+  state { let int count = 3; }
   receive(ActorMail<int> mail): void {
     val total = handle_state(critical-write |s| -> {
       s.count = s.count + mail.value;

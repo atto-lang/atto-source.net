@@ -351,11 +351,11 @@ public static partial class OresStructuredParser
             NominalType? receives = Take("receives") ? ReadType() : null;
             Expect("as");
             Class? state = null;
-            bool looseFields = false;
             Method? init = null, start = null, receive = null, tearDown = null;
             while (!Take("end"))
             {
-                if (Current.Text is "let" or "val") { looseFields = true; ReadMailStateField(state ??= NewMailState(name)); }
+                if (Current.Text is "let" or "val" or "var")
+                    throw Error("ACTOR", "E_ACTOR_FIELD: an actor keeps its fields in a state block: state { let int count = 0; }");
                 else if (Take("mailbox")) ReadMailbox(key);
                 else if (AtMigration) ReadMailMigration(key);
                 else if (Take("state"))
@@ -394,7 +394,6 @@ public static partial class OresStructuredParser
                     else AddMailHelper(key, name, declaration);
                 }
             }
-            if (durable && looseFields) throw Error("ACTOR", "a durable actor keeps its fields in a state block: state { let int count = 0; }");
             if (receive is null || receive.Parameters.Count != 1 || receive.Parameters[0].Type.Name != "ActorMail" || !receive.Result.Void)
                 throw Error("ACTOR", "receive requires one ActorMail<T> parameter and a void result");
             NominalType message = receive.Parameters[0].Type.Argument!;
