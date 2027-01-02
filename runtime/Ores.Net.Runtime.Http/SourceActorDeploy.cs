@@ -101,8 +101,11 @@ public sealed class SourceActorDeploy(string socketPath, IReadOnlyList<SourceAct
 /// Changes come from the endpoint, one at a time. Whatever a new actor must see
 /// changes under the lock of the program's actor list.</summary>
 internal sealed class SourceActorCohort(SourceHttpEnvironment environment, SourceActorVersion own,
-    Func<string, string, Task<SourceActorImage>> load, TimeSpan time, AttoDeployDrainV1 policy) : IAttoRestartDeployTargetV1
+    Func<string, string, Task<SourceActorImage>> load, TimeSpan time, AttoDeployDrainV1 policy) : IAttoRestartDeployTargetV1, IAttoCodeDeployTargetV1
 {
+    public string? ProgramCode => own.ProgramCode;
+    public string? CodeOf(object? image) => (image is Loaded loaded ? loaded.Version : own).Code;
+
     private sealed record Loaded(SourceActorImage Image, SourceActorVersion Version, ulong Salt)
     {
         /// <summary>Which start argument its actors are chosen by, or 0.</summary>

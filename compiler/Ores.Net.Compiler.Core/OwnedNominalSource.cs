@@ -27,6 +27,8 @@ public static partial class OresStructuredParser
     {
         /// <summary>The general actors of the program, as a live upgrade compares them.</summary>
         public IReadOnlyList<SourceActorContract> Actors { get; init; } = [];
+        /// <summary>A digest for each actor type, and who sends and starts what, for <c>atto-deploy</c>.</summary>
+        public string ActorCode { get; init; } = "";
     }
 
     public static OwnedNominalModuleCompilation EmitOwnedNominalModules(string entrypoint,
@@ -37,7 +39,7 @@ public static partial class OresStructuredParser
         {
             var reader = new NominalSourceReader(graph.Units) { KnownLoopLoans = loans };
             return new OwnedNominalModuleCompilation(reader.Emit(allowLibrary), graph.Witnesses, graph.GraphSha256)
-                { Actors = reader.ActorContracts };
+                { Actors = reader.ActorContracts, ActorCode = reader.ActorCode };
         });
     }
 
@@ -797,6 +799,13 @@ public static partial class OresStructuredParser
                 return EnumLiteral(declared, constant: true).Code;
             }
             if (type.Option && Take("None")) return $"{TypeCode(type)}.None()";
+            if (type.Option && Take("Some"))
+            {
+                Expect("(");
+                string held = FieldDefault(type.Argument!);
+                Expect(")");
+                return $"{TypeCode(type)}.Some({held})";
+            }
             if (type == Text) return ReadTextLiteral();
             if (type.Array)
             {
@@ -1485,7 +1494,7 @@ public static partial class OresStructuredParser
             Prepare(allowLibrary);
             EmitProgram();
             // The same text on every host: AppendLine and raw strings follow Windows line endings.
-            return output.Replace("\r\n", "\n").ToString();
+            return WithCodeDigests(output.Replace("\r\n", "\n").ToString());
         }
 
         // Everything that has to be known before a body is read.
@@ -3891,6 +3900,12 @@ public static partial class OresStructuredParser
                 if (method!.Constructor && receiver.Binding == selfBinding && receiver.Path.Length == 0 &&
                     !initializingField && !initializedFields.Contains(member))
                     throw Error("INIT", "field read before initialization: " + member);
+                if (owner.NativeState && field.Type.Option && !parsingAssignmentTarget)
+                {
+                    EnsureReadable(receiver);
+                    receiver = new Value(field.Type, Access.Owned, code + FieldIdentifier(member), Writable: true);
+                    continue;
+                }
                 receiver = new Value(field.Type, field.Type.Scalar ? Access.Value : Access.Borrow,
                     code + FieldIdentifier(member), receiver.Binding,
                     receiver.Writable && field.Writable, receiver.Writable && field.Rebind,
