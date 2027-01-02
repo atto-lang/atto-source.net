@@ -14,7 +14,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const [phase, source] = process.argv.slice(2);
 if (path.dirname(source) !== process.cwd()) process.exit(3);
-const negative = /^(explicit-readonly-write|inferred-writer-bare-call)\\./.test(path.basename(source));
+const callsiteMut = path.basename(source) === 'callsite-mut.atto';
+const negative = callsiteMut || /^(explicit-readonly-write|inferred-writer-bare-call)\\./.test(path.basename(source));
 const mode = process.env.TEST_MODE;
 if (phase === 'compile') {
   if (mode === 'adapter-mutate') fs.appendFileSync(process.argv[1], '\\n// changed\\n');
@@ -22,7 +23,7 @@ if (phase === 'compile') {
     if (mode === 'artifact') fs.writeFileSync('guest.wasm', 'partial');
     if (mode === 'mutate') fs.writeFileSync(source, 'changed');
     if (mode === 'reject-touch') fs.utimesSync(source, 1, 1);
-    console.error('E_MUTABILITY: cannot mutate read-only binding');
+    console.error(callsiteMut ? 'E_CALLSITE_MUT_REQUIRES_BORROW' : 'E_MUTABILITY: cannot mutate read-only binding');
     process.exit(1);
   }
   if (mode === 'compile-touch') fs.utimesSync(source, 1, 1);
