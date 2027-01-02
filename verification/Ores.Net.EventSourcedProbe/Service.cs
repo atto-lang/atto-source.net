@@ -1,5 +1,6 @@
 // The .NET form of tests/event_sourced_service_v1_host.cpp in atto-source.llvm, so its tests
-// for killed processes and power cuts can run EventSourcedServiceV1.
+// for killed processes and power cuts can run EventSourcedServiceV1. In the tests of
+// atto-eventlog.rs, DATABASE is a directory with journal.conf, for a journal on five nodes.
 //   host check DIRECTORY          runs all checks and prints one line for each
 //   host run DATABASE ACTORS      moves money in every account until it is killed, and prints
 //                                 "open|ack|lost ACCOUNT COMMANDS BALANCE"
@@ -32,9 +33,11 @@ internal sealed class Host : IAsyncDisposable
     public readonly EventSourcedStoreV1 Store;
     public readonly EventSourcedServiceV1 Service;
 
+    public static bool OnNodes(string file) => File.Exists(Path.Combine(file, "journal.conf"));
+
     public Host(string file, int queue = 1024)
     {
-        Store = new(file, "tenant-a");
+        Store = OnNodes(file) ? EventSourcedStoreV1.OpenNodes(file) : new(file, "tenant-a");
         Service = new(Runtime, Store, queue);
     }
     public Task<Bank> Open(string key) => OpenAsync(Service, key);
@@ -107,22 +110,25 @@ internal static class Checks
 {
     public static async Task RunAsync(string directory)
     {
-        (string Name, Func<string, Task> Run)[] checks =
+        // On nodes, nobody can take an actor from an owner that is there, and no local disk fails.
+        (string Name, bool Nodes, Func<string, Task> Run)[] checks =
         [
-            ("other actors run while one waits for the disk", OtherActorsRun),
-            ("an actor takes one command at a time, in order", OneAtATime),
-            ("a full queue refuses", FullQueue),
-            ("a closed actor finishes its queue and can open again", Closed),
-            ("only the newest owner writes", NewestOwner),
-            ("effects are sent until they are confirmed", Effects),
-            ("many callers share an actor", ManyCallers),
-            ("closing the service finishes the queues", ClosedService),
-            ("a runtime that ends first answers everybody", EndedRuntimes),
-            ("an actor that cannot start says why", CannotStart),
+            ("other actors run while one waits for the disk", true, OtherActorsRun),
+            ("an actor takes one command at a time, in order", true, OneAtATime),
+            ("a full queue refuses", true, FullQueue),
+            ("a closed actor finishes its queue and can open again", true, Closed),
+            ("only the newest owner writes", false, NewestOwner),
+            ("effects are sent until they are confirmed", false, Effects),
+            ("many callers share an actor", true, ManyCallers),
+            ("closing the service finishes the queues", true, ClosedService),
+            ("a runtime that ends first answers everybody", true, EndedRuntimes),
+            ("an actor that cannot start says why", false, CannotStart),
         ];
         for (var i = 0; i < checks.Length; i++)
         {
-            await checks[i].Run($"{directory}/check-{i}.db").WaitAsync(TimeSpan.FromMinutes(2));
+            var file = $"{directory}/check-{i}.db";
+            if (!checks[i].Nodes && Host.OnNodes(file)) continue;
+            await checks[i].Run(file).WaitAsync(TimeSpan.FromMinutes(2));
             Console.WriteLine("ok " + checks[i].Name);
         }
     }
@@ -229,7 +235,7 @@ internal static class Checks
         That(open.IsCompleted && last.IsCompleted, "the queue is finished");
         Is(await last, Status.Committed, 3);
         var again = await host.Open("ada");
-        That(again.Version == 3 && again.State.balance == 7 && again.Epoch == 2, "the next owner has everything");
+        That(again.Version == 3 && again.State.balance == 7 && again.Epoch > account.Epoch, "the next owner has everything");
     }
 
     private static async Task NewestOwner(string file)
@@ -303,16 +309,17 @@ internal static class Checks
     private static async Task EndedRuntimes(string file)
     {
         var rounds = new List<(Status Wrote, int Committed, int Unknown, int Refused)>();
-        for (var round = 0; round < 20; round++) rounds.Add(await EndedRuntime($"{file}-{round}", others: round % 2 == 0));
+        for (var round = 0; round < (Host.OnNodes(file) ? 6 : 20); round++) // A round takes seconds on nodes.
+            rounds.Add(await EndedRuntime(Host.OnNodes(file) ? file : $"{file}-{round}", $"ada-{round}", others: round % 2 == 0));
         // Often storage has got nothing for the first refused command, and then the answer must say so.
         That(rounds.Any(round => round is { Wrote: Status.Committed, Unknown: 0, Refused: > 0 }), "an exact refusal in " + string.Join(' ', rounds));
         Console.WriteLine("written, waiting commands stored, unknown, refused: " + string.Join(' ', rounds));
     }
 
-    private static async Task<(Status Wrote, int Committed, int Unknown, int Refused)> EndedRuntime(string file, bool others)
+    private static async Task<(Status Wrote, int Committed, int Unknown, int Refused)> EndedRuntime(string file, string key, bool others)
     {
         var host = new Host(file);
-        var (ada, bob) = (await host.Open("ada"), await host.Open("bob"));
+        var (ada, bob) = (await host.Open(key), await host.Open(key + "-other"));
         await ada.SubmitAsync("open", Opening("Ada"));
         Task<Reply> writing, other = Task.FromResult(default(Reply)!);
         Task<Reply>[] queued;
@@ -343,7 +350,7 @@ internal static class Checks
         host.Store.Dispose();
 
         await using var next = new Host(file);
-        var again = await next.Open("ada");
+        var again = await next.Open(key);
         var stored = again.Version - 3;
         That(stored >= committed && stored <= committed + unknown, $"{stored} are stored, {committed} and maybe {unknown} should be");
         Is(await again.SubmitAsync("d", Deposit(3)), Status.Committed, 3, duplicate: true);
