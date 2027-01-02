@@ -87,13 +87,18 @@ internal static class SourceModuleLinkingSelfTest
         File.WriteAllText(Path.Combine(root, "core-sic-main.atto"), coreSicFixture);
         var sic = OresSourceModuleCompiler.Compile(
             Path.Combine(root, "core-sic-main.atto"), new[] { root });
-        Require(sic.Sources.Count == 4, "core slice/iter/cmp are exactly three source-owned imports");
-        foreach (string name in new[] { "slice", "iter", "cmp" })
+        Require(sic.Sources.Count == 5, "core slice/iter/cmp and shared index_bounds are four source-owned imports");
+        foreach (string name in new[] { "slice", "iter", "cmp", "index_bounds" })
         {
             string identity = "@atto.core/" + name + ".atto";
             Require(sic.Sources.Count(unit => unit.Path == identity) == 1,
                 "core slice/iter/cmp module identity is canonical and unique: " + identity);
-            string sourceDirectory = name == "cmp" ? Path.Combine("library", "core") : Path.Combine("library", "atto.core");
+            string sourceDirectory = name switch
+            {
+                "cmp" => Path.Combine("library", "core"),
+                "index_bounds" => Path.Combine("stdlib", "core"),
+                _ => Path.Combine("library", "atto.core")
+            };
             byte[] sourceBytes = File.ReadAllBytes(Path.Combine(sourceDirectory, name + ".atto"));
             string expectedHash = Convert.ToHexStringLower(
                 System.Security.Cryptography.SHA256.HashData(sourceBytes));

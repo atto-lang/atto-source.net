@@ -78,10 +78,10 @@ public static class OresSourceModuleCompiler
     private const string NumericSha256 = "3d1d7b77068dd02b3d60b30b72f29a4537a933134ca79e1e81df096dc56f5f33";
     private const string CoreSlice = "@atto.core/slice.atto";
     private const string SliceResourceName = "Atto.Core.Slice";
-    private const string SliceSha256 = "89fef2a3b11542deac9460b129553d5ee7f0d2b74b7f09d69777ed36a14cdaf5";
+    private const string SliceSha256 = "1bfbeb51f4478395ed48e34a434ed3272ea71b2f4c60aceb59ca10005bc40021";
     private const string CoreIter = "@atto.core/iter.atto";
     private const string IterResourceName = "Atto.Core.Iter";
-    private const string IterSha256 = "366d4c5ab75a08290e2063080749e24ad347fdbd0b9dd73b7765f2e50aca02a6";
+    private const string IterSha256 = "a18622e83406dc8cc008a80851cb4fbbda8749f60b28ff031160ef9d66f71c39";
     private const string MathSha256 = "43b5098ebd9e5ab9a9ec7fee47518852cbc4c50df7e15aee4cc39dc5ade35b8a";
     private const string HashSha256 = "8f1627965e1f1459d508efa041f8f9eb784419506bb8b31daf37d5bbcd22718c";
     private const string CellSha256 = "ad35ecf72ce0898cee0e406363281bd602c1fb788fb3c2fd579ee8f25420b1f4";
@@ -282,7 +282,7 @@ public static class OresSourceModuleCompiler
         }
 
         // The scalar compiler has no Option, Array or function values, which the shared
-        // slice and iter use. It keeps its own small copies of these files.
+        // slice and iter use. Their scalar compatibility surfaces import the shared bounds policy.
         bool ScalarOnly(string path) => !ownedNominal && path is CoreIdentity or CoreSlice or CoreIter;
 
         bool Pinned(string path) => path is CoreNumeric or CoreMath or CoreHash or CoreCell || ScalarOnly(path);

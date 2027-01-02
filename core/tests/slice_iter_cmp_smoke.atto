@@ -14,5 +14,19 @@ pub fnc main():int {
   if cmp.compare_int(-9223372036854775807, 9223372036854775807) != -1; do return 8; fi
   if cmp.compare_bool(false, true) != -1; do return 9; fi
   if cmp.max_int(3, 9) != 9; do return 10; fi
+  if slice.valid_range(9223372036854775807, 1, 9223372036854775807); do return 11; fi
+  if !slice.valid_range(9223372036854775807, 0, 9223372036854775807); do return 12; fi
+  if slice.valid_index(-9223372036854775808, 9223372036854775807); do return 13; fi
+  if slice.valid_index(0, -1); do return 14; fi
+  if !slice.valid_index(9223372036854775806, 9223372036854775807); do return 15; fi
+  if !slice.is_empty(0) || slice.is_empty(-1); do return 16; fi
+  if slice.can_split_at(-1, 0) || slice.can_split_at(1, -1); do return 17; fi
+  if iter.valid_range(9223372036854775807, 1, 9223372036854775807); do return 18; fi
+  if iter.next_index_or_negative_one(9223372036854775806, 1, 0, 9223372036854775807) != 9223372036854775806; do return 19; fi
+  if iter.next_back_index_or_negative_one(0, 9223372036854775807, 0, 9223372036854775807) != 9223372036854775806; do return 20; fi
+  if iter.next_back_index_or_negative_one(0, 0, 0, 0) != -1; do return 21; fi
+  if iter.next_index_or_negative_one(0, 1, -1, 1) != -1; do return 22; fi
+  if iter.advance_cursor_or_negative_one(9223372036854775807, 9223372036854775807, 0) != 9223372036854775807; do return 23; fi
+  if iter.advance_cursor_or_negative_one(9223372036854775807, 9223372036854775807, 1) != -1; do return 24; fi
   return cmp.min_int(42, 50);
 }
