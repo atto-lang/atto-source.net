@@ -12,14 +12,14 @@ internal static class OwnedNominalTcpSourceTests
     internal static void Run()
     {
         string emitted = OresStructuredParser.EmitOwnedNominalCSharp("""
-            susp fnc read_half(take! NioReader input) -> int {
+            susp fnc read_half(mut NioReader input) -> int {
                 val value = await input.read_owned_bytes_async(64);
                 val int size = value.size();
                 value.close();
                 await input.close_async();
                 return size;
             }
-            susp fnc write_half(take! NioWriter output) -> int {
+            susp fnc write_half(mut NioWriter output) -> int {
                 val value = Bytes.from_list([0, 255, 1]);
                 await output.write_owned_bytes_async(take! value);
                 await output.close_async();
@@ -51,7 +51,7 @@ internal static class OwnedNominalTcpSourceTests
                 val (input, output) = socket.split();
             """;
         const string reader = """
-            susp fnc read_half(take! NioReader input) -> int {
+            susp fnc read_half(mut NioReader input) -> int {
                 await input.close_async();
                 return 0;
             }

@@ -10,8 +10,8 @@ internal static class OwnedNominalGenericTests
           let mut Option<T> slot = None;
           pub full(): bool { return self.slot.is_some(); }
         end
-        fnc boxed<T>(take! T value): Box<T> { let mut Box<T> made = new Box<T>(); made.put(take! value); return made; }
-        pub mtd (mut self: Box<T>) put(take! T next): void { self.slot = Some(take! next); }
+        fnc boxed<T>(rebind T value): Box<T> { let mut Box<T> made = new Box<T>(); made.put(take! value); return made; }
+        pub mtd (mut self: Box<T>) put(rebind T next): void { self.slot = Some(take! next); }
         pub mtd (mut self: Box<U>) out<KEEP>(): Option<U> { let Option<U> old = take! self.slot; self.slot = None; return old; }
         pub mtd (Box<T> self) peek(): Option<T> { match self.slot over on Some(v) -> { return Some(copy! v); } on None -> { return None; } end }
         define class Chunk as pub val int size = 1; end
@@ -100,7 +100,7 @@ internal static class OwnedNominalGenericTests
 
     private static void GenericFunctions()
     {
-        const string pick = "fnc pick<T>(bool first, take! T a, take! T b): T { if first do return a; fi return b; }\ndefine class Chunk as pub val int size = 1; end\n";
+        const string pick = "fnc pick<T>(bool first, rebind T a, rebind T b): T { if first do return a; fi return b; }\ndefine class Chunk as pub val int size = 1; end\n";
         Has(pick + Entry("return pick<int>(true, 1, 2) + (pick<bool>(false, true, false) ? 1 : 0);"), "Call_pick_of_int(", "Call_pick_of_bool(");
         Emit(pick + Entry("val c = pick<Chunk>(true, new Chunk(), new Chunk()); return c.size;"));
         Has(pick + Entry("return pick(true, 1, 2);"), "pick_of_int(");
@@ -125,7 +125,7 @@ internal static class OwnedNominalGenericTests
         Emit("fnc pair(): (int, int) -> Tuple.of(1, 2);" + Entry("return 0;"));
         Reject(Functions + Entry("return apply(inc, true);"), "TYPE");
         Reject(Functions + Entry("val f = inc; return f();"), "CALL");
-        Reject("fnc eat(take! Array<int> a): int { return 0; }" + Entry("val f = eat; return 0;"), "FUNCTION");
+        Reject("fnc eat(rebind Array<int> a): int { val kept = take! a; return 0; }" + Entry("val f = eat; return 0;"), "FUNCTION");
         Reject("susp fnc wait(): int { return 0; }" + Entry("val f = wait; return f();"), "BORROW");
         Reject(Functions + Entry("val Channel<(fnc(int) => int)> c = Channel<(fnc(int) => int)>.bounded(1); return 0;"), "FUNCTION");
     }
@@ -168,7 +168,7 @@ internal static class OwnedNominalGenericTests
         // Only one task may hold a function, because it may change what it keeps.
         const string run = "define class Box as pub val (fnc(int) => int) f; pub constructor(rebind (fnc(int) => int) f) { self.f = take! f; } end\n" +
             "fnc inc(int x): int { return x + 1; }\nsusp fnc run((fnc(int) => int) f): int { await process.sleep_async(1); return f(1); }\n" +
-            "susp fnc open(take! Box b): int { await process.sleep_async(1); return b.f(1); }\npub susp fnc main(): int { val g = inc; ";
+            "susp fnc open(rebind Box b): int { await process.sleep_async(1); return b.f(1); }\npub susp fnc main(): int { val g = inc; ";
         Emit(run + "return await run(g); }");
         Emit(run + "val t = task<int> { let int k = 1; val h = || : int -> { set k <- k + 1; return k; }; return h(); }; return await t; }");
         Reject(run + "val Future<int> a = run(g); return await a; }", "BORROW");

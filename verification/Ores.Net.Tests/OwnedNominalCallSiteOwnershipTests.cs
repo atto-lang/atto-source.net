@@ -59,7 +59,7 @@ internal static class OwnedNominalCallSiteOwnershipTests
         Suspension();
         Modules();
         Generics();
-        SameAsTheOldSpelling();
+        OperatorsOnlyAtCalls();
         ReturnedOwners();
         TakenValues();
     }
@@ -303,7 +303,7 @@ internal static class OwnedNominalCallSiteOwnershipTests
     }
 
     // The parameter's spelling changes what the checker allows, not the code.
-    private static void SameAsTheOldSpelling()
+    private static void OperatorsOnlyAtCalls()
     {
         static string Give(string parameter) => $$"""
             define class Item as pub let int x; end
@@ -311,7 +311,18 @@ internal static class OwnedNominalCallSiteOwnershipTests
             fnc read({{parameter}} item): int { return item.x; }
             pub fnc main(): int { val a = new Item(5); val b = give(take! a); return read(take! b); }
             """;
-        string old = Emit(Give("take! Item"));
+        foreach (string op in new[] { "borrow!", "take!", "share!", "copy!" })
+        {
+            Reject(Give(op + " Item"), "SIGNATURE", "E_SIGNATURE");
+            foreach (string decl in new[] {
+                "fnc f(x: OP Item): int { return 1; }",
+                "fnc f<T>(OP T x): int { return 1; }",
+                "fnc f(fnc(OP Item) => int cb): int { return 1; }",
+                "fnc f(): int { val g = |OP Item x| -> 1; return 1; }"
+            })
+                Reject(Items + decl.Replace("OP", op) + "\npub fnc main(): int { return 0; }", "SIGNATURE", "E_SIGNATURE");
+        }
+        string old = Emit(Give("rebind Item"));
         foreach (string parameter in new[] { "rebind Item", "mut Item", "rebind mut Item" })
             if (Emit(Give(parameter)) != old) throw new Exception("Parameter spelling changed the emitted code: " + parameter);
     }

@@ -4,7 +4,7 @@ define class Box as
   pub let int n;
   pub constructor(int n) { self.n = n; }
 end
-fnc use_up(take! Box box): int { return box.n; }
+fnc use_up(rebind Box box): int { return box.n; }
 fnc lends(): void {
   val box = new Box(3);
   defer { stdio.println("box " + to_string(box.n + 1)); };
