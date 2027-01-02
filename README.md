@@ -84,6 +84,8 @@ after its threads, except when it is told to stop.
 
 When the program gets SIGTERM, waits in `main`, in tasks and in general actors are
 cancelled. Mail that an actor had not begun is dropped, and its `tear_down` runs.
+The same happens when `main` fails. Stderr then says how many messages were not
+handled.
 After the signal, cleanup has five seconds for its own waits. Then those are cancelled too.
 
 `ci/test-shared-programs.sh` runs programs that the other compilers run too.

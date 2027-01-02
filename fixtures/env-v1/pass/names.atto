@@ -1,0 +1,5 @@
+// `env` is an ordinary name in a program, here of a module.
+define module env as
+  pub fnc get(int n): int { return n + 1; }
+end
+pub fnc main(): int { return env.get(41); }

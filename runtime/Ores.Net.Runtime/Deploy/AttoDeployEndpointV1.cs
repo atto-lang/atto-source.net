@@ -66,9 +66,14 @@ public sealed partial class AttoDeployEndpointV1 : IAsyncDisposable
         internal object? Stable;
         internal bool Unsaved; // it was promoted and is not recorded yet
         internal string? Saved; // what the record names
+        internal AttoDeployStoreV1.Promotion? By; // what promoted the stable version, or the recorded one
+        internal AttoDeployStoreV1.Promotion? Promoting; // what will have promoted the candidate
         internal bool Damaged;
         internal ulong Starts;
         internal bool Restarts => Target is IAttoRestartDeployTargetV1;
+        /// <summary>Images with a record that they are being tried. Only used in the turn of <c>_storing</c>.</summary>
+        internal HashSet<string> Tried { get; } = new(StringComparer.Ordinal);
+        internal bool OutlivesProcess => Target is IAttoRestartDeployTargetV1 { StateOutlivesProcess: true };
         internal Receipt?[] Receipts { get; } = new Receipt?[ReceiptCapacity];
     }
 
@@ -272,7 +277,7 @@ public sealed partial class AttoDeployEndpointV1 : IAsyncDisposable
                     _report?.Invoke($"actor {entry.Name} starts on the program's own version: no trusted key signed the stored one");
                     continue;
                 }
-                (entry.Saved, entry.Starts) = (record.Sha256, record.Starts);
+                (entry.Saved, entry.Starts, entry.By) = (record.Sha256, record.Starts, record.By);
                 if (record.Starts >= MaximumStarts) throw new InvalidDataException($"none of its last {MaximumStarts} starts with the stored version was a good one");
                 if (record.Type != entry.Type) throw new InvalidDataException("the stored version is one of " + record.Type);
                 // Counted before any code of the image runs.
@@ -289,8 +294,38 @@ public sealed partial class AttoDeployEndpointV1 : IAsyncDisposable
                 _report?.Invoke($"actor {entry.Name} starts on the program's own version: {OneLine(failure.Message)}");
             }
         }
+        // After the stable versions are known: those that were being tried when a process ended.
+        foreach (Entry entry in _entries)
+        {
+            if (entry.Target is not IAttoRestartDeployTargetV1 { StateOutlivesProcess: true } target) continue;
+            foreach (string sha256 in store.Tried(entry.Name))
+                try { await TakeBackAsync(store, entry, target, sha256).ConfigureAwait(false); }
+                catch (Exception failure)
+                {
+                    // The record stays, so staging the same version again still helps.
+                    _report?.Invoke($"what actor {entry.Name} saved on version {sha256}, which was being tried, cannot be taken back: {OneLine(failure.Message)}");
+                }
+        }
         _storeChanged = true; // images that a crash left
         await StoreAsync().ConfigureAwait(false);
+    }
+
+    private async Task TakeBackAsync(AttoDeployStoreV1 store, Entry entry, IAttoRestartDeployTargetV1 target, string sha256)
+    {
+        string name = AttoDeployStoreV1.TriedName(entry.Name, sha256);
+        // A process may have ended between the record of its promotion and the end of this one.
+        if (sha256 == entry.Saved) { store.Forget(name); return; }
+        if (await store.ReadAsync(name).ConfigureAwait(false) is not { } record) return;
+        if (record.Sha256 != sha256) throw new InvalidDataException("its record names another image");
+        if (!Allowed(entry, sha256, record.Signature)) throw new InvalidDataException("no trusted key signed it");
+        if (record.Starts >= MaximumStarts) throw new InvalidDataException($"none of the last {MaximumStarts} starts with it was a good one");
+        if (record.Type != entry.Type) throw new InvalidDataException("it is one of " + record.Type);
+        // Counted before any code of the image runs.
+        await store.WriteAsync(name, record with { Starts = record.Starts + 1 }).ConfigureAwait(false);
+        object image = await target.LoadAsync(store.ImagePath(sha256), sha256).ConfigureAwait(false);
+        entry.Images.Add(image, new(sha256, record.Signature));
+        if (!target.TryTakeBack(image)) throw new InvalidDataException("the version that runs now cannot go on from it");
+        entry.Tried.Add(sha256);
     }
 
     /// <summary>The program runs well, so the next process may start on the same versions.</summary>
@@ -302,17 +337,49 @@ public sealed partial class AttoDeployEndpointV1 : IAsyncDisposable
         {
             foreach (Entry entry in _entries)
             {
+                await ConfirmTriedAsync(store, entry).ConfigureAwait(false);
                 Version stable;
+                AttoDeployStoreV1.Promotion? by;
                 lock (_work)
                 {
                     if (entry.Starts == 0 || entry.Stable is null) continue;
                     stable = entry.Images[entry.Stable];
                     if (stable.Sha256 != entry.Saved) continue;
+                    by = entry.By;
                 }
-                await SaveAsync(store, entry, stable).ConfigureAwait(false);
+                await SaveAsync(store, entry, stable, by).ConfigureAwait(false);
             }
         }
         finally { _storing.Release(); }
+    }
+
+    private async Task ConfirmTriedAsync(AttoDeployStoreV1 store, Entry entry)
+    {
+        foreach (string sha256 in entry.Tried)
+        {
+            Version? version;
+            lock (_work) version = entry.Images.Values.FirstOrDefault(known => known.Sha256 == sha256);
+            if (version is null) continue; // its record goes with the next sweep
+            try { await WriteTriedAsync(store, entry, version).ConfigureAwait(false); }
+            catch (Exception failure) when (Unwritable(failure)) { } // one start less is left
+        }
+    }
+
+    private Task WriteTriedAsync(AttoDeployStoreV1 store, Entry entry, Version version) =>
+        store.WriteAsync(AttoDeployStoreV1.TriedName(entry.Name, version.Sha256), new(_build, entry.Type, version.Sha256, 0, version.Signature, By: null));
+
+    /// <summary>Ends the records of versions that have left, or that are the recorded stable one now.</summary>
+    private void ForgetTried(AttoDeployStoreV1 store, Entry entry)
+    {
+        string[] over;
+        lock (_work)
+            over = [.. entry.Tried.Where(sha256 => entry.Images.Values.All(known => known.Sha256 != sha256)
+                || (!entry.Unsaved && entry.Saved == sha256 && entry.Stable is { } stable && entry.Images[stable].Sha256 == sha256))];
+        foreach (string sha256 in over)
+        {
+            store.Forget(AttoDeployStoreV1.TriedName(entry.Name, sha256));
+            entry.Tried.Remove(sha256);
+        }
     }
 
     private async Task ConfirmLaterAsync()
@@ -334,25 +401,27 @@ public sealed partial class AttoDeployEndpointV1 : IAsyncDisposable
             foreach (Entry entry in _entries)
             {
                 Version promoted;
+                AttoDeployStoreV1.Promotion? by;
                 lock (_work)
                 {
                     if (!entry.Unsaved) continue;
-                    promoted = entry.Images[entry.Stable!];
+                    (promoted, by) = (entry.Images[entry.Stable!], entry.By);
                 }
-                sweep |= await SaveAsync(store, entry, promoted).ConfigureAwait(false);
+                sweep |= await SaveAsync(store, entry, promoted, by).ConfigureAwait(false);
             }
             if (!sweep) return;
             HashSet<string> used;
             lock (_work) used = [.. _entries.SelectMany(entry => entry.Images.Values).Select(version => version.Sha256), .. _staging is { } staging ? new[] { staging } : []];
-            try { await store.SweepAsync(used).ConfigureAwait(false); }
+            try { foreach (Entry entry in _entries) ForgetTried(store, entry);
+                  await store.SweepAsync(used).ConfigureAwait(false); }
             catch (Exception failure) when (Unwritable(failure)) { } // the next one removes them
         }
         finally { _storing.Release(); }
     }
 
-    private async Task<bool> SaveAsync(AttoDeployStoreV1 store, Entry entry, Version version)
+    private async Task<bool> SaveAsync(AttoDeployStoreV1 store, Entry entry, Version version, AttoDeployStoreV1.Promotion? by)
     {
-        try { await store.WriteAsync(entry.Name, new(_build, entry.Type, version.Sha256, 0, version.Signature)).ConfigureAwait(false); }
+        try { await store.WriteAsync(entry.Name, new(_build, entry.Type, version.Sha256, 0, version.Signature, by)).ConfigureAwait(false); }
         catch (Exception failure) when (Unwritable(failure))
         {
             if (entry.StoreFault != failure.Message) _report?.Invoke($"the promoted version of {entry.Name} could not be stored: {OneLine(entry.StoreFault = failure.Message)}");
@@ -362,7 +431,7 @@ public sealed partial class AttoDeployEndpointV1 : IAsyncDisposable
         {
             (entry.Saved, entry.Starts, entry.Damaged, entry.StoreFault) = (version.Sha256, 0, false, null);
             // Another one may have been promoted meanwhile.
-            if (entry.Images[entry.Stable!].Sha256 == version.Sha256) entry.Unsaved = false;
+            if (entry.Images[entry.Stable!].Sha256 == version.Sha256 && entry.By == by) entry.Unsaved = false;
         }
         return true;
     }
@@ -372,6 +441,12 @@ public sealed partial class AttoDeployEndpointV1 : IAsyncDisposable
     public void Start()
     {
         _serving = _scheduler.Run(ServeAsync);
+        lock (_work)
+            if (_entries.Any(entry => entry.Images.Count != 0)) // old code may have to leave, without waiting for a request
+            {
+                _ticks = true;
+                _ticking = _scheduler.Run(TickLaterAsync);
+            }
         if (_store is not null) _confirming = _scheduler.Run(ConfirmLaterAsync);
     }
 
@@ -518,6 +593,7 @@ public sealed partial class AttoDeployEndpointV1 : IAsyncDisposable
         if (_store is not null && entry.Restarts && !ReferenceEquals(state.Stable, entry.Stable))
         {
             entry.Stable = state.Stable;
+            (entry.By, entry.Promoting) = (entry.Promoting, null);
             entry.Unsaved = _storeChanged = true;
         }
         foreach (object image in entry.Images.Keys.ToArray())
@@ -556,6 +632,7 @@ public sealed partial class AttoDeployEndpointV1 : IAsyncDisposable
         if (fields.Length < 5 || !Number(fields[3], out ulong space) || !Number(fields[4], out ulong wide) || wide == 0) return malformed;
         bool own = space == entry.Namespace;
         long sequence = (long)Math.Min(wide, long.MaxValue);
+        if (!own) lock (_work) if (entry.By is { } by && (by.Namespace, by.Sequence) == (space, wide)) return Recall(entry, by, fields);
         if (verb == "receipt" && fields.Length == 5)
             lock (_work)
                 return Admit(entry, own, sequence, null) switch
@@ -623,11 +700,36 @@ public sealed partial class AttoDeployEndpointV1 : IAsyncDisposable
             lock (_work) (_staging, _storeChanged) = (null, _store is not null);
             return Nothing(failure is OutOfMemoryException ? AttoDeployRouteV1.ResourceLimit : AttoDeployRouteV1.InvalidArtifact, failure.Message);
         }
-        lock (_work)
+        // What this version saves outlives the process, so the next one must know of it before it runs anything.
+        if (_store is not { } records || !entry.OutlivesProcess) return Submit();
+        await _storing.WaitAsync();
+        try
         {
-            entry.Images.Add(image, version);
-            _staging = null;
-            return SubmitLocked(entry, own, sequence, request, "stage", new AttoDeployChangeV1.Stage(image, argument, drain), epoch)();
+            entry.Tried.Add(sha256); // first: a failed write may leave a record too
+            await WriteTriedAsync(records, entry, version);
+            return Submit();
+        }
+        catch (Exception failure) when (Unwritable(failure))
+        {
+            lock (_work)
+            {
+                // The target has not seen it, so it only has to be forgotten.
+                entry.Images.Add(image, version);
+                (_staging, _storeChanged) = (null, true);
+                AfterRequestLocked();
+            }
+            return Nothing(AttoDeployRouteV1.ResourceLimit, "the version could not be recorded: " + failure.Message);
+        }
+        finally { _storing.Release(); }
+
+        string Submit()
+        {
+            lock (_work)
+            {
+                entry.Images.Add(image, version);
+                _staging = null;
+                return SubmitLocked(entry, own, sequence, request, "stage", new AttoDeployChangeV1.Stage(image, argument, drain), epoch)();
+            }
         }
     }
 
@@ -641,12 +743,28 @@ public sealed partial class AttoDeployEndpointV1 : IAsyncDisposable
         AttoDeployOutcomeV1 outcome;
         try { outcome = entry.Target.Run(change, epoch); }
         catch (Exception failure) { outcome = new(AttoDeployRouteV1.ResourceLimit, Reason: failure.Message); }
+        if (outcome.Status == AttoDeployRouteV1.Ok && kind != "canary-continue")
+            entry.Promoting = kind is "promote" or "canary-start" ? new(entry.Namespace, (ulong)sequence, kind, (ulong)epoch) : null;
         var receipt = new Receipt(sequence, request, kind, outcome, entry.Target.State());
         // It must not keep a retired image alive.
         receipt = receipt with { After = receipt.After with { Stable = null, Candidate = null } };
         entry.Receipts[AttoDeployReceiptV1.Slot(sequence, ReceiptCapacity)] = receipt;
         AfterRequestLocked();
         return () => Text(entry, receipt, replayed: false);
+    }
+
+    /// <summary>The one receipt that outlives its process: that of the promotion in the record.
+    /// It is written together with the version, so it is there exactly if the promotion is.</summary>
+    private static string Recall(Entry entry, AttoDeployStoreV1.Promotion by, string[] fields)
+    {
+        bool lookup = fields[1] == "receipt" && fields.Length == 5;
+        // The record does not hold the steps of a canary, so one that is sent again cannot be compared.
+        if (fields[1] == "canary-start" && by.Kind == "canary-start")
+            return Nothing(AttoDeployRouteV1.OutcomeUnknown, "this canary ran before a restart; look its receipt up");
+        if (!lookup && !(fields.Length == 6 && fields[1] == by.Kind && Number(fields[5], out ulong epoch) && epoch == by.Epoch)) return Nothing(AttoDeployRouteV1.OperationConflict);
+        return Head(AttoDeployRouteV1.Ok) +
+            $"ran\t1\nreplayed\t1\nkind\t{by.Kind}\noperation\t{by.Namespace}:{by.Sequence}\nresult\t{StatusName(AttoDeployRouteV1.Ok)}\nbefore_restart\t1\n" +
+            $"stable\t{ImageName(entry, entry.Target.State().Stable, "host")}\n{AfterRestart(entry)}";
     }
 
     /// <param name="request">Null matches any.</param>

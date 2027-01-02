@@ -318,9 +318,9 @@ internal static class SourceModuleLinkingSelfTest
             Write("whole.atto", "define module app.start as fnc help(): int { return 42; } pub fnc main(): int { return help(); } end");
             Require(OresSourceModuleCompiler.Compile(Path.Combine(root, "whole.atto"), new[] { root }).Module.Helpers.Count == 1, "a module that fills the entry file may hold main");
 
-            // std/env is staged but is NOT yet compiler-linked on .NET.
-            // Reserved library roots MUST fail before consulting project files,
-            // including a locally planted, same-named shadow module.
+            // std/env is a library unit, but the scalar compiler cannot lower its Results yet.
+            // The refusal must name the library's own file: a file with the same name in the
+            // project is never read in its place.
             Directory.CreateDirectory(Path.Combine(root, "std"));
             Write("std/env.atto", "define module std_env as " +
                 "pub fnc get(String name):Option<String>{return Some(\"SHADOWED\");} end");
@@ -331,8 +331,12 @@ internal static class SourceModuleLinkingSelfTest
             {
                 Write("main.ores", "import module std_env from \"" + alias +
                     "\"; pub fnc main():int{return 42;}");
-                Reject(Compile, "compiler-owned std/env must fail closed before .NET linker admission",
-                    "unsupported compiler-owned AttoLang library namespace");
+                Reject(Compile, "std/env comes from the library, never from a project file",
+                    // Library files end in .atto, so the old ending names no file there.
+                    alias.EndsWith(".ores", StringComparison.Ordinal) ? "unknown compiler-owned atto.std module"
+                        // The older spelling of the library's name was never a name of a file in it.
+                        : alias.StartsWith("ores.", StringComparison.Ordinal) ? "unsupported compiler-owned AttoLang library namespace"
+                        : "@atto.std/env.atto: E_CORE_TYPE_LOWERING_UNSUPPORTED");
             }
 
             // A source actor graph must be denied before even attempting to
@@ -848,8 +852,56 @@ internal static class SourceModuleLinkingSelfTest
             File.WriteAllText(providerFile, providerSource.Replace("namespace routing.api", "namespace routing.other"));
             Reject(CompilePackage, "namespace ownership mismatch", "E_PACKAGE_NAMESPACE");
             File.WriteAllText(providerFile, providerSource);
-            File.WriteAllText(Path.Combine(packageProvider, ".atto.pkg.toml"), providerManifest + "\n[dependencies]\n\"@acme.demo.app\" = { path = \"../declared-app\" }\n");
-            Reject(CompilePackage, "cyclic declared package graph", "E_PACKAGE_CYCLE");
+            Require(packageCompiled.Warnings.Count == 0, "packages without a cycle give no warning");
+            void Depend(string name, string folder) => File.WriteAllText(Path.Combine(packageProvider, ".atto.pkg.toml"),
+                providerManifest + $"\n[dependencies]\n\"{name}\" = {{ path = \"../{folder}\" }}\n");
+            Depend("@acme.demo.app", "declared-app");
+            const string wayRound = "warning: W_PACKAGE_CYCLE: @acme.demo.app -> @acme.demo.provider -> @acme.demo.app; packages that depend on each other cannot be published";
+            Require(CompilePackage().Warnings.SequenceEqual([wayRound]), "packages that depend on each other compile with one warning");
+            Require(OresStructuredParser.EmitOwnedNominalModules(packageEntry, [packageApp]).Warnings.SequenceEqual([wayRound]),
+                "the nominal profile gives the same warning");
+            // The provider imports a file of the app and has one with the same path itself.
+            string appManifest = File.ReadAllText(Path.Combine(packageApp, ".atto.pkg.toml"));
+            File.WriteAllText(Path.Combine(packageApp, ".atto.pkg.toml"), appManifest +
+                "\n[namespaces]\n\"base.api\" = \"base.atto\"\n[exports]\n\"base\" = \"base.api\"\n");
+            const string baseSource = "namespace base.api; define pub module base as pub fnc one(): int { return 1; } end";
+            File.WriteAllText(Path.Combine(packageApp, "base.atto"), baseSource);
+            File.WriteAllText(Path.Combine(packageProvider, "base.atto"), baseSource.Replace("return 1;", "return 900;"));
+            File.WriteAllText(providerFile, providerSource
+                .Replace("namespace routing.api;", "namespace routing.api; import module base as app from pkg '@acme.demo.app/base';")
+                .Replace("return n * 2;", "return n * 2 + app.one() - 1;"));
+            var circle = CompilePackage();
+            Require(circle.Warnings.SequenceEqual([wayRound]), "a dependency that imports the root gives one warning");
+            string circleAssembly = Path.Combine(packageApp, "OresCircle.dll");
+            CilEmitter.EmitLibrary(circle.Module, circleAssembly);
+            using (var image = AssemblyDefinition.ReadAssembly(circleAssembly))
+                Require(CfgCilTestInterpreter.Evaluate(image.MainModule.Types.Single(t => t.Name == "OresProgram").Methods.Single(m => m.Name == "Run")) == 42,
+                    "a dependency that imports the root gets the root's file");
+            File.WriteAllText(Path.Combine(packageApp, "base.atto"), baseSource.Replace("pub module", "module"));
+            Reject(CompilePackage, "private module of the root", "E_PACKAGE_NAMESPACE");
+            File.WriteAllText(Path.Combine(packageApp, ".atto.pkg.toml"), appManifest);
+            File.WriteAllText(providerFile, providerSource);
+            Depend("@acme.demo.provider", "declared-provider");
+            Reject(CompilePackage, "package that depends on itself", "E_PACKAGE_CYCLE");
+            // The language asks for 64 packages; 128 is the limit here, also in one long ring.
+            // In "all", each of them depends on every other one.
+            foreach (var (count, all) in new[] { (64, false), (128, false), (129, false), (64, true) })
+            {
+                string ring = Path.Combine(root, (all ? "all" : "ring") + count);
+                for (int at = 0; at < count; at++)
+                {
+                    string needs = string.Concat((all ? Enumerable.Range(0, count).Where(other => other != at) : [(at + 1) % count])
+                        .Select(other => $"\"@acme.demo.p{other}\" = {{ path = \"../p{other}\" }}\n"));
+                    Directory.CreateDirectory(Path.Combine(ring, "p" + at));
+                    File.WriteAllText(Path.Combine(ring, "p" + at, ".atto.pkg.toml"),
+                        $"[package]\nname = \"@acme.demo.p{at}\"\nversion = \"1.0.0\"\n[dependencies]\n{needs}");
+                }
+                string ringEntry = Path.Combine(ring, "p0", "main.atto");
+                File.WriteAllText(ringEntry, "pub fnc main(): int { return 42; }");
+                SourceModuleCompilation CompileRing() => OresSourceModuleCompiler.Compile(ringEntry, new[] { Path.Combine(ring, "p0") });
+                if (count > 128) Reject(CompileRing, "more packages than the limit", "E_PACKAGE_LIMIT");
+                else Require(CompileRing().Warnings.Count == (all ? count * (count - 1) / 2 : 1), $"a cycle of {count} packages compiles with one warning for each way back");
+            }
             Console.WriteLine("PASS declared path package exports, CIL result and negative graph boundaries");
             Console.WriteLine("PASS compiler-emitted canonical numeric CIL: 30000 parameterized signed-i64 differential results");
             Console.WriteLine("PASS canonical numeric.atto compiler-owned 12 CIL results, six aliases, shadowing and negative imports");

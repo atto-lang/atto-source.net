@@ -27,6 +27,8 @@ public static partial class OresStructuredParser
     {
         /// <summary>The general actors of the program, as a live upgrade compares them.</summary>
         public IReadOnlyList<SourceActorContract> Actors { get; init; } = [];
+        /// <summary>One line each, for the user.</summary>
+        public IReadOnlyList<string> Warnings { get; init; } = [];
         /// <summary>A digest for each actor type, and who sends and starts what, for <c>atto-deploy</c>.</summary>
         public string ActorCode { get; init; } = "";
     }
@@ -39,7 +41,7 @@ public static partial class OresStructuredParser
         {
             var reader = new NominalSourceReader(graph.Units) { KnownLoopLoans = loans };
             return new OwnedNominalModuleCompilation(reader.Emit(allowLibrary), graph.Witnesses, graph.GraphSha256)
-                { Actors = reader.ActorContracts, ActorCode = reader.ActorCode };
+                { Actors = reader.ActorContracts, ActorCode = reader.ActorCode, Warnings = graph.Warnings };
         });
     }
 
@@ -138,6 +140,7 @@ public static partial class OresStructuredParser
                     .Select(import => import.Import.Binding), plainNames: false);
                 all = QualifyImportedTypes(all, header, unit.Imports);
                 WriteBracedModulesWithEnd(all, header);
+                GroupFunctionMethods(all);
                 var modules = new List<(string Name, int Start, int End)>();
                 int at = header;
                 while (unit.Entry && ModuleEnd(all, at, out string name) is int end)
@@ -1453,7 +1456,11 @@ public static partial class OresStructuredParser
                     if (!owner.Methods.TryGetValue(required.Name, out List<Method>? candidates) ||
                         !candidates.Any(candidate => candidate.Public && !candidate.Static && candidate.FieldLoan is null &&
                             Conforms(candidate, required)))
-                        throw Error("TYPE", KeptButLent(candidates, required) is { } kept
+                        throw Error("TYPE", DiffersInWaiting(candidates, required)
+                            ? required.Suspend
+                                ? $"E_INTERFACE: {owner.Name}.{required.Name} never waits, but the interface declares it with susp; declare the method with susp too"
+                                : $"E_INTERFACE: {owner.Name}.{required.Name} waits, but the interface does not declare it with susp"
+                            : KeptButLent(candidates, required) is { } kept
                             ? $"{owner.Name}.{required.Name} keeps parameter {kept}, but the interface lets a caller lend it; declare it rebind in the interface"
                             : "missing conforming interface method " + required.Name);
                 }
@@ -1858,6 +1865,7 @@ public static partial class OresStructuredParser
             if (mailActorKeys.Count != 0) EmitMailActorCoreTypes();
             EmitEnums();
             EmitTargetCoreTypes();
+            if (sourceScopes.Any(scope => scope.Unit.Identity == "@atto.std/env.atto")) EmitEnvironmentCoreTypes();
             if (sourceScopes.Any(scope => scope.Tokens.Any(token => token.Text == "trap!"))) EmitTrapCoreTypes();
         }
 
@@ -1874,7 +1882,8 @@ public static partial class OresStructuredParser
                 {
                     string arguments = string.Join(", ", member.Parameters.Select(parameter =>
                         $"{TypeCode(parameter.Type)} {BindingIdentifier(parameter.Name)}"));
-                    Line(1, $"{TypeCode(member.Result)} {CallableCode(member)}({arguments});");
+                    string result = !member.Suspend ? TypeCode(member.Result) : member.Result.Void ? "Task" : $"Task<{TypeCode(member.Result)}>";
+                    Line(1, $"{result} {CallableCode(member)}({arguments});");
                 }
                 Line(0, "}");
                 return;
@@ -3763,9 +3772,14 @@ public static partial class OresStructuredParser
 
         private Value Postfix(Value receiver)
         {
-            while (Current.Text is "." or "[" || Current.Text == "(" && receiver.Type.Callable)
+            while (Current.Text is "." or "[" || Current.Text == "(" && receiver.Type.Callable || AtFunctionMethod(tokens, index))
             {
                 receiver = WaitForCall(receiver);
+                if (Take("::"))
+                {
+                    receiver = SharedMember(receiver, Name());
+                    continue;
+                }
                 if (Current.Text == "(")
                 {
                     receiver = CallFunctionValue(receiver);
@@ -3910,6 +3924,9 @@ public static partial class OresStructuredParser
                     Method? target = overloads.Find(candidate => !candidate.Static && candidate.Parameters.Count == arity);
                     if (target is null) throw Error("CALL", "no matching method arity for " + member);
                     if (!target.Public && !sameOwner) throw Error("VISIBILITY", "private method " + member);
+                    // A loan that changes an object cannot cross a wait (atto-spec decisions/2026-12-22-suspension.md).
+                    if (owner.Interface && target is { Suspend: true, MutableReceiver: true })
+                        throw Error("BORROW", $"E_LOAN_SUSPEND: interface method {member} waits and changes its object, and that loan cannot cross a wait");
                     if (target.MutableReceiver) EnsureWritable(receiver);
                     else EnsureReadable(receiver);
                     if (owner.RowOf is not null) RequireRowReceiver(target);
@@ -4004,6 +4021,8 @@ public static partial class OresStructuredParser
                     Expect("("); Expect(")");
                     return new Value(new NominalType("Option", receiver.Type.Argument), Access.Owned,
                         receiver.Code + ".Pop()", Writable: true);
+                case "map" or "filter" or "reduce" when receiver.Type.Name == "Array":
+                    return SharedMember(receiver, member);
                 default:
                     throw Error("ARRAY", $"unsupported checked {receiver.Type.Name} operation {member}");
             }
@@ -4067,6 +4086,15 @@ public static partial class OresStructuredParser
                 if (receiver.Binding is null && MustUse(receiver.Type) is { } unused) throw Unused(unused);
                 EnsureReadable(receiver);
                 return new Value(Bool, Access.Value, receiver.Code + "." + query + "()");
+            }
+            // Copyable values are read where they are, so the variable can be used again.
+            if (CopyableSum(receiver.Type) && receiver.Mode != Access.Owned &&
+                (member == "unwrap" || member == "unwrap_err" && receiver.Type.Result))
+            {
+                EnsureReadable(receiver);
+                return member == "unwrap"
+                    ? new Value(receiver.Type.Argument!, Access.Value, receiver.Code + ".Peek()")
+                    : new Value(receiver.Type.Error!, Access.Value, receiver.Code + ".PeekErr()");
             }
             if (member == "unwrap_err" && receiver.Type.Result)
             {
