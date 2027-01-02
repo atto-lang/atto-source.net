@@ -12,13 +12,18 @@ public static partial class OresStructuredParser
     {
         if (compilerSha.Length != 40 || !compilerSha.All(Uri.IsHexDigit))
             throw new FormatException("Compiler commit must be a full hexadecimal Git SHA");
+        return ReadWithLoopLoans(loans => BorrowReport(source, sourcePath, compilerSha, loans));
+    }
+
+    private static string BorrowReport(string source, string sourcePath, string compilerSha, LoopLoans loans)
+    {
         var observer = new NominalSourceReader.BorrowObserver(source, sourcePath, compilerSha);
         try
         {
             ValidateSourceInput(source);
             if (ReadNominalImportHeader(source, null, false).Count != 0)
                 throw new FormatException("NET_NOMINAL_IMPORT: linked borrow reports require linked ownership metadata");
-            var reader = new NominalSourceReader([new ResolvedSourceUnit("root", source, true, null, [])]);
+            var reader = new NominalSourceReader([new ResolvedSourceUnit("root", source, true, null, [])]) { KnownLoopLoans = loans };
             reader.borrowObserver = observer;
             reader.Emit();
         }
@@ -340,7 +345,7 @@ public static partial class OresStructuredParser
                 if (message.StartsWith("NET_NOMINAL_LIFETIME:", StringComparison.Ordinal)) return "E_LIFETIME";
                 if (message.StartsWith("NET_NOMINAL_BORROW:", StringComparison.Ordinal) ||
                     message.StartsWith("NET_NOMINAL_TASK:", StringComparison.Ordinal))
-                    return lastOp == "Suspend" ? "E_LOAN_SUSPEND" : "E_BORROW";
+                    return lastOp == "Suspend" || message.Contains("E_BORROW_ACROSS_SUSPENSION:", StringComparison.Ordinal) ? "E_LOAN_SUSPEND" : "E_BORROW";
                 if (message.StartsWith("NET_NOMINAL_OWNERSHIP:", StringComparison.Ordinal)) return "E_BORROW";
                 return "E_SYNTAX";
             }

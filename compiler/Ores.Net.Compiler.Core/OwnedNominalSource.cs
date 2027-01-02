@@ -18,7 +18,8 @@ public static partial class OresStructuredParser
         ValidateSourceInput(source);
         if (ReadNominalImportHeader(source, null, false).Count != 0)
             throw new FormatException("NET_NOMINAL_IMPORT: source imports require declared module graph emission");
-        return new NominalSourceReader([new ResolvedSourceUnit("root", source, true, null, [])]).Emit();
+        return ReadWithLoopLoans(loans =>
+            new NominalSourceReader([new ResolvedSourceUnit("root", source, true, null, [])]) { KnownLoopLoans = loans }.Emit());
     }
 
     public sealed record OwnedNominalModuleCompilation(string CSharp,
@@ -32,9 +33,12 @@ public static partial class OresStructuredParser
         IReadOnlyList<string> sourceRoots, bool allowLibrary = false)
     {
         ResolvedSourceGraph graph = OresSourceModuleCompiler.LoadGraph(entrypoint, sourceRoots, ownedNominal: true);
-        var reader = new NominalSourceReader(graph.Units);
-        return new OwnedNominalModuleCompilation(reader.Emit(allowLibrary), graph.Witnesses, graph.GraphSha256)
-            { Actors = reader.ActorContracts };
+        return ReadWithLoopLoans(loans =>
+        {
+            var reader = new NominalSourceReader(graph.Units) { KnownLoopLoans = loans };
+            return new OwnedNominalModuleCompilation(reader.Emit(allowLibrary), graph.Witnesses, graph.GraphSha256)
+                { Actors = reader.ActorContracts };
+        });
     }
 
     private static List<Token> LexOwnedNominal(string source)
@@ -2172,8 +2176,9 @@ public static partial class OresStructuredParser
                 [.. (Held ?? []).Union(other.Held ?? [])], MayOwn || other.MayOwn, TakenByLambda || other.TakenByLambda, Pending || other.Pending);
         }
 
-        private sealed class LoopFlow(Dictionary<Binding, BindingLiveness> entry)
+        private sealed class LoopFlow(string name, Dictionary<Binding, BindingLiveness> entry)
         {
+            internal string Name { get; } = name;
             internal Dictionary<Binding, BindingLiveness> Entry { get; } = entry;
             internal Dictionary<Binding, BindingLiveness>? Breaks { get; set; }
         }
@@ -2211,20 +2216,6 @@ public static partial class OresStructuredParser
             before.Live && !binding.Live || before.SelectedValueLive && !binding.SelectedValueLive ||
             binding.MovedProjections.Any(path => !(before.MovedProjections ?? []).Contains(path));
 
-        private void RequireLoopOwnersPreserved(Dictionary<Binding, BindingLiveness> entry)
-        {
-            foreach (var (binding, live) in entry)
-            {
-                if (RepeatingMove(binding, live))
-                    throw Error("MOVED", "outer owner consumed inside a repeating loop");
-                // The body was checked with the loans that exist at its start.
-                if (binding.Held.Any(loan => !(live.Held ?? []).Any(known => known.Root == loan.Root && known.Path == loan.Path)) ||
-                    binding.Type == BytesType && binding.MayOwn != live.MayOwn)
-                    throw Error("BORROW", $"`{binding.Name}` would still borrow when the loop starts again; " +
-                        "give it its own value before that, or declare it inside the loop");
-            }
-        }
-
         private void RecordLoopBreak(LoopFlow loop)
         {
             // A terminating branch is removed from the conditional's normal
@@ -2237,7 +2228,7 @@ public static partial class OresStructuredParser
 
         private void FinishLoop(LoopFlow loop, bool bodyTerminates, bool maySkip)
         {
-            if (!bodyTerminates) RequireLoopOwnersPreserved(loop.Entry);
+            if (!bodyTerminates) RequireLoopOwnersPreserved(loop);
             if (maySkip)
             {
                 // A while/for can execute zero times; join its entry with every
@@ -2448,6 +2439,7 @@ public static partial class OresStructuredParser
                     borrowObserver?.Unavailable("while-loop report requires its condition edge");
                     var fieldsBefore = new HashSet<string>(initializedFields, StringComparer.Ordinal);
                     nonRetiringFlowDepth++;
+                    string loopName = StartLoop(index);
                     Dictionary<Binding, BindingLiveness> before = LiveBindings();
                     conditionalDepth++;
                     int conditionStart = index;
@@ -2460,8 +2452,8 @@ public static partial class OresStructuredParser
                     Line(indentation, $"while ({condition.Code})");
                     Line(indentation, "{");
                     scopes.Add(new Dictionary<string, Binding>(StringComparer.Ordinal));
-                    var loop = new LoopFlow(before);
-                    RequireLoopOwnersPreserved(before);
+                    var loop = new LoopFlow(loopName, before);
+                    RequireLoopOwnersPreserved(loop);
                     loops.Add(loop);
                     bool bodyTerminates = Statements(indentation + 1, closing);
                     loops.RemoveAt(loops.Count - 1);
@@ -2481,12 +2473,13 @@ public static partial class OresStructuredParser
                     if (method!.ActorKey is not null && !InMailActor && (InLocalActor || !httpActors[method.ActorKey].GeneralAsync))
                         throw Error("EFFECT", "actor loop requires a general actor receive frame");
                     if (method.Constructor) RequireCompleteConstructor();
+                    string loopName = StartLoop(index);
                     Dictionary<Binding, BindingLiveness> before = LiveBindings();
                     Expect("{");
                     Line(indentation, "while (true)");
                     Line(indentation, "{");
                     scopes.Add(new Dictionary<string, Binding>(StringComparer.Ordinal));
-                    var loop = new LoopFlow(before);
+                    var loop = new LoopFlow(loopName, before);
                     borrowObserver?.LoopStart(scopes.Count - 1);
                     loops.Add(loop);
                     bool bodyTerminates = Statements(indentation + 1, "}");
@@ -2516,7 +2509,7 @@ public static partial class OresStructuredParser
                 {
                     if (loops.Count <= loopBreakFloor) throw Error("FLOW", "continue requires a local loop");
                     RequireUsedInLoop(loops[^1]);
-                    RequireLoopOwnersPreserved(loops[^1].Entry);
+                    RequireLoopOwnersPreserved(loops[^1]);
                     borrowObserver?.LoopExit(scopes, Current.Offset, breaks: false);
                     Expect(";");
                     Line(indentation, "continue;");
@@ -2920,6 +2913,7 @@ public static partial class OresStructuredParser
             if (!bracketed && Current.Text is not ("const" or "borrow!")) Expect("(");
             scopes.Add(new Dictionary<string, Binding>(StringComparer.Ordinal));
             Dictionary<Binding, BindingLiveness> beforeLoop;
+            string loopName;
             Loan? iterationLoan = null;
             string close;
             if (Current.Text is "const" or "borrow!")
@@ -2949,6 +2943,7 @@ public static partial class OresStructuredParser
                     iterationLoan = new Loan(owner, array.Path, exclusive);
                     localLoans.Add(iterationLoan);
                 }
+                loopName = StartLoop(index);
                 beforeLoop = LiveBindings();
                 Line(indentation, $"foreach ({TypeCode(element)} {elementBinding.Code} in {array.Code}.Entries)");
             }
@@ -2956,6 +2951,7 @@ public static partial class OresStructuredParser
             {
                 conditionalDepth++;
                 string initializer = LocalDeclaration();
+                loopName = StartLoop(index);
                 beforeLoop = LiveBindings();
                 Value condition = Expression();
                 RequireType(condition, Bool);
@@ -2967,8 +2963,8 @@ public static partial class OresStructuredParser
             }
             Line(indentation, "{");
             scopes.Add(new Dictionary<string, Binding>(StringComparer.Ordinal));
-            var loop = new LoopFlow(beforeLoop);
-            RequireLoopOwnersPreserved(beforeLoop);
+            var loop = new LoopFlow(loopName, beforeLoop);
+            RequireLoopOwnersPreserved(loop);
             loops.Add(loop);
             bool bodyTerminates = Statements(indentation + 1, close);
             loops.RemoveAt(loops.Count - 1);
