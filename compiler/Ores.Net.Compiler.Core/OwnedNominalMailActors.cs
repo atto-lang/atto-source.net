@@ -509,6 +509,8 @@ public static partial class OresStructuredParser
             if (member == "handle_state") return StateGuard();
             if (actor.Helpers.TryGetValue(member, out Method? helper)) return CallLocalActorHelper(helper);
             if (member == "send") return SendOutput();
+            if (member is "send_after" or "send_every" or "set_timer" or "set_receive_timeout" or "cancel_timer")
+                return ActorTimer(actor, member);
             if (actor.State?.Fields.Find(field => field.Name == member) is { } sealedField)
             {
                 if (sealedField.Type.Targets) return Broadcast(actor, sealedField);
@@ -518,6 +520,39 @@ public static partial class OresStructuredParser
         }
 
         // An output goes to the host that runs the actor, not to another actor.
+        private Value ActorTimer(LocalActor actor, string member)
+        {
+            if (inStateGuard || method!.ActorHook || !actor.Serial || actor.Isolated)
+                throw Error("ACTOR", "E_ACTOR_TIMER: expected a local serial receive");
+            Expect("(");
+            evaluatedEffects++;
+            Value first = Expression();
+            if (member == "cancel_timer")
+            {
+                if (first.Type != Int && first.Type != Text) throw Error("TYPE", "timer name or handle required");
+                Expect(")");
+                return new Value(Bool, Access.Value, $"SourceMailActorRef.CancelMailTimer({first.Code})");
+            }
+            string name = "null";
+            if (member == "set_timer")
+            {
+                RequireType(first, Text);
+                name = first.Code;
+                Expect(",");
+                first = Expression();
+            }
+            RequireType(first, Int);
+            Expect(",");
+            Value payload = Expression();
+            if (!actor.Contracts.ContainsKey(payload.Type) || payload.Type != Int && payload.Type != Text && payload.Type != Bool)
+                throw Error("TYPE", "E_ACTOR_TIMER: expected scalar mail matching the receiver");
+            Expect(")");
+            string periodic = member == "send_every" ? "true" : "false";
+            string idle = member == "set_receive_timeout" ? "true" : "false";
+            return new Value(Int, Access.Value,
+                $"SourceMailActorRef.ScheduleMail({name}, {first.Code}, {payload.Code}, {periodic}, {idle})");
+        }
+
         private Value SendOutput()
         {
             if (inStateGuard) throw Error("EFFECT", "self.send cannot run under a state guard");

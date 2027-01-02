@@ -120,7 +120,7 @@ internal sealed class SourceMailQuiescence
 /// <summary>A general actor that receives ActorMail&lt;T&gt;. An ordinary actor
 /// admits further receives while others are suspended; a serial actor admits
 /// one at a time. Guest code only ever runs on this actor's physical turns.</summary>
-public sealed class SourceMailActorRef
+public sealed partial class SourceMailActorRef
 {
     internal const int DataCapacity = 512, MaximumLiveReceives = 64, MaximumRestarts = 3, MaximumTasks = 128;
     private static readonly long RestartWindow = 10 * System.Diagnostics.Stopwatch.Frequency;
@@ -456,6 +456,8 @@ public sealed class SourceMailActorRef
         {
             if (_ended) return;
             _ended = _stopping = true;
+            RetireAlarms();
+            _timedMail?.Clear();
             _result?.TrySetException(new OperationCanceledException("Actor " + _name + " was abandoned"));
             _result = null;
         }
@@ -620,6 +622,7 @@ public sealed class SourceMailActorRef
         {
             if (_stopping || _ended) return;
             _stopping = true;
+            RetireAlarms();
             if (_outstanding == 0) PostStopLocked();
         }
     }
@@ -634,6 +637,7 @@ public sealed class SourceMailActorRef
             if (_interrupted || _ended) return;
             ending = _ending;
             _interrupted = _stopping = true;
+            RetireAlarms();
             if (_outstanding == 0) PostStopLocked();
             else
             {
@@ -872,6 +876,7 @@ public sealed class SourceMailActorRef
         {
             var waiting = _deferred.Dequeue();
             if (Reads(pending.Version, waiting.Payload)) { _deferred.Enqueue(waiting); continue; }
+            lock (_gate) _timedMail?.Remove(waiting.Sequence);
             Drop(waiting.Payload);
             ++lost;
         }
@@ -984,6 +989,7 @@ public sealed class SourceMailActorRef
                 _version = to;
                 _factory = to.Restart;
                 _faults = 0;
+                RetireAlarms();
                 ++_generation;
             }
             generation = _generation;
@@ -1062,7 +1068,19 @@ public sealed class SourceMailActorRef
 
     private void Begin(ActorContext context, long sequence, object payload)
     {
-        lock (_gate) LeaveQueueLocked(TokenOf(payload), payload);
+        bool deliver;
+        lock (_gate)
+        {
+            LeaveQueueLocked(TokenOf(payload), payload);
+            deliver = BeginTimerDelivery(sequence);
+        }
+        if (!deliver)
+        {
+            (payload as SourceQueuedMessage)?.Free();
+            Settle(1);
+            SchedulePump();
+            return;
+        }
         var mail = new SourceMail(context, sequence, payload, this);
         var frame = new Frame(this, mail, null);
         _live.Add(frame);
@@ -1209,6 +1227,7 @@ public sealed class SourceMailActorRef
         while (_failures.TryPeek(out long oldest) && now - oldest > RestartWindow) _failures.Dequeue();
         _failures.Enqueue(now);
         if (_failures.Count > MaximumRestarts || _interrupted) _failure = failure;
+        lock (_gate) RetireAlarms();
         _recovering = failure;
         ++_recoveries;
         failed.Retired = true;
@@ -1280,6 +1299,8 @@ public sealed class SourceMailActorRef
         {
             if (_ended) return;
             _ended = _stopping = true;
+            RetireAlarms();
+            _timedMail?.Clear();
             abandoned = _outstanding;
             _outstanding = _queued = _queuedInts = _queuedBools = 0;
             FreeObjectsLocked();
@@ -1315,6 +1336,8 @@ public sealed class SourceMailActorRef
             abandoned = _outstanding;
             _outstanding = _queued = _queuedInts = _queuedBools = 0;
             _ended = _stopping = true;
+            RetireAlarms();
+            _timedMail?.Clear();
             FreeObjectsLocked();
             EndUpgradeLocked();
             _result?.TrySetException(fault ?? new InvalidOperationException("Actor " + _name + " ended"));
