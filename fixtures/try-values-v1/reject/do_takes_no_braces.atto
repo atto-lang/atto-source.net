@@ -1,0 +1,12 @@
+// expect: 'do try' takes no braces
+fnc risky(int n): int { if n > 2 do throw! new Error("big"); fi return n * 10; }
+define class C as
+  let int x;
+  constructor(int x) { self.x = x; }
+  grow(mut self)(): int { set self.x <- self.x + 1; return self.x; }
+end
+pub fnc main(): int {
+  let int n = 1;
+  do try { set n <- risky(n); } catch (e) { set n <- 7; }
+  return n;
+}

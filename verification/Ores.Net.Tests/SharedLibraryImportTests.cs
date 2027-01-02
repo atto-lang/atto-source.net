@@ -7,8 +7,8 @@ using Ores.Net.Compiler;
 /// </summary>
 internal static class SharedLibraryImportTests
 {
-    /// <summary>These do not compile yet, and the error names the file.</summary>
-    private static readonly string[] Unsupported = ["std/env"];
+    /// <summary>Files that do not compile yet. The error names the file.</summary>
+    private static readonly string[] Unsupported = [];
 
     private static readonly string Folder =
         Directory.CreateTempSubdirectory("atto-shared-imports-").FullName;
