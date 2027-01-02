@@ -60,7 +60,7 @@ public sealed partial class SourceMailActorRef
 }
 
 /// <summary>The actors of the conversations that one receive, hook or task began.
-/// If it fails nobody else can reach them, so they are stopped.</summary>
+/// Nobody else can reach them, so they are stopped when it ends, however it ends.</summary>
 internal sealed class SourceConversations
 {
     private readonly List<(Action Stop, Task Done)> _begun = [];

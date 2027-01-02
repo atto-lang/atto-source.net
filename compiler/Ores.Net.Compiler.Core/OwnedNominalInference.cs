@@ -185,7 +185,7 @@ public static partial class OresStructuredParser
         }
 
         // The `>` of a type list such as `<int, Array<String>>` at `at`, or 0. In a call only `name<...>(`,
-        // `Name<...>.Variant` and `with <...>` have one; otherwise it is a comparison.
+        // `Name<...>.Variant`, `Name<...> { field: value }` and `with <...>` have one; otherwise it is a comparison.
         private static int TypeListEnd(List<Token> source, int at, bool signature)
         {
             if (source[at].Text != "<") return 0;
@@ -194,7 +194,7 @@ public static partial class OresStructuredParser
             {
                 string text = source[at].Text;
                 depth += text == "<" ? 1 : text == ">" ? -1 : 0;
-                if (depth == 0) return signature || trailing || source[at + 1].Text is "(" or "." ? at : 0;
+                if (depth == 0) return signature || trailing || source[at + 1].Text is "(" or "." or "{" ? at : 0;
                 if (text is not ("<" or ">" or "," or "." or "(" or ")" or "=>" or "->") && !(trailing && text == "=") && !char.IsAsciiLetter(text.FirstOrDefault())) return 0;
             }
         }

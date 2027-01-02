@@ -18,8 +18,8 @@ internal static class OwnedNominalIndexTests
     private static List<JsonObject> Rows(string facts) =>
         [.. facts.Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(line => JsonNode.Parse(line)!.AsObject())];
 
-    // Both compilers give the same line. The column, the numbers of guards and sites, and what
-    // is listed as missing depend on how a compiler is built.
+    // Both compilers give the same line. The other columns, the numbers of guards and sites, and
+    // what is listed as missing depend on how a compiler is built.
     private static List<string> Comparable(List<JsonObject> rows)
     {
         var guards = rows.Where(row => (string?)row["kind"] == "guard")
@@ -28,7 +28,9 @@ internal static class OwnedNominalIndexTests
         return [.. rows.Select(source =>
         {
             JsonObject row = source.DeepClone().AsObject();
-            foreach (string name in new[] { "col", "gaps", "coverage" }) row.Remove(name);
+            foreach (string name in new[] { "gaps", "coverage" }) row.Remove(name);
+            // A coverage map names conditions and statements, so these are at the same place to the column.
+            if ((string?)row["kind"] is not ("guard" or "site")) row.Remove("col");
             if ((string?)row["kind"] is "guard" or "site") row.Remove("id");
             foreach (string name in new[] { "guard", "parent" }) if (row.ContainsKey(name)) row[name] = Named(row[name]);
             if (row["negates"] is JsonArray negates) row["negates"] = new JsonArray([.. negates.Select(id => JsonValue.Create(Named(id)))]);
