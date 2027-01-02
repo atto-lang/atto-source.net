@@ -443,6 +443,7 @@ public static partial class OresStructuredParser
                 SwitchScope(sourceByIdentity[actor.Unit], actor.Receive.BodyStart);
                 foreach (NominalType message in actor.Contracts.Keys)
                 {
+                    RefuseKeptHandles(new NominalType("ActorMail", message));
                     ValidateType(message);
                     ValidateActorTransfer(message);
                 }
@@ -579,20 +580,28 @@ public static partial class OresStructuredParser
             Dictionary<Binding, BindingLiveness>? merged = null;
             var variants = new HashSet<string>(StringComparer.Ordinal);
             bool allReturn = true;
-            while (Take("on") || Take("is"))
+            while (Current.Text == "default" || Take("on") || Take("is"))
             {
                 Restore(before);
-                if (Current.Text != first && Current.Text != second || !variants.Add(Current.Text))
+                // `on _` and `default` take what no earlier arm has named.
+                bool rest = Current.Text is "_" or "default" && variants.Count < 2, opens = variants.Count == 0;
+                if (!rest && (Current.Text != first && Current.Text != second || !variants.Add(Current.Text)))
                     throw Error("MATCH", $"{(option ? "Option" : "Result")} match requires one {first} and one {second} arm");
                 bool ok = Current.Text == first;
                 index++;
                 NominalType payload = ok ? outcome.Type.Argument! : option ? Void : outcome.Type.Error!;
                 string? binder = null;
-                if (Take("(")) { if (!Take("_")) binder = Name(); Expect(")"); }
+                if (rest)
+                {
+                    if (variants.Add(first) && MustUse(outcome.Type.Argument!) is { } lost) throw Unused(lost);
+                    if (!variants.Add(second)) payload = Void;
+                }
+                else if (Take("(")) { if (!Take("_")) binder = Name(); Expect(")"); }
                 if (binder is null && MustUse(payload) is { } unused) throw Unused(unused);
                 if (binder is not null && payload.Void) throw Error("MATCH", "this arm has no value to bind");
                 Expect("->"); Expect("{");
-                Line(indentation, $"{(variants.Count == 1 ? "if" : "else if")} ({result}.Is{(ok ? first : second)}())");
+                string test = rest ? "true" : $"{result}.Is{(ok ? first : second)}()";
+                Line(indentation, $"{(opens ? "if" : "else if")} ({test})");
                 Line(indentation, "{");
                 scopes.Add(new Dictionary<string, Binding>(StringComparer.Ordinal));
                 if (binder is not null)

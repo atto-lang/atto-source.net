@@ -1,0 +1,11 @@
+// A program that was granted nothing reads no variable, and no fallback hides that.
+// env: ATTO_ENV_WORD=blue
+// exit: 2
+// says: may not read the environment variable ATTO_ENV_WORD
+// never: fallback
+import module std_env as env from std.env;
+pub susp fnc main(): int {
+  await sleep(1ms);
+  stdio.println(env.get_or("ATTO_ENV_WORD", "fallback"));
+  return 42;
+}
