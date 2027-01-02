@@ -235,7 +235,9 @@ internal sealed class App : IAsyncDisposable
         var answer = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
         int number;
         lock (_lines) { number = ++_next; _answers.Add(number, answer); _control.Write($"{number} {request}\n"); }
-        return await answer.Task.WaitAsync(TimeSpan.FromSeconds(60));
+        await Task.WhenAny(answer.Task, _process.WaitForExitAsync(), Task.Delay(TimeSpan.FromSeconds(60)));
+        if (!answer.Task.IsCompleted) throw new Failed($"no answer to '{request}': {(_process.HasExited ? "the program ended" : "timed out")}\n{Text()}");
+        return await answer.Task;
     }
 
     internal async Task<(long Id, long Generation, bool Upgrading)> Actor(string name) => (await Actors(name)).Single();

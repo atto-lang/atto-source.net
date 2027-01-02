@@ -336,6 +336,40 @@ public sealed partial class AttoDurableKeyedActorsV1 : IDisposable
         }
     }
 
+    /// <summary>
+    /// Know a version that an earlier process was trying when it ended, so that
+    /// the running version can go on with what that one saved. Its nodes get no
+    /// shard. Once <see cref="ConvertIdle"/> has converted the rest,
+    /// <see cref="RemoveNode"/> lets them go.
+    ///
+    /// <para>Unlike <see cref="AddNode"/> this asks only for the way back: from
+    /// this version to the one that the shards run.</para>
+    /// </summary>
+    /// <param name="tried">Nodes that all run that version.</param>
+    /// <exception cref="ArgumentException">Without any effect: a name is taken, the versions differ, or the
+    /// running version cannot go on from this one.</exception>
+    public void TakeBack(IReadOnlyList<IAttoDurableNodeV1> tried)
+    {
+        ArgumentNullException.ThrowIfNull(tried);
+        if (tried.Count == 0) throw new ArgumentException("at least one node is required", nameof(tried));
+        if (InSink) throw new InvalidOperationException("the sink cannot change the nodes");
+        var nodes = tried.Select(at => new Node(at.Name, at.DurableNode(_actorType))).ToArray();
+        lock (_membership) {
+            var names = new HashSet<string>(_nodes.Keys, StringComparer.Ordinal);
+            var running = _shards.Select(s => { lock (s) return s.Tenure.Owner; }).Distinct().ToArray();
+            foreach (var node in nodes) {
+                if (!names.Add(node.Name)) throw new ArgumentException("duplicate node " + node.Name, nameof(tried));
+                if (!node.Code.SameAs(nodes[0].Code))
+                    throw new ArgumentException($"node {node.Name} runs another version than {nodes[0].Name}", nameof(tried));
+                foreach (var owner in running)
+                    if (!owner.Code.SameAs(node.Code) && node.Code.SwitchProblem(owner.Code) is { } problem)
+                        throw new ArgumentException($"node {owner.Name} cannot go on from {node.Name}: {problem}", nameof(tried));
+            }
+            if (!_versions.Any(nodes[0].Code.SameAs)) _versions = [.. _versions, nodes[0].Code];
+            foreach (var node in nodes) _nodes[node.Name] = node;
+        }
+    }
+
     /// <summary>Called before anything that can run an actor or change an owner. In the sink the table is used already.</summary>
     private void Use()
     {

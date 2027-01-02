@@ -184,6 +184,12 @@ internal static partial class AttoDurableKeyedActorsChecks
             foreach (var key in keys) Equal($"m{n}/0={n * 101}{digit}", h.Of(key)[^1], key);
         }
         int New(Host h) => Enumerable.Range(0, DeployShards).Count(s => h.Table.Placement(s).Owner.StartsWith("new", StringComparison.Ordinal));
+        string[] Records() => Directory.GetFiles(store, "*.record").Select(path => Path.GetFileName(path)).ToArray();
+        async Task Left(Host h, int nodes)
+        {
+            for (var clock = Stopwatch.StartNew(); h.Table.Nodes.Count != nodes || Field(await Ask(socket, "inspect"), "images") != (nodes == 2 && New(h) != 0 ? "1" : "0"); await Task.Delay(10))
+                Require(clock.Elapsed < TimeSpan.FromSeconds(60), "old versions leave: " + string.Join(',', h.Table.Nodes));
+        }
 
         await Process("build-1", null, false, async (h, _, _) => {
             Ran(h, 1, 7);
@@ -228,6 +234,81 @@ internal static partial class AttoDurableKeyedActorsChecks
             }, theirs);
             await Process("build-1", null, false, async (h, _, _) => Equal(DeployShards, New(h), "signed by a trusted key"), ours);
         }
+
+        // A process that ends while a version is being tried: its keys go on with the version before it.
+        var crash = Path.Combine(images, "crash");
+        foreach (var percent in new[] { 0, 30, 100 }) {
+            (file, keys) = (NewFile(), []);
+            File.Copy(v2, image, overwrite: true);
+            await Process("build-3", null, false, async (h, _, _) => {
+                Ran(h, 1, 7);
+                await Operate(socket, 0, "stage", "--image", image, "--sha256", sha);
+                if (percent != 0) await Operate(socket, 0, "traffic", "--percent", percent.ToString());
+                foreach (var key in keys) h.Table.Tell(key, "m2", 1);
+                h.RunAll();
+                Equal(percent == 0 ? 0 : percent == 100 ? DeployShards : 5, New(h), "shards on the new version");
+                Require(Records() is [var record] && record == "counters+" + sha + ".record", string.Join(',', Records()));
+            });
+            File.Delete(image);
+            await Process("build-3", null, false, async (h, _, reports) => {
+                Equal(0, New(h), "the version that was being tried gets no shard");
+                Equal("host", Field(await Ask(socket, "inspect"), "stable"), "nor is it the stable one");
+                foreach (var key in keys) h.Table.Tell(key, "m3", 1);
+                h.RunAll();
+                foreach (var key in keys) Require(h.Of(key)[^1].StartsWith("m3/0=303", StringComparison.Ordinal), key + ": " + h.Of(key)[^1]);
+                await Left(h, 2);
+                Equal(0, reports.Count, "reports: " + string.Join('|', reports));
+            });
+            await Process("build-3", null, false, async (h, _, reports) => {
+                Equal(2, h.Table.Nodes.Count, "nothing is left of it");
+                foreach (var key in keys) h.Table.Tell(key, "m4", 1);
+                h.RunAll();
+                foreach (var key in keys) Require(h.Of(key)[^1].StartsWith("m4/0=404", StringComparison.Ordinal), key + ": " + h.Of(key)[^1]);
+                Equal(0, reports.Count, "reports: " + string.Join('|', reports));
+                await Task.CompletedTask;
+            });
+        }
+        // The same on top of a promoted version, and without the image.
+        (file, keys) = (NewFile(), []);
+        await Process("build-4", null, false, async (h, _, _) => {
+            Ran(h, 1, 7);
+            await Operate(socket, 0, "stage", "--image", v2, "--sha256", sha);
+            await Operate(socket, 0, "traffic", "--percent", "100");
+            await Operate(socket, 0, "promote");
+            Ran(h, 2, 1);
+            Require(Records() is ["counters.record"], "a recorded promotion ends the trial: " + string.Join(',', Records()));
+            await Operate(socket, 0, "stage", "--image", crash, "--sha256", Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(crash))));
+            await Operate(socket, 0, "traffic", "--percent", "30");
+        });
+        await Process("build-4", null, false, async (h, _, reports) => {
+            Equal(DeployShards, New(h), "the promoted version");
+            Ran(h, 3, 1);
+            await Left(h, 2);
+            Require(Records() is ["counters.record"], string.Join(',', Records()));
+            Equal(0, reports.Count, "reports: " + string.Join('|', reports));
+        });
+        (file, keys) = (NewFile(), []);
+        await Process("build-5", null, false, async (h, _, _) => {
+            Ran(h, 1, 7);
+            await Operate(socket, 0, "stage", "--image", v2, "--sha256", sha);
+            await Operate(socket, 0, "traffic", "--percent", "100");
+            Ran(h, 2, 1);
+        });
+        File.Delete(Path.Combine(store, sha + ".image"));
+        await Process("build-5", null, false, async (h, _, reports) => {
+            Require(reports is [var report] && report.Contains("cannot be taken back"), string.Join('|', reports));
+            foreach (var key in keys) h.Table.Tell(key, "m3", 1);
+            h.RunAll();
+            Require(keys.All(key => h.Table.KeyStatus(key).Reason.Length != 0), "without it the keys stop");
+            Require(Records() is [var record] && record == "counters+" + sha + ".record", "and the record stays");
+            await Operate(socket, 0, "stage", "--image", v2, "--sha256", sha);
+            foreach (var key in keys) h.Table.Resume(key, AttoDurableResumeV1.Retry);
+            h.RunAll();
+            foreach (var key in keys) Require(h.Of(key)[^1].StartsWith("m3/0=303", StringComparison.Ordinal), key + ": " + h.Of(key)[^1]);
+            await Operate(socket, 0, "abort");
+            await Left(h, 2);
+        });
+        Equal(0, Records().Length, "records: " + string.Join(',', Records()));
         Console.WriteLine("PASS saved actors start on the promoted version");
     }
 
