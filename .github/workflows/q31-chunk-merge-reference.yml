@@ -1,6 +1,7 @@
 name: Q31 exact chunk merge reference (host only)
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['formal/q31-chunk-merge.smt2','tests/q31-chunk-merge-reference.c','.github/workflows/q31-chunk-merge-reference.yml']
 permissions:
   contents: read

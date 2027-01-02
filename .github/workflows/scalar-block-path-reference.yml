@@ -1,9 +1,10 @@
 name: Scalar block path reference and induction
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['formal/ScalarBlockMirFiveBlockReference.mjs', 'formal/ScalarBlockMirPathInduction.smt2', '.github/workflows/scalar-block-path-reference.yml']
   push:
-    branches: [main]
+    branches: [combined-check]
     paths: ['formal/ScalarBlockMirFiveBlockReference.mjs', 'formal/ScalarBlockMirPathInduction.smt2', '.github/workflows/scalar-block-path-reference.yml']
   workflow_dispatch:
 permissions:

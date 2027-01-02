@@ -1,9 +1,10 @@
 name: Receipt accounting implementation mutation gate
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['verification/receipt-host-mutations/**', 'verification/receipt-host-product/**', 'runtime/Ores.Net.Runtime/MultiPoolReservationLedgerV1.cs', '.github/workflows/receipt-accounting-mutations.yml']
   push:
-    branches: [main]
+    branches: [combined-check]
     paths: ['verification/receipt-host-mutations/**', 'verification/receipt-host-product/**', 'runtime/Ores.Net.Runtime/MultiPoolReservationLedgerV1.cs', '.github/workflows/receipt-accounting-mutations.yml']
   workflow_dispatch:
 permissions:

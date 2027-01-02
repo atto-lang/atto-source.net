@@ -75,6 +75,7 @@ start lists lists
 start lists-next lists 's/"one"/"two"/'
 # The columns are other ones now, so the old elements do not fit.
 start lists-row lists 's/pub let bool even;/pub let bool odd;/; s/self\.even/self.odd/; s/row\.even/row.odd/'
+start lists-words lists 's/let Array<String> words = new Array<String>/let Array<int> words = new Array<int>/; s/words\.add(.*/words.add(1);/; s/words\.set(0, "lost")/words.set(0, 9)/; s/s\.words\[i\] neq "word " + to_string(i + 1)/s.words[i] neq 1/; s/WRONG " + s\.words\[i\]/WRONG"/'
 start lists-more lists 's/let Array<int> seen = [^;]*;/& let Array<int> extra = new Array<int>();/'
 start counter-retyped counter "s/$label/let int label = 1;/" 's/+ label +/+ to_string(label) +/'
 start counter-renamed counter 's/label/title/g'
@@ -87,6 +88,10 @@ start level1 counter "s/^define actor Counter/$level\n&/" "s/$label/let Level le
 start level-inplace counter "s/^define actor Counter/define enum Level { Low, Mid, High { size: int } }\n&/" "s/$label/let Level level = Level.Low;/" 's/val label = .*/val level = self.handle_state(critical-read |s| -> s.level);/' 's/+ label +/+ (match level over on Level.Low -> "low", on Level.Mid -> "mid", on Level.High { size } -> "high" + to_string(size) end) +/'
 # The old enum stays as it was, and the block converts to a new one.
 start level2 counter "s/^define actor Counter/$level\ndefine enum Height { Flat, Peak { size: int, rest: int } }\n&/" "s/$label/let Height height = Height.Flat;/" 's/  init(int first)/  upgrade from (int count, Level level) as |old, s| -> { s.height = match old.level over on Level.Low -> Height.Flat, on Level.High { size } -> Height.Peak { size: size, rest: 0 } end; }\n&/' 's/val label = .*/val height = self.handle_state(critical-read |s| -> s.height);/' 's/"one " + label +/"two " + (match height over on Height.Flat -> "flat", on Height.Peak { size, rest } -> "peak" + to_string(size) + "\/" + to_string(rest) end) +/'
+# A double in the state keeps its exact value, also through a block.
+share='s/val label = .*/val share = self.handle_state(critical-read |s| -> s.share);/; s/+ label +/+ to_string(share) +/'
+start double1 counter "s/$label/let double share = 0.1;/" "s/$set/& set s.share <- s.share + by \/ 4;/" "$share"
+start double2 counter "s/$label/let double tenth = 0.0;/" 's/  init(int first)/  upgrade from (int count, double share) as |old, s| -> { s.tenth = old.share \/ 10; }\n&/' "$share" 's/s\.share/s.tenth/' 's/"one "/"two "/'
 # An enum that holds an ActorRef: the same one, another one, and one that names another actor.
 start mesh1 mesh
 start mesh2 mesh 's/hub1/hub2/g; s/log1/log2/'

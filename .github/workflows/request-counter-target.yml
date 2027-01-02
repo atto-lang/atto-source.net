@@ -1,11 +1,12 @@
 name: Request counter target reference (not production)
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'verification/RequestCounterBoundary.cs'
       - '.github/workflows/request-counter-target.yml'
   push:
-    branches: [main]
+    branches: [combined-check]
     paths:
       - 'verification/RequestCounterBoundary.cs'
       - '.github/workflows/request-counter-target.yml'

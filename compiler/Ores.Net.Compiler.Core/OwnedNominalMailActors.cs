@@ -100,7 +100,7 @@ public static partial class OresStructuredParser
         private string? FrameKind(Binding binding)
         {
             NominalType type = binding.Type;
-            if (type.Scalar || IsMailActorReference(type)) return "";
+            if (type.Scalar && type != Double || IsMailActorReference(type)) return "";
             if (type.Enum) return EnumOf(type).Plain ? "Tag" : "Cells";
             if (!Storable(type)) return null;
             if (!type.Copy)
@@ -260,9 +260,9 @@ public static partial class OresStructuredParser
             NominalType type = ReadType();
             bool array = StateArrayType(type);
             if (!array && (type.Array || type.Inverted))
-                throw Error("STATE", "an array in actor state holds int, bool or a plain enum, or is an InvertedArray of such fields");
+                throw Error("STATE", "an array in actor state holds int, double, bool, String or a plain enum, or is an InvertedArray of such fields");
             if (!array && !MailStateType(type))
-                throw Error("STATE", "actor state supports int, bool, String, enum, ActorRef, ActorTargets, Array and InvertedArray fields in this version");
+                throw Error("STATE", "actor state supports int, double, bool, String, enum, ActorRef, ActorTargets, Array and InvertedArray fields in this version");
             if (type.Targets && mutable) throw Error("STATE", "an ActorTargets field is val");
             string field = Name();
             string initial;
@@ -487,7 +487,7 @@ public static partial class OresStructuredParser
             if (method!.ActorHook) throw Error("ACTOR", "self.send belongs to receive; a lifecycle hook has no output");
             Expect("(");
             Value output = Expression();
-            if (!output.Type.Scalar) throw Error("TYPE", "self.send supports int, bool and String in this version");
+            if (!output.Type.Scalar || output.Type == Double) throw Error("TYPE", "self.send supports int, bool and String in this version");
             output = CheckArgument(output, output.Type, ParameterMode.Value);
             Expect(")");
             evaluatedEffects++;
@@ -610,6 +610,11 @@ public static partial class OresStructuredParser
                 if (StateArrayType(fieldType))
                 {
                     Line(1, $"internal {TypeCode(fieldType)} {FieldIdentifier(state.Fields[at].Name)} {{ get => ({TypeCode(fieldType)})ReadArray({at}); set => WriteArray({at}, value); }}");
+                    continue;
+                }
+                if (fieldType == Double)
+                {
+                    Line(1, $"internal double {FieldIdentifier(state.Fields[at].Name)} {{ get => {DoubleOfBits($"ReadInt({at})")}; set => WriteInt({at}, {DoubleBits("value")}); }}");
                     continue;
                 }
                 string kind = fieldType.Targets ? "Targets" : fieldType == Int ? "Int" : fieldType == Bool ? "Bool" : fieldType == Text ? "Text" : "Actor";

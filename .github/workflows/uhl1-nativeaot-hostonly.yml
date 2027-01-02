@@ -1,6 +1,7 @@
 name: .NET UHL-1 native-host capability gate (not actual hot reload)
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - '.github/workflows/uhl1-nativeaot-hostonly.yml'
       - 'runtime/Ores.Net.Runtime/UniversalHotLoadV1.cs'

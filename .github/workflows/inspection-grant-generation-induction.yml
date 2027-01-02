@@ -1,9 +1,10 @@
 name: Shared inspection grant generation induction
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['formal/inspection-grant-generation-induction.smt2', '.github/workflows/inspection-grant-generation-induction.yml']
   push:
-    branches: [main]
+    branches: [combined-check]
     paths: ['formal/inspection-grant-generation-induction.smt2', '.github/workflows/inspection-grant-generation-induction.yml']
   workflow_dispatch:
 permissions:

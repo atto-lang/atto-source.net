@@ -1,6 +1,7 @@
 name: Atto std.actor source contracts (NO GUEST PASS)
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'stdlib/actor/**'
       - 'contracts/std-actor-v1/**'

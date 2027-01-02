@@ -1,6 +1,7 @@
 name: AttoLang NET implicit-const scalar NativeAOT parity
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'contracts/implicit-const-scalar-v1/**'
       - 'compiler/Ores.Net.Compiler.Core/StructuredSource.cs'

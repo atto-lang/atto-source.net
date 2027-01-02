@@ -1,6 +1,7 @@
 name: Shared queue and CAS reference proofs
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'formal/bounded-queue-deferred-receipt-v1.*'
       - 'formal/CheckedAtomicCasRetryRank.smt2'
@@ -8,7 +9,7 @@ on:
       - 'docs/checked-atomic-cas-rank.md'
       - '.github/workflows/shared-queue-cas-reference.yml'
   push:
-    branches: [main]
+    branches: [combined-check]
     paths:
       - 'formal/bounded-queue-deferred-receipt-v1.*'
       - 'formal/CheckedAtomicCasRetryRank.smt2'

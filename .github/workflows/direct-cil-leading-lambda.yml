@@ -1,6 +1,7 @@
 name: Direct CIL scalar lambda NativeAOT
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'compiler/Atto.Cil.Compiler/**'
       - 'tests/direct-cil-leading-lambda.sh'

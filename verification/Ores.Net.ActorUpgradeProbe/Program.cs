@@ -453,6 +453,7 @@ internal static class Scenarios
             app.Send("x"); await app.Line("two 1 2 3 -12 +20 -30");
             app.Send("fail", "x"); await app.Line("two 1 2 3 4 -13 +20 -30 +40");
             Contains(await app.Publish(lists, await app.Load(image("lists-row")), 1), "Refused 1 E_UPGRADE_MIGRATE_MISSING: actor Lists: field 'rows' changed its type");
+            Contains(await app.Publish(lists, await app.Load(image("lists-words")), 1), "Refused 1 E_UPGRADE_MIGRATE_MISSING: actor Lists: field 'words' changed its type");
             Contains(await app.Publish(lists, await app.Load(image("lists-more")), 1), "Refused 1 E_UPGRADE_FIELD_UNSOURCED: actor Lists: new field 'extra'");
             Same(await app.Publish(lists, "1", 1), "Committed 2", "back");
             app.Send("x"); await app.Line("one 1 2 3 4 5 -14 +20 -30 +40 -50");
@@ -477,6 +478,14 @@ internal static class Scenarios
             Contains(await app.Publish(counter, await app.Load(image("level-inplace")), 0), "Refused 0 E_UPGRADE_MIGRATE_MISSING: actor Counter: field 'level' changed its type");
             Same(await app.Publish(counter, await app.Load(image("level2")), 0), "Committed 1", "upgrade");
             app.Send("x"); await app.Line("two peak6/0 7");
+            await app.Finish();
+        }),
+        ("a double in the state is carried and converted", "double1", async (app, image) =>
+        {
+            app.Send("x", "x"); await app.Line("one 0.35 6"); await app.Line("one 0.6 7");
+            long counter = (await app.Actor("Counter")).Id;
+            Same(await app.Publish(counter, await app.Load(image("double2")), 0), "Committed 1", "upgrade");
+            app.Send("x"); await app.Line("two 0.06 8");
             await app.Finish();
         }),
         // The enum stores the number of the actor, which no program changes.

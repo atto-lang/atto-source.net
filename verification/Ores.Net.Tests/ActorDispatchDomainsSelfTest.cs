@@ -12,6 +12,7 @@ internal static class ActorDispatchDomainsSelfTest
         RealReadinessAndActorDataUseTheSameCarrier();
         RealTcpAcceptReadWriteUseTheSameCarrier();
         SplitControlSharedAndIsolatedCarriers();
+        AnIdleHostSchedulerCanClose();
         TopologyAvailabilityAndWakeOwnership();
         var options = new ActorDispatcherOptions
         {
@@ -214,6 +215,29 @@ internal static class ActorDispatchDomainsSelfTest
                 if (error is SocketError.WouldBlock or SocketError.NoBufferSpaceAvailable) break;
                 Require(error == SocketError.Success, "fill real loopback wake receive queue");
             }
+        }
+    }
+
+    // A task that nobody waits for leaves continuations behind, one after the
+    // other. The scheduler can close once it says that it is idle.
+    private static void AnIdleHostSchedulerCanClose()
+    {
+        using var runtime = new ActorRuntime(new ActorRuntimeOptions());
+        for (int round = 0; round < 200; ++round)
+        {
+            int steps = 0;
+            var host = runtime.CreateHostContinuationScheduler(round % 2 == 0 ? 1 : 4);
+            for (int chain = 0; chain < 3; ++chain)
+            {
+                _ = host.Run(async () =>
+                {
+                    for (int step = 0; step < 20; ++step) { await Task.Yield(); Interlocked.Increment(ref steps); }
+                });
+            }
+            Task idle = host.WhenIdle();
+            Require(idle.Wait(TimeSpan.FromSeconds(30)), "a host scheduler becomes idle");
+            Require(Volatile.Read(ref steps) == 60, "an idle host scheduler has run every continuation");
+            host.Dispose();
         }
     }
 

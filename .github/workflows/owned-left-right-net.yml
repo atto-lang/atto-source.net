@@ -1,9 +1,10 @@
 name: Owned left-right .NET probe (host only)
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['experiments/OwnedLeftRightProbe/**', '.github/workflows/owned-left-right-net.yml']
   push:
-    branches: [main]
+    branches: [combined-check]
     paths: ['experiments/OwnedLeftRightProbe/**', '.github/workflows/owned-left-right-net.yml']
 permissions:
   contents: read

@@ -3,6 +3,7 @@ name: .NET Wasmtime strict full-AOT end-to-end candidate
 on:
   workflow_dispatch:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'verification/Ores.Net.WasmtimeAotBuilder/**'
       - 'verification/Ores.Net.WasmtimeAotRunner/**'

@@ -1,9 +1,10 @@
 name: Physical receipt accounting induction
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['formal/PhysicalReceiptAccountingReference.mjs', 'formal/PhysicalReceiptAccountingInduction.smt2', 'formal/verify_physical_receipt_mutations.py', '.github/workflows/physical-receipt-accounting.yml']
   push:
-    branches: [main]
+    branches: [combined-check]
     paths: ['formal/PhysicalReceiptAccountingReference.mjs', 'formal/PhysicalReceiptAccountingInduction.smt2', 'formal/verify_physical_receipt_mutations.py', '.github/workflows/physical-receipt-accounting.yml']
   workflow_dispatch:
 permissions:

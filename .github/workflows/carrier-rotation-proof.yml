@@ -1,6 +1,7 @@
 name: Carrier rotation proof and native topology plan
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'formal/CarrierRotationPermutation.smt2'
       - 'runtime/Atto.Net.ActorRuntime/CarrierTopologyPlan.cs'

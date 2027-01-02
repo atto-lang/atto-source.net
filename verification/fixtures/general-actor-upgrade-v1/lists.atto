@@ -1,16 +1,19 @@
-// An actor that keeps arrays. Every line but "fail" adds to them and prints them.
+// An actor that keeps arrays, also of text. Every line but "fail" adds to them and prints them.
 define inverted class Row as
   pub let int n;
   pub let bool even;
-  pub constructor(int n, bool even) { self.n = n; self.even = even; }
+  pub let String name;
+  pub constructor(int n, bool even, String name) { self.n = n; self.even = even; self.name = name; }
 end
 define actor Lists as
-  state { let Array<int> seen = new Array<int>(); let InvertedArray<Row> rows = new InvertedArray<Row>(); }
+  state { let Array<int> seen = new Array<int>(); let InvertedArray<Row> rows = new InvertedArray<Row>(); let Array<String> words = new Array<String>(); }
   receive(ActorMail<int> mail): void using state.read, state.write {
     val n = mail.value;
     self.handle_state(critical-write |s| -> {
       s.seen.add(s.seen.size + 1);
-      s.rows.push(new Row(s.seen.size * 10, Integer.mod(s.seen.size, 2) == 0));
+      s.rows.push(new Row(s.seen.size * 10, Integer.mod(s.seen.size, 2) == 0, "row " + to_string(s.seen.size)));
+      s.words.add("word " + to_string(s.seen.size));
+      if (n == 0) { s.words.set(0, "lost"); s.rows[0].name = "lost"; }
       if (s.rows.size > 1) { s.rows[0].n = s.rows[0].n + 1; }
     });
     if n eq 0 do panic! new Error("asked to fail"); fi
@@ -18,6 +21,9 @@ define actor Lists as
       let String all = "one";
       for (const number of s.seen) { all = all + " " + to_string(number); }
       for (const row of s.rows) { all = all + (row.even ? " +" : " -") + to_string(row.n); }
+      for (let int i = 0; i < s.words.size; i++) {
+        if (s.words[i] neq "word " + to_string(i + 1) || s.rows[i].name neq "row " + to_string(i + 1)) { all = all + " WRONG " + s.words[i]; }
+      }
       return all;
     });
     stdio.println(text);

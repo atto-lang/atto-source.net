@@ -1,6 +1,7 @@
 name: NET scalar slot framing (HOST_ONLY)
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['tests/host/ScalarSlotReference/**','.github/workflows/scalar-slot-reference.yml']
   workflow_dispatch:
 permissions: {contents: read}

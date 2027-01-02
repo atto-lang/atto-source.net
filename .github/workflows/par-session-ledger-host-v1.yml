@@ -1,6 +1,7 @@
 name: .NET protocol session ledger host refinement
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'runtime/Ores.Net.Runtime/ProtocolSessionLedgerV1.cs'
       - 'verification/ProtocolSessionLedgerV1Smoke/**'

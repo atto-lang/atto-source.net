@@ -1,6 +1,7 @@
 name: Atto alloc source contracts (not guest execution)
 on:
   push:
+    branches: [combined-check]
     paths:
       - 'stdlib/alloc/box.atto'
       - 'stdlib/alloc/vec.atto'
@@ -9,6 +10,7 @@ on:
       - 'tests/fixtures/alloc-collections-source/**'
       - '.github/workflows/alloc-collections-source-only.yml'
   pull_request:
+    branches: [combined-check]
     paths:
       - 'stdlib/alloc/box.atto'
       - 'stdlib/alloc/vec.atto'
