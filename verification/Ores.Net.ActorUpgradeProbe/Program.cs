@@ -260,6 +260,16 @@ internal sealed class App : IAsyncDisposable
             .Select(actor => (long.Parse(actor[0]), long.Parse(actor[2]), bool.Parse(actor[3])))];
 
     /// <summary>The image whose state an actor keeps, and how often it has changed its state since. "- 0" if it keeps none.</summary>
+    /// <summary>The text of a turn is out before the turn has ended, so this waits for the expected answer.</summary>
+    internal async Task Keeps(string type, string expected, string what = "kept")
+    {
+        string got;
+        for (int i = 0; (got = await Kept(type)) != expected; i++)
+        {
+            if (i == 100) throw new Failed($"{what}: expected {expected}, got {got}");
+            await Task.Delay(50);
+        }
+    }
     internal async Task<string> Kept(string name) =>
         string.Join(' ', (await Ask("actors")).Split(';').Select(text => text.Split(' ')).Single(known => known[1] == name)[5..]);
 
@@ -463,6 +473,7 @@ internal static class Scenarios
             Same(await app.Publish(counter, next, 0), "Committed 1", "upgrade");
             // `label` keeps its stored value, and the new field starts from its literal.
             app.Send("x"); await app.Line("one v1 7 41");
+            await app.Keeps("Counter", "1 1");
             Contains(await app.Publish(counter, "1", 1), "Refused 1 E_UPGRADE_MIGRATE_MISSING: actor Counter: field 'extra' was removed or renamed");
             app.Send("x"); await app.Line("one v1 8 42");
             await app.Finish();

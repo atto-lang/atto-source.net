@@ -49,10 +49,10 @@ internal static class TrialScenarios
         ("trial: a rollback before any change is exact", "store1", "100,60000", async (app, image) =>
         {
             var (next, store) = await Moved(app, image("store2"));
-            Same(await app.Kept("Store"), "1 0", "kept");
+            await app.Keeps("Store", "1 0");
             Same(await Show(app), "v2 none+ 70 shut loud1 added1 new 40", "version 2");
             Same(await app.Publish(store, "1", 1), "Committed 2", "rollback");
-            Same(await app.Kept("Store"), "- 0", "nothing is kept any more");
+            await app.Keeps("Store", "- 0", "nothing is kept any more");
             Same(await Show(app), "v1 none 7 shut added1", "version 1");
             await app.Ask("unload " + next);
             Same(await app.Ask("collected " + next), "yes", "nothing of the new version is left");
@@ -64,7 +64,7 @@ internal static class TrialScenarios
             var (_, store) = await Moved(app, image("store2"));
             Same(await Show(app, "add13"), "v2 none+ 83 shut loud1 added1 new 41", "version 2");
             Same(await app.Publish(store, "1", 1), "Committed 2", "rollback");
-            Same(await app.Kept("Store"), "1 1", "kept until version 1 has proven itself again");
+            await app.Keeps("Store", "1 1", "kept until version 1 has proven itself again");
             Same(await Show(app), "v1 none+ 8 shut added1", "version 1");
             // That may have been wrong too, and the operator can still give it up.
             Same(await app.Ask($"restore {store} 2 1"), "Committed 3", "restore");
@@ -77,9 +77,9 @@ internal static class TrialScenarios
             app.Send("none"); await app.Line("v1 none 0 open low");
             var (_, store) = await Moved(app, image("store2"));
             await Show(app, "none+"); // that is its label already
-            Same(await app.Kept("Store"), "1 0", "kept");
+            await app.Keeps("Store", "1 0");
             await Show(app, "nine+");
-            Same(await app.Kept("Store"), "1 1", "another text of the same length");
+            await app.Keeps("Store", "1 1", "another text of the same length");
             await app.Finish();
         }),
         ("trial: a wrong migration is undone by a rollback", "store1", "100,60000", async (app, image) =>
@@ -100,7 +100,7 @@ internal static class TrialScenarios
             string Starts() => string.Join(' ', app.Lines.Where(line => line.StartsWith("on_start", StringComparison.Ordinal)).Select(line => line[9..]));
             await app.Until("version 1 does not start", () => Starts() == "v1 v2 v2 v2 v1");
             Same((await app.Actor("Store")).Generation, 2, "generation");
-            Same(await app.Kept("Store"), "- 0", "kept");
+            await app.Keeps("Store", "- 0");
             Same(await Show(app, "add"), "v1 none 8 open added1", "version 1");
             Send(app, 4, "fail");
             await Error(app, "actor Store ended after a failure: asked to fail");
@@ -115,7 +115,7 @@ internal static class TrialScenarios
             await Error(app, "actor Store goes back to its code from before the upgrade: bad state");
             await app.Line("v2 none+ 73 shut loud1 added1 new 43");
             Same(await Show(app), "v1 none+ 7 shut added1", "version 1");
-            Same(await app.Kept("Store"), "1 3", "kept");
+            await app.Keeps("Store", "1 3");
             await app.Finish();
             Silent(app, "lost");
         }),
@@ -162,7 +162,7 @@ internal static class TrialScenarios
             app.Send("fail");
             await Error(app, "actor Store goes back to its code from before the upgrade: no start");
             Same(await Show(app), "v1 none+ 7 shut added1", "version 1");
-            Same(await app.Kept("Store"), "1 1", "kept");
+            await app.Keeps("Store", "1 1");
             await app.Finish();
         }),
         ("trial: a start hook that fails with a task goes back", "store1", "100,60000", async (app, image) =>
@@ -181,7 +181,7 @@ internal static class TrialScenarios
             string newer = await app.Load(image("trial-newer"));
             app.Send("fail"); await Error(app, "actor Store restarted after a failure: asked to fail");
             Same(await app.Publish(store, newer, 1), "Committed 2", "second upgrade");
-            Same(await app.Kept("Store"), "1 0", "kept");
+            await app.Keeps("Store", "1 0");
             Same(await Show(app), "v3 none+ 70 shut loud1 added1 new 40", "version 3");
             await app.Finish();
             Same(Count(app, "actor Store goes on with the version that was published meanwhile, because its code failed: no start"), 1, "reports");
@@ -269,7 +269,7 @@ internal static class TrialScenarios
             Send(app, 7, "add"); await app.Line("v2 none+ 77 shut loud1 added1 new 47");
             string answer = await app.Publish(store, "1", 1);
             if (!answer.StartsWith("MigrationFailed 1", StringComparison.Ordinal)) throw new Failed("rollback: " + answer);
-            Same(await app.Kept("Store"), "1 7", "kept");
+            await app.Keeps("Store", "1 7");
             Same(await app.Ask($"restore {store} 1 6"), "Refused 1 E_UPGRADE_NO_WAY_BACK: actor Store has changed its state 7 times since the upgrade", "too few");
             Same(await app.Ask($"restore {store} 0 7"), "StaleGeneration 1", "another generation");
             Same(await Show(app), "v2 none+ 77 shut loud1 added1 new 47", "version 2");
@@ -282,7 +282,7 @@ internal static class TrialScenarios
         ("trial: an upgrade of the code alone keeps a copy", "store1", "100,60000", async (app, image) =>
         {
             var (_, store) = await Moved(app, image("trial-spoils"));
-            Same(await app.Kept("Store"), "1 0", "kept");
+            await app.Keeps("Store", "1 0");
             Same(await Show(app, "add"), "v3 none -5 open added1", "version 3");
             Same(await app.Ask($"restore {store} 1 1"), "Committed 2", "restore");
             Same(await Show(app), "v1 none 7 shut added1", "version 1");
@@ -294,7 +294,7 @@ internal static class TrialScenarios
             var (_, store) = await Moved(app, image("store2"));
             string newer = await app.Load(image("trial-newer"));
             Same(await app.Publish(store, newer, 1), "Committed 2", "second upgrade");
-            Same(await app.Kept("Store"), "1 0", "kept");
+            await app.Keeps("Store", "1 0");
             Same(await app.Publish(store, "1", 2), "Committed 3", "rollback");
             Same(await Show(app), "v1 none 7 shut added1", "version 1");
             await app.Finish();
@@ -307,11 +307,7 @@ internal static class TrialScenarios
             Same(await app.Publish(lists, next, 0), "Committed 1", "upgrade");
             app.Send("add"); await app.Line("two 1 2 3 -111 +20 -30");
             // The text is out before the turn has ended.
-            for (int i = 0; await app.Kept("Lists") != "1 1"; i++)
-            {
-                if (i == 100) throw new Failed("the change of an array does not count");
-                await Task.Delay(50);
-            }
+            await app.Keeps("Lists", "1 1", "the change of an array");
             Same(await app.Ask($"restore {lists} 1 1"), "Committed 2", "restore");
             app.Send("add"); await app.Line("one 1 2 3 -12 +20 -30");
             await app.Finish();
@@ -334,7 +330,7 @@ internal static class TrialScenarios
                 await Show(app);
                 // The store prints through the log, maybe before its own receive has ended.
                 if (expected != "1 0") await Task.Delay(200);
-                Same(await app.Kept("Store"), expected, "kept");
+                await app.Keeps("Store", expected);
             }
             Same(await app.Publish(store, "1", 1), "Committed 2", "rollback");
             Same(await Show(app), "v1 none+ 7 shut added1", "version 1");
@@ -345,18 +341,14 @@ internal static class TrialScenarios
         {
             await Moved(app, image("store2"));
             await Show(app);
-            Same(await app.Kept("Store"), "1 0", "kept");
-            for (int i = 0; await app.Kept("Store") != "- 0"; i++)
-            {
-                if (i == 100) throw new Failed("the trial does not end");
-                await Task.Delay(50);
-            }
+            await app.Keeps("Store", "1 0");
+            await app.Keeps("Store", "- 0", "the trial ends");
             await app.Finish();
         }),
         ("trial: nothing is kept without a trial", "store1", "0,0", async (app, image) =>
         {
             var (_, store) = await Moved(app, image("store2"));
-            Same(await app.Kept("Store"), "- 0", "kept");
+            await app.Keeps("Store", "- 0");
             Same(await app.Publish(store, "1", 1), "Committed 2", "rollback");
             Same(await Show(app), "v1 none+ 7 shut added1", "version 1");
             await app.Finish();
@@ -400,7 +392,7 @@ internal static class TrialScenarios
             await app.Traffic(0, "100", "Store");
             await app.Until("the store does not change", async () => await app.App.Kept("Store") == "1 0");
             await app.Deploy(0, "promote", "Store");
-            Same(await app.App.Kept("Store"), "- 0", "kept");
+            await app.App.Keeps("Store", "- 0");
             await app.App.Finish();
         }),
         ("trial: all actors get their state from before", "crew", async app =>
