@@ -8,7 +8,9 @@ internal sealed class ClosedStructs(List<string> tokens, List<int> offsets, stri
 {
     private sealed record Value(string Type, long? Constant = null, Expression? Scalar = null,
         Value[]? Fields = null, bool Absent = false);
-    private sealed record Param(string Type, string Name, Value? Omitted = null, Value? OnNone = null);
+    internal const int MaxStructLocals = 1024;
+    private sealed record Fallback(Value? Literal, int Start = -1, int End = -1);
+    private sealed record Param(string Type, string Name, Fallback? Omitted = null, Value? OnNone = null);
     private sealed record Member(string Owner, string Name, List<Param> Params, string Result, int Body);
     private readonly Dictionary<string, List<Param>> owners = [];
     private readonly Dictionary<(string, string), Dictionary<string, Member>> groups = [];
@@ -85,9 +87,7 @@ internal sealed class ClosedStructs(List<string> tokens, List<int> offsets, stri
     private Value Bind(Expression expr)
     {
         if (checking) return new("int");
-        // This profile emits no calls, loops or matches, so all 21 i64
-        // slots in the standard local signature are available.
-        if (code.Count >= 21) throw Error("E_SOURCE_LIMIT", "struct scalar local limit");
+        if (code.Count >= MaxStructLocals) throw Error("E_SOURCE_LIMIT", "struct scalar local limit");
         string name = "$field" + code.Count;
         code.Add(new LocalBinding(name, expr));
         return new("int", Scalar: new Arg(name));
@@ -115,9 +115,42 @@ internal sealed class ClosedStructs(List<string> tokens, List<int> offsets, stri
         return type == null ? result : Require(result, type);
     }
     private Value Default(string type) => Option(type) ? OptionLiteral(type, true) : Require(Constant(), type);
-    private Param Parameter(List<Param> prior, bool formal)
+    private Fallback CheckDefault(string type, List<Param> prior)
+    {
+        if (Option(type)) return new(Default(type));
+        if (!Scalar(type)) throw Error("E_TYPE", "scalar default required");
+        var env = prior.ToDictionary(f => f.Name, f => new Value(f.Type));
+        int begin = pos;
+        bool old = checking;
+        checking = true;
+        Require(Expr(env, false), type);
+        checking = old;
+        return new(null, begin, pos);
+    }
+    private Value EvaluateDefault(Param f, Dictionary<string, Value> bound)
+    {
+        var fallback = f.Omitted!;
+        if (fallback.Literal is Value v) return v;
+        int saved = pos;
+        pos = fallback.Start;
+        var value = Require(Expr(bound, false), f.Type);
+        if (pos != fallback.End) throw Error("E_SYNTAX", "invalid default");
+        pos = saved;
+        return value;
+    }
+    private Param Parameter(List<Param> prior, bool formal, HashSet<string>? inferred = null)
     {
         if (prior.Count >= 32) throw Error("E_SOURCE_LIMIT", "parameter or field budget");
+        string? name = null;
+        bool optional = false;
+        if (formal && pos + 1 < tokens.Count &&
+            (tokens[pos + 1] == ":" || (tokens[pos + 1] == "?" && pos + 2 < tokens.Count && tokens[pos + 2] == ":")))
+        {
+            name = Name();
+            optional = Eat("?");
+            Need(":");
+        }
+        inferred?.Add(Current);
         string type;
         if (formal && Eat("Option"))
         {
@@ -128,13 +161,17 @@ internal sealed class ClosedStructs(List<string> tokens, List<int> offsets, stri
         else
         {
             type = ReadType();
-            if (formal && Scalar(type) && Eat("?")) type += "?";
+            if (formal && Scalar(type) && !Pair("?", "?") && Eat("?")) type += "?";
         }
-        string name = Name();
+        if (name == null)
+        {
+            name = Name();
+            optional = formal && !Pair("?", "?") && !Pair("?", "=") && Eat("?");
+        }
         if (prior.Any(f => f.Name == name)) throw Error("E_DUPLICATE", "duplicate slot");
         if (!formal) return new(type, name);
-        bool optional = !Pair("?", "?") && !Pair("?", "=") && Eat("?");
-        Value? omitted = null, none = null;
+        Fallback? omitted = null;
+        Value? none = null;
         if (Option(type) && (Pair("?", "=") || (Pair("?", "?") && tokens[pos + 2] != "=")))
         {
             Advance(); Advance();
@@ -145,9 +182,9 @@ internal sealed class ClosedStructs(List<string> tokens, List<int> offsets, stri
             if (Pair("?", "?") && tokens[pos + 2] == "=" && offsets[pos + 2] == offsets[pos] + 2)
             {
                 Advance(); Advance(); Advance();
-                omitted = Default(type);
+                omitted = CheckDefault(type, prior);
             }
-            else if (Option(type)) omitted = new(type);
+            else if (Option(type)) omitted = new(new Value(type));
             else throw Error("E_TYPE", "scalar omission requires a default");
         }
         return new(type, name, omitted, none);
@@ -240,7 +277,7 @@ internal sealed class ClosedStructs(List<string> tokens, List<int> offsets, stri
         HashSet<string> inferred = [];
         if (!Eat(")"))
         {
-            do { inferred.Add(Current); ps.Add(Parameter(ps, true)); } while (Eat(","));
+            do { ps.Add(Parameter(ps, true, inferred)); } while (Eat(","));
             Need(")");
         }
         if (!inferred.IsSupersetOf(vars)) throw Error("E_TYPE", "uninferable type parameter");
@@ -399,7 +436,10 @@ internal sealed class ClosedStructs(List<string> tokens, List<int> offsets, stri
         }
         Member? best = null;
         bool exact = false, tie = false, mismatch = false;
-        foreach (var m in group.Values)
+        // Exact complete typed vectors win without scanning the overload family.
+        if (supplied == width)
+            group.TryGetValue(string.Join(",", slots.Take(width).Select(v => v!.Type)), out best);
+        if (best == null) foreach (var m in group.Values)
         {
             Charge();
             if (width > m.Params.Count) continue;
@@ -424,8 +464,9 @@ internal sealed class ClosedStructs(List<string> tokens, List<int> offsets, stri
         {
             var f = best.Params[i];
             var v = slots[i];
-            // Defaults depend on the original input, never on one another.
-            bound.Add(f.Name, v == null ? Emit(f.Omitted!) with { Absent = true }
+            // Only the selected omission evaluates its expression. Explicit None
+            // uses a separate fallback and keeps the supplied argument present.
+            bound.Add(f.Name, v == null ? EvaluateDefault(f, bound) with { Absent = true }
                 : v.Type == "None" ? f.OnNone ?? new Value(f.Type) : v with { Absent = false });
         }
         return Body(best, receiver, bound);
@@ -453,6 +494,8 @@ internal sealed class ClosedStructs(List<string> tokens, List<int> offsets, stri
             }
             return Product(name, fields.ToArray());
         }
+        if (name == "self" && !env.ContainsKey(name))
+            throw Error("E_STRUCT_INIT", "self unavailable during construction");
         if (!env.TryGetValue(name, out var v)) throw Error("E_TYPE", "unknown or uninitialized value");
         if (!Eat(".")) return v;
         if (!owners.TryGetValue(v.Type, out var layout)) throw Error("E_TYPE", "expected struct receiver");
@@ -513,6 +556,6 @@ internal sealed class ClosedStructs(List<string> tokens, List<int> offsets, stri
         Need("return"); var value = Require(Expr(locals, true), "int"); Need(";"); Need("}");
         if (Current != "<eof>") throw Error("E_SYNTAX", "trailing source");
         code.Add(new ReturnStmt(value.Scalar!));
-        return [new Function("main", [], CheckedType.Int, code)];
+        return [new Function("main", [], CheckedType.Int, code) { StructLocals = code.Count - 1 }];
     }
 }

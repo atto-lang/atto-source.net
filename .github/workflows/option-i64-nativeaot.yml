@@ -1,7 +1,7 @@
 name: .NET closed Option<int> NativeAOT guest proof (experimental)
 
 on:
-  pull_request:
+  workflow_call: # from other-systems-nightly.yml
   workflow_dispatch:
 
 permissions:

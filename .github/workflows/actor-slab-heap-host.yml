@@ -1,14 +1,6 @@
 name: Actor slab heap focused managed and NativeAOT host tests
 on:
-  push:
-    branches: [feat/actor-slab-heap-net-20261121]
-  pull_request:
-    paths:
-      - 'runtime/Ores.Net.Runtime/**'
-      - 'verification/Ores.Net.ActorSlabHeapProbe/**'
-      - 'verification/Ores.Net.Tests/ActorSlabHeapSelfTest.cs'
-      - 'contracts/actor-slab-heap/**'
-      - '.github/workflows/actor-slab-heap-host.yml'
+  workflow_call: # from other-systems-nightly.yml
   workflow_dispatch:
 permissions:
   contents: read

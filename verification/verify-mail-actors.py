@@ -150,7 +150,7 @@ REJECTED = {
     "receives-mismatch": "TYPE", "slot-spawned-twice": "MOVED", "targets-field-unset": "INIT",
     "targets-in-critical": "STATE", "targets-owned-payload": "TYPE", "targets-read-field": "SEALED",
     "targets-replaced": "OWNERSHIP", "targets-state-read": "SEALED", "targets-unmarked-slot": "OWNERSHIP",
-    "targets-unmarked-spawn": "OWNERSHIP", "targets-taken-in-loop": "OWNERSHIP", "targets-unused-report": "UNUSED", "targets-used-after-take": "MOVED",
+    "targets-unmarked-spawn": "OWNERSHIP", "targets-taken-in-loop": "MOVED", "targets-unused-report": "UNUSED", "targets-used-after-take": "MOVED",
     "targets-without-effect": "STATE", "targets-wrong-actor": "TYPE", "targets-wrong-payload": "TYPE",
 }
 

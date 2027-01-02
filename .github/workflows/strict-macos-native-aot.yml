@@ -1,8 +1,7 @@
 name: Strict .NET macOS ARM64 Native AOT
 
 on:
-  push:
-  pull_request:
+  workflow_call: # from other-systems-nightly.yml
   workflow_dispatch:
 
 permissions:

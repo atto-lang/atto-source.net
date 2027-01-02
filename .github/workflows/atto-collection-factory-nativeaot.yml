@@ -1,16 +1,6 @@
 name: Atto collection factories native scalar AOT (exact source)
 on:
-  pull_request:
-    paths:
-      - '.github/workflows/atto-collection-factory-nativeaot.yml'
-      - 'tests/fixtures/collection-factories/**'
-      - 'compiler/**'
-      - 'verification/Ores.Net.Tests/HeapContainerSourceBoundaryTests.cs'
-  push:
-    paths:
-      - '.github/workflows/atto-collection-factory-nativeaot.yml'
-      - 'tests/fixtures/collection-factories/**'
-      - 'compiler/**'
+  workflow_call: # from other-systems-nightly.yml
   workflow_dispatch:
 permissions:
   contents: read
