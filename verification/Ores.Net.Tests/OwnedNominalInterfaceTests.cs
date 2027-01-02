@@ -21,7 +21,7 @@ internal static class OwnedNominalInterfaceTests
           for (let int i = 0; i < from.size(); set i <- i + 1) { set sum <- sum + from.at(i); }
           return sum;
         }
-        fnc count(Sized from): int { return from.size(); }
+        fnc count(Sized items): int { return items.size(); }
         fnc fill(mut Sink to): bool { return to.put(1); }
         """;
 
