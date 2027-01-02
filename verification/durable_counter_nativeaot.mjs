@@ -36,6 +36,23 @@ function descriptor(field){
 }
 try{
   const first=emit(source);assert.deepEqual(first,emit(source));
+  const canonical=`define durable actor Counter as
+  state {
+    let int count: 0;
+  }
+  receive(ActorMail<int> mail): void using state.write {
+    self.handle_state(critical-write |s| -> { set s.count += mail.value; });
+  }
+end`;
+  const expanded=canonical.replace('+=','<- s.count +');
+  for(const text of [canonical,expanded])assert.deepEqual(first,emit(text));
+  for(const bad of [
+    canonical.replace(' using state.write',''),canonical.replace('state.write','state.read'),
+    canonical.replace('): void',') -> void'),canonical.replace('set ', ''),
+    canonical.replace('+=','+ ='),expanded.replace('<-','< -'),
+    canonical.replace('critical-write','critical-read'),canonical.replace('s.count','self.count'),
+    expanded.replace('s.count +','s.balance +'),canonical.replace('+=','= s.count +'),
+  ])emit(bad,true,false);
   assert.notDeepEqual(first,emit(source.replaceAll('count','balance').replaceAll('mail','event')));
   for(const bad of [
     source.replace('durable actor','actor'),source.replace('durable actor','persistent actor'),
