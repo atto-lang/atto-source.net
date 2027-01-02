@@ -28,6 +28,13 @@ public abstract class SourceStateArray
         Writing();
     }
 
+    /// <summary>Called before <paramref name="text"/> is stored in an element.</summary>
+    public void Keeping(string text) => _owner?.KeepText(text);
+
+    /// <summary>The bytes of all text in the elements, as UTF-8.</summary>
+    protected virtual long TextBytes() => 0;
+    internal long HeldText => TextBytes();
+
     /// <summary>How many elements there are.</summary>
     protected abstract int Count { get; }
     /// <summary>Copies the elements. The copy is kept for the next time.</summary>
@@ -39,6 +46,7 @@ public abstract class SourceStateArray
     {
         if (_owner is not null) throw new InvalidOperationException("An array in actor state has another owner");
         if (Count != 0) RequireRoom(Count - 1);
+        owner.KeepTextBytes(HeldText);
         _owner = owner;
         _saved = false;
     }

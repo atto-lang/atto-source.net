@@ -379,6 +379,8 @@ public static partial class OresStructuredParser
             bool kept = stateStores.Contains(name);
             string Column(Field field) => ColumnIdentifier(field.Name);
             string Each(string separator, Func<Field, string> text) => string.Join(separator, fields.Select(text));
+            // The state counts text before anything changes, so a row that does not fit changes nothing.
+            Field[] counted = kept ? [.. fields.Where(field => field.Type == Text)] : [];
             Line(0, $"internal sealed partial class {item}");
             Line(0, "{");
             // The last argument keeps this apart from every constructor in the source.
@@ -387,6 +389,8 @@ public static partial class OresStructuredParser
             foreach (Field field in fields) Line(2, $"this.{FieldIdentifier(field.Name)} = store.{Column(field)}[at];");
             Line(1, "}");
             Line(1, $"internal void AddTo({columns} store) => store.Add({Each(", ", field => "this." + FieldIdentifier(field.Name))});");
+            if (counted.Length > 0)
+                Line(1, $"internal void KeptBy({columns} store) {{ {string.Concat(counted.Select(field => $"store.Keeping(this.{FieldIdentifier(field.Name)}); "))}}}");
             Line(1, $"internal void PutInto({columns} store, int at)");
             Line(1, "{");
             foreach (Field field in fields) Line(2, $"store.{Column(field)}[at] = this.{FieldIdentifier(field.Name)};");
@@ -400,7 +404,7 @@ public static partial class OresStructuredParser
             {
                 Line(1, $"internal {TypeCode(field.Type)} {FieldIdentifier(field.Name)} => store.{Column(field)}[at];");
                 if (field.Rebind)
-                    Line(1, $"internal void Set_{field.Name}({TypeCode(field.Type)} value)" + (kept ? $" {{ store.Writing(); store.{Column(field)}[at] = value; }}" : $" => store.{Column(field)}[at] = value;"));
+                    Line(1, $"internal void Set_{field.Name}({TypeCode(field.Type)} value)" + (kept ? $" {{ {(field.Type == Text ? "store.Keeping(value); " : "")}store.Writing(); store.{Column(field)}[at] = value; }}" : $" => store.{Column(field)}[at] = value;"));
             }
             Line(1, $"internal {item} Snapshot() => new(store, at, 0);");
             Line(0, "}");
@@ -425,12 +429,13 @@ public static partial class OresStructuredParser
             Line(1, $"internal void Add({Each(", ", field => $"{TypeCode(field.Type)} {BindingIdentifier(field.Name)}")})");
             Line(1, "{");
             Line(2, "int at = count;");
+            foreach (Field field in counted) Line(2, $"Keeping({BindingIdentifier(field.Name)});");
             if (kept) Line(2, "Growing(at);");
             Line(2, $"if (at == {Column(fields[0])}.Length) Grow();");
             foreach (Field field in fields) Line(2, $"{Column(field)}[at] = {BindingIdentifier(field.Name)};");
             Line(2, "count = at + 1;");
             Line(1, "}");
-            Line(1, $"internal void Put(long index, {item} row)" + (kept ? " { Writing(); row.PutInto(this, Checked(index)); }" : " => row.PutInto(this, Checked(index));"));
+            Line(1, $"internal void Put(long index, {item} row)" + (kept ? $" {{ {(counted.Length > 0 ? "row.KeptBy(this); " : "")}Writing(); row.PutInto(this, Checked(index)); }}" : " => row.PutInto(this, Checked(index));"));
             Line(1, "internal void EraseSwap(long index)");
             Line(1, "{");
             Line(2, "int at = Checked(index), last = count - 1;");
@@ -450,11 +455,13 @@ public static partial class OresStructuredParser
             Line(1, "}");
             Line(1, $"internal void Insert(long index, {item} row)");
             Line(1, "{");
+            if (counted.Length > 0) Line(2, "row.KeptBy(this);");
             Line(2, "int at = Opened(index);");
             Line(2, "row.PutInto(this, at);");
             Line(1, "}");
             Line(1, $"internal void Insert(long index, {Each(", ", field => $"{TypeCode(field.Type)} {BindingIdentifier(field.Name)}")})");
             Line(1, "{");
+            foreach (Field field in counted) Line(2, $"Keeping({BindingIdentifier(field.Name)});");
             Line(2, "int at = Opened(index);");
             foreach (Field field in fields) Line(2, $"{Column(field)}[at] = {BindingIdentifier(field.Name)};");
             Line(1, "}");
