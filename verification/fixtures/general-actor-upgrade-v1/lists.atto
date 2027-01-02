@@ -21,10 +21,10 @@ define actor Lists as
     if n eq 0 do panic! new Error("asked to fail"); fi
     val String text = self.handle_state(critical-read |s| -> {
       let String all = "one";
-      for (const number of s.seen) { all = all + " " + to_string(number); }
-      for (const row of s.rows) { all = all + (row.even ? " +" : " -") + to_string(row.n); }
+      for (const number of s.seen) { set all <- all + " " + to_string(number); }
+      for (const row of s.rows) { set all <- all + (row.even ? " +" : " -") + to_string(row.n); }
       for (let int i = 0; i < s.words.size; i++) {
-        if (s.words[i] neq "word " + to_string(i + 1) || s.rows[i].name neq "row " + to_string(i + 1)) { all = all + " WRONG " + s.words[i]; }
+        if (s.words[i] neq "word " + to_string(i + 1) || s.rows[i].name neq "row " + to_string(i + 1)) { set all <- all + " WRONG " + s.words[i]; }
       }
       return all;
     });

@@ -10,9 +10,9 @@ define actor Worker receives int as
     let mut Array<int> numbers = new Array<int>();
     for (let i = 0; i < 12500; i++) { numbers.add(i * mail.value); }
     let String text = "é23";
-    for (let i = 0; i < 4; i++) { text = text + text + text + text + text + text + text + text + text + text; }
+    for (let i = 0; i < 4; i++) { set text <- text + text + text + text + text + text + text + text + text + text; }
     let mut Page page = new Page(mail.value, text);
-    text = "";
+    set text <- "";
     await process.sleep_async(1500);
     set page.number <- page.number + numbers.get(12499);
     if (page.text eq "") { stdio.println("lost"); }

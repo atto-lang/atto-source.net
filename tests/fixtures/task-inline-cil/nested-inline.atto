@@ -1,12 +1,12 @@
 pub fnc main(): int {
   let int count = 0;
   do sync task<void> {
-    count = 1;
+    set count <- 1;
     do match true over
       on true -> { ^ void; }
-      on false -> { count = 100; }
+      on false -> { set count <- 100; }
     end
-    count = count + 1;
+    set count <- count + 1;
     return;
   }
   val Option<int> option = sync task<Option<int>> {

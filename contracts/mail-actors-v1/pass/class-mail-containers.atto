@@ -9,7 +9,7 @@ define serial actor Shop as
   susp receive(ActorMail<Order> mail): void {
     await process.sleep_async(2);
     let int sum = 0;
-    for (let i = 0; i < mail.value.items.size; i++) { sum = sum + mail.value.items.get(i); }
+    for (let i = 0; i < mail.value.items.size; i++) { set sum <- sum + mail.value.items.get(i); }
     stdio.println(to_string(sum) + " " + to_string(mail.value.names.size) + mail.value.names.get(1) +
       to_string(mail.value.note.is_some()) + to_string(mail.value.price.is_err()));
   }
