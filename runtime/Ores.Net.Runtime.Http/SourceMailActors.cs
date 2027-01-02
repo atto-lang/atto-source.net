@@ -128,12 +128,30 @@ public sealed partial class SourceMailActorRef
     private int _restartLimit = MaximumRestarts;
     private bool _configured;
 
-    public void ConfigureSupervision(int limit, long windowMs)
+    public sealed class RestartBudget
+    {
+        private readonly Queue<long> _history = [];
+
+        internal bool Admit(int limit, long window)
+        {
+            lock (_history)
+            {
+                long now = System.Diagnostics.Stopwatch.GetTimestamp();
+                while (_history.TryPeek(out long oldest) && now - oldest >= window) _history.Dequeue();
+                if (_history.Count >= limit) return false;
+                _history.Enqueue(now);
+                return true;
+            }
+        }
+    }
+
+    public void ConfigureSupervision(RestartBudget budget, int limit, long windowMs)
     {
         if (_configured || limit is < 0 or > 4096 || windowMs is < 1 or > 9223372036854L)
             throw new InvalidOperationException("invalid supervisor configuration");
         _restartWindow = checked((long)((decimal)windowMs * System.Diagnostics.Stopwatch.Frequency / 1000));
         _restartLimit = limit;
+        _budget = budget;
         _configured = true;
     }
     private enum Token : byte { Start, Int, Bool, Object, Resume, Pump, Stop, Upgrade, Snapshot, Limit }
@@ -163,7 +181,7 @@ public sealed partial class SourceMailActorRef
     private Frame? _exclusive, _holder;
     private object?[]? _stored;
     private bool _pumpPosted, _stopRequested, _restarted;
-    private readonly Queue<long> _failures = [];
+    private RestartBudget _budget = new();
     // Turn-confined: sends of the running turn. Each target already counts
     // them, so room is reserved; they are published when the turn commits.
     private readonly List<(SourceMailActorRef Target, long Sequence, byte[] Bytes)> _outbox = [];
@@ -1323,10 +1341,7 @@ public sealed partial class SourceMailActorRef
             return;
         }
         Interlocked.Increment(ref _faults);
-        long now = System.Diagnostics.Stopwatch.GetTimestamp();
-        while (_failures.TryPeek(out long oldest) && now - oldest >= _restartWindow) _failures.Dequeue();
-        _failures.Enqueue(now);
-        if (_failures.Count > _restartLimit || _interrupted) _failure = failure;
+        if (_interrupted || !_budget.Admit(_restartLimit, _restartWindow)) _failure = failure;
         lock (_gate) RetireAlarms();
         _recovering = failure;
         ++_recoveries;
