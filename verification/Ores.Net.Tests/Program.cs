@@ -88,6 +88,7 @@ if (args is ["--interfaces"])
     OwnedNominalErrorClassTests.Run();
     OwnedNominalNamespaceImportTests.Run();
     SharedLibraryImportTests.Run();
+    OwnedNominalExtensionTests.Run();
     return;
 }
 if (args is ["--lambdas"])
