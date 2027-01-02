@@ -349,9 +349,9 @@ internal sealed unsafe partial class SourceFileBroker : IDisposable
 }
 
 /// <summary>
-/// The files and the event-sourced actors of one program. A single thread does all the work, one
-/// piece after the other, so that no carrier waits for a disk. Without actors it ends when there
-/// is nothing to do.
+/// The files and the event-sourced actors of one program. One thread at a time does all the
+/// work, one piece after the other, so that no carrier waits for a disk. It starts with a
+/// request and ends when there is nothing to do, so nothing blocks to wait for work.
 /// </summary>
 internal sealed class SourceFiles : IAsyncDisposable
 {
@@ -374,6 +374,8 @@ internal sealed class SourceFiles : IAsyncDisposable
     private readonly Queue<Work> _queue = new(); // also the lock for everything here
     private readonly PriorityQueue<Work, long> _later = new(); // commands for actors that another program has
     private EventSourcedCallsV1? _actors;
+    private Timer? _timer; // for what has to be done later
+    private long _look = long.MaxValue; // when to look for open transfers
     private SourceFileBroker? _broker;
     private TaskCompletionSource? _running; // completes when the present thread has no more to do
     private bool _opened, _closing;
@@ -384,8 +386,11 @@ internal sealed class SourceFiles : IAsyncDisposable
         lock (_queue)
         {
             _actors = actors;
+            _timer = new(_ => { lock (_queue) if (!_closing) Start(); });
+            if (!actors.Several) return;
             // Transfers that an earlier program left open also end if this one sends no command.
-            if (actors.Several) Start();
+            _look = 0;
+            Start();
         }
     }
 
@@ -417,7 +422,6 @@ internal sealed class SourceFiles : IAsyncDisposable
             }
             _queue.Enqueue(work);
             Start();
-            Monitor.Pulse(_queue);
         }
         using var registration = cancellation.Register(() => work.Done.TrySetCanceled(cancellation));
         return await work.Done.Task;
@@ -433,30 +437,29 @@ internal sealed class SourceFiles : IAsyncDisposable
 
     private void Serve(TaskCompletionSource ended)
     {
-        long look = _actors is { Several: true } ? 0 : long.MaxValue;
-        while (Next(ref look) is { } works)
+        while (Next() is { } works)
         {
             if (works is [{ Run: not null } file]) Do(file);
             else if (works.Count != 0) Call(works);
             else
             {
                 _actors!.FinishOpen();
-                look = Environment.TickCount64 + LookMilliseconds + Pause(); // not in step with others
+                _look = Environment.TickCount64 + LookMilliseconds + Pause(); // not in step with others
             }
         }
         ended.SetResult();
     }
 
-    /// <summary>Waits for one piece of work on files, or commands that came together, or an empty list
-    /// when it is time to look for open transfers. Null means that the thread ends.</summary>
-    private List<Work>? Next(ref long look)
+    /// <summary>One piece of work on files, or commands that came together, or an empty list when it
+    /// is time to look for open transfers. Null means that the thread ends.</summary>
+    private List<Work>? Next()
     {
         lock (_queue)
         {
             while (true)
             {
                 long now = Environment.TickCount64;
-                if (!_closing && now >= look) return [];
+                if (!_closing && now >= _look) return [];
                 while (_later.TryPeek(out _, out long due) && (_closing || due <= now)) _queue.Enqueue(_later.Dequeue());
                 if (_queue.TryDequeue(out Work? first))
                 {
@@ -472,10 +475,10 @@ internal sealed class SourceFiles : IAsyncDisposable
                         }
                     return works;
                 }
-                if (_closing || _actors is null) { _running = null; return null; }
-                long next = Math.Min(look, _later.TryPeek(out _, out long soonest) ? soonest : long.MaxValue);
-                if (next == long.MaxValue) Monitor.Wait(_queue);
-                else Monitor.Wait(_queue, (int)Math.Max(1, next - now));
+                long next = Math.Min(_look, _later.TryPeek(out _, out long soonest) ? soonest : long.MaxValue);
+                if (!_closing && next != long.MaxValue) _timer!.Change(Math.Max(1, next - now), Timeout.Infinite);
+                _running = null;
+                return null;
             }
         }
     }
@@ -523,9 +526,10 @@ internal sealed class SourceFiles : IAsyncDisposable
         lock (_queue)
         {
             _closing = true;
+            if (_later.Count != 0) Start(); // one last try
             running = _running?.Task ?? Task.CompletedTask;
-            Monitor.Pulse(_queue);
         }
+        if (_timer is not null) await _timer.DisposeAsync().ConfigureAwait(false);
         await running.ConfigureAwait(false);
         _broker?.Dispose();
     }

@@ -7,6 +7,47 @@ The C++ runtime in atto-source.llvm stores the events. That repository's
 `docs/EVENT_SOURCED_ACTORS_V1.md` explains the language and the guarantees. atto-spec's
 `architecture/event-sourced-storage-v2.md` describes the files.
 
+## In an Atto program
+
+A program can send commands to its own actors. Import the actor and its commands, and the
+library file `std.distributed.transaction`:
+
+```atto
+import class BankAccount from "./bank_account.atto";
+import enum Command from "./bank_account.atto";
+import transaction from std.distributed.transaction;
+
+pub susp fnc main(): int {
+  const alice = BankAccount.ref_for("alice");
+  const bob = BankAccount.ref_for("bob");
+  const result = await transaction.commit("transfer-17", [
+    alice.command(Command.Withdraw({ amount: 5 })),
+    bob.command(Command.Deposit({ amount: 5 })),
+  ]);
+  return 0;
+}
+```
+
+Either all commands are done or none, also after a crash. `transaction.submit` sends one
+command to one actor. After a lost answer, repeat the call with the same operation ID.
+
+Compile the program as any other one. Its project needs `AllowUnsafeBlocks` and references
+`Ores.Net.Runtime` and `Ores.Net.Runtime.Http`, and the native library must be next to it:
+
+```bash
+oresnet emit-owned-nominal-modules-csharp main.atto --root . --out Program.g.cs
+bash scripts/build-event-sourced-runtime.sh path/to/atto-source.llvm path/to/program
+path/to/program/bank --journal /var/lib/bank/bank.db
+```
+
+- Without `--journal`, the program does not start.
+- `--journal` more than once spreads the actors over several files. Always give the same
+  files in the same order.
+- A folder is a journal on several computers, as for `OpenNodes` below. Only one is possible.
+- Several programs can use the same journal at once, also programs from the other compilers.
+- One thread at a time does all the disk work. Commands that come together are stored together.
+- An actor that `Publishes` cannot get commands from an Atto program yet.
+
 ## In a .NET program
 
 ```bash

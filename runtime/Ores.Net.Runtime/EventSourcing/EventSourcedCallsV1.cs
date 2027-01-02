@@ -14,7 +14,7 @@ internal sealed unsafe partial class EventSourcedCallsV1 : IDisposable
     private const string Library = "atto_event_sourced", Prefix = "atto_event_sourced_calls_";
     /// <summary>So many actors stay open while nobody uses them.</summary>
     private const int MostOpen = 1024;
-    /// <summary>How long to wait for another program that has the journals. That is longer than a lease.</summary>
+    /// <summary>How long a command waits for another program that has one of its actors. That is longer than a lease.</summary>
     internal const int PatienceMilliseconds = 12_000;
 
     private readonly Lock _lock = new();
@@ -55,14 +55,9 @@ internal sealed unsafe partial class EventSourcedCallsV1 : IDisposable
         }
         if (paths.FirstOrDefault(Directory.Exists) is { } group)
             throw new EventSourcedExceptionV1($"cannot use the journals: {group} is a folder, and only files can be several journals so far");
-        for (var giveUp = Environment.TickCount64 + PatienceMilliseconds; ;)
-        {
-            try { return EventSourcedStoreV1.OpenSeveral(paths, "default"); }
-            // Another program does the same now, or has ended without letting go.
-            catch (EventSourcedExceptionV1 failure) when (failure.Code is "HELD" or "STALE_EPOCH" && Environment.TickCount64 < giveUp)
-            { Thread.Sleep(20); }
-            catch (EventSourcedExceptionV1 failure) { throw new EventSourcedExceptionV1("cannot use the journals: " + failure.Code); }
-        }
+        // If another program does the same now, this waits for it.
+        try { return EventSourcedStoreV1.OpenSeveral(paths, "default"); }
+        catch (EventSourcedExceptionV1 failure) { throw new EventSourcedExceptionV1("cannot use the journals: " + failure.Code); }
     }
 
     /// <summary>
