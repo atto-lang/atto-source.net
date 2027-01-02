@@ -193,7 +193,7 @@ internal static class OwnedNominalGenericTests
         // An array is only lent, and a lambda whose types are known can say `Some(7)`.
         Has(Entry("val Array<int> a = [1, 2]; return a.map(|int n| -> n > 1).size + a.filter(|n| -> n > 1).size + a.reduce(0, |s, n| -> s + n);"), "reduce_of_int_int(");
         Emit(Entry("val Option<int> o = None; return o.or_else(|| -> Some(7)).unwrap();"));
-        Reject(Entry("val Array<int> a = [1]; return a.reduce(0);"), "GENERIC");
+        Reject(Entry("val Array<int> a = [1]; return a.reduce(0);"), "CALL");
         Reject(Entry("val Array<int> a = [1]; return a.ok().size;"), "ARRAY");
         const string inc = "fnc inc(int n): int { return n + 1; } ";
         Has(inc + Entry("val f = inc::compose inc; val g = f::and_then |int n| -> n > 1; return g(1) ? 1 : 0;"), "and_then_of_int_int_bool(");

@@ -36,6 +36,10 @@ public sealed record AttoDurableCanaryReportV1(
 /// the old one. Then the keys that stopped on the new version are tried again.
 /// What the new version saved stays, converted by the migration blocks.</para>
 ///
+/// <para><b>At the end</b> of a rollout that passed, the keys that had stopped on
+/// the old version are tried again. Until then they wait, so that they do not
+/// count against the new one.</para>
+///
 /// <para>It has no thread and no clock: it acts only in <see cref="Tick"/>,
 /// which the host's control loop calls with its own time. A shard that is busy
 /// with a message is moved by a later tick. The rollout is not stored: a host that restarts makes
@@ -133,6 +137,8 @@ public sealed class AttoDurableCanaryV1
                 case AttoCanaryControlV1.Advance when adopted:
                     if (_step + 1 == _policy.StepsBps.Count) {
                         _phase = AttoCanaryPhaseV1.Promoted;
+                        // The new version may have the cure for what stopped on the old one.
+                        foreach (var node in _moved.Values.Distinct().Intersect(_table.Nodes)) _table.RetryStopped(node);
                         break;
                     }
                     _step++;
