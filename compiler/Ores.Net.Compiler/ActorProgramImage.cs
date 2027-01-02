@@ -14,6 +14,7 @@ internal static class ActorProgramImage
     {
         string directory = Path.GetDirectoryName(Path.GetFullPath(source))!;
         var program = OresStructuredParser.EmitOwnedNominalModules(source, [directory]);
+        foreach (string warning in program.Warnings) Console.Error.WriteLine(warning);
         if (program.ActorCode.Length == 0) throw new FormatException("E_UPGRADE_NO_ACTORS: " + source + " has no actors that a running process can take over");
         foreach (string name in new[] { Runtime, HttpRuntime })
             if (!File.Exists(Path.Combine(AppContext.BaseDirectory, name)))
