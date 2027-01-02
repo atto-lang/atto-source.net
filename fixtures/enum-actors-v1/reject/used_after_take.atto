@@ -1,4 +1,4 @@
-// expect: MOVED: root: owner now
+// expect: MOVED: root: E_MOVED: owner now
 define enum Level { Low, High { by: int, note: String } }
 define actor Meter as
   let Level level = Level.Low;
