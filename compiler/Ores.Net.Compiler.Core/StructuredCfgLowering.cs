@@ -651,6 +651,21 @@ public static partial class OresStructuredCfgLowering
                             target: call.Name, arguments: slots);
                     return Expression(InlineReturn(function), ref block, parameters);
                 }
+                case StructuredCheckedInteger sized:
+                {
+                    int operand = Expression(sized.Value, ref block, variables);
+                    var op = sized.Width switch
+                    {
+                        IntegerWidth.I8 => CfgOpcode.CheckedI8,
+                        IntegerWidth.I16 => CfgOpcode.CheckedI16,
+                        IntegerWidth.U8 => CfgOpcode.CheckedU8,
+                        IntegerWidth.U16 => CfgOpcode.CheckedU16,
+                        IntegerWidth.U32 => CfgOpcode.CheckedU32,
+                        IntegerWidth.I32 => CfgOpcode.CheckedI32,
+                        _ => throw new FormatException("Unsupported integer width")
+                    };
+                    return Emit(block, op, IrValueType.I64, left: operand);
+                }
                 case StructuredCheckedI32 check:
                 {
                     int operand = Expression(check.Value, ref block, variables);

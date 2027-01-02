@@ -3,7 +3,7 @@ using System.Runtime.Loader;
 using System.Text.RegularExpressions;
 using Ores.Net.Compiler;
 
-/// <summary>int, i64 and int64 are one type with no import; i32 and int32 share checked local arithmetic.
+/// <summary>int, i64 and int64 are one type with no import; 8/16/32-bit aliases share checked local arithmetic.
 /// Checked helper parameters and results use the existing i64 ABI carrier.</summary>
 internal static class PreludeWidthTests
 {
@@ -16,6 +16,25 @@ internal static class PreludeWidthTests
     public static void Run()
     {
         Check(Keep + "fnc main(): int { val int n = 42; return keep(n); }");
+        Check("fnc id(string s): string {return s;} fnc main(): int {val string s = \"x🌲\"; if id(s) == \"x🌲\" {return 42;} return 0;}");
+        Check(Keep + "fnc main(): int {let s: string = \"before\"; set s <- \"after\"; if s != \"before\" {return 42;} return 0;}");
+        DenyAny(Keep + "fnc main(): int {val string s = 42; return 42;}");
+        DenyAny(Keep + "fnc main(): int {val string s = \"\\uD800\"; return 42;}");
+        DenyAny(Keep + "fnc main(): int {val string s = \"x\"; val string t = s + s; return 42;}");
+        const string Vector = Keep + "fnc main():int {val Vector<int> v = [0,41,42]; ";
+        Check(Vector + "return v[1:][1];}");
+        Check(Vector + "return v.slice(1,3)[0] + v.len() - 2;}");
+        Check(Vector + "return v[2];}");
+        DenyAny(Vector + "val Array<int> a = v; return a[0];}");
+        DenyAny(Vector + "v[1] = 42; return v[1];}");
+        DenyAny(Vector + "v.add(42); return v[0];}");
+        DenyAny(Keep + "fnc main():int {val Vector<bool> v = [1,2]; return v[0];}");
+        const string Mixed = Keep + "fnc main():int {val pair = (\"tree🌲\",42,true); ";
+        Check(Mixed + "return pair[1];}");
+        Check(Mixed + "val string t = pair[0]; if t == \"tree🌲\" && pair[2] {return 42;} return 0;}");
+        DenyAny(Mixed + "val int i = 1; return pair[i];}");
+        DenyAny(Mixed + "return pair[0];}");
+        DenyAny(Mixed + "return pair[:].len();}");
         foreach (var t in Same)
         {
             // Each shape also mixes the spelling with plain int.
@@ -43,7 +62,7 @@ internal static class PreludeWidthTests
                 Check($"{Keep}fnc main(): int {{ let n: {name} = -2147483648; set n <- n + 2147483647; return n + 43; }}");
                 Check($"{Keep}fnc main(): int {{ val {name} n = 2147483647; return n - 2147483605; }}");
                 foreach (string bad in new[] { "2147483648", "-2147483649", "2147483647 + 1 - 1" })
-                    Deny($"{Keep}fnc main(): int {{ val {name} n = {bad}; return n; }}", "E_I32_RANGE");
+                    Deny($"{Keep}fnc main(): int {{ val {name} n = {bad}; return n; }}", "E_INTEGER_RANGE");
                 DenyAny($"{Keep}fnc main(): int {{ val {name} n = true; return n; }}");
                 DenyAny($"{Keep}fnc main(): int {{ let {name} n = 1; set n <- 2147483648; return n; }}");
                 foreach (string body in new[] {
@@ -56,19 +75,43 @@ internal static class PreludeWidthTests
                     if (Execute($"{Keep}fnc main(): int {{ {body} }}") is not OverflowException)
                         throw new Exception("Missing int32 overflow for " + body);
             }
+            else if (canonical != "u64")
+            {
+                (long low, long high) = canonical switch
+                {
+                    "i8" => (sbyte.MinValue, sbyte.MaxValue),
+                    "i16" => (short.MinValue, short.MaxValue),
+                    "u8" => (0L, byte.MaxValue),
+                    "u16" => (0L, ushort.MaxValue),
+                    "u32" => (0L, (long)uint.MaxValue),
+                    _ => throw new Exception("Unknown tested width")
+                };
+                Check($"fnc step({canonical} n): {name} {{return n + 1;}} fnc main():int {{let {name} n=41; set n <- step(n); return n;}}");
+                Check($"{Keep}fnc main():int {{val {name} lo={low}; val {name} hi={high}; if lo=={low} && hi=={high} {{return 42;}} return 1;}}");
+                foreach (long bad in new[] { low - 1, high + 1 })
+                    Deny($"{Keep}fnc main():int {{val {name} n={bad};return n;}}", "E_INTEGER_RANGE");
+                foreach (string body in new[] {
+                    $"val {name} n = {high}; return n + 1 - 1;",
+                    $"val {name} n = {low}; return n - 1;",
+                    $"val {name} n = {high}; return n * 2;"
+                })
+                    if (Execute($"{Keep}fnc main():int {{ {body} }}") is not OverflowException)
+                        throw new Exception("Missing checked overflow for " + body);
+                DenyAny($"{Keep}fnc main():int {{val {name} a=1; val i32 b=2; return a+b;}}");
+            }
             else
                 Deny($"{Keep}fnc main(): int {{ val {name} n = 42; return keep(42); }}", expected);
             if (canonical == "i32")
             {
                 Check($"fnc step(i32 x): {name} {{ return x + 1; }} fnc main(): int {{ val {name} n = 41; return step(n); }}");
                 Check($"fnc step(x: {name}): i32 {{ return x * 2; }} fnc main(): int {{ return step(21); }}");
-                Deny($"fnc f(x: {name}): int {{return x;}} fnc main():int {{return f(2147483648);}}", "E_I32_RANGE");
-                Deny($"fnc f(): {name} {{return -2147483649;}} fnc main():int {{return f();}}", "E_I32_RANGE");
+                Deny($"fnc f(x: {name}): int {{return x;}} fnc main():int {{return f(2147483648);}}", "E_INTEGER_RANGE");
+                Deny($"fnc f(): {name} {{return -2147483649;}} fnc main():int {{return f();}}", "E_INTEGER_RANGE");
                 DenyAny($"fnc f(int x): {name} {{return x;}} fnc main():int {{return f(1);}}");
                 if (Execute($"fnc f({name} x): i32 {{return x;}} fnc main():int {{return f(2147483647) + 1;}}") is not OverflowException)
                     throw new Exception("int32 result lost its width");
             }
-            else
+            else if (canonical == "u64")
             {
                 Deny($"fnc id({name} n): int {{ return 42; }} fnc main(): int {{ return 42; }}", expected);
                 Deny($"fnc id(): {name} {{ return 42; }} fnc main(): int {{ return 42; }}", expected);
