@@ -11,5 +11,6 @@
   <ItemGroup>
     <ProjectReference Include="../../runtime/Ores.Net.Runtime.Http/Ores.Net.Runtime.Http.csproj" />
     <Compile Include="$(Ledgers)/*.g.cs" />
+    <EmbeddedResource Include="../fixtures/durable-general-actors-v1/notes-state-v1.hex" LogicalName="notes-state-v1.hex" />
   </ItemGroup>
 </Project>
