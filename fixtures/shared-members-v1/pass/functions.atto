@@ -1,7 +1,7 @@
 // `f::compose g` runs g first and `f::and_then g` runs f first. Both make a new function.
 define class Scale as
   pub val int by;
-  pub constructor(int by) { self.by = by; }
+  constructor(int by) { self.by = by; }
 end
 
 fnc inc(int n): int { return n + 1; }

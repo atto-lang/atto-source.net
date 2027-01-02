@@ -1,7 +1,7 @@
 // The array is only lent, so its name stays usable, also for an array of objects.
 define class Box as
   pub val int size;
-  pub constructor(int size) { self.size = size; }
+  constructor(int size) { self.size = size; }
 end
 
 define class Shelf as

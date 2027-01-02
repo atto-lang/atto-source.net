@@ -1,7 +1,7 @@
 // expect: consuming position requires a fresh value, take! or share!
 define class Box as
   pub val int size;
-  pub constructor(int size) { self.size = size; }
+  constructor(int size) { self.size = size; }
 end
 pub fnc main(): int {
   val Array<Box> boxes = [new Box(3)];

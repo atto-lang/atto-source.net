@@ -1,7 +1,7 @@
 // A method takes an object out of its option, so the object moves. What it holds is dropped once.
 define class Box as
   pub val int size;
-  pub constructor(int size) { self.size = size; }
+  constructor(int size) { self.size = size; }
   pub map(int by): int { return self.size * by; }
 end
 

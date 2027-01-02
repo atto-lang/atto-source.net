@@ -1,7 +1,7 @@
 // expect: owner held has already moved
 define class Box as
   pub val int size;
-  pub constructor(int size) { self.size = size; }
+  constructor(int size) { self.size = size; }
 end
 pub fnc main(): int {
   val Option<Box> held = Some(new Box(3));
