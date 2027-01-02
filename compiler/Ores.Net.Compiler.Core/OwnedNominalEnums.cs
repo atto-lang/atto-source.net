@@ -932,7 +932,7 @@ public static partial class OresStructuredParser
             // One part can be a Task that the runtime made, and the other a receipt.
             string shared = yes.Type is { Future: true, Argument.Void: true } ? $"({TypeCode(yes.Type)})" : "";
             return new Value(yes.Type, yes.Type.Owned ? Access.Owned : Access.Value, $"({(negated ? "!" : "")}({test.Code}) ? {shared}{yes.Code} : {shared}{no.Code})",
-                Writable: yes.Type.Owned && !yes.Type.Shared);
+                Writable: yes.Type.Owned && !yes.Type.Shared, TaskControlOnly: yes.TaskControlOnly || no.TaskControlOnly);
         }
 
         // An arm holds immutable bindings and expressions, separated by `;` or `,`. Its last

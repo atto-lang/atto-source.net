@@ -3039,6 +3039,7 @@ public static partial class OresStructuredParser
                         BorrowedResponseFuture: yes.BorrowedResponseFuture || no.BorrowedResponseFuture,
                         RequiresImmediateAwait: yes.RequiresImmediateAwait || no.RequiresImmediateAwait,
                         StartedCall: yes.StartedCall || no.StartedCall,
+                        TaskControlOnly: yes.TaskControlOnly || no.TaskControlOnly,
                         ExplicitBorrow: yes.ExplicitBorrow && no.ExplicitBorrow,
                         ReturnedReadBorrow: yes.ReturnedReadBorrow || no.ReturnedReadBorrow,
                         ExplicitOwnershipTransfer: yes.ExplicitOwnershipTransfer || no.ExplicitOwnershipTransfer);
