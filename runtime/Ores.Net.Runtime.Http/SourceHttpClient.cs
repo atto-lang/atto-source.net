@@ -100,7 +100,7 @@ internal sealed partial class SourceHttpClientHost : IAsyncDisposable
                 if (_closed || !_pools.TryGetValue(endpoint, out pool!))
                     throw GuestResults.Throw(Error("HttpError", "Origin pool is not configured"));
             }
-            if (!(method is "GET" or "HEAD" || inbound is not null && method is "POST" or "PUT" or "PATCH" or "DELETE" or "OPTIONS") || target.Length > 4096 || target.Any(c => c <= ' ' || c >= 127 || c == '#') ||
+            if (!(method is "GET" or "HEAD" || inbound is not null && method is "POST" or "PUT" or "PATCH" or "DELETE" or "OPTIONS") || target.Length > 4096 || target.AsSpan().ContainsAnyExceptInRange('!', '~') || target.Contains('#') ||
                 headers.Count > 128)
                 throw new ArgumentException("Invalid HTTP request metadata");
         }
@@ -276,8 +276,10 @@ internal sealed partial class SourceHttpClientHost : IAsyncDisposable
                     Idle.RemoveAt(at);
                     ++next.IdleGeneration;
                     long now = Environment.TickCount64;
+                    // Nobody waits for the end of this watch, so the carrier that
+                    // has it need not wake to see it.
                     if (now - next.IdleSince < IdleMilliseconds && now - next.Created < AgeMilliseconds &&
-                        next.Expiry is { } expiry && next.Reactor!.Cancel(expiry))
+                        next.Expiry is { } expiry && next.Reactor!.Cancel(expiry, wake: false))
                     {
                         next.Expiry = null;
                         return next;
