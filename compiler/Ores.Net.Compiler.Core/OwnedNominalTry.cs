@@ -103,10 +103,13 @@ public static partial class OresStructuredParser
 
         /// <summary>
         /// Whether the statement so far names anything that the <c>try</c> could change before
-        /// it is read. What cannot change is a local that nothing can set, and its methods.
+        /// it is read. What cannot change is a local that nothing can set, and its methods. A
+        /// number, bool or text in a local changes only where its name is assigned: a lambda
+        /// that changes it takes it over.
         /// </summary>
         private bool ReadsBefore(int start)
         {
+            HashSet<string>? changed = null;
             int from = statementStart;
             if (tokens[from].Text == "set" && tokens[from + 2].Text == "<-") from += 3;
             else if (tokens[from].Text is "let" or "val" or "const")
@@ -121,9 +124,23 @@ public static partial class OresStructuredParser
                 for (int scope = scopes.Count - 1; scope >= 0 && binding is null; scope--) scopes[scope].TryGetValue(word, out binding);
                 if (!self && binding is null) continue;
                 bool method = tokens[at + 1].Text == "." && tokens[at + 3].Text == "(";
-                if (binding is { Mutable: true } || tokens[at + 1].Text == "." && !method) return true;
+                if (tokens[at + 1].Text == "." && !method) return true;
+                if (binding is { Mutable: true } && !(binding.Type.Scalar && !(changed ??= ChangedInTry()).Contains(word))) return true;
             }
             return false;
+        }
+
+        /// <summary>The names that the <c>try</c> whose first body starts here may change.</summary>
+        private HashSet<string> ChangedInTry()
+        {
+            int end = EndOfCode(index, statement: false);
+            while (tokens[end].Text is "catch" or "finally") end = EndOfCode(end + 1, statement: false);
+            var names = new HashSet<string>(StringComparer.Ordinal);
+            for (int at = index; at < end; at++)
+                // `n += 1` is `n`, `+` and `=`.
+                if (tokens[at - 1].Text is "set" or "mut" or "++" or "--" || tokens[at + 1].Text is "<-" or "=" or "++" or "--" ||
+                    tokens[at + 2].Text == "=") names.Add(tokens[at].Text);
+            return names;
         }
 
         /// <summary>Whether the statement here is the last of a body that gives a value, and an expression.</summary>

@@ -60,7 +60,6 @@ fnc last_choice(int n): int {
 }
 fnc statement(int n): int {
   do try let int r = risky(n); return r; catch (Low e) return 7; end
-  return 8;
 }
 fnc older(int n): int {
   try let int r = risky(n); return r; catch (e) return 7; end
