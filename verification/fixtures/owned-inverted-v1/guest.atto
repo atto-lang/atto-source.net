@@ -94,6 +94,42 @@ fnc whole_inserts(): int { const mut ps = new InvertedArray<Point>();
 fnc insert_after_the_last(): int { const mut ps = new InvertedArray<Point>(); ps.push(1, 2); ps.insert(2, 1, 2); return 0; }
 fnc insert_before_the_first(): int { const mut ps = new InvertedArray<Point>(); ps.push(1, 2); ps.insert(-1, 1, 2); return 0; }
 fnc remove_nothing(): int { const mut ps = new InvertedArray<Point>(); ps.push(1, 2); ps.remove_at(1); return 0; }
+define inverted class SortRow as pub let int id; pub let String name; pub let double weight; pub let bool gone; end
+define class SortShelf as
+  val mut InvertedArray<SortRow> rows = new InvertedArray<SortRow>();
+  pub fill(mut self)(): void {
+    self.rows.sort_by_key(|r| -> r.id);
+    self.rows.push(1, "𐀀", 0.0, true); self.rows.push(2, "", 0.0 * -1.0, false);
+    self.rows.push(3, "ab", 0.0 / 0.0, true); self.rows.push(4, "a", -1.0 / 0.0, true);
+    self.rows.push(5, "é", 1.0 / 0.0, false); self.rows.push(6, "ab", 0.0 / 0.0, false); self.rows.push(7, "", 0.0, true);
+    return; }
+  pub by_name(mut self)(): void { self.rows.sort_by_key(|r| -> r.name); return; }
+  pub by_weight(mut self)(): void { self.rows.sort_by_key(|SortRow r| -> r.weight); return; }
+  pub by_gone(mut self)(): void { self.rows.sort_by_key(|r| -> r.gone); return; }
+  pub by_distance(mut self)(int base): void { self.rows.sort_by_key(|r|: int -> { const int far = r.id - base; return far * far; }); return; }
+  pub by_id(mut self)(): void { self.rows.sort_by_key(sort_id); return; }
+  pub by_broken(mut self)(): void { self.rows.sort_by_key(|r| -> 0 - sort_broken(r)); return; }
+  pub digits(): int { let int all = 0; for (const r of self.rows) { set all <- all * 10 + r.id; } return all; }
+end
+fnc sort_id(SortRow r): int { return r.id; }
+fnc sort_broken(SortRow r): int { if (r.id == 5) { throw new Error("no key"); } return r.id; }
+fnc sort_shelf(): SortShelf { const mut shelf = new SortShelf(); shelf.fill(); return shelf; }
+fnc sort_name(): int { const mut s = sort_shelf(); s.by_name(); return s.digits(); }
+fnc sort_weight(): int { const mut s = sort_shelf(); s.by_weight(); return s.digits(); }
+fnc sort_gone(): int { const mut s = sort_shelf(); s.by_gone(); return s.digits(); }
+fnc sort_distance(): int { const mut s = sort_shelf(); s.by_distance(3); return s.digits(); }
+fnc sort_function(): int { const mut s = sort_shelf(); s.by_gone(); s.by_id(); return s.digits(); }
+fnc sort_failing(): int { const mut s = sort_shelf(); try { s.by_broken(); } catch (e) { return s.digits() * 10; } return s.digits(); }
+fnc sort_many(): int {
+  const mut ps = new InvertedArray<Point>();
+  let int seed = 12345;
+  for (let int i = 0; i < 3000; i++) { set seed <- Integer.rem(seed * 1103515245 + 12345, 2147483648); ps.push(Integer.rem(seed, 97), i); }
+  ps.sort_by_key(|p| -> p.x);
+  for (let int i = 1; i < ps.size; i++) {
+    if (ps[i - 1].x > ps[i].x || (ps[i - 1].x == ps[i].x && ps[i - 1].y > ps[i].y)) { return 0; }
+  }
+  return ps.size;
+}
 fnc growing_grow(borrow! mut InvertedArray<Particle> ps, int by): int {
   let int before = ps[0].x;
   ps[0].x = before + 1;

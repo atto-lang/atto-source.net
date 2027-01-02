@@ -26,6 +26,9 @@ public static partial class OresStructuredParser
 
         private bool UsesColumns => sourceScopes.Any(scope => scope.Tokens.Any(token => token.Text == "InvertedArray"));
         private bool IsInverted(string name) => invertedNames.Contains(instanceOf.GetValueOrDefault(name) ?? name);
+        private bool SortsRows => sourceScopes.Any(scope => scope.Tokens.Any(token => token.Text == "sort_by_key"));
+        // The class whose stored row the next lambda receives: the key of `sort_by_key`.
+        private NominalType? keyOfRow;
         private static string StoreIdentifier(string name) => "Columns_" + name;
         private static string ColumnIdentifier(string name) => "Column_" + name;
 
@@ -227,9 +230,75 @@ public static partial class OresStructuredParser
                     Expect(")");
                     return new Value(Void, Access.Value, $"{store.Code}.{(member == "erase_swap" ? "EraseSwap" : "RemoveAt")}({at})");
                 }
+                case ("sort_by_key", 1):
+                {
+                    EnsureWritable(store);
+                    if (store.Binding is null) throw Error("SORT_KEY", "sort_by_key needs rows that have a name");
+                    Expect("(");
+                    Value key = RowKey(element);
+                    Expect(")");
+                    NominalType by = key.Type.Argument!;
+                    string order = by == Int ? "Comparer<long>.Default.Compare" : by == Bool ? "Comparer<bool>.Default.Compare"
+                        : by == Double ? "RowOrder.Doubles" : by == Text ? "RowOrder.Texts"
+                        : throw Error("SORT_KEY", "the key of sort_by_key is an int, double, bool or String, not " + DescribeType(by));
+                    return new Value(Void, Access.Value, $"{store.Code}.SortByKey<{TypeCode(by)}>({key.Code}, {order})");
+                }
                 default:
                     throw Error("INVERTED", $"unsupported InvertedArray operation {member} with {arity} arguments");
             }
+        }
+
+        private void EmitRowOrder() => output.AppendLine("""
+            /// <summary>The ascending orders of <c>InvertedArray.sort_by_key</c>.</summary>
+            internal static class RowOrder
+            {
+                /// <summary>The row numbers in the order of their keys. Equal keys keep their order.</summary>
+                internal static int[] Of<K>(K[] keys, Comparison<K> compare)
+                {
+                    var order = new int[keys.Length];
+                    for (int at = 0; at < order.Length; at++) order[at] = at;
+                    Array.Sort(order, (left, right) => compare(keys[left], keys[right]) is not 0 and int by ? by : left - right);
+                    return order;
+                }
+                /// <summary>-0.0 comes before 0.0, and everything that is not a number comes last.</summary>
+                internal static int Doubles(double left, double right) =>
+                    left < right ? -1 : left > right ? 1
+                    : left == right ? double.IsNegative(right).CompareTo(double.IsNegative(left))
+                    : double.IsNaN(left).CompareTo(double.IsNaN(right));
+                /// <summary>By code points. A surrogate belongs to one above every other character.</summary>
+                internal static int Texts(string left, string right)
+                {
+                    for (int at = 0; at < left.Length && at < right.Length; at++)
+                    {
+                        char a = left[at], b = right[at];
+                        if (a == b) continue;
+                        return char.IsSurrogate(a) == char.IsSurrogate(b) ? a - b : char.IsSurrogate(a) ? 1 : -1;
+                    }
+                    return left.Length - right.Length;
+                }
+            }
+            """);
+
+        // A lambda, or the name of a function, that reads the key of one stored row.
+        private Value RowKey(NominalType element)
+        {
+            if (SuspendWord(Current.Text)) throw Error("SORT_KEY", "the key of sort_by_key cannot wait");
+            (keyOfRow, lambdaParameters, lentLambda) = (element, [element], true);
+            if (AtLambda(tokens, index)) return ReadLambda();
+            // `f` is read as `|row| -> f(row)`.
+            int name = index, end = index + 1;
+            while (tokens[end].Text == "." && end + 1 < tokens.Count) end += 2;
+            if (tokens[end].Text != ")" || Current.Text.Length == 0 || !(char.IsLetter(Current.Text[0]) || Current.Text[0] == '_'))
+                throw Error("SORT_KEY", "sort_by_key takes a function of one row, such as |row| -> row.id");
+            List<Token> written = tokens;
+            Token Word(string text) => written[name] with { Text = text };
+            try
+            {
+                tokens = [Word("|"), Word("_row"), Word("|"), Word("->"), .. written[name..end], Word("("), Word("_row"), Word(")"), Word(")"), Word("")];
+                index = 0;
+                return ReadLambda();
+            }
+            finally { (tokens, index) = (written, end); }
         }
 
         // `ps[i] = new Point(...)`: the value after the `=`.
@@ -398,6 +467,25 @@ public static partial class OresStructuredParser
             Line(2, "count = last + 1;");
             Line(2, "return at;");
             Line(1, "}");
+            if (SortsRows)
+            {
+                // Every key is read before a row moves, so a key that fails changes nothing.
+                Line(1, $"internal void SortByKey<K>(Func<{type}, K> key, Comparison<K> compare)");
+                Line(1, "{");
+                Line(2, "var keys = new K[count];");
+                Line(2, $"for (int at = 0; at < keys.Length; at++) keys[at] = key(new {type}(this, at));");
+                Line(2, "int[] order = RowOrder.Of(keys, compare);");
+                if (kept) Line(2, "Writing();");
+                foreach (Field field in fields)
+                {
+                    Line(2, "{");
+                    Line(3, $"var sorted = new {TypeCode(field.Type)}[{Column(field)}.Length];");
+                    Line(3, $"for (int at = 0; at < order.Length; at++) sorted[at] = {Column(field)}[order[at]];");
+                    Line(3, $"{Column(field)} = sorted;");
+                    Line(2, "}");
+                }
+                Line(1, "}");
+            }
             Line(1, "internal Rows Entries => new(this);");
             // A loop has borrowed the store, so its length does not change.
             Line(1, $"internal struct Rows({columns} store)");

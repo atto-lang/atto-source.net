@@ -1903,6 +1903,7 @@ public static partial class OresStructuredParser
                 EmitProcessCoreTypes();
                 EmitStreamCoreTypes();
             }
+            if (SortsRows) EmitRowOrder();
             if (usesLocalActors || usesTasks) EmitLocalActorCoreTypes();
             if (mailActorKeys.Count != 0) EmitMailActorCoreTypes();
             EmitEnums();

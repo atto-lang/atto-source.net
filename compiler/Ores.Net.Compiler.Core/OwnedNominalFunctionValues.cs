@@ -359,7 +359,9 @@ public static partial class OresStructuredParser
             if (suspends && method!.ActorKey is not null)
                 throw Error("EFFECT", "a suspending lambda cannot be made inside an actor");
             borrowObserver?.Unavailable("lambda requires its capture graph");
-            if (inStateGuard) throw Error("STATE", "a lambda cannot be made under a state guard");
+            NominalType? ofRow = keyOfRow;
+            keyOfRow = null;
+            if (inStateGuard && ofRow is null) throw Error("STATE", "a lambda cannot be made under a state guard");
             NominalType?[]? expected = lambdaParameters ?? (expectedExpression is { Callable: true } wanted ? [.. ParameterTypes(wanted)] : null);
             NominalType? result = lambdaParameters is null && expectedExpression is { Callable: true } ? expectedExpression.Argument : null;
             bool sendable = lambdaParameters is null && expectedExpression is { Sendable: true };
@@ -387,7 +389,7 @@ public static partial class OresStructuredParser
             var types = new List<NominalType>();
             var binders = new List<string>();
             scopes.Add(new Dictionary<string, Binding>(StringComparer.Ordinal));
-            method = prior with { Suspend = suspends, Routine = false, Owner = null, Constructor = false };
+            method = prior with { Suspend = suspends, Routine = false, Owner = ofRow is null ? null : prior.Owner, Constructor = false };
             conditionalDepth++;
             LambdaFrame? frame = null;
             string code;
@@ -410,6 +412,11 @@ public static partial class OresStructuredParser
                         NominalType type = declared ?? (expected is not null && types.Count < expected.Length ? expected[types.Count] : null)
                             ?? throw Error("TYPE", "the type of lambda parameter " + name + " is not known here");
                         ValidateType(type);
+                        if (ofRow is not null)
+                        {
+                            if (type != ofRow || types.Count != 0) throw Error("TYPE", $"the key of sort_by_key is a function of one {DescribeType(ofRow)}");
+                            type = RowType(type);
+                        }
                         string binder = name == "_" ? "_unused_" + nextBinding++ : Bind(name, type, owner: false, mutable: false).Code;
                         types.Add(type);
                         binders.Add($"{TypeCode(type)} {binder}");
@@ -470,6 +477,8 @@ public static partial class OresStructuredParser
             if ((suspends || sendable) && typeArguments is not null && types.Append(result).FirstOrDefault(type => !type.Void && !IsSendable(type)) is { } unsafeType)
                 throw Error("GENERIC", $"E_GENERIC_BOUND: a generic lambda that may wait needs Sendable values, and {DescribeType(unsafeType)} is not");
             code = $"(({FunctionTypeCode(function)})({(suspends || sendable ? "async " : "")}({string.Join(", ", binders)}) => {code}))";
+            if (ofRow is not null && frame.Taken.Count != 0)
+                throw Error("SORT_KEY", $"the key of sort_by_key cannot change `{frame.Taken[0].Name}`, which is outside it");
             foreach (Binding taken in frame.Taken)
             {
                 taken.Live = false;
