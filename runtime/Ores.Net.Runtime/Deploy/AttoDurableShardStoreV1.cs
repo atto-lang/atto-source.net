@@ -14,8 +14,8 @@ public sealed record AttoDurableSharesV1(IReadOnlyList<AttoDurableShardClaimV1> 
 ///
 /// <para>A process that does not call <see cref="Share"/> for the time of its
 /// lease counts as dead, and the others get its shards. It may be alive, and
-/// slow. So the lease protects nothing: that is what the epochs are for. The
-/// shard's is checked when a key is activated, and the key's by every write.</para>
+/// slow. So the lease protects nothing: that is what the epochs are for. Each
+/// write checks the actor epoch and its shared activation's shard claim in the same transaction.</para>
 /// </summary>
 public interface IAttoDurableShardStoreV1 : IAttoDurableActorStoreV1
 {
@@ -62,6 +62,9 @@ public sealed unsafe partial class AttoSqliteActorStoreV1 : IAttoDurableShardSto
         Execute($"CREATE TABLE IF NOT EXISTS durable_shards ( {type}, shard INTEGER NOT NULL, "
             + "owner TEXT NOT NULL, epoch INTEGER NOT NULL CHECK(epoch > 0), "
             + "PRIMARY KEY(tenant, workflow, run, shard))");
+        Execute($"CREATE TABLE IF NOT EXISTS durable_actor_claims ( {type}, node TEXT NOT NULL, "
+            + "actor_epoch INTEGER NOT NULL, shard INTEGER NOT NULL, owner TEXT NOT NULL, shard_epoch INTEGER NOT NULL, "
+            + "PRIMARY KEY(tenant, workflow, run, node))");
     }
 
     public AttoDurableSharesV1 Share(string tenant, string domain, string actorType, string process, int shards, TimeSpan lease,
@@ -71,6 +74,9 @@ public sealed unsafe partial class AttoSqliteActorStoreV1 : IAttoDurableShardSto
         object[] type = [tenant, domain, actorType];
         // A lease that ends later than it can was made before the clock was set back.
         Change($"DELETE FROM durable_processes WHERE {Type} AND (until_ms<=?4 OR until_ms>?4+lease_ms)", [.. type, now]);
+        // Keep epoch rows, but retire even the shards outside a smaller new layout.
+        Change($"UPDATE durable_shards SET owner='' WHERE {Type} AND owner<>'' "
+            + $"AND owner NOT IN (SELECT process FROM durable_processes WHERE {Type})", type);
         Change("INSERT OR REPLACE INTO durable_processes (tenant,workflow,run,process,shards,until_ms,lease_ms) VALUES (?1,?2,?3,?4,?5,?6,?7)",
             [.. type, process, (long)shards, now + time, time]);
         var live = Query($"SELECT process,shards FROM durable_processes WHERE {Type} ORDER BY process", type, row => (Name: row.Text(0), Shards: row.Int(1)));
@@ -111,8 +117,15 @@ public sealed unsafe partial class AttoSqliteActorStoreV1 : IAttoDurableShardSto
     }
 
     public AttoDurableActivationV1 Activate(AttoDurableAddressV1 a, AttoDurableShardClaimV1 claim) => Transaction(() =>
-        Holds(a.Tenant, a.Domain, a.ActorType, claim) ? ActivateNow(a)
-            : throw new InvalidOperationException($"another process has shard {claim.Shard}"));
+    {
+        if (!Holds(a.Tenant, a.Domain, a.ActorType, claim))
+            throw new InvalidOperationException($"another process has shard {claim.Shard}");
+        var active = ActivateNow(a);
+        Change("INSERT OR REPLACE INTO durable_actor_claims "
+            + "(tenant,workflow,run,node,actor_epoch,shard,owner,shard_epoch) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
+            At(a, active.Epoch, (long)claim.Shard, claim.Process, claim.Epoch));
+        return active;
+    });
 
     public long Changes()
     {
