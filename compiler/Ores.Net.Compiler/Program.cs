@@ -118,12 +118,12 @@ if (args.Length > 0 && args[0] == "--instrument-capabilities")
 }
 
 // Ahead-of-time coverage: counters in the CIL and an atto-coverage v1 map.
-if (args.Length > 0 && args[0] is "compile-coverage-v1" or "emit-coverage-nominal-csharp-v1")
+if (args.Length > 0 && args[0] is "compile-coverage-v1" or "emit-coverage-nominal-csharp-v1" or "emit-profile-nominal-csharp-v1")
 {
     try
     {
         // Classes, actors, enums and the like: C# as from emit-owned-nominal-modules-csharp.
-        bool nominal = args[0] == "emit-coverage-nominal-csharp-v1";
+        bool nominal = args[0] != "compile-coverage-v1";
         if (args.Length != 7 || args[3] != "--map" || args[5] != "--out" || Path.GetExtension(args[1]) != ".atto" ||
             (nominal ? Path.GetExtension(args[6]) != ".cs" : Path.GetFileName(args[6]) != "OresGenerated.dll"))
             throw new ArgumentException($"usage: oresnet {args[0]} SOURCE.atto LOGICAL_UNIT --map MAP.json --out path/{(nominal ? "NominalProgram.g.cs" : "OresGenerated.dll")}");
@@ -138,7 +138,8 @@ if (args.Length > 0 && args[0] is "compile-coverage-v1" or "emit-coverage-nomina
         string map;
         if (nominal)
         {
-            (string code, map) = OresStructuredParser.EmitNominalCoverage(args[1], args[2], compiler);
+            (string code, map) = args[0] == "emit-profile-nominal-csharp-v1" ? OresStructuredParser.EmitNominalCalls(args[1], args[2], compiler)
+                : OresStructuredParser.EmitNominalCoverage(args[1], args[2], compiler);
             assembly = new UTF8Encoding(false).GetBytes(code);
         }
         else (assembly, map) = CoverageCilV1.Compile(covered, args[2], compiler);

@@ -12,7 +12,8 @@
 #
 # With ATTO_COVERAGE_UNIT=UNIT the program gets coverage counters and OUTPUT.map.json is their
 # map. OUTPUT then also needs ATTO_COVERAGE_RECEIPT and ATTO_COVERAGE_SITES; see
-# docs/coverage-cil-v1.md.
+# docs/coverage-cil-v1.md. With ATTO_CALLS_UNIT=UNIT it gets call counts instead, and OUTPUT needs
+# ATTO_CALL_COUNTS and ATTO_CALL_FUNCTIONS; see docs/call-counts-v1.md.
 set -eu
 [ $# -eq 4 ] || { echo "usage: $0 COMPILER_DIR RUNTIME_DIR SOURCE.atto OUTPUT" >&2; exit 2; }
 compiler=$1 runtime=$2 source=$3 output=$4
@@ -23,11 +24,17 @@ mkdir -p "$work"
 work=$(cd "$work" && pwd -P)
 
 start= receipt=
+scripts=$(cd "$(dirname "$0")" && pwd -P)
 if [ -n "${ATTO_COVERAGE_UNIT:-}" ]; then
   "$dotnet" "$compiler/oresnet.dll" emit-coverage-nominal-csharp-v1 "$root/$(basename "$source")" "$ATTO_COVERAGE_UNIT" \
     --map "$output.map.json" --out "$work/Program.g.cs"
-  receipt=$(cd "$(dirname "$0")" && pwd -P)/coverage-receipt-at-exit.cs
+  receipt=$scripts/coverage-receipt-at-exit.cs
   start='CoverageReceiptAtExit.Enable();\n'
+elif [ -n "${ATTO_CALLS_UNIT:-}" ]; then
+  "$dotnet" "$compiler/oresnet.dll" emit-profile-nominal-csharp-v1 "$root/$(basename "$source")" "$ATTO_CALLS_UNIT" \
+    --map "$output.map.json" --out "$work/Program.g.cs"
+  receipt=$scripts/call-counts-at-exit.cs
+  start='CallCountsAtExit.Enable();\n'
 else
   "$dotnet" "$compiler/oresnet.dll" emit-owned-nominal-modules-csharp "$root/$(basename "$source")" \
     --root "$root" --out "$work/Program.g.cs" > "$work/receipt.json"
