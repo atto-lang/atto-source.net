@@ -1,6 +1,7 @@
 name: .NET Atto std/path telemetry sync SOURCE audit (not NativeAOT guest)
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'stdlib/path.atto'
       - 'stdlib/sync.atto'

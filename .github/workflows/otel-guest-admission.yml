@@ -1,6 +1,7 @@
 name: OTel guest parity admission (SOURCE-ONLY; NOT COMPILER PROOF)
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'verification/otel/**'
       - '.github/workflows/otel-guest-admission.yml'

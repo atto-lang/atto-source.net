@@ -111,7 +111,8 @@ public static partial class OresStructuredParser
             foreach (var field in declared.Variants.SelectMany(variant => variant.Fields).ToArray())
             {
                 ValidateType(field.Type);
-                if (!EnumOwns(field.Type)) throw Error("TYPE", "enum fields are int, bool, String, an enum, an object, an interface, an Array, an Option, a Result or the ActorRef of a general actor");
+                if (protocolParts.Count != 0 && HoldsHandle(field.Type)) throw ProtocolError("HANDLE", "an enum cannot keep a handle");
+                if (!EnumOwns(field.Type)) throw Error("TYPE", "enum fields are int, double, bool, String, an enum, an object, an interface, an Array, an Option, a Result or the ActorRef of a general actor");
             }
             SwitchScope(outerScope, outerIndex);
             typeArguments = outerArguments;
@@ -338,7 +339,7 @@ public static partial class OresStructuredParser
                     else type = ReadSingleType();
                     // Whether an enum may own an object is checked once the classes are read.
                     if (type.Copy && !type.Scalar && !type.Enum && !IsMailActorReference(type) || type.Void)
-                        throw Error("TYPE", "enum fields are int, bool, String, an enum, an object, an interface, an Array, an Option, a Result or the ActorRef of a general actor");
+                        throw Error("TYPE", "enum fields are int, double, bool, String, an enum, an object, an interface, an Array, an Option, a Result or the ActorRef of a general actor");
                     if (++fieldCount > MaximumEnumFields) throw Error("LIMIT", "enum fields");
                     return type;
                 }
@@ -369,7 +370,8 @@ public static partial class OresStructuredParser
 
         // A variant may be called like one of Option or Result: `Reply.Ok`.
         private bool AtOutcomeName => Current.Text is "Some" or "None" or "Ok" or "Err";
-        private string VariantName() => AtOutcomeName ? tokens[index++].Text : Name();
+        private string VariantName() => AtOutcomeName ? tokens[index++].Text :
+            Current.Text is "do" or "done" ? throw Error("NAME", "E_RESERVED: expected an unreserved source identifier, and '" + Current.Text + "' is a reserved word") : Name();
 
         private void SkipEnumDeclaration()
         {
@@ -455,6 +457,7 @@ public static partial class OresStructuredParser
                 if (SavesActorFrames && declared.Plain) Line(1, $"public static {type} FromTag(long tag) => new(tag);");
                 foreach (var field in fields)
                     Line(1, $"internal {TypeCode(field.Type)} {field.Code} {{ get; init; }}{(field.Type == Text ? " = \"\";" : field.Type.ActorReference ? " = null!;" : "")}");
+                if (fields.Any(field => field.Type == Double)) EmitDoubleEquality(type, fields.Select(field => (field.Code, field.Type)));
                 if (!declared.Plain)
                 {
                     Line(1, "internal void Write(StringBuilder cells)");
@@ -481,7 +484,7 @@ public static partial class OresStructuredParser
                 }
                 Line(0, "}");
             }
-            if (enumCellsEmitted || enums.Values.All(declared => declared.Owns || declared.Plain) && !SavesActorFrames) return;
+            if (enumCellsEmitted || enums.Values.All(declared => declared.Owns || declared.Plain) && !SavesActorFrames && !storesOptions) return;
             enumCellsEmitted = true;
             // Four characters for a number; its length and the text for a String.
             output.AppendLine("""
@@ -522,6 +525,23 @@ public static partial class OresStructuredParser
                         string value = cells[..length].ToString();
                         cells = cells[length..];
                         return value;
+                    }
+                }
+                """);
+            if (storesOptions) output.AppendLine("""
+
+                internal static class GuestStateCells
+                {
+                    internal static string Encode<T>(T value, Action<StringBuilder, T> write)
+                    {
+                        var cells = new StringBuilder();
+                        write(cells, value);
+                        return cells.ToString();
+                    }
+                    internal static T Decode<T>(string text, GuestCellReader<T> read)
+                    {
+                        ReadOnlySpan<char> cells = text;
+                        return read(ref cells);
                     }
                 }
                 """);
@@ -588,6 +608,7 @@ public static partial class OresStructuredParser
 
         private string WriteCell(NominalType type, string code) =>
             type.Void ? "" :
+            type == Double ? $"GuestCells.Write(cells, {DoubleBits(code)});" :
             type == ErrorValue ? $"GuestCells.Write(cells, {code}.Parts());" :
             type == SendAckType ? $"GuestCells.Write(cells, {code}.Sequence);" :
             CodedError(type) ? $"GuestCells.Write(cells, {code}.Code); GuestCells.Write(cells, {code}.Message);" :
@@ -599,6 +620,7 @@ public static partial class OresStructuredParser
 
         private string ReadCell(NominalType type) =>
             type.Void ? "default" :
+            type == Double ? DoubleOfBits("GuestCells.ReadInt(ref cells)") :
             type == ErrorValue ? "Ores.Net.Runtime.GuestError.OfParts(GuestCells.ReadTexts(ref cells))" :
             type == SendAckType ? "new SourceSendAck(GuestCells.ReadInt(ref cells))" :
             CodedError(type) ? $"new {TypeCode(type)}(GuestCells.ReadInt(ref cells), GuestCells.ReadText(ref cells))" :

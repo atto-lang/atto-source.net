@@ -18,7 +18,7 @@ internal static class GeneralActorMigrationBlockTests
           receive(ActorMail<int> mail): void { return; }
         end
         define actor Store as
-          {{state}}
+          {{(state.StartsWith("state {") ? state : "state { " + state + " }")}}
           {{blocks}}
           receive(ActorMail<String> mail): void using state.read, state.write { return; }
         end
@@ -69,7 +69,7 @@ internal static class GeneralActorMigrationBlockTests
             downgrade to (bool open, String title) as |cur, s| -> { s.title = cur.label; drop! cur.total; }
             """), "built[0] = values[2];");
         Writes(Accepted("""
-            let Mode mode = Mode.Idle; let Shape shape = Shape.Dot; let ActorRef<Sink> sink;
+            state { let Mode mode = Mode.Idle; let Shape shape = Shape.Dot; let ActorRef<Sink> sink; }
             init(ActorRef<Sink> to): void using state.write {
               self.handle_state(critical-write |s| -> { s.sink = to; }); return;
             }
@@ -95,6 +95,24 @@ internal static class GeneralActorMigrationBlockTests
             }
             """);
 
+        // An Option is carried as it is, made from a value, and taken apart. Every read is a new one.
+        const string Held = "let Option<int> held = None; let Option<ActorRef<Sink>> sink = None; let int total = 0;";
+        Writes(Accepted(Held, """
+            upgrade from (int total, Option<ActorRef<Sink>> sink, int count) as |old, s| -> { s.held = Some(old.count); }
+            """), "built[1] = values[1];", "built[2] = values[0];");
+        Accepted(Held, """
+            upgrade from (Option<int> held, ActorRef<Sink> sink) as |old, s| -> {
+              s.held = None;
+              s.sink = Some(old.sink);
+              s.total = match old.held over on Some(v) -> v, on None -> 0 end;
+            }
+            """);
+        Refused(Held, "upgrade from (int count) as |old, s| -> { s.held = Some(helper(old.count)); s.sink = None; }", "E_UPGRADE_MIGRATE_IMPURE");
+        // Only the version before it has an Option.
+        Accepted("let int total = 0;", """
+            upgrade from (Option<int> held) as |old, s| -> { s.total = match old.held over on Some(v) -> v, on None -> 0 end; }
+            """);
+
         // No literal names an actor, and only a general actor has a number to store.
         Refused("let Link link = Link.To { sink: 1, tries: 1 };", "", "NET_NOMINAL_INIT");
         foreach (string actor in new[] { "", "define isolated actor Old receives int as receive(int value): void { return; } end" })
@@ -106,7 +124,7 @@ internal static class GeneralActorMigrationBlockTests
 
         // A literal counts only while no start hook replaces it.
         static string Started(string body) => $$"""
-            let int total = 0; let int origin = -7; let bool open = true; let String label = "a";
+            state { let int total = 0; let int origin = -7; let bool open = true; let String label = "a"; }
             on_start(): void using state.read, state.write { {{body}} return; }
             private reset(): void using state.write {
               self.handle_state(critical-write |s| -> { s.origin = 3; }); return;
@@ -211,8 +229,7 @@ internal static class GeneralActorMigrationBlockTests
             $"define enum E{at} {{ Leaf, Two {{ a: E{at - 1}, b: E{at - 1} }} }}\n"));
         static string Actor(string state) => $$"""
             define actor Keeper as
-              {{state}}
-              let int total = 0;
+              state { {{state}} let int total = 0; }
               receive(ActorMail<int> mail): void using state.read, state.write {
                 self.handle_state(critical-write |s| -> { set s.total <- s.total + mail.value; });
                 return;

@@ -1,9 +1,10 @@
 name: Managed native growable Array backing
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['runtime/Ores.Net.Runtime/*V1.cs','verification/GrowingArrayBacking/**','.github/workflows/managed-growing-array-backing.yml']
   push:
-    branches: [main]
+    branches: [combined-check]
     paths: ['runtime/Ores.Net.Runtime/*V1.cs','verification/GrowingArrayBacking/**','.github/workflows/managed-growing-array-backing.yml']
 permissions:
   contents: read

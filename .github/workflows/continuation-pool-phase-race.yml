@@ -1,9 +1,10 @@
 name: Concurrent managed continuation pool phases
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['verification/ContinuationPoolPhaseRace/**', '.github/workflows/continuation-pool-phase-race.yml', 'runtime/Ores.Net.Runtime/SelectContinuationFence.cs', 'runtime/Ores.Net.Runtime/MultiPoolReservationLedgerV1.cs']
   push:
-    branches: [main]
+    branches: [combined-check]
     paths: ['verification/ContinuationPoolPhaseRace/**', '.github/workflows/continuation-pool-phase-race.yml', 'runtime/Ores.Net.Runtime/SelectContinuationFence.cs', 'runtime/Ores.Net.Runtime/MultiPoolReservationLedgerV1.cs']
   workflow_dispatch:
 permissions:

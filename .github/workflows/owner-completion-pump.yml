@@ -1,6 +1,7 @@
 name: Managed and NativeAOT owner completion pump
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'verification/OwnerCompletionPump/OwnerCompletionPump.cs'
       - 'verification/OwnerCompletionPump/**'

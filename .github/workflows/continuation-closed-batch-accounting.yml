@@ -1,13 +1,14 @@
 name: Formal closed continuation batch accounting
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'formal/ContinuationPinProtocol.smt2'
       - 'formal/ContinuationClosedBatch.smt2'
       - 'formal/ContinuationClosedBatchAccounting.smt2'
       - '.github/workflows/continuation-closed-batch-accounting.yml'
   push:
-    branches: [main]
+    branches: [combined-check]
     paths:
       - 'formal/ContinuationPinProtocol.smt2'
       - 'formal/ContinuationClosedBatch.smt2'

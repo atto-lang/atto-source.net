@@ -695,6 +695,7 @@ public sealed partial class AttoDeployEndpointV1 : IAsyncDisposable
         Put("rollout_key", 1);
         Put("drain_policy", 1);
         Put("images", _entries.Sum(entry => entry.Images.Count));
+        if (_entries.Select(entry => (entry.Target as IAttoCodeDeployTargetV1)?.ProgramCode).FirstOrDefault(code => code is not null) is { } main) Put("main_code", main);
         foreach (Entry entry in _entries)
         {
             AttoDeployStateV1 state = entry.Target.State();
@@ -716,6 +717,11 @@ public sealed partial class AttoDeployEndpointV1 : IAsyncDisposable
             if (state.Arguments.Length != 0) Put("arguments", state.Arguments);
             Put("stable", ImageName(entry, state.Stable, "host"));
             Put("candidate", ImageName(entry, state.Candidate, "none"));
+            if (entry.Target is IAttoCodeDeployTargetV1 known)
+            {
+                if (known.CodeOf(state.Stable) is { } code) Put("stable_code", code);
+                if (state.Candidate is { } staged && known.CodeOf(staged) is { } next) Put("candidate_code", next);
+            }
             if (state.Candidate is not null && state.KeyArgument != 0) Put("key", $"argument:{state.KeyArgument}");
             if (state.Candidate is not null && state.Drain != AttoDeployDrainV1.Default) Put("drain", state.Drain == AttoDeployDrainV1.Cancel ? "cancel" : "roll-back");
             text.Append(AfterRestart(entry));

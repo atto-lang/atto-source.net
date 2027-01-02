@@ -21,7 +21,7 @@ program 'int factor' 'factor * value' 'const x = Scale::(2); const y = Scale::(3
 program 'int factor, int offset' 'factor * value + offset' 'const x = Scale::(2, 3); const y = Scale::(4, 5); return x.apply(7) + y.apply(7);' >"$work/multi.atto"
 program 'int factor' 'factor * value' 'const x = Scale::(6); const y = x; return y.apply(7);' >"$work/alias.atto"
 program 'int factor, int offset' 'factor * value + offset' 'const x = Scale::(offset=7,factor=5); return x.apply(7);' >"$work/named.atto"
-program 'int factor, int offset' 'factor * value + offset' 'let n = 3; const x = Scale::(offset=n+1,factor=n); set n = 9; return x.apply(5) + Scale::(2,1).apply(7);' >"$work/set-snapshot.atto"
+program 'int factor, int offset' 'factor * value + offset' 'let n = 3; const x = Scale::(offset=n+1,factor=n); set n <- 9; return x.apply(5) + Scale::(2,1).apply(7);' >"$work/set-snapshot.atto"
 program 'int factor, int offset' 'factor * value + offset' 'return Scale::(offset=7,factor=5).apply(7);' >"$work/direct-named.atto"
 program 'int factor, int offset' 'factor * value + offset' 'return 1 + Scale::(offset=7,factor=5).apply(7);' >"$work/named-before.atto"
 program 'int factor, int offset' 'factor * value + offset' 'return Scale::(offset=7,factor=5).apply(7) + 1;' >"$work/named-after.atto"
@@ -60,7 +60,7 @@ for body in 'const x = Scale::(offset=7,offset=5); return x.apply(7);' 'const x 
   echo "PASS CONTEXT_NAMED_REJECT $body"
 done
 
-for body in 'set n = 9; return Scale::(2,1).apply(3);' 'const x = Scale::(2,1); set x = 9; return x.apply(3);' 'let n = 3; n = 9; return Scale::(2,1).apply(n);'; do
+for body in 'set n <- 9; return Scale::(2,1).apply(3);' 'const x = Scale::(2,1); set x <- 9; return x.apply(3);' 'let n = 3; set n = 9; return Scale::(2,1).apply(n);'; do
   program 'int factor, int offset' 'factor * value + offset' "$body" >"$work/negative.atto"
   rm -f "$work/rejected.dll"
   status=0; compile "$work/negative.atto" "$work/rejected.dll" >"$work/stdout" 2>"$work/stderr" || status=$?

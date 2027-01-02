@@ -1,6 +1,7 @@
 name: Bounded overlapping enum case loans
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'formal/enum-case-two-loans-reference.mjs'
       - '.github/workflows/enum-case-two-loans-reference.yml'

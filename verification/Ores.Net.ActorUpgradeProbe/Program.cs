@@ -157,6 +157,8 @@ internal sealed class App : IAsyncDisposable
         return await errors;
     }
 
+    /// <summary>Whether the programs of this scenario run on one carrier.</summary>
+    internal static readonly AsyncLocal<bool> OneCarrier = new();
     internal int Id => _process.Id;
     internal async Task Kill() { _process.Kill(); await _process.WaitForExitAsync(); }
 
@@ -171,6 +173,7 @@ internal sealed class App : IAsyncDisposable
         ProcessStartInfo start = Command([.. under ?? [], .. Self(["child", program, path, .. deploy])]);
         if (trust is not null) start.Environment["PROBE_TRUSTED_KEYS"] = trust;
         if (policy is not null) start.Environment["PROBE_DRAIN_POLICY"] = policy;
+        if (OneCarrier.Value) start.Environment["ATTO_ROOT_CARRIERS"] = "1";
         var app = new App(Process.Start(start)!, listener, path);
         app._process.OutputDataReceived += (_, line) => app.Add(app._lines, line.Data);
         app._process.ErrorDataReceived += (_, line) => app.Add(app._errors, line.Data);
@@ -453,6 +456,7 @@ internal static class Scenarios
             app.Send("x"); await app.Line("two 1 2 3 -12 +20 -30");
             app.Send("fail", "x"); await app.Line("two 1 2 3 4 -13 +20 -30 +40");
             Contains(await app.Publish(lists, await app.Load(image("lists-row")), 1), "Refused 1 E_UPGRADE_MIGRATE_MISSING: actor Lists: field 'rows' changed its type");
+            Contains(await app.Publish(lists, await app.Load(image("lists-words")), 1), "Refused 1 E_UPGRADE_MIGRATE_MISSING: actor Lists: field 'words' changed its type");
             Contains(await app.Publish(lists, await app.Load(image("lists-more")), 1), "Refused 1 E_UPGRADE_FIELD_UNSOURCED: actor Lists: new field 'extra'");
             Same(await app.Publish(lists, "1", 1), "Committed 2", "back");
             app.Send("x"); await app.Line("one 1 2 3 4 5 -14 +20 -30 +40 -50");
@@ -477,6 +481,14 @@ internal static class Scenarios
             Contains(await app.Publish(counter, await app.Load(image("level-inplace")), 0), "Refused 0 E_UPGRADE_MIGRATE_MISSING: actor Counter: field 'level' changed its type");
             Same(await app.Publish(counter, await app.Load(image("level2")), 0), "Committed 1", "upgrade");
             app.Send("x"); await app.Line("two peak6/0 7");
+            await app.Finish();
+        }),
+        ("a double in the state is carried and converted", "double1", async (app, image) =>
+        {
+            app.Send("x", "x"); await app.Line("one 0.35 6"); await app.Line("one 0.6 7");
+            long counter = (await app.Actor("Counter")).Id;
+            Same(await app.Publish(counter, await app.Load(image("double2")), 0), "Committed 1", "upgrade");
+            app.Send("x"); await app.Line("two 0.06 8");
             await app.Finish();
         }),
         // The enum stores the number of the actor, which no program changes.
@@ -707,6 +719,9 @@ internal static class Scenarios
             await scenario.Run(app, Image, images);
         })))).Concat(DeployScenarios.Each.Concat(WebScenarios.Each).Select(scenario => (scenario.Name, (Func<Task>)(async () =>
         {
+            // With several carriers a worker stays with the one that used it last. Then four
+            // requests can reach one worker, and a scenario cannot expect an answer from each.
+            App.OneCarrier.Value = WebScenarios.Each.Any(web => web.Name == scenario.Name) && scenario.Name != WebScenarios.Concurrent;
             await using Operator app = await Operator.StartAsync(scenario.Program, Image, scenario.Drain);
             await scenario.Run(app);
         })))).Concat(DrainScenarios.Deploys.Select(scenario => (scenario.Name, (Func<Task>)(async () =>

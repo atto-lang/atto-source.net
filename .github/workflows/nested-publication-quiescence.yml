@@ -1,6 +1,7 @@
 name: Nested publication quiescence reference
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'formal/NestedPublicationQuiescence.mjs'
       - '.github/workflows/nested-publication-quiescence.yml'

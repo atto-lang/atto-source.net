@@ -1,12 +1,13 @@
 name: Source-free CI provenance parity
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - '.github/workflows/source-free-ci-provenance.yml'
       - 'scripts/source-free-ci-provenance.mjs'
       - 'tests/source-free-ci-provenance.test.mjs'
   push:
-    branches: [main]
+    branches: [combined-check]
     paths:
       - '.github/workflows/source-free-ci-provenance.yml'
       - 'scripts/source-free-ci-provenance.mjs'

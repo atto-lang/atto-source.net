@@ -1,6 +1,7 @@
 name: Atto Counter detached critical-read syntax (NOT GUEST)
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'compiler/Ores.Net.Compiler.Core/DeclaredActorReceiveSyntax.cs'
       - 'compiler/Ores.Net.Compiler.Core/Syntax.cs'

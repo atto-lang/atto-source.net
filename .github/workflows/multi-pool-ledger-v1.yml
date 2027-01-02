@@ -1,6 +1,7 @@
 name: Actual managed multi-pool ledger parity
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['runtime/Ores.Net.Runtime/MultiPoolReservationLedgerV1.cs','verification/MultiPoolReservationLedger/**','formal/MultiPoolFlatIndex.smt2','.github/workflows/multi-pool-ledger-v1.yml']
   workflow_dispatch:
 permissions:

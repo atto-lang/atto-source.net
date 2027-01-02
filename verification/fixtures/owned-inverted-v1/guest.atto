@@ -22,7 +22,7 @@ fnc loops(): int { const mut ps = new InvertedArray<Particle>();
  for (let int i = 0; i < 5; i++) { ps.push(new Particle(i, i + 1, i)); }
  for (borrow! mut p of ps) { if (p.id == 3) { continue; } p.step(10); }
  let int sum = 0;
- for (const p of ps) { set sum = sum + p.x; if (p.id == 3) { break; } }
+ for (const p of ps) { set sum <- sum + p.x; if (p.id == 3) { break; } }
  for (borrow! mut p: Particle in ps) { p.x = p.x + 1; }
  return sum * 1000 + ps[4].x; }
 fnc functions_speed(Particle p): int { return p.v; }
@@ -57,7 +57,7 @@ fnc ordinary_array(): int {
   cells.add(new OrdinaryArrayCell(1, "ab", true)); cells.add(new OrdinaryArrayCell(2, "cdef", false));
   for (borrow! mut c of cells) { c.grow(5); }
   let int sum = 0;
-  for (const c of cells) { set sum = sum * 100 + c.n * 10 + c.name.length; }
+  for (const c of cells) { set sum <- sum * 100 + c.n * 10 + c.name.length; }
   return sum * 10 + cells.size;
 }
 define class OrdinaryColumnsCell as
@@ -70,7 +70,7 @@ fnc ordinary_columns(): int {
   cells.add(new OrdinaryColumnsCell(1, "ab", true)); cells.add(new OrdinaryColumnsCell(2, "cdef", false));
   for (borrow! mut c of cells) { c.grow(5); }
   let int sum = 0;
-  for (const c of cells) { set sum = sum * 100 + c.n * 10 + c.name.length; }
+  for (const c of cells) { set sum <- sum * 100 + c.n * 10 + c.name.length; }
   return sum * 10 + cells.size;
 }
 fnc snapshots(): int { const mut ps = new InvertedArray<Particle>();
@@ -101,7 +101,7 @@ fnc growing(): int {
   ps[0].step(1);
   val int seen = growing_grow(borrow! mut ps, 9);
   let int sum = 0;
-  for (const p of ps) { set sum = sum + p.x; }
+  for (const p of ps) { set sum <- sum + p.x; }
   return seen * 1000 + sum + ps[9].id;
 }
 define inverted class ReceiversBall as
@@ -123,7 +123,7 @@ define class ReceiversWorld as
   }
   pub sum(): int {
     let int total = 0;
-    for (const b of self.balls) { set total = total + b.twice(); }
+    for (const b of self.balls) { set total <- total + b.twice(); }
     return total;
   }
 end
@@ -145,8 +145,8 @@ fnc generics(): int {
   }
   for (borrow! mut p of ints) { if (p.second) { const int next = p.first + 100; p.replace(next); } }
   let int sum = 0;
-  for (const p of ints) { set sum = sum + p.first; }
-  for (const p of flags) { if (p.first) { set sum = sum + p.second * 1000; } }
+  for (const p of ints) { set sum <- sum + p.first; }
+  for (const p of flags) { if (p.first) { set sum <- sum + p.second * 1000; } }
   return sum + ints[1].get() * 100000;
 }
 define class OrderLog as
@@ -184,7 +184,7 @@ define class FieldsAndParametersWorld as
   pub sum(): int { return fields_and_parameters_total(self.ps) + self.time; }
 end
 fnc fields_and_parameters_total(InvertedArray<Particle> ps): int {
-  let int sum = 0; for (const p of ps) { set sum = sum + p.x; } return sum;
+  let int sum = 0; for (const p of ps) { set sum <- sum + p.x; } return sum;
 }
 fnc fields_and_parameters_fill(borrow! mut InvertedArray<Particle> ps): void { ps.push(new Particle(4, 0, 0)); return; }
 fnc fields_and_parameters(): int {
@@ -204,7 +204,7 @@ fnc enums(): int {
   jobs.push(new EnumsJob(EnumsKind.Idle, 4)); jobs.push(new EnumsJob(EnumsKind.Busy, 5));
   jobs[0].kind = EnumsKind.Busy;
   let int busy = 0;
-  for (const j of jobs) { if (j.kind == EnumsKind.Busy) { set busy = busy + j.size_of(); } }
+  for (const j of jobs) { if (j.kind == EnumsKind.Busy) { set busy <- busy + j.size_of(); } }
   return busy;
 }
 fnc accepts_ownership_bump(mut Point p): int { p.x = p.x + 10; return p.x; }
@@ -241,7 +241,7 @@ fnc recursion(): int {
   val climbed = recursion_climb(ps[0], ps, 0);
   val held = recursion_made(5);
   let int again = 0;
-  for (let int i = 0; i < 3; i++) { val turn = recursion_made(i); set again = again * 10 + turn[0].y; }
+  for (let int i = 0; i < 3; i++) { val turn = recursion_made(i); set again <- again * 10 + turn[0].y; }
   val any: RecursionTotal = new RecursionGrid();
   return named * 100000000 + grid.total(3) * 1000000 + climbed * 10000 + recursion_first(held) * 100 + again + any.total(0 - 1);
 }
@@ -264,7 +264,7 @@ end
 fnc index_loops_cross(InvertedArray<Point> a, InvertedArray<Point> b): int {
   let int sum = 0;
   for (let int i = 0; i < a.size; i++) {
-    for (let int j = 0; j < b.size; j++) { set sum = sum + a[i].x * b[j].y; }
+    for (let int j = 0; j < b.size; j++) { set sum <- sum + a[i].x * b[j].y; }
   }
   return sum;
 }
@@ -278,13 +278,13 @@ fnc index_loops(): int {
   let int total = 0;
   for (let int turn = 0; turn < 2; turn++) {
     const mut fresh = new InvertedArray<Point>(); fresh.push(turn, 7);
-    for (let int i = 0; i < fresh.size; i++) { set total = total * 10 + fresh[i].x + fresh[i].y; }
+    for (let int i = 0; i < fresh.size; i++) { set total <- total * 10 + fresh[i].x + fresh[i].y; }
   }
   return pair.sum() * 1000000 + ps[3].x * 10000 + ps[3].y * 100 + total;
 }
 fnc local_row(): int { const mut ps = new InvertedArray<Point>(); ps.push(1, 2); ps.push(10, 20);
   let int t = 0;
-  if (ps.size == 2) { val Point p = ps[1]; p.shift(2); set t = p.x * 100; }
+  if (ps.size == 2) { val Point p = ps[1]; p.shift(2); set t <- p.x * 100; }
   ps[0].x += 2;
   return t + ps[0].x; }
 fnc inferred_generic_same<T>(T value, int n): int { return n; }
@@ -355,9 +355,8 @@ impl StructsBall as pub mtd up(): void { self.x = self.x + 1; return; } end
 impl StructsBall as pub mtd twice(): int { return self.x * 2; } mtd one(): int { return 1; } pub mtd odd(): int { return self.twice() + self.one(); } end
 fnc several_blocks(): int { const mut b = new InvertedArray<StructsBall>(); b.push(new StructsBall(15)); for (borrow! mut x of b) { x.up(); } return b[0].odd(); }
 define enum StructsKind as Slow, Fast end
-define inverted struct StructsJob as let StructsKind kind; String name; let bool done; end
+define inverted struct StructsJob as let StructsKind kind; String name; let bool ended; end
 fnc struct_columns(): int { const mut js = new InvertedArray<StructsJob>();
- js.push(StructsJob{kind: StructsKind.Fast, name: "ab", done: false}); js.push(StructsKind.Slow, "c", true);
- js[1].done = false; js[0].done = true; val k = js.snapshot(0);
- return (k.kind == StructsKind.Fast ? 1000 : 0) + (k.done ? 100 : 0) + (js[1].done ? 50 : 0) + (k.name == "ab" ? 3 : 0); }
-fnc name_impl(): int { val impl = 3; return impl; }
+ js.push(StructsJob{kind: StructsKind.Fast, name: "ab", ended: false}); js.push(StructsKind.Slow, "c", true);
+ js[1].ended = false; js[0].ended = true; val k = js.snapshot(0);
+ return (k.kind == StructsKind.Fast ? 1000 : 0) + (k.ended ? 100 : 0) + (js[1].ended ? 50 : 0) + (k.name == "ab" ? 3 : 0); }

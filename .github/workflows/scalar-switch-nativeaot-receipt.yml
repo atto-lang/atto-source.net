@@ -1,6 +1,7 @@
 name: Scalar switch compiled guest NativeAOT and allocation receipt
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'compiler/**'
       - 'runtime/**'

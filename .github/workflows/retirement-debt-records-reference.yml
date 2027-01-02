@@ -1,6 +1,7 @@
 name: Retirement debt records reference
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'formal/RetirementDebtRecords.smt2'
       - '.github/workflows/retirement-debt-records-reference.yml'

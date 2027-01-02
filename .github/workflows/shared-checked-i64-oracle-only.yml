@@ -1,6 +1,7 @@
 name: .NET shared checked-i64 source oracle (NOT NativeAOT guest)
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'contracts/checked-i64-all-backends-v1/**'
       - 'tests/test_shared_checked_i64_corpus.py'

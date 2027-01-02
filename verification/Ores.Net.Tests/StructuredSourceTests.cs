@@ -68,7 +68,7 @@ internal static class StructuredSourceTests
             fnc main(): int {
                 let int i = 0;
                 loop {
-                    i = i + 1;
+                    set i <- i + 1;
                     do ifnot true then break; fi
                     do unless true then break; fi
                     do ifnot i < 3 then break; fi
@@ -81,7 +81,7 @@ internal static class StructuredSourceTests
         Require(OresStructuredParser.Parse("""
             fnc main():int {
                 let int i = 0;
-                loop { i = i + 1; do unless i < 3 then continue; else break; fi }
+                loop { set i <- i + 1; do unless i < 3 then continue; else break; fi }
                 return i;
             }
             """).Body.Count == 3, "unless/continue/else must retain loop scope");
@@ -491,7 +491,7 @@ pub async routine main(): void {
         Require(immutableDefaults.Body[4] is StructuredLet {
             Name: "m", Kind: StructuredBindingKind.Let
         }, "let remains the only rebindable local");
-        Reject("fnc main():int{int x=7;x=8;return x;}",
+        Reject("fnc main():int{int x=7;set x <- 8;return x;}",
             "readonly type-first rebinding is forbidden");
         // Type-right and type-first const are the same compile-time binding.
         var typeRight = OresStructuredParser.Parse(
@@ -500,7 +500,7 @@ pub async routine main(): void {
             Name: "y", Kind: StructuredBindingKind.Const, ValueType: IrValueType.I64,
             Initializer: StructuredInt { Value: 20 }
         }, "type-right const must be folded and fixed like type-first const");
-        RejectFeature("fnc main():int{const x:int=10;x=42;return x;}",
+        RejectFeature("fnc main():int{const x:int=10;set x <- 42;return x;}",
             "E_IMMUTABLE_REBIND");
         RejectFeature("fnc main():int{mut int x=10;return x;}",
             "E_MUT_QUALIFIER");
@@ -509,7 +509,7 @@ pub async routine main(): void {
             "fnc inc(int p):int{return p+1;}" +
             "fnc main():int{val int typed=inc(40);val inferred=inc(41);" +
             "val int annotated=inc(42);val int snap=typed;" +
-            "let int mutable=7;mutable=8;return inferred;}");
+            "let int mutable=7;set mutable <- 8;return inferred;}");
         Require(runtimeVals.Body[0] is StructuredLet {
             Name: "typed", Kind: StructuredBindingKind.Val,
             Initializer: StructuredCall { Name: "inc" }
@@ -536,7 +536,7 @@ pub async routine main(): void {
             Initializer: StructuredCall { Name: "inc" }
         }, "untyped const from runtime helper remains a readonly call (java parity)");
         Reject("fnc inc(int p):int{return p+1;}" +
-               "fnc main():int{const x=inc(41);x=0;return x;}",
+               "fnc main():int{const x=inc(41);set x <- 0;return x;}",
             "runtime-initialized untyped const must still deny assignment");
         foreach (string spelling in new[] { "int x=inc(41);", "const int x=inc(41);",
             "const x:int=inc(41);", "const x as int=inc(41);",
@@ -547,7 +547,7 @@ pub async routine main(): void {
             Require(runtime.Body[0] is StructuredLet {
                 Kind: StructuredBindingKind.Const, Initializer: StructuredCall { Name: "inc" }
             }, "typed const preserves runtime call: " + spelling);
-            Reject("fnc inc(int p):int{return p+1;}fnc main():int{" + spelling + "x=0;return x;}",
+            Reject("fnc inc(int p):int{return p+1;}fnc main():int{" + spelling + "set x <- 0;return x;}",
                 "runtime const remains immutable");
         }
         foreach (string spelling in new[] { "const mut int x=42;", "const mut x:int=42;",
@@ -559,7 +559,7 @@ pub async routine main(): void {
                 Name: "x", Kind: StructuredBindingKind.Val, ValueType: IrValueType.I64,
                 Initializer: StructuredInt { Value: 42 }
             }, "const mut and val must share fixed binding: " + spelling);
-            Reject("fnc main():int{" + spelling + "x=7;return x;}", "fixed alias cannot rebind");
+            Reject("fnc main():int{" + spelling + "set x <- 7;return x;}", "fixed alias cannot rebind");
         }
         var shorthandConstant = OresStructuredParser.Parse(
             "fnc main():int{int answer=6*7;return answer;}");
@@ -797,7 +797,7 @@ pub async routine main(): void {
                 const int next = answer + 1;
                 val int retained = next - 1;
                 let int mutable = retained;
-                mutable = mutable + 0;
+                set mutable <- mutable + 0;
                 return mutable;
             }
             """);
@@ -876,7 +876,7 @@ pub async routine main(): void {
             "const x=true; if x {return 42;}else{return 0;}",
             "const bool x=true as bool;if x{return 42;}else{return 0;}",
             "const x=(7 eq 7) as bool;if x{return 42;}else{return 0;}",
-            "let x=7 as int;x=42;return x;",
+            "let x=7 as int;set x <- 42;return x;",
             "val x=42;const y=x as int;return y;",
             "val bool x=true;const y=x as bool;if y{return 42;}else{return 0;}",
             "val x=42;const int y=x as int;return y;",
@@ -902,7 +902,7 @@ pub async routine main(): void {
         foreach (var invalid in new[] {
             "int x=true;return 42;",
             "bool x=7;return 42;",
-            "int x=7;x=8;return x;",
+            "int x=7;set x <- 8;return x;",
             "const x=7 as bool;return 42;",
             "return 7 as bool;",
             "return true as int;",
@@ -915,10 +915,10 @@ pub async routine main(): void {
             "const x=true;const int y=x;return 42;",
             "const x=7;const bool y=x;return 42;",
             "const x=7 as bool as int;return 42;",
-            "const x=7 as int;x=8;return 42;",
+            "const x=7 as int;set x <- 8;return 42;",
             "const bool x=7 as int;return 42;",
             "const x=true;return x+1;",
-            "let x=true;x=7;return 42;",
+            "let x=true;set x <- 7;return 42;",
             "const x=missing;return 42;",
             "const x=x;return 42;"
         }) Reject("fnc main():int{" + invalid + "}", "scalar cast/inference fail-closed " + invalid);
@@ -933,11 +933,11 @@ pub async routine main(): void {
             Condition: StructuredRead { Name: "enabled" }
         }, "runtime val retains a typed read");
 
-        Reject("fnc main():int{val int v=1;v=2;return v;}",
+        Reject("fnc main():int{val int v=1;set v <- 2;return v;}",
             "val is single-assignment");
-        Reject("fnc main():int{const int v=1;v=2;return v;}",
+        Reject("fnc main():int{const int v=1;set v <- 2;return v;}",
             "const is immutable");
-        Reject("fnc main():int{val bool v=true;if v {v=false;}return 1;}",
+        Reject("fnc main():int{val bool v=true;if v {set v <- false;}return 1;}",
             "nested blocks cannot mutate outer val");
         // Runtime const snapshots the current scalar value without granting
         // authority to replace the fixed root binding.
@@ -972,7 +972,7 @@ pub async routine main(): void {
             "duplicate const binding is forbidden");
         Reject("fnc main():int{val int x=x;return x;}",
             "self-reference cannot bypass single-assignment");
-        Reject("fnc helper(int x):int{x=2;return x;}fnc main():int{return helper(1);}",
+        Reject("fnc helper(int x):int{set x <- 2;return x;}fnc main():int{return helper(1);}",
             "typed helper parameters are immutable runtime bindings");
 
 
@@ -1266,8 +1266,8 @@ pub async routine main(): void {
                 let int total = 0;
                 let int i = 0;
                 while i < 10 {
-                    total = total + i;
-                    i = i + 1;
+                    set total <- total + i;
+                    set i <- i + 1;
                 }
                 return total;
             }
@@ -1294,9 +1294,9 @@ pub async routine main(): void {
                 let int x = 0;
                 let bool condition = 2 == 2;
                 if condition {
-                    x = 11;
+                    set x <- 11;
                 } else {
-                    x = 22;
+                    set x <- 22;
                 }
                 return x;
             }
@@ -1454,7 +1454,7 @@ pub async routine main(): void {
         }
         ExpectAt("fnc main():int{return missing;}",
             "undefined read points to identifier", "missing");
-        ExpectAt("fnc main():int{missing=2;return 1;}",
+        ExpectAt("fnc main():int{set missing <- 2;return 1;}",
             "undefined assignment points to identifier", "missing");
         ExpectAt("fnc main():int{const int x=1;const int x=2;return x;}",
             "duplicate fixed declaration points to second identifier", "x=2");
@@ -1472,7 +1472,7 @@ pub async routine main(): void {
             "nested shadowing", "x=2");
         ExpectAt("fnc main():int{let bool ok=true;while ok {let int ok=1;}return 0;}",
             "cross-type shadowing", "ok=1");
-        Require(OresStructuredParser.Parse("fnc main():int{let int x=1;if true {x=2;}return x;}")
+        Require(OresStructuredParser.Parse("fnc main():int{let int x=1;if true {set x <- 2;}return x;}")
             .Body.Count == 3, "assignment to enclosing binding remains legal");
         Require(OresStructuredParser.Parse(
             "fnc main():int{if true {let int x=1;}else{let int x=2;}return 0;}")
@@ -1481,7 +1481,7 @@ pub async routine main(): void {
         // Seeded adversarial mutations of a valid typed source program.
         // All outcomes must be either a typed AST or a FormatException;
         // indexing failures, recursion faults and other exceptions fail CI.
-        const string baseProgram = "fnc main():int{let int i=0;while i<4 {i=i+1;}return i;}";
+        const string baseProgram = "fnc main():int{let int i=0;while i<4 {set i <- i+1;}return i;}";
         const string replacements = "abcXYZ01(){};:+-*<=>@/ ";
         var fuzzRandom = new Random(17303);
         int rejectedMutations = 0;
@@ -1517,7 +1517,7 @@ pub async routine main(): void {
             "legacy verified arithmetic parser still works");
         Reject("fnc main():int{let int x=x; return x;}", "self-reference");
         Reject("fnc main():int{return missing;}", "undefined read");
-        Reject("fnc main():int{missing=2;return 1;}", "undefined assignment");
+        Reject("fnc main():int{set missing <- 2;return 1;}", "undefined assignment");
         Require(OresStructuredParser.Parse(
             "fnc main():int{let int x=1;let int x=2;return x;}").Body.Count == 3,
             "same-scope scalar let shadowing");
@@ -1525,7 +1525,7 @@ pub async routine main(): void {
             "same-scope mixed binding collision remains gated");
         Reject("fnc main():int{let int x=true;return 0;}",
             "type mismatch on declaration");
-        Reject("fnc main():int{let bool ok=false;ok=3;return 0;}",
+        Reject("fnc main():int{let bool ok=false;set ok <- 3;return 0;}",
             "type mismatch on assignment");
         Reject("fnc main():int{if 1 {return 0;}else{return 1;}}",
             "non-boolean if condition");
@@ -1630,10 +1630,10 @@ pub async routine main(): void {
                 let int a = 9;
                 if a < 10 {
                     let int b = a + 1;
-                    a = b;
+                    set a <- b;
                 } else {
                     let int b = a - 1;
-                    a = b;
+                    set a <- b;
                 }
                 return a;
             }

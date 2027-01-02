@@ -18,6 +18,7 @@ const requiredByWorkflow = {
       "Execute opt-in structured CFG as linked Linux Native AOT",
       "Execute Linux Native AOT checked-arithmetic negatives",
       "Execute exact Java/LLVM logical .atto fixture in real Linux Native AOT",
+      "Execute canonical .atto and checked scalar source in Linux Native AOT",
       "Execute canonical .atto signed relational source in Linux Native AOT",
       "Execute explicitly authorized CLR Abs and Max guests in Native AOT",
       "Negative test for managed sidecar rejection",
@@ -30,6 +31,7 @@ const requiredByWorkflow = {
   "Windows Native AOT": {
     "windows-x64": [
       "Assert exact originating-source checkout (Windows)",
+      "Validate exact actor pipeline routing contract",
       "Verify pinned Sendable Serializable DATA CONTROL contract",
       "Validate PowerShell verification syntax",
       "Show Windows .NET toolchain",
@@ -57,6 +59,7 @@ const requiredByWorkflow = {
       "Execute typed statement-bodied helpers in real Windows Native AOT",
       "Verify typed bindings in executed Windows Native AOT",
       "Execute shared five-backend native.add source in real Windows Native AOT",
+      "Execute canonical .atto as real Windows Native AOT",
       "Execute shared native.precedence in Windows Native AOT",
       "Execute typed Integer.rem guest in Windows Native AOT",
       "Execute checked Integer.pow and bit_xor in Windows Native AOT",

@@ -1,14 +1,8 @@
 name: Async interop I-01 host subset
 
 on:
-  push:
-    branches: ['interop/i01-observer-isolation-20261027']
-  pull_request:
-    paths:
-      - 'runtime/Ores.Net.Runtime/**'
-      - 'compiler/Ores.Net.Compiler.Core/**'
-      - 'verification/**'
-      - '.github/workflows/async-interop-i01.yml'
+  workflow_call: # from other-systems-nightly.yml
+  workflow_dispatch:
 
 permissions:
   contents: read

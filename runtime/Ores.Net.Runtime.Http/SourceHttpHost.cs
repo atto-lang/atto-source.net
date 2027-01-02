@@ -405,7 +405,16 @@ public sealed class SourceHttpEnvironment
             try { await monitor.ConfigureAwait(false); }
             finally
             {
+                // A cancelled task ends before its last continuation has run,
+                // and a scheduler cannot close before that.
+                foreach (HostContinuationScheduler? used in new[] { scheduler, clientScheduler, tcpScheduler })
+                {
+                    if (used?.WhenIdle() is not { IsCompleted: false } idle) continue;
+                    environment.LimitCleanup();
+                    await idle.WaitAsync(environment._cleanup.Token).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+                }
                 if (environment._cleanupLimit is { } limit) reactor.Cancel(limit);
+                await environment._files.DisposeAsync().ConfigureAwait(false);
                 ExceptionDispatchInfo? failure = null;
                 IDisposable[] resources;
                 lock (environment._processResources)
@@ -481,7 +490,7 @@ public sealed class SourceHttpEnvironment
     }
 
     internal static Task UntilStopped(Task task) => task.IsCompleted || CurrentEnvironment.Value is null ? task
-        : task.WaitAsync(CurrentSourceCancellation());
+        : task.Until(CurrentSourceCancellation()).AsTask();
 
     private async Task StopListenersAsync()
     {
@@ -635,6 +644,15 @@ public sealed class SourceHttpEnvironment
         return result;
     }
 
+    private readonly SourceFiles _files = new();
+
+    /// <summary>host_fs of the library file std.fs. A failure is an Error with the name of an FsErrorKind as its message.</summary>
+    public static Task<string> ReadTextAsync(string path) =>
+        CurrentProcess()._files.RunAsync(files => files.ReadText(path), CurrentSourceCancellation());
+
+    public static Task WriteTextAsync(string path, string text) =>
+        CurrentProcess()._files.RunAsync(files => { files.WriteText(path, text); return ""; }, CurrentSourceCancellation());
+
     public static SourceOperation<SourceSqliteConnection, SourceDbError> OpenSqliteReadonly(string path)
     {
         SourceHttpEnvironment environment = CurrentProcess();
@@ -647,7 +665,7 @@ public sealed class SourceHttpEnvironment
         ? TaskCancellation.Value : CurrentProcess()._rootCancellation.Token;
 
     private ActorRuntime.ActorWorkersSupervisor? SelectWorkers(bool supervised, int mailboxCapacity, bool stage,
-        SourceMailActorRef? parent = null)
+        SourceMailActorRef? parent = null, bool general = false)
     {
         // A general actor may spawn from its own running turn. Its child
         // inherits the parent's supervisor and never gains a wider one.
@@ -656,7 +674,7 @@ public sealed class SourceHttpEnvironment
         if (Volatile.Read(ref _stopping) != 0) throw new OperationCanceledException("Source root stopped");
         if (_requireExplicitSupervisor && !supervised && parent?.Workers is null)
             throw GuestResults.Throw(new GuestError("SpawnError", "E_SUPERVISOR_REQUIRED: explicit workers selection required"));
-        if (mailboxCapacity < 0 || mailboxCapacity > (stage ? 1 : 64))
+        if (mailboxCapacity < 0 || mailboxCapacity > (stage ? 1 : general ? 1024 : 64))
             throw GuestResults.Throw(new GuestError("SpawnError", "E_SPAWN_POLICY: invalid mailbox narrowing"));
         return supervised ? _workers : parent?.Workers;
     }
@@ -671,7 +689,8 @@ public sealed class SourceHttpEnvironment
     }
 
     public static async Task<SourceLocalActorRef> SpawnLocalActorAsync(ActorKind kind, SourceActorRequestContract[] contract,
-        Func<SourceLocalActorContext, SourceLocalActorBehavior> factory, bool supervised = false, int mailboxCapacity = 0)
+        Func<SourceLocalActorContext, SourceLocalActorBehavior> factory, bool supervised = false, int mailboxCapacity = 0,
+        bool conversation = false)
     {
         SourceHttpEnvironment environment = CurrentProcess();
         ActorRuntime.ActorWorkersSupervisor? workers = environment.SelectWorkers(supervised, mailboxCapacity, stage: false);
@@ -683,7 +702,7 @@ public sealed class SourceHttpEnvironment
                 SourceLocalActorBehavior behavior = environment.InProcessContext(() => factory(context));
                 return new SourceLocalActorBehavior(mail => environment.InProcessContext(() => { behavior.RunReceive(mail); return true; }),
                     behavior.TearDown is null ? null : teardown => environment.InProcessContext(() => { behavior.TearDown(teardown); return true; }));
-            }, workers, mailboxCapacity);
+            }, workers, mailboxCapacity, conversation);
         }
         catch (InvalidOperationException failure) when (failure.Message.StartsWith("E_SPAWN_", StringComparison.Ordinal) ||
             failure.Message.StartsWith("E_SUPERVISOR_", StringComparison.Ordinal))
@@ -747,7 +766,7 @@ public sealed class SourceHttpEnvironment
             throw new InvalidOperationException($"E_PERSISTENCE_IO: actor {name} is durable; start it with AttoDurableKeyedActorsV1, which stores it");
         SourceHttpEnvironment environment = CurrentProcess();
         SourceMailActorRef? parent = SourceMailActorRef.Current;
-        ActorRuntime.ActorWorkersSupervisor? workers = environment.SelectWorkers(supervised, mailboxCapacity, stage: false, parent);
+        ActorRuntime.ActorWorkersSupervisor? workers = environment.SelectWorkers(supervised, mailboxCapacity, stage: false, parent, general: true);
         lock (environment._mailActors)
         {
             if (Volatile.Read(ref environment._stopping) != 0) throw new OperationCanceledException("Source root stopped");
@@ -1016,8 +1035,26 @@ public sealed class SourceHttpEnvironment
         return client.Request(method, url, headers, mail, mail?.OutputCancellation ?? CurrentSourceCancellation());
     }
 
+    /// <summary>Like <see cref="HttpRequest"/>, but with the end-to-end headers and the
+    /// unread body of <paramref name="exchange"/>.</summary>
+    public static Task<SourceClientResponse> HttpForward(SourceHttpExchange exchange, string method, string url,
+        IReadOnlyList<KeyValuePair<string, string>> headers, long maximumBody, SourceHttpMail? mail)
+    {
+        SourceHttpClientHost client = mail?.HttpClient ?? throw new InvalidOperationException("HTTP forward requires an HTTP actor");
+        InboundRequest inbound = exchange.TakeInbound(maximumBody);
+        return client.Request(method, url, headers, mail, mail.OutputCancellation, inbound);
+    }
+
+    public static SourceHttpListener ListenProxy(string address, long port,
+        long backlog, long maximumBody, long requestTimeoutMilliseconds) =>
+        Listen(address, port, backlog, maximumBody, requestTimeoutMilliseconds, proxy: true);
+
     public static SourceHttpListener Listen(string address, long port,
-        long backlog, long maximumBody, long requestTimeoutMilliseconds)
+        long backlog, long maximumBody, long requestTimeoutMilliseconds) =>
+        Listen(address, port, backlog, maximumBody, requestTimeoutMilliseconds, proxy: false);
+
+    private static SourceHttpListener Listen(string address, long port,
+        long backlog, long maximumBody, long requestTimeoutMilliseconds, bool proxy)
     {
         var environment = CurrentEnvironment.Value ??
             throw new InvalidOperationException("http.listen requires the root supervisor");
@@ -1026,7 +1063,7 @@ public sealed class SourceHttpEnvironment
         {
             Address = IPAddress.Parse(address), Port = checked((int)port),
             MaxRequests = checked((int)backlog), MaxBodyBytes = checked((int)maximumBody),
-            RequestTimeout = TimeSpan.FromMilliseconds(requestTimeoutMilliseconds)
+            RequestTimeout = TimeSpan.FromMilliseconds(requestTimeoutMilliseconds), Proxy = proxy
         };
         lock (environment._listenerGate)
         {
@@ -1149,7 +1186,7 @@ internal sealed class SourceHttpMetadata(CarrierHttpConnection http, SourceStdou
     internal SourceStdout? Output { get; } = output;
     internal SourceHttpClientHost? Client { get; } = client;
     private static readonly UTF8Encoding StrictUtf8 = new(false, true);
-    internal string RequestId { get; } = Guid.NewGuid().ToString("D");
+    internal string RequestId { get; } = HostTokens.Next().ToString("D");
     internal long AdmittedNs { get; } = http.AdmittedNs;
     internal long HttpQueuedNs { get; set; }
     internal long AcceptReadyNs { get; set; }
@@ -1386,6 +1423,75 @@ public sealed class SourceHttpExchange
         Task finished = _actorExchange.FinishStream(Actor);
         Interlocked.Exchange(ref _consumed, 1);
         return finished;
+    }
+
+    internal InboundRequest TakeInbound(long maximum)
+    {
+        RequireLive();
+        if (_actorExchange is null) throw new InvalidOperationException("HTTP forward requires the receiving actor");
+        if (maximum is < 0 or > int.MaxValue) throw GuestResults.Throw(new GuestError("HttpError", "Invalid HTTP body quota"));
+        return _actorExchange.TakeInbound(Actor, maximum);
+    }
+
+    /// <summary>Answers with an origin body that the host copies.</summary>
+    public Task Relay(long status, string contentType, SourceClientBody body, long maximum) =>
+        StartRelay(body.Lease, whole: true, maximum, () => checked((int)status), contentType);
+
+    /// <summary>Answers with an origin response that the host copies, status and headers included.</summary>
+    public Task RelayResponse(SourceClientResponse response, long maximum)
+    {
+        SourceHttpClientHost.Lease origin = response.TakeAll(out bool whole);
+        return StartRelay(origin, whole, maximum, () => checked((int)origin.Status), null);
+    }
+
+    private Task StartRelay(SourceHttpClientHost.Lease origin, bool whole, long maximum, Func<int> status, string? contentType)
+    {
+        try
+        {
+            if (!whole) throw new ArgumentException("HTTP response body was already taken");
+            if (maximum is < 0 or > int.MaxValue) throw new ArgumentException("Invalid HTTP body quota");
+            return StartTransfer((exchange, respondable) =>
+            {
+                origin.ReserveForCopy();
+                return exchange.Relay(Actor, status(), contentType, origin, maximum, respondable);
+            });
+        }
+        catch
+        {
+            // The body is used up on every path.
+            origin.Discard();
+            throw;
+        }
+    }
+
+    /// <summary>Connects a CONNECT client to <paramref name="authority"/> until both have finished.</summary>
+    public Task Tunnel(string authority, long idle) => StartTransfer((exchange, respondable) =>
+    {
+        if (_metadata.Method != "CONNECT") throw new ArgumentException("A tunnel needs the method CONNECT");
+        if (idle is < 1 or > 86_400_000) throw new ArgumentException("Invalid tunnel idle time");
+        string endpoint;
+        try { endpoint = SourceProcessLaunch.ParseEndpoint(authority); }
+        catch (UnauthorizedAccessException error) { throw new ArgumentException(error.Message); }
+        if (endpoint.EndsWith(":0", StringComparison.Ordinal)) throw new ArgumentException("Invalid tunnel destination");
+        if (!SourceProcessLaunch.CanConnect(endpoint))
+            throw GuestResults.Throw(new GuestError("PermissionError", "Outbound connection was not granted"));
+        return exchange.Tunnel(Actor, int.Parse(endpoint.AsSpan(10), System.Globalization.CultureInfo.InvariantCulture), (int)idle, respondable);
+    });
+
+    // While the host copies, the exchange has no other answer. After a failure
+    // that sent nothing it can be answered again.
+    private Task StartTransfer(Func<ActorHttpExchange, Action, Task> start)
+    {
+        RequireLive();
+        if (_actorExchange is null) throw new InvalidOperationException("Host copy requires the receiving actor");
+        Interlocked.Exchange(ref _consumed, 1);
+        try { return start(_actorExchange, () => Volatile.Write(ref _consumed, 0)); }
+        catch (Exception error)
+        {
+            Volatile.Write(ref _consumed, 0);
+            if (error is ArgumentException or OverflowException) throw GuestResults.Throw(new GuestError("HttpError", error.Message));
+            throw;
+        }
     }
 
     public void Abort()

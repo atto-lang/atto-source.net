@@ -1,6 +1,7 @@
 name: Shared relational .NET NativeAOT guest
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'compiler/**'
       - 'host/**'

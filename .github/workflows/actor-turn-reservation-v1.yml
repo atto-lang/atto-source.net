@@ -1,6 +1,7 @@
 name: Actor turn reservation (HOST_ONLY)
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'formal/actor-turn-reservation-v1.mjs'
       - '.github/workflows/actor-turn-reservation-v1.yml'

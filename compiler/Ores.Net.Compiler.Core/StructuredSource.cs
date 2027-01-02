@@ -120,6 +120,10 @@ public sealed record StructuredProgram(string Name, IReadOnlyList<StructuredStmt
 /// </summary>
 public static partial class OresStructuredParser
 {
+    /// <summary>A variable gets a new value only with `set a &lt;- b`.</summary>
+    internal static string AssignNeedsArrow(string name) =>
+        $"E_ASSIGN_NEEDS_ARROW: write `set {name} <- value` to give a variable a new value";
+
     private const int MaxChars = 1_048_576;
     private const int MaxTokens = 100_000;
     private const int MaxStatements = 16_384;
@@ -1358,6 +1362,7 @@ public static partial class OresStructuredParser
                         throw new FormatException($"Invalid i64 digit separator at offset {index}");
                     index++;
                 }
+                if (ownedNominal && previousToken != ".") index = EndOfFraction(source, index);
                 // Keep the structured i64-only parser aligned with the CIL
                 // expression parser: no float/decimal token splitting.
                 if (index < source.Length &&
@@ -1823,7 +1828,14 @@ public static partial class OresStructuredParser
                     _ = ContextualImportPath.Normalize(logical, currentNamespace);
                     throw Error("E_UNSUPPORTED: contextual import requires authenticated package-export graph");
                 }
-                if (allowNominalNamedNamespace && TryReadFileNamespace(offset) is { } view)
+                if (allowNominalNamedNamespace && AtSelections())
+                {
+                    imports.AddRange(ReadSelections(offset));
+                    if (imports.Count > 64) throw Error("Import declaration budget exceeded");
+                    continue;
+                }
+                if (allowNominalNamedNamespace &&
+                    (TryReadFileNamespace(offset) ?? TryReadLibraryNamespace(offset)) is { } view)
                 {
                     if (imports.Count >= 64) throw Error("Import declaration budget exceeded");
                     imports.Add(view);
@@ -1905,7 +1917,7 @@ public static partial class OresStructuredParser
                 {
                     kind = Current.Text;
                     if (kind is not ("fnc" or "module") &&
-                        !(allowNominalNamedNamespace && kind is ("class" or "enum" or "interface")))
+                        !(allowNominalNamedNamespace && kind is ("class" or "struct" or "enum" or "interface" or "extension")))
                         throw Error("Linked source supports fnc, module and authenticated Core wildcard imports");
                     index++;
                     name = kind == "module" ? ModuleName() : Name();
@@ -1916,24 +1928,15 @@ public static partial class OresStructuredParser
                 bool packageImport = Take("pkg");
                 if (packageImport && kind != "module")
                     throw Error("E_PACKAGE_SELECTOR_UNSUPPORTED: declared package exports support module selectors");
-                if (kind is "module" or "fnc" && !packageImport && Current.Text is "core" or "alloc" or "std" or "actor")
+                if (kind is "module" or "fnc" or "extension" && !packageImport && Current.Text is "core" or "alloc" or "std" or "actor")
                 {
-                    // A library name can also stand without quotes: `from std.fs`.
-                    string library = Current.Text;
-                    index++;
-                    while (Take(".")) library += "." + Name();
-                    if (!library.Contains('.')) throw Error("a library name has a layer and a unit, as in std.fs");
-                    UnsafeStdlibImportAdmission.RequireGuestSafe(library);
+                    string library = ReadLibraryName();
                     Expect(";");
                     if (imports.Count >= 64) throw Error("Import declaration budget exceeded");
                     imports.Add(new SourceImport(kind, name, library, offset, exportedName));
                     continue;
                 }
-                string quoted = Current.Text;
-                if (quoted.Length < 3 ||
-                    (quoted[0] != '"' && quoted[0] != '\'') ||
-                    quoted[^1] != quoted[0] || quoted.Contains('\\'))
-                    throw Error("Import requires an unescaped single- or double-quoted local source string");
+                string quoted = QuotedSource();
                 // Reject before physical lookup and graph linking, independently
                 // of the standalone scalar parser's generic import denial.
                 UnsafeStdlibImportAdmission.RequireGuestSafe(quoted[1..^1]);
@@ -1948,6 +1951,75 @@ public static partial class OresStructuredParser
             }
             RejectUnlinkedAliases();
             return imports.AsReadOnly();
+        }
+
+        // A library name can also stand without quotes: `from std.fs`.
+        private string ReadLibraryName()
+        {
+            string library = Current.Text;
+            index++;
+            while (Take(".")) library += "." + Name();
+            if (!library.Contains('.')) throw Error("a library name has a layer and a unit, as in std.fs");
+            UnsafeStdlibImportAdmission.RequireGuestSafe(library);
+            return library;
+        }
+
+        private string QuotedSource()
+        {
+            string quoted = Current.Text;
+            return quoted.Length >= 3 && quoted[0] is '"' or '\'' && quoted[^1] == quoted[0] && !quoted.Contains('\\') ? quoted
+                : throw Error("Import requires an unescaped single- or double-quoted local source string");
+        }
+
+        // Several names of one file: `import fnc f, extension g as h from "./x.atto"`,
+        // also in parentheses, and `extension [g, h]` for names of one kind.
+        private bool AtSelections()
+        {
+            if (Current.Text == "(") return true;
+            for (int at = index; tokens[at].Text is not (";" or ""); at++)
+            {
+                if (tokens[at].Text == "from" && tokens[at - 1].Text != "import" && tokens[at + 1].Text != ",") return false;
+                if (tokens[at].Text is "," or "[") return true;
+            }
+            return false;
+        }
+
+        private List<SourceImport> ReadSelections(int offset)
+        {
+            var selected = new List<(string Kind, string Bound, string Declared)>();
+            bool group = Take("(");
+            string kind = "";
+            void Select()
+            {
+                string declared = kind == "module" ? ModuleName() : Name();
+                selected.Add((kind, Take("as") ? Name() : declared, declared));
+            }
+            do
+            {
+                // A kind word is a name when nothing follows that it could describe.
+                if (Current.Text is "fnc" or "module" or "class" or "struct" or "enum" or "interface" or "extension" or "namespace" or "ns" &&
+                    tokens[index + 1].Text is not ("," or "as" or "from" or ")" or "]"))
+                {
+                    kind = Current.Text == "ns" ? "namespace" : Current.Text;
+                    index++;
+                }
+                if (kind.Length == 0) throw Error("an import of several names says what they are, as in `import fnc f, g from`");
+                if (!Take("[")) { Select(); continue; }
+                do Select(); while (Take(","));
+                Expect("]");
+            } while (Take(","));
+            if (group) Expect(")");
+            Expect("from");
+            string source;
+            if (Current.Text is "core" or "alloc" or "std" or "actor") source = ReadLibraryName();
+            else
+            {
+                source = QuotedSource()[1..^1];
+                UnsafeStdlibImportAdmission.RequireGuestSafe(source);
+                index++;
+            }
+            Expect(";");
+            return [.. selected.Select(item => new SourceImport(item.Kind, item.Bound, source, offset, item.Declared))];
         }
 
         // `import namespace x [as y] from "./x.atto"`. `ns` and no keyword mean the same
@@ -1969,6 +2041,52 @@ public static partial class OresStructuredParser
             index = source + 1;
             Expect(";");
             return new SourceImport("namespace", alias, path[1..^1], offset, selected);
+        }
+
+        // `import [namespace | ns] x [as y] from std.x`, `import * as y from std.x` and `import std.x`.
+        // The name stands for the library file, whatever that file calls its module.
+        private SourceImport? TryReadLibraryNamespace(int offset)
+        {
+            string Text(int at) => at < tokens.Count ? tokens[at].Text : "";
+            int at = index;
+            // `import std.x [as y];`
+            if (Text(at) is "core" or "alloc" or "std" or "actor" && Text(at + 1) == ".")
+            {
+                int end = at;
+                while (Text(end + 1) == ".") end += 2;
+                string path = string.Concat(tokens.Skip(at).Take(end - at + 1).Select(token => token.Text)), name = Text(end);
+                if (Text(end + 1) is not (";" or "as") || OresSourceModuleCompiler.LibraryUnit(path) is not { } direct ||
+                    direct is "core/math" or "core/hash" or "core/cell") return null;
+                index = end + 1;
+                string bound = Take("as") ? Name() : name;
+                UnsafeStdlibImportAdmission.RequireGuestSafe(path);
+                Expect(";");
+                return new SourceImport("module", bound, path, offset, SharedLibraryUnits.ModuleName(direct, name));
+            }
+            bool all = Text(at) == "*" && Text(at + 1) == "as";
+            if (all) at += 2;
+            else if (Text(at) is "namespace" or "ns" && Text(at + 1) is not ("from" or "as")) at++;
+            else if (Text(at) is "fnc" or "module" or "*") return null;
+            int source = !all && Text(at + 1) == "as" ? at + 4 : at + 2;
+            string first = Text(source);
+            if (Text(source - 1) != "from" || first.Length == 0) return null;
+            bool quoted = first[0] is '"' or '\'';
+            if (quoted ? first.Length < 3 || first[^1] != first[0] || first.Contains('\\')
+                    : first is not ("core" or "alloc" or "std" or "actor") || Text(source + 1) != ".") return null;
+            int last = source;
+            while (!quoted && Text(last + 1) == ".") last += 2;
+            string library = quoted ? first[1..^1] : string.Concat(tokens.Skip(source).Take(last - source + 1).Select(token => token.Text));
+            if (OresSourceModuleCompiler.LibraryUnit(library) is not { } unit ||
+                unit is "core/math" or "core/hash" or "core/cell") return null; // these have a reader of their own
+            index = at;
+            string selected = Name(), alias = !all && Take("as") ? Name() : selected;
+            string leaf = library.EndsWith(".atto", StringComparison.Ordinal) ? "" : library[(library.LastIndexOfAny(['.', '/']) + 1)..];
+            if (!all && !library.Contains('/') && selected != leaf)
+                throw Error($"library '{library}' has no namespace '{selected}'");
+            UnsafeStdlibImportAdmission.RequireGuestSafe(library);
+            index = last + 1;
+            Expect(";");
+            return new SourceImport("module", alias, library, offset, SharedLibraryUnits.ModuleName(unit, selected));
         }
 
         // A bounded declaration batch is normalized before any source module
@@ -3930,7 +4048,6 @@ public static partial class OresStructuredParser
         private StructuredSet ReadLocalUpdate(int depth, int at, bool forHeader)
         {
             // Contextual explicit update, using existing typed local authority.
-            // A local actually named set followed by '=' remains compatible.
             bool Pair(string a, string b)
             {
                 if (index + 1 >= tokens.Count || Current.Text != a ||
@@ -3983,9 +4100,13 @@ public static partial class OresStructuredParser
             }
             if (!increment && compound is null && Take("^^=")) compound = StructuredOperator.BitXor;
             bool transfer = !increment && compound is null && TakeBindingArrow();
-            if (transfer && (!explicitSet || bang || forHeader))
+            if (transfer && (!explicitSet || bang))
                 throw Error("E_OWNERSHIP: transfer arrow requires plain set statement");
-            if (compound is null && !transfer) Expect("=");
+            if (compound is null && !transfer)
+            {
+                if (!bang && Current.Text == "=") throw Error(AssignNeedsArrow(variable));
+                Expect("=");
+            }
             if (compound is not null && binding.Type != IrValueType.I64)
                 throw Error(compound == StructuredOperator.BitXor
                     ? "Compound XOR requires a mutable int local"
@@ -3994,10 +4115,11 @@ public static partial class OresStructuredParser
             if (forHeader && binding.Type is not (IrValueType.I64 or IrValueType.Bool))
                 throw Error("E_FOR_SCALAR_ONLY: expected scalar update");
             StructuredExpr assigned = increment ? new StructuredInt(variableAt, 1) :
-                forHeader ? Expr(depth + 1) : ReadStatementValue(depth + 1, binding.Type, allowWriteback: !transfer && compound is null);
+                forHeader ? Expr(depth + 1) : ReadStatementValue(depth + 1, binding.Type, allowWriteback: compound is null);
             if (transfer)
             {
-                RequireBindingTransferScalar(assigned);
+                // An Option<int> local is a pair of scalars, so `set` copies it too.
+                if (assigned.Type != IrValueType.OptionI64) RequireBindingTransferScalar(assigned);
                 // Reads carry the resolved storage identity, including scalar let shadows.
                 if (assigned is StructuredRead read && read.Name == (binding.StorageName ?? variable))
                     throw Error("E_OWNERSHIP: cannot transfer a binding into itself");

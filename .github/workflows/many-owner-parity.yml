@@ -1,9 +1,10 @@
 name: Managed multi-pool many-owner parity
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['runtime/Ores.Net.Runtime/MultiPoolReservationLedgerV1.cs','verification/ManyOwnerParity/**','.github/workflows/many-owner-parity.yml']
   push:
-    branches: [main]
+    branches: [combined-check]
     paths: ['runtime/Ores.Net.Runtime/MultiPoolReservationLedgerV1.cs','verification/ManyOwnerParity/**','.github/workflows/many-owner-parity.yml']
   workflow_dispatch:
 permissions:

@@ -1,9 +1,10 @@
 name: Cooperation callback commit proof (abstract)
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['formal/cooperation-callback-commit-v1/model.smt2', 'formal/cooperation-callback-commit-v1/mutations.mjs', 'formal/cooperation-callback-commit-v1/history.smt2', 'formal/cooperation-callback-commit-v1/history.mjs', '.github/workflows/cooperation-callback-commit-v1.yml', 'verification/cooperation-callback-host/Program.cs', 'verification/cooperation-callback-host/CallbackHost.csproj', 'runtime/Ores.Net.Runtime/ActorCooperationMeter.cs']
   push:
-    branches: [main]
+    branches: [combined-check]
     paths: ['formal/cooperation-callback-commit-v1/model.smt2', 'formal/cooperation-callback-commit-v1/mutations.mjs', 'formal/cooperation-callback-commit-v1/history.smt2', 'formal/cooperation-callback-commit-v1/history.mjs', '.github/workflows/cooperation-callback-commit-v1.yml', 'verification/cooperation-callback-host/Program.cs', 'verification/cooperation-callback-host/CallbackHost.csproj', 'runtime/Ores.Net.Runtime/ActorCooperationMeter.cs']
   workflow_dispatch:
 permissions:

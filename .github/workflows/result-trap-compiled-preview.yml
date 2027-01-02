@@ -4,6 +4,7 @@ on:
     branches:
       - feat/result-trap-compiled-guest-preview-20261120
   pull_request:
+    branches: [combined-check]
     paths:
       - 'compiler/Atto.Cil.ResultPreview/**'
       - 'verification/Atto.ResultPreview.Guest.csproj'

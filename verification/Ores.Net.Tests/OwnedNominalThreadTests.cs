@@ -111,9 +111,9 @@ internal static class OwnedNominalThreadTests
         Reject("let n = await thread.create(work, \"a\").run().join();", "TYPE");
         Reject("val job = new Job(1); let n = await thread.create(weigh, job).run().join();", "OWNERSHIP");
         Reject("val job = new Job(1); let n = await thread.create(weigh, take! job).run().join(); let m = job.size;", "MOVED");
-        Reject("val queue = Channel<int>.bounded(1); let n = await thread.create(wait, queue).run().join();", "only int, bool, string");
-        Reject("val queue = Channel<int>.bounded(1); let n = await thread.create(drain, new Sink(queue)).run().join();", "only int, bool, string");
-        Reject("let n = await thread.create(pass, Ok(1)).run().join();", "only int, bool, string");
+        Reject("val queue = Channel<int>.bounded(1); let n = await thread.create(wait, queue).run().join();", "only int, double, bool, string");
+        Reject("val queue = Channel<int>.bounded(1); let n = await thread.create(drain, new Sink(queue)).run().join();", "only int, double, bool, string");
+        Reject("let n = await thread.create(pass, Ok(1)).run().join();", "only int, double, bool, string");
         Reject("let n = await thread.create(noisy, 1).run().join();", "reaches stdio output");
         Reject("let n = await thread.create(indirect, 1).run().join();", "reaches stdio output");
         Reject("let n = await thread.create(work, 1).start().join();", "only has run");

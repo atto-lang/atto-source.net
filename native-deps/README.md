@@ -1,6 +1,6 @@
 # Native archive session (opt in)
 
-This isolated .NET 10 compiler entry point targets Linux x64 regular hosts.
+The archive profile uses the .NET 10 compiler entry point on Linux x64 regular hosts.
 It uses the shared LLVM session checker for syntax and handle ownership,
 then emits C# with an embedded plan, package, export and lowercase SHA-256.
 The guest links the common C launcher through Native AOT direct P/Invoke.
@@ -23,5 +23,28 @@ Run the guest in a private working directory. The launcher consumes exactly
 LENGTH bytes (canonical decimal, at most 1 MiB) and prints a signed result on
 success. Supply trusted tool paths, generated C# and runtime arguments only.
 Both the checker and launcher are host build inputs. Never distribute this
-driver, launcher or guest to tenant VMs. This covers the archive session v1
-subset only. It does not extend the general .NET compiler or CLI.
+driver, launcher or guest to tenant VMs. This archive profile does not extend the general .NET compiler or CLI.
+
+## Locked byte-returning native imports
+
+Use a trusted regular Linux host and the matching atto-source.llvm
+checkout. LLVM, SOURCE and all runtime paths must be absolute. HASH is
+the operator-approved lowercase SHA-256. The compiler checks one import
+and one return of a Bytes call. Never provide this driver to a tenant VM.
+
+```sh
+set -eu
+export ATTO_BUFFER_CHECKER="$PWD/buffer-check"
+c++ -std=c++17 -I"$LLVM/src/main/cpp" "$LLVM/native-deps/buffer-check.cpp" -o "$ATTO_BUFFER_CHECKER"
+sh driver --native-dep-v1 regular reverse reverse_blocking "$HASH" "$SOURCE" 'bytes->bytes' > guest.cs
+sh native-deps/link.sh guest.cs guest "$LLVM"
+./guest regular reverse reverse_blocking "$HASH" "$MANAGER" "$MANIFEST" \
+  "$HELPER" "$STORE" "$LOCK" "$LENGTH" < input.bin > frame.bin
+```
+
+The trusted host supplies the ABI 1.2 lock, a private working directory,
+a deadline and exactly LENGTH bytes through EOF. Require exit zero, then
+one little-endian unsigned 32-bit length of at most 1048576 followed by
+exactly that many bytes. The shared launcher rechecks the grant and
+replaces the guest process with the manager. See
+atto-platform-conformance/native-buffer-v1 for both C and C++ fixtures.
