@@ -28,7 +28,7 @@ public static partial class OresStructuredParser
                 internal IReadOnlyList<string> Targets => Any.Count == 0 ? [Target] : Any;
             }
             internal sealed record Guard(string Form, int Arm, int At, int From, int To, int Body, int End, IReadOnlyList<int> Negates);
-            internal sealed record Site(int At, int Order);
+            internal sealed record Site(int At, int Order, int Shown);
 
             internal sealed class Body(object method, string key, int at, int start)
             {
@@ -96,12 +96,12 @@ public static partial class OresStructuredParser
 
             internal void Gap(string what) => Now?.Gaps.Add(what);
 
-            /// <summary>A statement starts. <paramref name="order"/> is where it runs, if that is later.</summary>
-            internal void Statement(int at, int order = -1)
+            /// <summary>A statement starts. <paramref name="order"/> is where it runs, if that is later, and <paramref name="shown"/> where it is listed.</summary>
+            internal void Statement(int at, int order = -1, int shown = -1)
             {
                 arm = -1;
                 statement = at;
-                if (Now is { } body) body.Sites[at] = new Site(at, order < 0 ? at : order);
+                if (Now is { } body) body.Sites[at] = new Site(at, order < 0 ? at : order, shown < 0 ? at : shown);
             }
             internal int StatementAt => statement;
 

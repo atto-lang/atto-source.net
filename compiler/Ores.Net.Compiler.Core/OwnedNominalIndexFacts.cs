@@ -611,6 +611,68 @@ public static partial class OresStructuredParser
                     return [.. Names(from, to).Select(name => (name, relation)), .. Parts(from, to).Select(part => (part, "DERIVED_FROM"))];
                 }
 
+                // A condition is at its outermost operator, at the parenthesis around all of it, or
+                // at the dot of a call, as in the coverage map and in the other compilers.
+                int Condition(int from, int to)
+                {
+                    if (Name(from) is "unless" or "ifnot") return from;
+                    if (Name(from) == "(" && Close(from) == to - 1)
+                    {
+                        // The condition of `for (first; condition; next)`.
+                        int first = -1;
+                        for (int at = from + 1, depth = 0; at < to - 1; at++)
+                            if (Name(at) is "(" or "[" or "{") depth++;
+                            else if (Name(at) is ")" or "]" or "}") depth--;
+                            else if (depth == 0 && Name(at) == ";")
+                                if (first < 0) first = at + 1; else return Condition(first, at);
+                        return from;
+                    }
+                    int found = -1, lowest = int.MaxValue;
+                    for (int at = from; at < to; at++)
+                    {
+                        if (Name(at) is "(" or "[" or "{") { at = Close(at); continue; }
+                        if (Name(at) == "match") break;
+                        if (Name(at) == "?") return at;
+                        // `f<int>(x)` has no comparison.
+                        if (Name(at) == "<" && at > from)
+                        {
+                            int end = at, open = 0;
+                            do open += Name(end) == "<" ? 1 : Name(end) == ">" ? -1 : 0;
+                            while (open > 0 && ++end < to && (Word(end) || Name(end) is "<" or ">" or "," or "."));
+                            if (open == 0 && Name(end + 1) is "(" or "{") { at = end; continue; }
+                        }
+                        bool operand = at > from && (Word(at - 1) && Name(at - 1) is not ("not" or "await" or "eq" or "neq" or "is" or "ashr") || Name(at - 1) is ")" or "]" or "}" || Name(at - 1) is ['"' or '\'' or (>= '0' and <= '9'), ..]);
+                        string word = Name(at);
+                        if (word is "<" or ">" && Name(at + 1) == word && Name(at + 2) == word) word += word + word;
+                        if (operand && OperatorPriority(word) is { } priority && priority <= lowest) (found, lowest) = (at, priority);
+                        if (word.Length == 3 && word[0] is '<' or '>') at += 2;
+                    }
+                    if (found >= 0) return found;
+                    if (Name(from) is "!" or "not" or "-" or "await") return from;
+                    if (Name(to - 1) != ")") return Name(to - 2) == "." ? to - 2 : from;
+                    int open2 = to - 1;
+                    for (int at = from; at < to; at++) if (Name(at) is "(" && Close(at) == to - 1) { open2 = at; break; } else if (Name(at) is "(" or "[" or "{") at = Close(at);
+                    return Name(open2 - 2) == "." ? open2 - 2 : from;
+                }
+                // A match that is returned, or the whole value of a local, is where that statement is.
+                int Match(int at)
+                {
+                    if (Name(at - 1) is "return" or "^") return at - 1;
+                    if (Name(at - 1) != "=") return at;
+                    int start = at - 1;
+                    while (start > body.Start && Name(start - 1) is not (";" or "{" or "}" or "do" or "then" or "done" or "fi" or "end")) start--;
+                    return Name(start) is "let" or "val" or "const" ? start : at;
+                }
+                // `do match` is at `match`, and a call of a member at its dot.
+                int Shown(IndexObserver.Site site)
+                {
+                    if (site.Shown != site.At) return site.Shown;
+                    if (Name(site.At) == "do" && Name(site.At + 1) is "match" or "if" or "select") return site.At + 1;
+                    int end = site.At;
+                    while (end < body.End && Name(end) is not (";" or "}" or "")) end = Name(end) is "(" or "[" or "{" ? Close(end) + 1 : end + 1;
+                    return Name(end) == ";" && Name(end - 1) == ")" && calls.Find(call => Close(call.OpenAt) == end - 1 && call.From == site.At) is { OpenAt: > 0 } member &&
+                        Name(member.At) == "." && Name(site.At) != "stdio" ? member.At : site.At;
+                }
                 var sites = body.Sites.Values.OrderBy(site => site.Order).ThenBy(site => site.At).ToList();
                 (int line, int column) = Position(tokens[body.At].Offset);
                 int end = sites.Select(site => Position(tokens[site.At].Offset).Line).Append(line).Max();
@@ -641,7 +703,7 @@ public static partial class OresStructuredParser
                         ["kind"] = "guard", ["id"] = $"{id}/g{number}", ["fn"] = id,
                         ["parent"] = Innermost(guard.Body, number) is { } parent ? $"{id}/g{parent}" : null, ["form"] = guard.Form, ["arm"] = guard.Arm,
                     };
-                    At(record, guard.At);
+                    At(record, guard.Form == "match" ? Match(guard.At) : guard.From == guard.To || guard.Form == "for-in" ? guard.At : Condition(guard.From, guard.To));
                     record["text"] = guard.From == guard.To ? "else" : source[tokens[guard.From].Offset..(tokens[guard.To - 1].Offset + tokens[guard.To - 1].Text.Length)];
                     record["reads"] = List(Names(guard.From, guard.To));
                     record["negates"] = List(guard.Negates.Select(one => $"{id}/g{numbers[one]}"));
@@ -724,7 +786,7 @@ public static partial class OresStructuredParser
                 for (int number = 0; number < sites.Count; number++)
                 {
                     var record = new JsonObject { ["kind"] = "site", ["id"] = $"{id}/site/{number}", ["fn"] = id };
-                    At(record, sites[number].At);
+                    At(record, Shown(sites[number]));
                     record["guard"] = Guard(sites[number].At);
                     Record(record);
                 }

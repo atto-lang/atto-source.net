@@ -151,7 +151,7 @@ public static partial class OresStructuredParser
             Parameter[] NewRow(int before)
             {
                 int given = before == 0 ? arity : arity - 1;
-                bool whole = given == 1 && (owner.Fields.Count != 1 || owner.Constructors.Count != 0 || tokens[index + before + 1].Text is "new" or "take!" || tokens[index + before + 2].Text == "{");
+                bool whole = given == 1 && (owner.Fields.Count != 1 || owner.Constructors.Count != 0 || tokens[index + before + 1].Text is "new" or "take!" || tokens[index + before + 2].Text is "{" or "<" && StructLiteralAt(index + before + 1));
                 if (!whole && (owner.Constructors.Count != 0 || given != owner.Fields.Count))
                     throw Error("INVERTED", $"{member} expects one {PlainName(owner.Name)} or its {owner.Fields.Count} field values");
                 if (!whole && owner.Fields.Find(field => !field.Public && !SameOwner(method!.Owner, owner.Name) && !SeesPrivateFields(owner)) is { } hidden)
