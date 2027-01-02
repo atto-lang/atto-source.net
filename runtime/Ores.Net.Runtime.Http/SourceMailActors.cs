@@ -1245,6 +1245,7 @@ public sealed partial class SourceMailActorRef
             frame.InTurn(context, static mail => mail.DropSaved());
             if (_holder == frame) _holder = null;
             CommitTurn();
+            frame.Conversations?.Stop();
             if (frame.Completed is { } completed)
             {
                 _exclusive = null;
