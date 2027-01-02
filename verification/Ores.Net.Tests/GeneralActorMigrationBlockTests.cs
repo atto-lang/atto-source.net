@@ -95,6 +95,20 @@ internal static class GeneralActorMigrationBlockTests
             }
             """);
 
+        // An Option is carried as it is, made from a value, and taken apart. Every read is a new one.
+        const string Held = "let Option<int> held = None; let Option<ActorRef<Sink>> sink = None; let int total = 0;";
+        Writes(Accepted(Held, """
+            upgrade from (int total, Option<ActorRef<Sink>> sink, int count) as |old, s| -> { s.held = Some(old.count); }
+            """), "built[1] = values[1];", "built[2] = values[0];");
+        Accepted(Held, """
+            upgrade from (Option<int> held, ActorRef<Sink> sink) as |old, s| -> {
+              s.held = None;
+              s.sink = Some(old.sink);
+              s.total = match old.held over on Some(v) -> v, on None -> 0 end;
+            }
+            """);
+        Refused(Held, "upgrade from (int count) as |old, s| -> { s.held = Some(helper(old.count)); s.sink = None; }", "E_UPGRADE_MIGRATE_IMPURE");
+
         // No literal names an actor, and only a general actor has a number to store.
         Refused("let Link link = Link.To { sink: 1, tries: 1 };", "", "NET_NOMINAL_INIT");
         foreach (string actor in new[] { "", "define isolated actor Old receives int as receive(int value): void { return; } end" })

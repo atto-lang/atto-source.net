@@ -285,6 +285,7 @@ public static partial class OresStructuredParser
                     at += 2;
                 }
                 else if (word == "Integer" && next == "." && tokens[at + 3].Text == "(" && !currentScope.Imports.ContainsKey(word)) at += 2;
+                else if (word == "Some" && next == "(") { }
                 else if (EnumConstant(at) is int last) at = last;
                 else if (word is "if" or "ifnot" or "unless" or "then" or "elif" or "else" or "fi" or "match" or "over" or "end" or "true" or "false" or "not" or
                     "eq" or "neq" or "copy!" or "copy!!" or "_") { }
