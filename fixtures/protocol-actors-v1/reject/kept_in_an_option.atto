@@ -1,4 +1,4 @@
-// expect: tagged constructor requires an expected Option or Result type
+// expect: E_PROTOCOL_TERMINAL_INCOMPLETE
 define protocol Counting as
   initial Idle
   state Idle as
