@@ -394,6 +394,15 @@ internal sealed partial class SourceHttpClientHost : IAsyncDisposable
             finally { _operation.Release(); }
         }
 
+        // Linux takes an upload of megabytes at once, also when the origin reads
+        // none of it. The request would look sent, and a connection that the
+        // origin is about to close would go back to the pool.
+        private static void LimitUnsent(Socket socket)
+        {
+            const int tcp = 6, notSentLowWater = 25;
+            if (OperatingSystem.IsLinux()) socket.SetRawSocketOption(tcp, notSentLowWater, BitConverter.GetBytes(128 * 1024));
+        }
+
         private async Task AcquireAsync(string endpoint, InboundRequest? inbound)
         {
             _timer = _reactor.TryTimer(TimeSpan.FromMilliseconds(inbound?.Within(_pool.TimeoutMilliseconds) ?? _pool.TimeoutMilliseconds),
@@ -408,6 +417,7 @@ internal sealed partial class SourceHttpClientHost : IAsyncDisposable
                 var socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp)
                     { Blocking = false, NoDelay = true };
                 _connection = new Connection(socket);
+                LimitUnsent(socket);
                 int port = int.Parse(endpoint.AsSpan(10), CultureInfo.InvariantCulture);
                 if (!_reactor.BeginConnect(socket, new IPEndPoint(IPAddress.Loopback, port)))
                 {
