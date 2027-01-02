@@ -281,7 +281,7 @@ public static partial class OresStructuredParser
                 if (token.Text is ";" or "{" or "}") inOrdinaryReturn = false;
                 if (token.Text is "return" or "^") inOrdinaryReturn = true;
                 else if (inOrdinaryReturn && token.Text == "?") return true;
-                if (token.Text is "/" or "Array" or "Option" or "Some" or "None" or "Result" or "trap" or "trap!" or "throw" or "throw!" or
+                if (token.Text is "/" or "Array" or "FixedArray" or "Option" or "Some" or "None" or "Result" or "trap" or "trap!" or "throw" or "throw!" or
                     "panic" or "panic!" or "raise" or "raise!" or "match" or "if" or "ifnot" or "unless" or "while" ||
                     (previous == "sync" && token.Text == "task") ||
                     (beforePrevious == "fnc" && token.Text == "<") ||
@@ -1578,7 +1578,7 @@ public static partial class OresStructuredParser
                 throw new FormatException($"E_LINKED_GUEST_EFFECT_UNSUPPORTED: linked guest effect ABI is not verified at offset {offset}");
             previousWasString = tokenText is "String" or "string";
             previousWasSync = tokenText == "sync";
-            sawArray |= tokenText == "Array";
+            sawArray |= tokenText is "Array" or "FixedArray";
             if (tokenText is ";" or "{" or "}") valCandidate = false;
             if (tokenText == "val") valCandidate = true;
             sawTupleDeclaration |= previousWasConst && tokenText == "Tuple";
@@ -3720,6 +3720,7 @@ public static partial class OresStructuredParser
                 }
 
                 bool annotated;
+                int? fixedLength = null;
                 IrValueType type = IrValueType.I64;
                 string name;
                 int nameAt;
@@ -3745,8 +3746,24 @@ public static partial class OresStructuredParser
                         throw Error("E_MUT_LOCAL_SCALAR_ONLY: explicit mut local requires int or bool");
                     // Prefix forms admit const int x=e, const x:int=e, const x=e.
                     // A declaration's type is a check; it is not a cast.
-                    annotated = StartsScalarTypeFirst() || Current.Text is "Option" or "Array" or "Result" or "Error";
-                    if (annotated)
+                    annotated = StartsScalarTypeFirst() || Current.Text is "Option" or "Array" or "FixedArray" or "Result" or "Error";
+                    if (Take("FixedArray"))
+                    {
+                        CoreTypeRegistry.RequireExecutableStructuredNet("Array", 1);
+                        Expect("<");
+                        Expect("int");
+                        Expect(",");
+                        if (!int.TryParse(Current.Text, NumberStyles.None, CultureInfo.InvariantCulture,
+                                out var length) || length > OresCfgVerifier.MaxFixedArrayElements)
+                            throw Error("E_ARRAY_SIZE: expected bounded static array length");
+                        fixedLength = length;
+                        index++;
+                        Expect(">");
+                        type = IrValueType.FixedArrayI64;
+                        nameAt = Current.Offset;
+                        name = Name();
+                    }
+                    else if (annotated)
                     {
                         type = Type();
                         nameAt = Current.Offset;
@@ -3784,6 +3801,9 @@ public static partial class OresStructuredParser
                     throw Error("E_SAFE_COLLECTION_ACCESS_UNSUPPORTED: array literal requires val");
                 var initializer = ReadStatementValue(depth + 1, annotated ? type : null,
                     allowWriteback: !transfer && kind != StructuredBindingKind.Const && !commaBindingTerminator);
+                if (fixedLength is int expectedLength &&
+                    (initializer is not StructuredFixedArray literal || literal.Elements.Count != expectedLength))
+                    throw Error("E_ARRAY_SIZE: FixedArray initializer must have the declared length");
                 if (transfer) RequireBindingTransferScalar(initializer);
                 if (annotated)
                     Require(initializer, type, "Local initializer has wrong type");
