@@ -1,5 +1,7 @@
 // Runs transactions over several accounts for ci/event-sourced-transactions.mjs.
 //   host open                           opens the store in each line of its input, and prints "ok" or why not
+//   host stuck DATABASE,...             opens three accounts, and stops for good in the middle of a transfer
+//   host idle DATABASE,...              opens no account, and ends with its input
 //   host steps DATABASE VECTORS         does the steps of transaction-vectors-v1.json
 //   host move DATABASE ACCOUNTS RUN     opens the accounts, and prints "open ACCOUNT BALANCE" for each.
 //                                       Then it moves money between them until it is killed, and prints
@@ -18,7 +20,7 @@ if (args[0] == "open")
     {
         try
         {
-            using var opened = new EventSourcedStoreV1(file, "tenant-a");
+            using var opened = Open(file);
             Console.WriteLine("ok");
         }
         catch (EventSourcedExceptionV1 error) { Console.WriteLine(error.Code); }
@@ -27,13 +29,27 @@ if (args[0] == "open")
 }
 
 await using var runtime = new ActorRuntime(new() { Dispatcher = new() { SharedWorkers = 2, PrivateWorkers = 1, UntrustedWorkers = 1 } });
-using var store = new EventSourcedStoreV1(args[1], "tenant-a");
+using var store = Open(args[1]);
 await using var service = new EventSourcedServiceV1(runtime, store);
 switch (args[0])
 {
     case "steps": await StepsAsync(args[2]); return 0;
     case "move": await MoveAsync(int.Parse(args[2]), args[3]); return 0;
+    case "stuck": await StuckAsync(); return 1;
+    case "idle": Console.WriteLine("ready"); Console.ReadLine(); return 0;
     default: return 64;
+}
+
+static EventSourcedStoreV1 Open(string files) =>
+    files.Contains(',') ? EventSourcedStoreV1.OpenSeveral(files.Split(','), "tenant-a") : new EventSourcedStoreV1(files, "tenant-a");
+
+async Task StuckAsync()
+{
+    var accounts = await Task.WhenAll(Enumerable.Range(0, 3).Select(i => OpenAsync(service, $"account-{i}")));
+    foreach (var account in accounts)
+        if ((await account.SubmitAsync("first", new AccountCommand.Deposit { amount = 1000 })).Status != EventSourcedStatusV1.Committed) throw new InvalidOperationException("first");
+    Test.Hold("after-prepare"); // The library says when it is there.
+    await service.CommitAsync("stuck", [accounts[0].Command(new AccountCommand.Withdraw { amount = 2 }), .. accounts.Skip(1).Select(account => account.Command(new AccountCommand.Deposit { amount = 1 }))]);
 }
 
 async Task StepsAsync(string file)
@@ -85,4 +101,11 @@ async Task MoveAsync(int count, string run)
             Console.WriteLine($"ack {operation} {reply.Status}");
         }
     }));
+}
+
+internal static partial class Test
+{
+    /// <summary>Only in the library for tests.</summary>
+    [System.Runtime.InteropServices.LibraryImport("atto_event_sourced", EntryPoint = "atto_event_sourced_test_hold", StringMarshalling = System.Runtime.InteropServices.StringMarshalling.Utf8)]
+    internal static partial void Hold(string when);
 }

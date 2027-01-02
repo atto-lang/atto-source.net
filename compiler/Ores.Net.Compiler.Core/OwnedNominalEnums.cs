@@ -707,8 +707,57 @@ public static partial class OresStructuredParser
         /// <summary>Which values the arms read so far accept.</summary>
         private sealed class MatchCoverage
         {
-            internal HashSet<string> Seen { get; } = new(StringComparer.Ordinal);
+            internal List<ArmShape> Before { get; } = [];
             internal bool Default { get; set; }
+        }
+
+        /// <summary>The variant or literal that an arm names, and the one inside its payload: `Ok(Some(v))`.</summary>
+        private sealed record ArmShape(string Case, ArmShape? Inner = null);
+
+        // Every variant of a type with the type of its one value, or null for a type that is not a list of cases.
+        private IEnumerable<(string Case, NominalType? Payload)>? CasesOf(NominalType type) =>
+            type.Option ? [("Some", type.Argument), ("None", null)]
+            : type.Result ? [("Ok", type.Argument), ("Err", type.Error)]
+            : type == Bool ? [("true", null), ("false", null)]
+            : type.Enum || type.OwningEnum
+                ? EnumOf(type).Variants.Select(variant => (variant.Name, variant.Fields is [{ Name: null } field] ? field.Type : (NominalType?)null))
+            : null;
+
+        private bool Covers(NominalType type, IReadOnlyList<ArmShape> arms) =>
+            CasesOf(type) is { } cases && cases.All(known => CoversCase(known.Case, known.Payload, arms));
+
+        private bool CoversCase(string name, NominalType? payload, IReadOnlyList<ArmShape> arms)
+        {
+            ArmShape[] same = [.. arms.Where(arm => arm.Case == name)];
+            return same.Any(arm => arm.Inner is null) ||
+                same.Length != 0 && payload is not null && Covers(payload, [.. same.Select(arm => arm.Inner!)]);
+        }
+
+        // Whether everything that fits this arm already fits an earlier one.
+        private bool Covered(NominalType type, IReadOnlyList<ArmShape> before, ArmShape arm)
+        {
+            NominalType? payload = CasesOf(type)?.FirstOrDefault(known => known.Case == arm.Case).Payload;
+            if (CoversCase(arm.Case, payload, before)) return true;
+            return arm.Inner is { } inner && payload is not null &&
+                Covered(payload, [.. before.Where(known => known.Case == arm.Case).Select(known => known.Inner!)], inner);
+        }
+
+        // After `(` in a pattern: a variant, and not a name for the value.
+        private bool AtInnerPattern(int at) => tokens[at].Text == "None" || tokens[at + 1].Text is "(" or "." or "{" or "<";
+
+        // Whether an arm of the statement match that starts at `over` looks inside a payload.
+        private bool HasInnerPattern()
+        {
+            int open = 0;
+            for (int at = index; at + 3 < tokens.Count; at++)
+            {
+                string word = tokens[at].Text;
+                if (word == "{") open++;
+                else if (word == "}") open--;
+                else if (open == 0 && word == "end") return false;
+                else if (open == 0 && word is "on" or "is" && tokens[at + 2].Text == "(" && AtInnerPattern(at + 3)) return true;
+            }
+            return false;
         }
 
         // Reads `on pattern [as name] [when guard] ->` and returns its C# condition.
@@ -723,7 +772,7 @@ public static partial class OresStructuredParser
             if (!rest && !Take("on")) Expect("is");
             if (coverage.Default) throw Error("MATCH", "the arm `on _` must come last");
             var tests = new List<string>();
-            string? covered = null;
+            ArmShape? covered = null;
             string Capture(NominalType captured, string name, string code)
             {
                 bool taken = captured.Owned && matched.Mode == Access.Owned;
@@ -734,38 +783,32 @@ public static partial class OresStructuredParser
                 Binding bound = Bind(name, captured, owner: taken, mutable: false, loan: loan);
                 return $"{code} is var {bound.Code}";
             }
-            if (rest || Take("_"))
+            // `Some(v)`, `Color.red`, or one inside the other.
+            ArmShape Variant(NominalType type, string subject, bool nested = false)
             {
-                if (type.Enum || type.OwningEnum ? coverage.Seen.Count == EnumOf(type).Variants.Count : type != Int && coverage.Seen.Count == 2)
-                    throw Error("MATCH", "the arm `on _` can never run");
-            }
-            else if (type.Option || type.Result)
-            {
-                (string Case, string Test, string Read, NominalType? Payload)[] cases = type.Option
-                    ? [("Some", "IsSome", "Peek", type.Argument), ("None", "IsNone", "", null)]
-                    : [("Ok", "IsOk", "Peek", type.Argument), ("Err", "IsErr", "PeekErr", type.Error)];
-                int at = Array.FindIndex(cases, known => known.Case == Current.Text);
-                if (at < 0) throw Error("TYPE", "pattern does not match " + DescribeType(type));
-                index++;
-                covered = cases[at].Case;
-                tests.Add($"{subject}.{cases[at].Test}()");
-                if (Take("("))
+                ArmShape? inner = null;
+                if (type.Option || type.Result)
                 {
-                    if (cases[at].Payload is not { } payload) throw Error("MATCH", "None has no value to bind");
-                    if (payload.Void && Current.Text != "_") throw Error("MATCH", "this arm has no value to bind");
-                    if (!Take("_")) tests.Add(Capture(payload, Name(), $"{subject}.{cases[at].Read}()"));
-                    Expect(")");
+                    (string Case, string Test, string Read, NominalType? Payload)[] cases = type.Option
+                        ? [("Some", "IsSome", "Peek", type.Argument), ("None", "IsNone", "", null)]
+                        : [("Ok", "IsOk", "Peek", type.Argument), ("Err", "IsErr", "PeekErr", type.Error)];
+                    int at = Array.FindIndex(cases, known => known.Case == Current.Text);
+                    if (at < 0) throw Error("TYPE", "pattern does not match " + DescribeType(type));
+                    index++;
+                    tests.Add($"{subject}.{cases[at].Test}()");
+                    if (Take("("))
+                    {
+                        if (cases[at].Payload is not { } payload) throw Error("MATCH", "None has no value to bind");
+                        if (payload.Void && Current.Text != "_") throw Error("MATCH", "this arm has no value to bind");
+                        string read = $"{subject}.{cases[at].Read}()";
+                        if (AtInnerPattern(index)) inner = Variant(payload, read, nested: true);
+                        else if (!Take("_")) tests.Add(Capture(payload, Name(), read));
+                        Expect(")");
+                    }
+                    return new ArmShape(cases[at].Case, inner);
                 }
-            }
-            else if (!type.Enum && !type.OwningEnum)
-            {
-                covered = type == Bool ? Take("true") ? "true" : Take("false") ? "false" : null :
-                    ReadInteger(Take("-"), out string? number) ? number : null;
-                if (covered is null) throw Error("TYPE", "pattern does not match " + DescribeType(type));
-                tests.Add($"{subject} == {covered}");
-            }
-            else
-            {
+                if (!type.Enum && !type.OwningEnum)
+                    throw Error("TYPE", "a pattern inside a pattern needs an Option, Result or enum there");
                 EnumDeclaration declared = EnumOf(type);
                 string name = AtOutcomeName ? VariantName() : QualifierOrName();
                 // A pattern may name a generic enum with or without its type arguments.
@@ -790,7 +833,6 @@ public static partial class OresStructuredParser
                 }
                 int variant = declared.Variants.FindIndex(known => known.Name == name);
                 if (variant < 0) throw Error("MATCH", "unknown enum variant " + name);
-                covered = name;
                 tests.Add($"{subject}.Tag == {variant.ToString(CultureInfo.InvariantCulture)}L");
                 var fields = declared.Variants[variant].Fields;
                 void Field(string? field, string binder)
@@ -808,9 +850,29 @@ public static partial class OresStructuredParser
                         if (!Take(",") && Current.Text != "}") throw Error("SYNTAX", "pattern fields are separated by commas");
                     }
                 }
-                else if (Take("(")) { Field(null, Name()); Expect(")"); }
-                if (Take("as"))
+                else if (Take("("))
+                {
+                    if (!AtInnerPattern(index)) Field(null, Name());
+                    else if (fields is [{ Name: null } only]) inner = Variant(only.Type, $"{subject}.{EnumField(variant, 0)}", nested: true);
+                    else throw Error("TYPE", "this variant has no single value to look into");
+                    Expect(")");
+                }
+                if (!nested && Take("as"))
                     tests.Add(Capture(new NominalType((declared.Owns ? OwningCasePrefix : CasePrefix) + declared.Key, Arity: variant), Name(), subject));
+                return new ArmShape(name, inner);
+            }
+            if (rest || Take("_"))
+            {
+                if (Covers(type, coverage.Before)) throw Error("MATCH", "the arm `on _` can never run");
+            }
+            else if (type.Option || type.Result || type.Enum || type.OwningEnum) covered = Variant(type, subject);
+            else
+            {
+                string? literal = type == Bool ? Take("true") ? "true" : Take("false") ? "false" : null :
+                    ReadInteger(Take("-"), out string? number) ? number : null;
+                if (literal is null) throw Error("TYPE", "pattern does not match " + DescribeType(type));
+                tests.Add($"{subject} == {literal}");
+                covered = new ArmShape(literal);
             }
             bool guarded = Take("when") || Take("if");
             if (guarded)
@@ -827,7 +889,8 @@ public static partial class OresStructuredParser
             }
             // A guarded arm may not run, so it covers nothing.
             if (covered is null) coverage.Default = true;
-            else if (coverage.Seen.Contains(covered) || !guarded && !coverage.Seen.Add(covered)) throw Error("DUPLICATE", "match arm " + covered);
+            else if (Covered(type, coverage.Before, covered)) throw Error("DUPLICATE", "match arm " + covered.Case);
+            else if (!guarded) coverage.Before.Add(covered);
             indexObserver?.ArmBody(index);
             Expect("->");
             indexObserver?.Arm(-1);
@@ -836,9 +899,7 @@ public static partial class OresStructuredParser
 
         private void RequireExhaustive(NominalType type, MatchCoverage coverage)
         {
-            bool named = type.Enum || type.OwningEnum;
-            if (!coverage.Default && !(named && coverage.Seen.Count == EnumOf(type).Variants.Count ||
-                !named && type != Int && coverage.Seen.Count == 2))
+            if (!coverage.Default && !Covers(type, coverage.Before))
                 throw Error("EXHAUSTIVE", "match must cover every value or end with `on _`");
         }
 
