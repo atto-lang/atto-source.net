@@ -35,9 +35,15 @@ fnc inner(): int {
   return try try risky(3) catch (e) 5 finally check(1); end + 1 catch (e) e.message == "from finally" ? 7 : 8 end;
 }
 fnc told(int which, int n): String {
-  return try to_string(which eq 1 ? given(n) : which eq 2 ? both(n) : list(n)) catch (e) e.message end;
+  return try
+    let int v = 0;
+    if which eq 1 do set v <- given(n); elif which eq 2 do set v <- both(n); else do set v <- list(n); fi
+    to_string(v)
+  catch (e)
+    e.message
+  end;
 }
-pub fnc main(): int {
+pub susp fnc main(): int {
   stdio.println(told(1, 0) + ", " + told(1, 1));
   stdio.println(told(2, 0) + ", " + told(2, 1));
   stdio.println(told(3, 0) + ", " + told(3, 1));
