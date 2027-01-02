@@ -9,3 +9,11 @@ contracts/** text eol=lf
 
 # Reviewed actor emitter golden is canonical LF on every host.
 verification/Ores.Net.Tests/GeneratedMessageCounterActor.g.cs text eol=lf
+
+# FiniteOntologyCertificateTests checks the SHA-256 of this corpus.
+verification/Ores.Net.Tests/js-trace-corpus-v1.txt text eol=lf
+
+# Tests compare these with freshly generated C#, which has LF on every host.
+verification/fixtures/event-sourced-actor-v1/*.g.cs text eol=lf
+verification/fixtures/owned-generics-v1/*.g.cs text eol=lf
+verification/fixtures/owned-inverted-v1/*.g.cs text eol=lf

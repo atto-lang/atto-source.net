@@ -99,6 +99,12 @@ public static partial class OresStructuredParser
             _ = Ores.Net.Runtime.SourceWorkersPolicy.ChildLimit();
             sourceScopes = SplitModules(units);
             if (NeedsSharedMembers(units, sourceScopes)) sourceScopes = SplitModules(units = [.. units, .. SharedMemberUnits]);
+            // Some passes read the same units again.
+            if (NeedsPairs(sourceScopes) && !units.Any(unit => unit.Identity == PairUnitIdentity))
+            {
+                units = [.. units, PairUnit];
+                sourceScopes = [.. sourceScopes, new SourceScope(PairUnit, sourceScopes.Length, LexOwnedNominal(PairUnit.Source))];
+            }
             sourceUnits = units;
             sourceByIdentity = sourceScopes.ToDictionary(scope => scope.Unit.Identity, StringComparer.Ordinal);
             entryScope = sourceScopes.Single(scope => scope.Unit.Entry);
@@ -1443,7 +1449,8 @@ public static partial class OresStructuredParser
             InferKeptParameters(allowLibrary);
             Prepare(allowLibrary);
             EmitProgram();
-            return output.ToString();
+            // The same text on every host: AppendLine and raw strings follow Windows line endings.
+            return output.Replace("\r\n", "\n").ToString();
         }
 
         // Everything that has to be known before a body is read.
@@ -1988,7 +1995,8 @@ public static partial class OresStructuredParser
                 throw Error("RETURN", "callable requires its declared terminal return");
             if (startsTasks && asyncMethod && declaration.Suspend && (declaration.ActorKey is null || InMailActor) && !HandsOutFutures(declaration))
             {
-                (string before, string after) = OwnTasks("__task_scope");
+                (string before, string after) = OwnTasks("__task_scope",
+                    main: declaration is { Name: "main", Owner: null, ActorKey: null } && declaration.Unit == entryScope.Unit.Identity);
                 output.Insert(scopeOutput, before).Append(after);
             }
             Line(1, "}");
@@ -2300,6 +2308,13 @@ public static partial class OresStructuredParser
                     try { returns = IfStatement(indentation); }
                     finally { localActorInitConditionalDepth--; }
                 }
+                else if (AtNegatedIf())
+                {
+                    index++;
+                    localActorInitConditionalDepth++;
+                    try { returns = IfStatement(indentation, negated: true); }
+                    finally { localActorInitConditionalDepth--; }
+                }
                 else if (Current.Text == "defer" || SuspendWord(Current.Text) && tokens[index + 1].Text == "defer")
                     returns = DeferStatement(indentation, terminators);
                 else if (Current.Text == "task" && tokens[index + 1].Text == "scope")
@@ -2311,6 +2326,15 @@ public static partial class OresStructuredParser
                         Value child = ReadSourceTask(discard: true);
                         Take(";");
                         Line(indentation, $"_ = {child.Code};");
+                        continue;
+                    }
+                    if (Current.Text == "if" || AtNegatedIf())
+                    {
+                        bool negated = Current.Text != "if";
+                        index++;
+                        localActorInitConditionalDepth++;
+                        try { returns = IfStatement(indentation, negated, prefixDo: true); }
+                        finally { localActorInitConditionalDepth--; }
                         continue;
                     }
                     Expect("match");
@@ -2581,17 +2605,25 @@ public static partial class OresStructuredParser
             initializedFields.UnionWith(fields);
         }
 
-        private bool IfStatement(int indentation)
+        private bool AtNegatedIf() => Current.Text is "ifnot" or "unless" &&
+            tokens[index + 1].Text is not ("." or "," or ")" or ";" or "=" or "(" or "[" or "<-");
+
+        /// <summary>
+        /// A statement `if`. Braces end it on their own; the keyword forms `if c do ... fi` and
+        /// `do if c then ... fi` end at `fi`.
+        /// </summary>
+        private bool IfStatement(int indentation, bool negated = false, bool prefixDo = false)
         {
             Value condition = Expression();
             RequireType(condition, Bool);
             // `if ready; do` and `if ready do` mean the same.
-            bool braced = !Take(";") && Take("{");
-            if (!braced && !Take("do")) Expect("then");
+            bool braced = !prefixDo && !Take(";") && Take("{");
+            bool suffixDo = !braced && !prefixDo && Take("do");
+            if (!braced && !suffixDo) Expect("then");
             var fieldsBefore = new HashSet<string>(initializedFields, StringComparer.Ordinal);
             Dictionary<Binding, BindingLiveness> before = LiveBindings();
             borrowObserver?.IfStart();
-            Line(indentation, $"if ({condition.Code})");
+            Line(indentation, negated ? $"if (!({condition.Code}))" : $"if ({condition.Code})");
             Line(indentation, "{");
             var initializedBefore = new HashSet<string>(localActorInitialized, StringComparer.Ordinal);
             scopes.Add(new Dictionary<string, Binding>(StringComparer.Ordinal));
@@ -2613,12 +2645,15 @@ public static partial class OresStructuredParser
             {
                 Line(indentation, "else");
                 Line(indentation, "{");
-                falseReturns = IfStatement(indentation + 1);
+                falseReturns = IfStatement(indentation + 1, prefixDo: prefixDo);
                 Line(indentation, "}");
             }
             else if (Take("else"))
             {
                 if (braced) Expect("{");
+                // `else do if` starts a nested statement; any other `else do` is one marker.
+                else if (suffixDo && Current.Text == "do" && tokens[index + 1].Text is
+                    not ("if" or "ifnot" or "unless" or "match" or "task")) index++;
                 Line(indentation, "else");
                 Line(indentation, "{");
                 scopes.Add(new Dictionary<string, Binding>(StringComparer.Ordinal));
@@ -2648,6 +2683,12 @@ public static partial class OresStructuredParser
 
         private string LocalDeclaration()
         {
+            var (type, local, value) = LocalParts();
+            return $"{type} {local} = {value}";
+        }
+
+        private (string Type, string Local, string Value) LocalParts()
+        {
             bool mutable = Take("let");
             bool val = !mutable && Take("val");
             if (!mutable && !val) Expect("const");
@@ -2671,11 +2712,12 @@ public static partial class OresStructuredParser
                 name = Name();
                 if (Take(":") || Take("as")) annotation = ReadType();
             }
-            bool arrow = Take("<-");
-            if (!arrow) Expect("=");
+            bool arrow = Take("<-"), pair = annotation is null && Current.Text == PairArrow;
+            if (!arrow && !pair) Expect("=");
             // `val pending = later(1);` keeps the call for a later `await`.
-            if (!arrow && annotation is null or { Future: true }) keptCallAt = index;
-            Value value = arrow ? ArrowValue(annotation) : Expression(expected: annotation);
+            if (!arrow && !pair && annotation is null or { Future: true }) keptCallAt = index;
+            // `const x := 5;` is `const x = x := 5;`.
+            Value value = arrow ? ArrowValue(annotation) : pair ? PairValue($"\"{name}\"", null) : Expression(expected: annotation);
             if (annotation is not null) value = TaskReceipt(value, annotation);
             RequireRetainableValue(value);
             NominalType type = annotation ?? value.Type;
@@ -2711,11 +2753,11 @@ public static partial class OresStructuredParser
                 Loan held = ReturnedOrLexicalLoan(value, value.Binding!, false);
                 held.Borrower = local;
                 local.Borrow(held);
-                return $"{TypeCode(type)} {local.Code} = {value.Code}";
+                return (TypeCode(type), local.Code, value.Code);
             }
             Loan? loan = borrowed && value.Binding is { } root ? ReturnedOrLexicalLoan(value, root, writable) : null;
             Binding binding = Bind(name, type, owner, mutable, writable, loan, value.ResponseFuture, value.ReportOwner);
-            return $"{TypeCode(type)} {binding.Code} = {value.Code}";
+            return (TypeCode(type), binding.Code, value.Code);
         }
 
         /// <summary>`set a &lt;- b`, and the older `a = b` without `set`. An arrow always needs `set`.</summary>
@@ -2909,6 +2951,7 @@ public static partial class OresStructuredParser
             bool kept = precedence == 0 && keptCallAt == index;
             try
             {
+                if (precedence == 0 && AtPair) return PairLiteral(expected);
                 Value left = Prefix(argumentMode, awaitOperand);
                 EnsureReadable(left);
                 while (OperatorPriority(NominalOperator()) is int priority && priority > precedence)
@@ -3397,6 +3440,7 @@ public static partial class OresStructuredParser
                 return new Value(new NominalType(method.Owner), Access.Borrow, "this", selfBinding,
                     method.MutableReceiver);
             }
+            if (AtPairFactory) return PairFactory();
             string identifier = QualifierOrName();
             if (Current.Text == "{" && !scopes.Any(scope => scope.ContainsKey(identifier)) && classes.ContainsKey(currentScope.Canonical(identifier)))
                 return StructLiteral(currentScope.Canonical(identifier));

@@ -1,6 +1,6 @@
 import module dag from "atto.core/dag";
 
-// Order of work for a graph from core/dag.
+// Order of work for a graph from core.dag.
 define module dag_plan as
   // A new version of the graph in which one slot reads other inputs.
   pub fnc replace_inputs(Array<int> rows, int slot, int inputs): Result<Array<int>, String> {

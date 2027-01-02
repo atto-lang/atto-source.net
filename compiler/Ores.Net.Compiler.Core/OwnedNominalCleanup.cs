@@ -225,8 +225,8 @@ public static partial class OresStructuredParser
         }
 
         // The body of something that starts tasks. Unfinished ones are cancelled at its end.
-        private static (string Before, string After) OwnTasks(string name) => (
-            $"var {name} = SourceHttpEnvironment.OpenTaskScope();\ntry {{\n",
+        private static (string Before, string After) OwnTasks(string name, bool main = false) => (
+            $"var {name} = SourceHttpEnvironment.{(main ? "OpenMainScope" : "OpenTaskScope")}();\ntry {{\n",
             $"}} catch (Exception exit_{name}) when ({name}.Note(exit_{name})) {{ throw; }}\nfinally {{ await {name}.DisposeAsync(); }}\n");
     }
 }
