@@ -18,7 +18,7 @@ fnc taken(rebind Outer o): int {
 }
 fnc size(Option<Box> o): int { return match o over on Some(b) -> b.n, on None -> 0 end; }
 pub fnc main(): int {
-  let Outer o = new Outer(10);
+  val Outer o = new Outer(10);
   do match take! o.step.item over on Some(b) -> { stdio.println(to_string(keep(take! b))); } on None -> { return 1; } end
   val Option<Box> left = take! o.other.item;
   stdio.println(to_string(size(left)));
