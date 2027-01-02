@@ -58,10 +58,12 @@ public static partial class OresStructuredParser
             "host_fs.read_text" => new("std/fs", "SourceHttpEnvironment.ReadTextAsync", Text, true, new Parameter("path", Text, ParameterMode.Value)),
             "host_fs.write_text" => new("std/fs", "SourceHttpEnvironment.WriteTextAsync", Void, true,
                 new Parameter("path", Text, ParameterMode.Value), new Parameter("text", Text, ParameterMode.Value)),
+            "env.get" => new("std/env", "GuestEnvironment.Get", new NominalType("Option", Text), false, new Parameter("name", Text, ParameterMode.Value)),
+            "env.has" => new("std/env", "Ores.Net.Runtime.Http.SourceProcessLaunch.HasEnvironment", Bool, false, new Parameter("name", Text, ParameterMode.Value)),
             _ => null,
         };
 
-        private bool AtHostOperation(string identifier) => identifier is "host_fs" && Current.Text == "." &&
+        private bool AtHostOperation(string identifier) => identifier is "host_fs" or "env" && Current.Text == "." &&
             !currentScope.Imports.ContainsKey(identifier) && !scopes.Any(names => names.ContainsKey(identifier));
 
         private Value HostOperationCall(string module)
@@ -73,7 +75,7 @@ public static partial class OresStructuredParser
                 throw Error("EFFECT", $"E_HOST_OPERATION: only atto.{operation.Library} can call {name}, so import that file");
             if (inStateGuard || operation.Suspends && !method!.Suspend) throw Error("EFFECT", name + " requires a suspending callable");
             string code = $"{operation.Code}({Arguments(operation.Parameters)})";
-            if (!operation.Suspends) return new Value(operation.Result, Access.Value, code);
+            if (!operation.Suspends) return new Value(operation.Result, operation.Result.Owned ? Access.Owned : Access.Value, code, Writable: operation.Result.Owned);
             var type = new NominalType("Future", operation.Result);
             return new Value(type, Access.Owned, operation.Result.Void ? code : FutureExpression(operation.Result, code), Writable: true,
                 StartedCall: true, ReportOwner: borrowObserver?.InitializeTemporary(type, Current.Offset) ?? 0);
@@ -321,6 +323,14 @@ public static partial class OresStructuredParser
             }
             throw Error("SYNTAX", "unterminated selection");
         }
+
+        private void EmitEnvironmentCoreTypes() => output.AppendLine("""
+            internal static class GuestEnvironment
+            {
+                internal static GuestOption<string> Get(string name) =>
+                    Ores.Net.Runtime.Http.SourceProcessLaunch.ReadEnvironment(name) is { } text ? GuestOption<string>.Some(text) : GuestOption<string>.None();
+            }
+            """);
 
         private void EmitProcessCoreTypes()
         {
