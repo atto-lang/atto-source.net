@@ -1,12 +1,6 @@
 name: Supervisor terminal host reservation
 on:
-  pull_request:
-    paths:
-      - 'runtime/Ores.Net.Runtime/**'
-      - 'verification/Ores.Net.Tests/**'
-      - 'verification/Ores.Net.ActorAwaitProbe/**'
-      - 'compiler/**'
-      - '.github/workflows/supervisor-terminal-host.yml'
+  workflow_call: # from other-systems-nightly.yml
   workflow_dispatch:
 permissions:
   contents: read

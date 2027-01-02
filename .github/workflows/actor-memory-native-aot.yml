@@ -1,13 +1,6 @@
 name: Actor memory runtime and NativeAOT
 on:
-  pull_request:
-    paths:
-      - 'runtime/Ores.Net.Runtime/**'
-      - 'compiler/Ores.Net.Compiler.Core/**'
-      - 'verification/Ores.Net.Tests/**'
-      - 'verification/Ores.Net.ActorMemoryProbe/**'
-      - 'scripts/test-actor-io-host.sh'
-      - '.github/workflows/actor-memory-native-aot.yml'
+  workflow_call: # from other-systems-nightly.yml
   workflow_dispatch:
 permissions:
   contents: read

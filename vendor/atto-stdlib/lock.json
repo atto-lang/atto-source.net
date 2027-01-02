@@ -1,8 +1,8 @@
 {
   "version": 1,
   "upstream": {
-    "commit": "3c716b366eaa0ed6be6ce5711299d02636eb1f17",
-    "tree": "a2bb9e5c077d255c1799520f995c0bb6a4197d5e"
+    "commit": "126e079ff634f2f312c1483abc54b64e29d5da60",
+    "tree": "8a6d8c7a1ec1ef27f8a647668a2a1e937ef8ff9f"
   },
   "units": [
     {
@@ -482,8 +482,8 @@
     {
       "source": "stdlib/core/distributed/delivery.atto",
       "output": "stdlib/core/distributed/delivery.atto",
-      "source_sha256": "55ea068691fb017a0323bd35f507d3fec72f6f1e510a76ceee472f260ec1eaaf",
-      "output_sha256": "55ea068691fb017a0323bd35f507d3fec72f6f1e510a76ceee472f260ec1eaaf"
+      "source_sha256": "e6f91dc618c898bc7e96e420b698b7506bb559702be75269fb0c8336bae6c4ec",
+      "output_sha256": "e6f91dc618c898bc7e96e420b698b7506bb559702be75269fb0c8336bae6c4ec"
     },
     {
       "source": "stdlib/core/error.atto",

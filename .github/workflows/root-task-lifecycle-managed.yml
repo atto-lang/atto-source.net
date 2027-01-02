@@ -1,22 +1,7 @@
 name: Root task lifecycle and managed fallback
 
 on:
-  pull_request:
-    paths:
-      - 'compiler/**'
-      - 'runtime/Ores.Net.Runtime/**'
-      - 'host/**'
-      - 'ci/test-task-inline-cil.sh'
-      - 'ci/test-guest-result-*.sh'
-      - 'ci/test-root-task-forward-port.sh'
-      - 'ci/test-root-task-lifecycle.sh'
-      - 'verification/RootTaskLifecycle/**'
-      - 'verification/Ores.Net.Tests/RootTaskI64Tests.cs'
-      - 'verification/assert-macos-native-release.sh'
-      - 'verification/assert-native-pe.ps1'
-      - 'verification/assert-native-release.ps1'
-      - 'examples/task-i64-select.atto'
-      - '.github/workflows/root-task-lifecycle-managed.yml'
+  workflow_call: # from other-systems-nightly.yml
   workflow_dispatch:
 
 permissions:

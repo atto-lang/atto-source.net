@@ -1,13 +1,7 @@
 name: Guest Result, trap and checked arithmetic
 
 on:
-  pull_request:
-    paths:
-      - 'compiler/**'
-      - 'runtime/Ores.Net.Runtime/**'
-      - 'ci/test-guest-result*.sh'
-      - 'tests/fixtures/guest-result-cil/**'
-      - '.github/workflows/guest-result-cil.yml'
+  workflow_call: # from other-systems-nightly.yml
   workflow_dispatch:
 
 permissions:
