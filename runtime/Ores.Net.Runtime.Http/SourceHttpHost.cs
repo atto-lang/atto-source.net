@@ -770,7 +770,7 @@ public sealed class SourceHttpEnvironment
         lock (environment._mailActors)
         {
             if (Volatile.Read(ref environment._stopping) != 0) throw new OperationCanceledException("Source root stopped");
-            environment._mailActors.RemoveAll(child => environment.RetiredChild(child.Done));
+            environment._mailActors.RemoveAll(child => environment.RetiredChild(child.Retirement));
             try
             {
                 long id = ++environment._nextMailActor;
@@ -956,7 +956,7 @@ public sealed class SourceHttpEnvironment
                 await Task.WhenAny(actor.Done);
             }
             await Task.WhenAll(actors.Select(actor => actor.Done).Concat(stages.Select(stage => stage.GetDone()))
-                .Concat(mailActors.Select(actor => actor.Done)));
+                .Concat(mailActors.Select(actor => actor.Retirement)));
         }
         finally
         {

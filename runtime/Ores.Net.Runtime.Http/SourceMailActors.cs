@@ -289,7 +289,9 @@ public sealed partial class SourceMailActorRef
                 if (_detached) return 3;
                 if (_target._incarnation != Incarnation) return 4;
                 if (!_target.Done.IsCompleted) return 0;
-                return _target.Done.IsCompletedSuccessfully ? 1 : 2;
+                if (_target.Done.IsCompletedSuccessfully) return 1;
+                if (_target._configured) _target._observedFailure = true;
+                return 2;
             }
         }
 
@@ -575,6 +577,10 @@ public sealed partial class SourceMailActorRef
     public Task GetDone() => SourceHttpEnvironment.UntilStopped(_done.Task);
     internal Task Ready => _ready.Task;
     internal Task Done => _done.Task;
+    private volatile bool _observedFailure;
+    // Direct joins retain the original exception. Retirement need not report a
+    // supervised failure again after a watch has read the terminal reason.
+    internal Task Retirement => _observedFailure && Done.IsFaulted ? Task.CompletedTask : Done;
 
     public SourceOperation<SourceSendAck, SourceSendError> Send<T>(T message) where T : notnull => Admit(message);
 
@@ -1318,7 +1324,7 @@ public sealed partial class SourceMailActorRef
         }
         Interlocked.Increment(ref _faults);
         long now = System.Diagnostics.Stopwatch.GetTimestamp();
-        while (_failures.TryPeek(out long oldest) && now - oldest > _restartWindow) _failures.Dequeue();
+        while (_failures.TryPeek(out long oldest) && now - oldest >= _restartWindow) _failures.Dequeue();
         _failures.Enqueue(now);
         if (_failures.Count > _restartLimit || _interrupted) _failure = failure;
         lock (_gate) RetireAlarms();
