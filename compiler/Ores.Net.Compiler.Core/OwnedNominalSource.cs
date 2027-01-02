@@ -3003,6 +3003,10 @@ public static partial class OresStructuredParser
             int valueStart = index;
             Value value = arrow ? ArrowValue(place.Type, place) : Expression(expected: place.Type);
             indexObserver?.Assign(head, placeStart, placeEnd, valueStart, index, keeps: compound is not null, moves: false);
+            // The value is computed before the field is written, so it may have moved the object.
+            if (place.Path.Length != 0 && place.Binding is { } written && (!written.Live
+                    || written.MovedProjections.Any(path => place.Path.StartsWith(path + ".", StringComparison.Ordinal))))
+                throw Error("MOVED", $"the new value moved `{written.Name}`, so its field cannot be set");
             if (arrow && value.Mode == Access.Borrow && place.Type.Owned && !PlainSum(place.Type))
             {
                 if (place.Path.Length != 0)
