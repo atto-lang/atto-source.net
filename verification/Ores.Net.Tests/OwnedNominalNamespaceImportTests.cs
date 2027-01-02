@@ -71,6 +71,25 @@ internal static class OwnedNominalNamespaceImportTests
             Refuse("import namespace gone from \"./units/gone.atto\"; pub fnc main(): int { return 1; }", "");
             Refuse("import namespace up from \"../outside.atto\"; pub fnc main(): int { return 1; }", "");
             Refuse("import namespace lib as from \"./units/lib.atto\"; pub fnc main(): int { return 1; }", "");
+
+            // Each file has its own declaration scope, even in one package folder.
+            // Names can repeat and only explicit imports expose public declarations.
+            const string FileScope = "use file namespace; ";
+            const string Both = FileScope + "import ns left from './left.atto'; import ns right from './right.atto'; ";
+            File.WriteAllText(Path.Combine(folder, "left.atto"),
+                FileScope + "fnc hidden(): int { return 20; } pub fnc answer(): int { return hidden(); }");
+            File.WriteAllText(Path.Combine(folder, "right.atto"),
+                FileScope + "fnc hidden(): int { return 22; } pub fnc answer(): int { return hidden(); }");
+            if (Compile(Both + "pub fnc main(): int { return left.answer() + right.answer(); }").Length != 0)
+                accepted++;
+            Refuse(Both + "pub fnc main(): int { return left.hidden(); }", "NET_NOMINAL_VISIBILITY");
+            Refuse(Both + "pub fnc main(): int { return answer(); }", "NET_NOMINAL_");
+            const string Main = "pub fnc main(): int { return 42; }";
+            Refuse("use file namespace extra; " + Main, "Expected ';'");
+            Refuse("use file; " + Main, "Expected 'namespace'");
+            Refuse(FileScope + FileScope + Main, "NET_NOMINAL");
+            Refuse(FileScope + "use namespace other; " + Main, "NET_NOMINAL");
+            Refuse(Main + FileScope, "NET_NOMINAL");
         }
         finally { Directory.Delete(folder, recursive: true); }
         if (failures.Count != 0) throw new Exception(string.Join("\n---\n", failures));
