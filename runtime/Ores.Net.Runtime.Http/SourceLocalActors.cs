@@ -148,7 +148,7 @@ public sealed class SourceLocalActorRef
 
     internal static async Task<SourceLocalActorRef> SpawnAsync(ActorRuntime runtime, HostContinuationScheduler scheduler,
         ActorKind kind, SourceActorRequestContract[] contracts, Func<SourceLocalActorContext, SourceLocalActorBehavior> factory,
-        ActorRuntime.ActorWorkersSupervisor? workers = null, int mailboxCapacity = 0, bool conversation = false)
+        ActorRuntime.ActorWorkersSupervisor? workers = null, int mailboxCapacity = 0, bool conversation = false, bool nested = false)
     {
         if (contracts.Length is < 1 or > 32 || contracts.Select(contract => contract.Request).Distinct().Count() != contracts.Length)
             throw new ArgumentException("Invalid nominal actor request contract");
@@ -156,7 +156,8 @@ public sealed class SourceLocalActorRef
             throw new InvalidOperationException("E_SPAWN_POLICY: source request mailbox capacity exceeds its bounded profile");
         var actor = new SourceLocalActorRef(runtime, contracts, factory,
             mailboxCapacity == 0 ? MaximumRequests : Math.Min(MaximumRequests, mailboxCapacity + 1)) { _conversation = conversation };
-        actor._actor = workers is not null ? runtime.SpawnUnderWorkers(workers, kind, actor.Receive, mailboxCapacity)
+        actor._actor = nested ? runtime.SpawnFromTurn(workers, kind, actor.Receive, mailboxMessages: mailboxCapacity)
+            : workers is not null ? runtime.SpawnUnderWorkers(workers, kind, actor.Receive, mailboxCapacity)
             : mailboxCapacity != 0 ? runtime.SpawnWithMailboxLimit(kind, actor.Receive, mailboxCapacity)
             : runtime.Spawn(kind, actor.Receive);
         Task retirement = runtime.ObserveTermination(actor._actor);
