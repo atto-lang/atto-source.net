@@ -1,6 +1,7 @@
 name: Shared signed i64 abstract parity
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'verification/formal/signed-i64-parity.smt2'
       - '.github/workflows/signed-i64-parity.yml'

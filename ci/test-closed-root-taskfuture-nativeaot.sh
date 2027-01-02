@@ -21,11 +21,11 @@ channel_source="$root/examples/task-i64-channel.atto"
 rendezvous_source="$root/examples/task-i64-rendezvous.atto"
 [[ ! -L "$rendezvous_source" && "$(git hash-object --no-filters "$rendezvous_source")" == "0364f80b630f17d9ca5759c1454429db366fb824" ]]
 channel_futures_source="$root/examples/task-i64-channel-futures.atto"
-[[ ! -L "$channel_futures_source" && "$(git hash-object --no-filters "$channel_futures_source")" == "5dbe349f3a4636d372bec6885935a27b607250d5" ]]
+[[ ! -L "$channel_futures_source" && "$(git hash-object --no-filters "$channel_futures_source")" == "59385fa18f5c5613c65275796aaebc8e3e849488" ]]
 select_source="$root/examples/task-i64-select.atto"
 [[ ! -L "$select_source" && "$(git hash-object --no-filters "$select_source")" == "c60aa90aafc748650993d303550fff606c3cd7df" ]]
 critical_source="$root/examples/task-i64-critical.atto"
-[[ ! -L "$critical_source" && "$(git hash-object --no-filters "$critical_source")" == "b343c1f0697316c5b70d0cdfd73f5c2bd6284150" ]]
+[[ ! -L "$critical_source" && "$(git hash-object --no-filters "$critical_source")" == "83f5de38e212a48d520df1a7a8d181a78057d2b8" ]]
 iterator_source="$root/examples/async-iterator-i64.atto"
 [[ ! -L "$iterator_source" && "$(git hash-object --no-filters "$iterator_source")" == "64bd9e0c76a2ac279fe4554a8a68809f22bbb7fa" ]]
 exhaustion_source="$root/examples/async-iterator-i64-exhaustion.atto"

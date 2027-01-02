@@ -24,6 +24,11 @@ pub fnc main(): int {
 An instance of such a class has no state, so a method becomes a static helper and
 no receiver is passed. An instance can only be used to call its methods.
 
+For a class with fields, use owned nominal programs (`emit-owned-nominal-csharp`, or
+`scripts/run-nominal-main.sh` to build and run one). There `(mut self: X)`, `(mut X self)`
+and `(X)` may write the fields, `(self: X)` and `(X self)` may not, and the method may come
+before its class.
+
 Not lowered, and rejected: a class with a body, a `mut` receiver, actors, generic
 or `trap` methods, files that also declare modules, a call statement that
 ignores a value, and a `void` call inside a `::` body. `check` and `compile` accept void calls but not these methods.

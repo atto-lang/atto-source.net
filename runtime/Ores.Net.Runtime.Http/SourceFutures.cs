@@ -41,6 +41,25 @@ public static class SourceFutures
     public static SourceVoidReady MapVoid<T>(SourceTaskReady<T> future, bool copies, Action<T> use) =>
         new(Map(future, copies, value => { use(value); return true; }));
 
+    /// <summary>A new Future that ends as the one that <paramref name="next"/> returns.</summary>
+    public static SourceTaskReady<TResult> FlatMap<T, TResult>(SourceTaskReady<T> future, bool copies, Func<T, SourceTaskReady<TResult>> next)
+    {
+        Task<T> task = future.Watch(copies);
+        return SourceHttpEnvironment.StartPending(async token => await next(await task.WaitAsync(token)).Watch(copies: false).WaitAsync(token));
+    }
+
+    public static SourceVoidReady FlatMapVoid<T>(SourceTaskReady<T> future, bool copies, Func<T, SourceVoidReady> next)
+    {
+        Task<T> task = future.Watch(copies);
+        return new(SourceHttpEnvironment.StartPending(async token => await Returned(next(await task.WaitAsync(token)).Watch()).WaitAsync(token)));
+    }
+
+    // Only the runtime makes one, so an error that merely says so is not a cancellation.
+    private sealed class Cancelled() : GuestError("Cancelled", "cancelled");
+
+    /// <summary>`outcome == Err(#cancelled)`.</summary>
+    public static bool IsCancelled(GuestError error) => error is Cancelled;
+
     private static SourceTaskReady<TResult> Settle<T, TResult>(Task<T> task, Func<T, TResult> ok, Func<GuestError, TResult> error) =>
         SourceHttpEnvironment.StartPending(async token =>
         {
@@ -48,7 +67,7 @@ public static class SourceFutures
             try { value = await task.WaitAsync(token); }
             catch (GuestThrowSignal failure) { return error(failure.Error); }
             // Only the end of the input is a value, not the end of whoever waits here.
-            catch (OperationCanceledException) when (task.IsCanceled) { return error(new GuestError("Cancelled", "cancelled")); }
+            catch (OperationCanceledException) when (task.IsCanceled) { return error(new Cancelled()); }
             return ok(value);
         });
 

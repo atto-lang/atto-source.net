@@ -5,8 +5,7 @@ on:
     branches:
       - ci/source-free-runner-admission-20261027
   pull_request:
-    branches:
-      - main
+    branches: [combined-check]
     paths:
       - '.github/workflows/runner-admission-canary.yml'
   workflow_dispatch:

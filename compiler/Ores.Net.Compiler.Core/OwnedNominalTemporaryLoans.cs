@@ -18,9 +18,11 @@ public static partial class OresStructuredParser
         private bool HasManagedTemporaryStorage(NominalType type, HashSet<NominalType> path)
         {
             if (type.Copy || type.Void || type.Function || type == BytesType || type == ErrorValue || type.Inverted) return true;
-            if (!path.Add(type)) return false;
+            // An enum can contain itself; its other fields decide.
+            if (!path.Add(type)) return type.OwningEnum;
             try
             {
+                if (type.OwningEnum) return EnumFields(type).All(field => HasManagedTemporaryStorage(field, path));
                 // The task scope, not the receipt, ends what a Future waits for.
                 if (type.Name == "Future") return HasManagedTemporaryStorage(type.Argument!, path);
                 // Closed CLR storage: no socket, provider lease or opaque external destructor may escape temporary cleanup.

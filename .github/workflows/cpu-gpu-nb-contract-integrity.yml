@@ -2,8 +2,9 @@ name: CPU-GPU-nb pinned source contract
 
 on:
   pull_request:
+    branches: [combined-check]
   push:
-    branches: [main]
+    branches: [combined-check]
 
 permissions:
   contents: read

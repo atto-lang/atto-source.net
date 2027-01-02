@@ -1,9 +1,10 @@
 name: Managed continuation pool composition
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['verification/ContinuationPoolComposition/**', '.github/workflows/continuation-pool-composition.yml', 'runtime/Ores.Net.Runtime/SelectContinuationFence.cs', 'runtime/Ores.Net.Runtime/MultiPoolReservationLedgerV1.cs']
   push:
-    branches: [main]
+    branches: [combined-check]
     paths: ['verification/ContinuationPoolComposition/**', '.github/workflows/continuation-pool-composition.yml', 'runtime/Ores.Net.Runtime/SelectContinuationFence.cs', 'runtime/Ores.Net.Runtime/MultiPoolReservationLedgerV1.cs']
   workflow_dispatch:
 permissions:

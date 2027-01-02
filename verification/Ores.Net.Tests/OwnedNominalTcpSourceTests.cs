@@ -88,6 +88,23 @@ internal static class OwnedNominalTcpSourceTests
                 return 0;
             }
             """, "NET_NOMINAL_OWNERSHIP");
+        // Reading or writing changes the socket, so the parameter needs `mut`
+        // (atto-spec decisions/2027-01-01-socket-reads-need-mut.md).
+        foreach ((string type, string operation) in new[]
+        {
+            ("NioConnection", "val value = await socket.read_owned_bytes_async(16);\n    value.close();"),
+            ("NioConnection", "await socket.write_owned_bytes_async(Bytes.from_list([1]));"),
+            ("NioReader", "val value = await socket.read_owned_bytes_async(16);\n    value.close();"),
+            ("NioWriter", "await socket.write_owned_bytes_async(Bytes.from_list([1]));"),
+        })
+        {
+            string Function(string mode) =>
+                $"susp fnc use_socket({mode}{type} socket) -> int {{\n    {operation}\n    return 0;\n}}\n" +
+                "pub fnc main() -> int { return 0; }";
+            OresStructuredParser.EmitOwnedNominalCSharp(Function("mut "));
+            Reject(Function(""), "operation requires a writable referent");
+            Reject(Function("rebind "), "operation requires a writable referent");
+        }
         Reject("""
             pub fnc main() -> int {
                 val value = Bytes.from_list([1, 2]);
@@ -124,6 +141,6 @@ internal static class OwnedNominalTcpSourceTests
         Reject("use namespace example; use namespace another; " + body, "NET_NOMINAL");
         Reject("use namespace example..server; " + body, "Invalid identifier");
         Reject(body + " use namespace misplaced;", "NET_NOMINAL");
-        Console.WriteLine("ATTO_NET_AFFINE_TCP_SOURCE_CHECK_PASS positives=2 negatives=7 namespace_positive=1 namespace_negative=5");
+        Console.WriteLine("ATTO_NET_AFFINE_TCP_SOURCE_CHECK_PASS positives=6 negatives=15 namespace_positive=1 namespace_negative=5");
     }
 }

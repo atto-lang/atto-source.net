@@ -1,6 +1,7 @@
 name: Executable receipt composition contract
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'tests/composed-execution-receipt-v1*.mjs'
       - '.github/workflows/composed-execution-receipt-contract.yml'

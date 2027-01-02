@@ -1,6 +1,7 @@
 name: STOP ticket identity proof
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'formal/StopTicketIdentity.smt2'
       - 'formal/StopLedgerLifecycle.smt2'

@@ -16,7 +16,9 @@ public enum AttoDurableStatusV1
     Stopped,
     /// <summary>The shard has no message to run.</summary>
     Idle,
-    Closed
+    Closed,
+    /// <summary>Another process runs the shard; see <see cref="AttoDurableKeyedActorsV1.ShareAsync"/>.</summary>
+    NotOwner
 }
 
 public enum AttoDurableKeyStateV1 { Idle, Active, Stopped }
@@ -88,7 +90,8 @@ public sealed record AttoDurableUpgradeCheckV1(
 /// after which an earlier owner can save nothing. <see cref="Move"/> lets the
 /// running message finish; <see cref="TakeOver"/> does not wait. Several tables,
 /// also in different processes, may share a store: it keeps them from both
-/// writing a key, but which of them should own it is up to the host.</para>
+/// writing a key. Which of them should own it is up to the host, or to
+/// <see cref="ShareAsync"/> if the table was made with a process name.</para>
 ///
 /// <para><b>Replies</b> reach the sink in order per key, <em>at least once</em>.
 /// A crash between delivery and its receipt delivers the reply again with the
@@ -113,10 +116,9 @@ public sealed record AttoDurableUpgradeCheckV1(
 /// other's state and receive the same messages. <see cref="AddNode"/> and
 /// <see cref="RemoveNode"/> change the versions of a running table.</para>
 ///
-/// <para>Not provided: resources or children held between messages, and choosing
-/// owners. Host use only.</para>
+/// <para>Not provided: resources or children held between messages. Host use only.</para>
 /// </summary>
-public sealed class AttoDurableKeyedActorsV1 : IDisposable
+public sealed partial class AttoDurableKeyedActorsV1 : IDisposable
 {
     private static readonly TimeSpan DefaultDrainDeadline = TimeSpan.FromSeconds(30);
     private const int HoldMilliseconds = 1000;
@@ -145,6 +147,8 @@ public sealed class AttoDurableKeyedActorsV1 : IDisposable
         public AttoDurableSnapshotV1? Unstarted = saved.Snapshot;
         public object? Actor;
         public readonly Queue<AttoDurableRecordV1> Pending = new(saved.Inbox);
+        /// <summary>The number of its last turn.</summary>
+        public long Used;
     }
 
     /// <summary>
@@ -159,6 +163,7 @@ public sealed class AttoDurableKeyedActorsV1 : IDisposable
         public readonly long Epoch = epoch;
         public readonly Dictionary<string, Active> Active = new(StringComparer.Ordinal);
         public Active? Running;
+        public long Turns;
         /// <summary>A move found the shard busy. Until this time no new message starts, so the next attempt succeeds.</summary>
         public long HeldUntil;
     }
@@ -174,12 +179,23 @@ public sealed class AttoDurableKeyedActorsV1 : IDisposable
         private readonly HashSet<string> _waiting = new(StringComparer.Ordinal);
 
         public void Schedule(string key) { if (_waiting.Add(key)) _work.Enqueue(key); }
+        /// <summary>This process's hold on the shard, if it shares the shards with others and has this one.</summary>
+        public AttoDurableShardClaimV1? Claim;
+
+        public void Forget() { _work.Clear(); _waiting.Clear(); Stopped.Clear(); }
         public bool TryTake(out string key) => _work.TryDequeue(out key!) && _waiting.Remove(key);
     }
 
     private readonly IAttoDurableActorStoreV1 _store;
     private readonly string _tenant, _domain, _actorType;
     private readonly TimeSpan _drainDeadline;
+    private readonly int _idleKeys;
+    private const long MostBetweenPasses = 3_600_000;
+    private readonly long _remember; // milliseconds, or negative for ever
+    /// <summary>Held by the thread that removes receipts. It guards the two below.</summary>
+    private readonly object _forgetting = new();
+    private AttoDurableReceiptPassV1? _pass;
+    private long _nextPass;
     private readonly Action<string, string, object> _sink;
     private readonly object _membership = new();
     /// <summary>Changed only under <see cref="_membership"/>.</summary>
@@ -191,6 +207,8 @@ public sealed class AttoDurableKeyedActorsV1 : IDisposable
     private readonly bool _waits;
     /// <summary>One of each version that may have saved a key: those of the nodes, and <c>newer</c>.</summary>
     private volatile AttoDurableCodeV1[] _versions = [];
+    /// <summary>The versions whose state schemas the store has descriptions of.</summary>
+    private volatile AttoDurableCodeV1[] _described = [];
     /// <summary>Something was asked of a shard. Set under <see cref="_membership"/>.</summary>
     private volatile bool _used;
     private volatile bool _closed;
@@ -205,9 +223,21 @@ public sealed class AttoDurableKeyedActorsV1 : IDisposable
     /// When going back to an earlier version: the version that ran before, whose
     /// <c>downgrade to</c> block continues the keys it saved.
     /// </param>
+    /// <param name="remember">
+    /// How long a message id is recognized after the message was accepted: 7 days if it is not told, or
+    /// <see cref="Timeout.InfiniteTimeSpan"/>. Repeated later, the message runs again. Its receipt is
+    /// removed by a later dispatch, once it has run and its outputs were delivered.
+    /// </param>
+    /// <param name="share">
+    /// Share the shards with other processes that use the same store. Null if this is the only one.
+    /// </param>
+    /// <param name="idleKeys">
+    /// How many keys without work each shard keeps in memory. Of more, the one that was idle for longest
+    /// is dropped; its next message loads it again, which costs a write.
+    /// </param>
     public AttoDurableKeyedActorsV1(IAttoDurableActorStoreV1 store, string tenant, string domain, string actorType,
         int shardCount, IReadOnlyList<IAttoDurableNodeV1> nodes, Action<string, string, object> sink, TimeSpan? drainDeadline = null,
-        IAttoDurableCodeV1? newer = null)
+        IAttoDurableCodeV1? newer = null, TimeSpan? remember = null, AttoDurableShareV1? share = null, int idleKeys = 256)
     {
         _store = store ?? throw new ArgumentNullException(nameof(store));
         ArgumentException.ThrowIfNullOrWhiteSpace(tenant);
@@ -219,6 +249,11 @@ public sealed class AttoDurableKeyedActorsV1 : IDisposable
         (_tenant, _domain, _actorType) = (tenant, domain, actorType);
         _sink = sink ?? throw new ArgumentNullException(nameof(sink));
         _drainDeadline = drainDeadline ?? DefaultDrainDeadline;
+        ArgumentOutOfRangeException.ThrowIfNegative(idleKeys);
+        _idleKeys = idleKeys;
+        if (remember is { } time && time != Timeout.InfiniteTimeSpan) ArgumentOutOfRangeException.ThrowIfLessThan(time, TimeSpan.FromMilliseconds(1), nameof(remember));
+        _remember = (long)(remember ?? TimeSpan.FromDays(7)).TotalMilliseconds;
+        if (share is not null) _share = Sharing.Of(share, store);
         var initial = new List<Node>();
         foreach (var at in nodes) {
             var node = Add(at);
@@ -333,7 +368,7 @@ public sealed class AttoDurableKeyedActorsV1 : IDisposable
                 if (!rest.Any(node.Code.SameAs)) {
                     var versions = _versions.Where(version => !node.Code.SameAs(version)).ToArray();
                     foreach (var saved in _store.SavedStates(_tenant, _domain, _actorType).Where(saved => saved.Schema == node.Schema))
-                        if (rest.Any(other => !Continues(saved, other, versions)))
+                        if (rest.Any(other => !Continues(Saved(_store, saved.Schema, saved.Sample), other, versions)))
                             return new(AttoDurableStatusV1.Busy, $"{saved.Actors} saved actors still need its downgrade block", saved.Actors);
                     _versions = versions;
                 }
@@ -366,9 +401,11 @@ public sealed class AttoDurableKeyedActorsV1 : IDisposable
             var descriptor = "";
             string? problem;
             try {
-                var fields = AttoDurableBytesV1.DecodeState(saved.Sample);
-                descriptor = AttoDurableBytesV1.Describe(actorType, fields);
-                problem = code.StateProblem(saved.Schema, fields, versions);
+                var state = Saved(store, saved.Schema, saved.Sample);
+                descriptor = AttoDurableBytesV1.Describe(actorType, state.Fields(code));
+                problem = code.StateProblem(state, versions);
+                // One of these actors is read, so that damage shows.
+                if (problem is null) code.Read(state, versions);
             }
             catch (InvalidOperationException unreadable) { problem = unreadable.Message; }
             return new AttoDurableSavedVersionV1(descriptor, saved.Actors, problem);
@@ -394,9 +431,29 @@ public sealed class AttoDurableKeyedActorsV1 : IDisposable
     public AttoDurableUpgradeCheckV1 Check(IAttoDurableCodeV1 version) =>
         Check(_store, _tenant, _domain, _actorType, version, _versions);
 
-    private static bool Continues(AttoDurableSavedStatesV1 saved, AttoDurableCodeV1 version, IReadOnlyList<AttoDurableCodeV1> versions)
+    private AttoDurableActivationV1 Activate(string key)
     {
-        try { return version.StateProblem(saved.Schema, AttoDurableBytesV1.DecodeState(saved.Sample), versions) is null; }
+        Describe();
+        return _share is null ? _store.Activate(At(key))
+            : _shards[ShardOf(key)].Claim is { } claim ? _share.Store.Activate(At(key), claim)
+            : throw new InvalidOperationException("another process has the shard of " + key);
+    }
+
+    /// <summary>Before state of a schema is saved, so that no state lacks its description.</summary>
+    private void Describe()
+    {
+        var versions = _versions;
+        if (_described == versions) return;
+        foreach (var version in versions) _store.DescribeState(version.Schema, version.Descriptor);
+        _described = versions;
+    }
+
+    private static AttoDurableSavedV1 Saved(IAttoDurableActorStoreV1 store, string schema, byte[] state) =>
+        new(schema, state, store.StateDescription(schema));
+
+    private static bool Continues(AttoDurableSavedV1 saved, AttoDurableCodeV1 version, IReadOnlyList<AttoDurableCodeV1> versions)
+    {
+        try { return version.StateProblem(saved, versions) is null; }
         catch (InvalidOperationException) { return false; } // unreadable
     }
 
@@ -449,7 +506,10 @@ public sealed class AttoDurableKeyedActorsV1 : IDisposable
             lock (s) {
                 if (_closed) return AttoDurableStatusV1.Closed;
                 // If another call or another owner was first, its state stands.
-                if (!_store.Exists(At(key))) _store.Bootstrap(At(key), first.Maker.Schema, state);
+                if (!_store.Exists(At(key))) {
+                    Describe();
+                    _store.Bootstrap(At(key), first.Maker.Schema, state);
+                }
                 return Accept(s, key, message);
             }
         }
@@ -464,8 +524,9 @@ public sealed class AttoDurableKeyedActorsV1 : IDisposable
     {
         var fresh = _store.Enqueue(At(key), message);
         // An activation reads the whole stored inbox, so only a live actor is told.
-        if (fresh) s.Tenure.Active.GetValueOrDefault(key)?.Pending.Enqueue(message);
-        if (!s.Stopped.ContainsKey(key)) s.Schedule(key);
+        // With other processes it reads each message from there, as one of theirs may come before this one.
+        if (fresh && _share is null) s.Tenure.Active.GetValueOrDefault(key)?.Pending.Enqueue(message);
+        if (!s.Stopped.ContainsKey(key) && Runs(s)) s.Schedule(key);
         return fresh ? AttoDurableStatusV1.Ok : AttoDurableStatusV1.Duplicate;
     }
 
@@ -499,11 +560,34 @@ public sealed class AttoDurableKeyedActorsV1 : IDisposable
         Use();
         var s = _shards[shard];
         Tenure tenure;
-        lock (s) tenure = s.Tenure;
+        lock (s) {
+            if (!Runs(s)) return new(_closed ? AttoDurableStatusV1.Closed : AttoDurableStatusV1.NotOwner);
+            tenure = s.Tenure;
+        }
         if (Environment.TickCount64 < Volatile.Read(ref tenure.HeldUntil) || !await tenure.Turn.WaitAsync(0).ConfigureAwait(false))
             return new(AttoDurableStatusV1.Busy);
-        try { return await RunAsync(s, tenure).ConfigureAwait(false); }
+        try {
+            ForgetReceipts();
+            return await RunAsync(s, tenure).ConfigureAwait(false);
+        }
         finally { tenure.Turn.Release(); }
+    }
+
+    /// <summary>Removes some receipts that are old enough. Never many, as a message waits for it.</summary>
+    private void ForgetReceipts()
+    {
+        if (_remember < 0 || !Monitor.TryEnter(_forgetting)) return;
+        try {
+            var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            if (_pass is null) {
+                if (now < _nextPass && _nextPass - now <= MostBetweenPasses) return; // not if the clock was set back
+                _nextPass = now + Math.Min(MostBetweenPasses, _remember / 8);
+                _pass = _store.BeginReceiptPass(now, now - _remember);
+            }
+            _pass = _store.ForgetReceipts(_tenant, _domain, _actorType, _pass.Value, 256);
+        }
+        catch (InvalidOperationException) { _pass = null; } // what a message does to the store tells the host
+        finally { Monitor.Exit(_forgetting); }
     }
 
     /// <summary>In the tenure's turn.</summary>
@@ -516,8 +600,13 @@ public sealed class AttoDurableKeyedActorsV1 : IDisposable
             do {
                 if (Replaced(s, tenure) is { } gone) return gone;
                 if (!s.TryTake(out key)) return new(AttoDurableStatusV1.Idle);
-                try { a = tenure.Active.GetValueOrDefault(key) ?? Activate(s, tenure, key); }
-                catch (Exception failure) { return Stop(s, tenure, key, failure); }
+                try {
+                    a = tenure.Active.GetValueOrDefault(key);
+                    if (a is null) a = Activate(s, tenure, key);
+                    else if (_share is not null && a.Pending.Count == 0)
+                        foreach (var next in _share.Store.Inbox(At(key))) a.Pending.Enqueue(next);
+                }
+                catch (Exception failure) { return StopOrLose(s, tenure, key, failure); }
             } while (a is null || a.Pending.Count == 0);
             message = a.Pending.Peek();
             Begin(tenure, a);
@@ -541,16 +630,29 @@ public sealed class AttoDurableKeyedActorsV1 : IDisposable
                     return gone with { Key = key };
                 }
                 try {
-                    if (crash is not null) return Stop(s, tenure, key, crash);
+                    if (crash is not null) return StopOrLose(s, tenure, key, crash);
                     Save(a, tenure.Owner, key, state, outputs);
                 }
                 // The commit may still have happened. Only a new activation can tell.
-                catch (Exception failure) { return Stop(s, tenure, key, failure); }
+                catch (Exception failure) { return StopOrLose(s, tenure, key, failure); }
+                a.Used = ++tenure.Turns;
                 if (a.Pending.Count != 0) s.Schedule(key);
+                else DropIdle(tenure);
                 return new(AttoDurableStatusV1.Ok, key);
             }
         }
         finally { Interlocked.Decrement(ref tenure.Owner.Turns); }
+    }
+
+    /// <summary>Under the shard's lock, while none of its actors runs.</summary>
+    private void DropIdle(Tenure tenure)
+    {
+        if (tenure.Active.Count <= _idleKeys) return;
+        var idle = tenure.Active.Where(one => one.Value.Pending.Count == 0).ToArray();
+        if (idle.Length <= _idleKeys) return;
+        var (key, oldest) = idle.MinBy(one => one.Value.Used);
+        tenure.Active.Remove(key);
+        Retire(tenure.Owner.At, oldest.Actor, faulted: false);
     }
 
     /// <summary>Under the shard's lock. The caller gives back the turn of the owner.</summary>
@@ -571,7 +673,7 @@ public sealed class AttoDurableKeyedActorsV1 : IDisposable
     /// </summary>
     private Active? Activate(Shard s, Tenure tenure, string key)
     {
-        var saved = _store.Activate(At(key));
+        var saved = Activate(key);
         var active = new Active(saved);
         tenure.Active.Add(key, active); // first, so a message the sink sends to this key is seen
         foreach (var output in saved.Outbox) Deliver(key, saved.Epoch, output);
@@ -589,9 +691,10 @@ public sealed class AttoDurableKeyedActorsV1 : IDisposable
     {
         if (a.Unstarted is not { } saved) return true;
         var owner = tenure.Owner;
-        var fields = AttoDurableBytesV1.DecodeState(saved.State);
-        if (owner.Code.StateProblem(saved.Schema, fields, _versions) is { } problem) throw new InvalidOperationException(problem);
-        var actor = await owner.At.Start(saved.Schema, fields, _versions).ConfigureAwait(false);
+        // A version knows its own fields, so only a conversion needs the description.
+        var state = saved.Schema == owner.Schema ? new AttoDurableSavedV1(saved.Schema, saved.State, null) : Saved(_store, saved.Schema, saved.State);
+        if (owner.Code.StateProblem(state, _versions) is { } problem) throw new InvalidOperationException(problem);
+        var actor = await owner.At.Start(state, _versions).ConfigureAwait(false);
         lock (s) {
             if (Replaced(s, tenure) is not null) {
                 Retire(owner.At, actor, faulted: false);
@@ -646,8 +749,9 @@ public sealed class AttoDurableKeyedActorsV1 : IDisposable
         var s = _shards[ShardOf(key)];
         lock (s) {
             if (_closed) return AttoDurableStatusV1.Closed;
+            if (!Runs(s)) return AttoDurableStatusV1.NotOwner;
             if (how == AttoDurableResumeV1.Discard && s.Stopped.ContainsKey(key)) {
-                var saved = _store.Activate(At(key));
+                var saved = Activate(key);
                 if (saved.Inbox is [var oldest, ..])
                     _store.Commit(At(key), saved.Epoch, oldest.Id, saved.Snapshot with { Version = saved.Snapshot.Version + 1 }, []);
             }
@@ -819,16 +923,16 @@ public sealed class AttoDurableKeyedActorsV1 : IDisposable
         Active a;
         lock (s) {
             if (s.Stopped.ContainsKey(key)) return Outcome.Stopped;
+            if (!Runs(s)) return Outcome.NothingToDo; // the process that has the shard converts it
             if (Replaced(s, tenure) is not null || tenure.Active.ContainsKey(key)) return Outcome.NothingToDo;
             try {
-                var saved = _store.Activate(At(key));
+                var saved = Activate(key);
                 tenure.Active.Add(key, a = new Active(saved));
                 foreach (var output in saved.Outbox) Deliver(key, saved.Epoch, output);
                 if (Replaced(s, tenure) is not null) return Outcome.NothingToDo; // by the sink
             }
             catch (Exception failure) {
-                Stop(s, tenure, key, failure);
-                return Outcome.Stopped;
+                return StopOrLose(s, tenure, key, failure).Status == AttoDurableStatusV1.Stopped ? Outcome.Stopped : Outcome.NothingToDo;
             }
             if (a.Schema == owner.Schema) return Release(Outcome.NothingToDo);
             Begin(tenure, a);
@@ -851,10 +955,8 @@ public sealed class AttoDurableKeyedActorsV1 : IDisposable
                     if (crash is null) _store.Convert(At(key), a.Epoch, Next(a, owner, state), a.Schema);
                 }
                 catch (Exception failure) { crash = failure; }
-                if (crash is not null) {
-                    Stop(s, tenure, key, crash);
-                    return Outcome.Stopped;
-                }
+                if (crash is not null)
+                    return StopOrLose(s, tenure, key, crash).Status == AttoDurableStatusV1.Stopped ? Outcome.Stopped : Outcome.NothingToDo;
                 Interlocked.Increment(ref owner.Converted);
                 return Release(Outcome.Converted);
             }
@@ -883,5 +985,6 @@ public sealed class AttoDurableKeyedActorsV1 : IDisposable
             _closed = true;
             Replace(s, s.Tenure.Owner);
         }
+        LeaveOthers();
     }
 }

@@ -1,6 +1,7 @@
 name: Exact shared temporal partition guest (.NET Native AOT)
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['tests/fixtures/time-index-partition-guest-v1/**','tests/run-time-index-partition-guest-v1.sh','.github/workflows/time-index-partition-guest-v1.yml','compiler/**','host/**','scripts/publish-linux.sh']
   workflow_dispatch:
 permissions:

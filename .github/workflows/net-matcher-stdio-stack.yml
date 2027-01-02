@@ -1,6 +1,7 @@
 name: .NET integrated matcher and stdio exact-head qualification
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'compiler/Atto.Cil.Compiler/**'
       - 'contracts/closed-matcher-i64-v1.json'

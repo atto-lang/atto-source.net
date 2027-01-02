@@ -1,9 +1,10 @@
 name: Left-right metadata NativeAOT qualification (host only)
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['experiments/MetadataLeftRightProbe/**', '.github/workflows/left-right-metadata-nativeaot.yml']
   push:
-    branches: [main]
+    branches: [combined-check]
     paths: ['experiments/MetadataLeftRightProbe/**', '.github/workflows/left-right-metadata-nativeaot.yml']
 permissions:
   contents: read

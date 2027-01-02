@@ -33,6 +33,15 @@ internal sealed class SourceTextCodec : SourceMessageCodec
     internal override string Definition => "String";
 }
 
+/// <summary>A double travels as its 64 bits, so NaN and -0.0 arrive unchanged.</summary>
+internal sealed class SourceDoubleCodec : SourceMessageCodec
+{
+    internal static readonly SourceDoubleCodec Instance = new();
+    internal override string Encode(object value) => BitConverter.DoubleToInt64Bits((double)value).ToString(CultureInfo.InvariantCulture);
+    internal override object Decode(string text) => BitConverter.Int64BitsToDouble(long.Parse(text, CultureInfo.InvariantCulture));
+    internal override string Definition => "double";
+}
+
 internal sealed class SourceTagCodec<T> : SourceMessageCodec where T : ISourceFrameTag<T>
 {
     internal static readonly SourceTagCodec<T> Instance = new();
@@ -83,7 +92,7 @@ internal sealed unsafe class SourceQueuedMessage
     }
 
     internal static SourceMessageCodec? CodecOf(object message) =>
-        message is string ? SourceTextCodec.Instance : (message as ISourceMessageValue)?.Codec;
+        message is string ? SourceTextCodec.Instance : message is double ? SourceDoubleCodec.Instance : (message as ISourceMessageValue)?.Codec;
 
     internal static SourceQueuedMessage Store(string text, SourceMessageCodec codec, ActorRuntime runtime) =>
         new(codec, text, runtime);

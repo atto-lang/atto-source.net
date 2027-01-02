@@ -37,10 +37,10 @@ public sealed class TenantVMException(string action, TenantVMStatus status, int?
     public int? Kind { get; } = kind;
 }
 
-/// <summary>The C API of libtenantvm, version 11. None of the calls suppress the GC transition, because most can block.</summary>
+/// <summary>The C API of libtenantvm, version 12. None of the calls suppress the GC transition, because most can block.</summary>
 internal static partial class TenantVMCore
 {
-    private const uint RequiredApiVersion = 11;
+    private const uint RequiredApiVersion = 12;
     private const string Library = "tenantvm";
     private static readonly Lock Gate = new();
     private static string? _path;
@@ -91,9 +91,9 @@ internal static partial class TenantVMCore
     internal static partial nint GuestLoad(string path, string sha256);
     [LibraryImport(Library, EntryPoint = "ores_vm_c_guest_free")]
     internal static partial void GuestFree(nint guest);
-    [LibraryImport(Library, EntryPoint = "ores_vm_c_default_limits")]
+    [LibraryImport(Library, EntryPoint = "atto_vm_c_default_open_options")]
     internal static partial void DefaultLimits(out TenantLimits limits);
-    [LibraryImport(Library, EntryPoint = "ores_vm_c_open_guest_limited", StringMarshalling = StringMarshalling.Utf8)]
+    [LibraryImport(Library, EntryPoint = "atto_vm_c_open_guest_with", StringMarshalling = StringMarshalling.Utf8)]
     internal static partial nint OpenGuest(HostHandle host, string tenant, GuestHandle guest, in TenantLimits limits, out TenantVMStatus status);
     [LibraryImport(Library, EntryPoint = "atto_vm_c_upgrade")]
     internal static partial TenantVMStatus Upgrade(nint host, VmHandle vm, GuestHandle next, uint patienceMs, out UpgradeResult result);
@@ -165,7 +165,7 @@ internal static partial class TenantVMCore
     internal static partial void DeployFree(nint deploy);
     [LibraryImport(Library, EntryPoint = "atto_vm_c_deploy_offer", StringMarshalling = StringMarshalling.Utf8)]
     internal static unsafe partial TenantVMStatus DeployOffer(DeployHandle deploy, string name, GuestHandle builtIn, byte* why, uint whyCapacity);
-    [LibraryImport(Library, EntryPoint = "atto_vm_c_deploy_open", StringMarshalling = StringMarshalling.Utf8)]
+    [LibraryImport(Library, EntryPoint = "atto_vm_c_deploy_open_with", StringMarshalling = StringMarshalling.Utf8)]
     internal static partial nint DeployOpen(DeployHandle deploy, string name, string tenant, in TenantLimits limits, out TenantVMStatus status);
     [LibraryImport(Library, EntryPoint = "atto_vm_c_deploy_poll")]
     internal static partial int DeployPoll(DeployHandle deploy, uint timeoutMs);

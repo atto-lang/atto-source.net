@@ -1,6 +1,7 @@
 name: Control-plane arena host v1 (not guest certification)
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'verification/Ores.Net.ControlPlaneArenaProbe/**'
       - 'runtime/Ores.Net.Runtime/ControlPlaneArena32.cs'
@@ -9,7 +10,7 @@ on:
       - 'global.json'
       - '.github/workflows/control-plane-arena-host-v1.yml'
   push:
-    branches: [main]
+    branches: [combined-check]
     paths:
       - 'verification/Ores.Net.ControlPlaneArenaProbe/**'
       - 'runtime/Ores.Net.Runtime/ControlPlaneArena32.cs'

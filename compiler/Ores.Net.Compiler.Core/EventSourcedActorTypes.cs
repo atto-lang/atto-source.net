@@ -23,7 +23,7 @@ internal static class EventSourcedActorTypes
     {
         List<(string Role, int Type)> roles = [("State", actor.State), ("Command", actor.Command)];
         if (actor.Effect is { } effect) roles.Add(("Effect", effect));
-        string[] taken = [.. InClass, className, "Program", "Open", .. roles.SelectMany(role => new[] { "Write" + role.Role, "Read" + role.Role })];
+        string[] taken = [.. InClass, className, "Program", "Open", "OpenAsync", .. roles.SelectMany(role => new[] { "Write" + role.Role, "Read" + role.Role })];
         var names = actor.Types.Select(type => type.Scalar is { } kind ? Word(kind) : "@" + Free(type.Name, taken, actor.Types.Select(other => other.Name))).ToArray();
         var types = string.Join(", ", roles.Select(role => names[role.Type]));
 
@@ -33,6 +33,10 @@ internal static class EventSourcedActorTypes
 
                 /// <summary>Takes the actor from its last owner and recovers its state.</summary>
                 public static EventSourcedActorV1<{{types}}> Open(EventSourcedStoreV1 store, string key) => new(store, Program, key);
+
+                /// <summary>The same for an actor that never blocks its caller.</summary>
+                public static global::System.Threading.Tasks.Task<EventSourcedAsyncActorV1<{{types}}>> OpenAsync(EventSourcedServiceV1 service, string key) =>
+                    service.OpenAsync(Program, key);
 
             """);
         foreach (var type in roles.Select(role => role.Type).Distinct().Where(type => actor.Types[type].Scalar is null))

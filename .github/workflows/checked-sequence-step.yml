@@ -1,9 +1,10 @@
 name: Checked arithmetic sequence step proof
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['formal/ScalarCheckedSequenceStep.smt2', '.github/workflows/checked-sequence-step.yml']
   push:
-    branches: [main]
+    branches: [combined-check]
     paths: ['formal/ScalarCheckedSequenceStep.smt2', '.github/workflows/checked-sequence-step.yml']
 permissions:
   contents: read

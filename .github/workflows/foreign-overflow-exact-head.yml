@@ -2,6 +2,7 @@ name: Foreign overflow exact-head NativeAOT
 on:
   workflow_dispatch:
   pull_request:
+    branches: [combined-check]
     paths:
       - '.github/workflows/foreign-overflow-exact-head.yml'
       - 'verification/qualify-foreign-overflow-linux.sh'

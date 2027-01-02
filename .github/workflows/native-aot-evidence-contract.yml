@@ -2,6 +2,7 @@ name: Native AOT evidence contract self-test
 
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'verification/ci-evidence-gate.mjs'
       - 'verification/ci-evidence-gate.test.mjs'

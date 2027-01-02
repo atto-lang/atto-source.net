@@ -1,6 +1,7 @@
 name: verify(net) - logical aggregate stack layout parity
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'verification/AggregateLayoutReference/Program.cs'
       - 'verification/AggregateLayoutReference/AggregateLayoutReference.csproj'

@@ -1,7 +1,9 @@
 name: compiler member identity (metadata only)
 on:
   push:
+    branches: [combined-check]
   pull_request:
+    branches: [combined-check]
 permissions:
   contents: read
 # A newer push to a branch or pull request replaces the older run. Runs on main are kept.

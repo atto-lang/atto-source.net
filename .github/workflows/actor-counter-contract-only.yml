@@ -1,6 +1,7 @@
 name: actor-counter-contract-only-NOT-GUEST-PARITY
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'contracts/actor-counter-identical-source-v1/**'
       - 'tools/actor-counter-parity.mjs'

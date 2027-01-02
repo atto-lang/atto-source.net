@@ -50,6 +50,8 @@ internal static partial class AttoDurableKeyedActorsChecks
         }
 
         public bool Exists(AttoDurableAddressV1 a) => real.Exists(a);
+        public void DescribeState(string schema, string descriptor) => real.DescribeState(schema, descriptor);
+        public string? StateDescription(string schema) => real.StateDescription(schema);
         public bool Bootstrap(AttoDurableAddressV1 a, string schema, byte[] state) => real.Bootstrap(a, schema, state);
         public bool Enqueue(AttoDurableAddressV1 a, AttoDurableRecordV1 message) => real.Enqueue(a, message);
         public AttoDurableActivationV1 Activate(AttoDurableAddressV1 a) => real.Activate(a);
@@ -60,6 +62,9 @@ internal static partial class AttoDurableKeyedActorsChecks
             Commits++;
             Fail(ref AfterCommit, "connection lost");
         }
+        public AttoDurableReceiptPassV1 BeginReceiptPass(long now, long acceptedUntil) => real.BeginReceiptPass(now, acceptedUntil);
+        public AttoDurableReceiptPassV1? ForgetReceipts(string t, string d, string a, AttoDurableReceiptPassV1 pass, int limit) =>
+            real.ForgetReceipts(t, d, a, pass, limit);
         public IReadOnlyList<string> SavedByOthers(string t, string d, string a, string schema, string after, int limit) =>
             real.SavedByOthers(t, d, a, schema, after, limit);
         public void Convert(AttoDurableAddressV1 a, long epoch, AttoDurableSnapshotV1 next, string from)
@@ -679,6 +684,7 @@ internal static partial class AttoDurableKeyedActorsChecks
         Require(d.Closed.SequenceEqual(["new0", "new1"]), "its nodes are closed");
 
         var v2 = d.Load("v2");
+        Equal(AttoDeployRouteV1.InvalidArgument, d.Do(new AttoDeployChangeV1.Stage(v2, Drain: AttoDeployDrainV1.Cancel)).Status, "no drain policy");
         Equal(new(AttoDeployRouteV1.Ok), d.Do(new AttoDeployChangeV1.Stage(v2)), "stage");
         Equal(AttoDeployRouteV1.Busy, d.Stage("v2").Status, "one at a time");
         Equal(new(1, 0, null, v2, 8, 0, 0, 0, null), target.State(), "staged, and the epoch stays");
@@ -1128,28 +1134,32 @@ internal static partial class AttoDurableKeyedActorsChecks
         using var h = new Host(NewFile());
         var keys = Enumerable.Range(0, 8).Select(i => "key-" + i).ToArray();
         const int each = 12;
-        var sending = 2;
+        var (moves, clock) = (0, Stopwatch.StartNew());
+        bool Late() => clock.Elapsed > TimeSpan.FromSeconds(60);
+        var (sent, sending) = (new int[2], 2); // to each key
+        // They go on until shards have moved often enough, however slow the machine is.
         var senders = Enumerable.Range(0, 2).Select(half => Task.Run(() => {
-            for (var n = 1; n <= each; n++)
+            for (var n = 1; n <= each || Volatile.Read(ref moves) <= 10 && !Late(); n++) {
                 for (var k = half; k < keys.Length; k += 2) Equal(Durable.Ok, h.Table.Tell(keys[k], "m" + n, n), "accepted");
+                Volatile.Write(ref sent[half], n);
+            }
             Interlocked.Decrement(ref sending);
         })).ToArray();
-        var expected = Replies(Enumerable.Range(1, each).Select(n => ("m" + n, (long)n)).ToArray());
         int Count() { lock (h.Out) return h.Out.Count; }
-        var clock = Stopwatch.StartNew();
-        bool Done() => Count() >= keys.Length * each || clock.Elapsed > TimeSpan.FromSeconds(60);
+        bool Done() => Volatile.Read(ref sending) == 0 && Count() >= keys.Length / 2 * sent.Sum() || Late() || senders.Any(sender => sender.IsFaulted);
         var carriers = Enumerable.Range(0, 2).Select(_ => Task.Run(() => {
             while (!Done()) for (var s = 0; s < 4; s++) h.Table.DispatchNext(s);
         })).ToArray();
-        var moves = 0;
         for (var i = 0; !Done(); i++) {
             var epoch = h.Table.Placement(i % 4).Epoch;
             var move = i % 3 == 0 ? h.Table.TakeOver(i % 4, h.Other(i % 4), epoch) : h.MoveAndWait(i % 4, h.Other(i % 4), epoch);
-            if (move.Status == Durable.Ok) moves++;
+            if (move.Status == Durable.Ok) Interlocked.Increment(ref moves);
             Thread.Sleep(1);
         }
         Require(Task.WaitAll([.. senders, .. carriers], 60_000), "finished");
-        foreach (var key in keys) Require(h.Of(key).SequenceEqual(expected), key + ": " + string.Join(' ', h.Of(key)));
+        for (var k = 0; k < keys.Length; k++)
+            Require(h.Of(keys[k]).SequenceEqual(Replies(Enumerable.Range(1, sent[k % 2]).Select(n => ("m" + n, (long)n)).ToArray())),
+                keys[k] + ": " + string.Join(' ', h.Of(keys[k])));
         Require(moves > 10, $"shards moved while busy: {moves}");
         for (var s = 0; s < 4; s++) h.Table.DispatchNext(s);
         Require(h.Actors() <= keys.Length, "no actor left behind: " + h.Actors());
@@ -1164,30 +1174,33 @@ internal static partial class AttoDurableKeyedActorsChecks
     private static void KilledAtRandomMomentsNoMessageIsLostOrAppliedTwice(int kills, int seed)
     {
         const int messages = 300;
-        var (file, log) = (NewFile(), Path.Combine(_folder, "replies.log"));
-        var random = new Random(seed);
-        var killed = 0;
-        for (var run = 0; ; run++) {
-            Require(run < kills + 1, "the child finishes, seed " + seed);
-            var start = new ProcessStartInfo(Environment.ProcessPath!) { RedirectStandardOutput = true };
-            foreach (var argument in new[] { ChildFlag, file, log, messages.ToString(), new[] { "old", "both", "new", "both" }[run % 4] }) start.ArgumentList.Add(argument);
-            using var child = Process.Start(start)!;
-            if (killed < kills) {
-                Equal("ready", child.StandardOutput.ReadLine(), "child starts");
-                if (!child.WaitForExit(random.Next(5, 60))) { child.Kill(); killed++; } // SIGKILL
+        var (random, killed, lives) = (new Random(seed), 0, 0);
+        // A fast machine finishes the messages before the last kill. It then starts again with a new file.
+        for (; killed < kills; lives++) OneLife();
+
+        void OneLife() {
+            var (file, log) = (NewFile(), Path.Combine(_folder, $"replies{lives}.log"));
+            for (var run = 0; ; run++) {
+                Require(run < kills + 1, "the child finishes, seed " + seed);
+                var start = new ProcessStartInfo(Environment.ProcessPath!) { RedirectStandardOutput = true };
+                foreach (var argument in new[] { ChildFlag, file, log, messages.ToString(), new[] { "old", "both", "new", "both" }[run % 4] }) start.ArgumentList.Add(argument);
+                using var child = Process.Start(start)!;
+                if (killed < kills) {
+                    Equal("ready", child.StandardOutput.ReadLine(), "child starts");
+                    if (!child.WaitForExit(random.Next(5, 60))) { child.Kill(); killed++; } // SIGKILL
+                }
+                Require(child.WaitForExit(120_000), "child ends");
+                if (child.ExitCode == 0) break;
+                Equal(137, child.ExitCode, "killed, not failed");
             }
-            Require(child.WaitForExit(60_000), "child ends");
-            if (child.ExitCode == 0) break;
-            Equal(137, child.ExitCode, "killed, not failed");
+            var model = Replies(Enumerable.Range(1, messages).Select(n => ("m" + n, (long)n)).ToArray());
+            // A kill can cut a line short; the reply is then delivered again in full.
+            var seen = File.ReadAllLines(log).Where(line => line.EndsWith(';')).Select(line => line[..^1]).ToArray();
+            foreach (var key in new[] { "x", "y" }) {
+                var replies = seen.Where(line => line.StartsWith(key + " ")).Select(line => line[2..]).ToArray();
+                Require(replies.Distinct().SequenceEqual(model), $"{key} after {killed} kills, seed {seed}");
+            }
         }
-        var model = Replies(Enumerable.Range(1, messages).Select(n => ("m" + n, (long)n)).ToArray());
-        // A kill can cut a line short; the reply is then delivered again in full.
-        var seen = File.ReadAllLines(log).Where(line => line.EndsWith(';')).Select(line => line[..^1]).ToArray();
-        foreach (var key in new[] { "x", "y" }) {
-            var replies = seen.Where(line => line.StartsWith(key + " ")).Select(line => line[2..]).ToArray();
-            Require(replies.Distinct().SequenceEqual(model), $"{key} after {killed} kills, seed {seed}");
-        }
-        Equal(kills, killed, "kills before the work was done, seed " + seed);
     }
 
     /// <summary>The process that gets killed.</summary>

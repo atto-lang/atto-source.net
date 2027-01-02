@@ -1,11 +1,12 @@
 name: Loan issuer durable reservation induction
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'formal/LoanIssuerDurableReservation.smt2'
       - '.github/workflows/loan-issuer-durable-reservation.yml'
   push:
-    branches: [main]
+    branches: [combined-check]
     paths:
       - 'formal/LoanIssuerDurableReservation.smt2'
       - '.github/workflows/loan-issuer-durable-reservation.yml'

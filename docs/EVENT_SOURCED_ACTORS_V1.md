@@ -39,8 +39,8 @@ Console.WriteLine(account.State.balance);
 - To retry, send the same operation ID with the same command. It is stored once.
 - `Refused` is stored and final. `Fault` means that nothing was stored.
 - After `OutcomeUnknown` the actor is stopped. Open it again and retry.
-- Every method waits for the disk on the thread that calls it. Do not call them from an
-  actor's turn.
+- Every method waits for the disk on the thread that calls it. If that is a problem, use the
+  service below.
 
 If the actor `Publishes` effects, send them after each command and after opening:
 
@@ -56,6 +56,31 @@ foreach (var effect in account.TakeEffects())
 with a different type. `effect.Type` and `effect.Encoded` still have it then.
 
 `SubmitEncoded`, `EncodedState` and `TakeEncodedEffects` do the same with the stored bytes.
+
+## Without blocking
+
+`EventSourcedServiceV1` runs the actors on an `ActorRuntime`, and no caller waits for the
+disk. Use it if you have many actors, or if your code runs in an actor's turn.
+
+```csharp
+await using var runtime = new ActorRuntime();
+using var store = new EventSourcedStoreV1("/var/lib/bank/bank.db", "tenant-a");
+await using var service = new EventSourcedServiceV1(runtime, store);
+await using var account = await OpenAsync(service, "account-42");
+
+var reply = await account.SubmitAsync("operation-1", new Command.Deposit { amount = 50 });
+```
+
+- The actors decide on the runtime's shared carriers. All disk work of a store happens in one
+  isolated actor, which has a carrier of its own.
+- An actor takes one command at a time, in the order of the calls. Up to 1,024 more can wait.
+  The next one gets `Unavailable` with the detail `FULL`, and nothing is stored. The
+  constructor can set another number.
+- `account.State` is the state after the last reply. The effects of a command are in
+  `TakeEffects` before its reply comes.
+- Disposing an actor or the service finishes the commands that were accepted. Dispose the
+  service before the runtime. If the runtime ends first, every command still gets an answer,
+  but it can be `OutcomeUnknown`.
 
 ## As an object file
 
@@ -75,7 +100,7 @@ wrote. If another one wrote it, the owner computes the state again from the even
 
 ## Limits
 
-- Each call blocks its thread. There is no service on the .NET actor runtime yet.
+- Actors written in AttoLang cannot call these actors yet. Only C# can.
 - The data is in a SQLite file on one computer. Journals on several computers work only
   in C++ programs.
 - Linux and macOS only. Build everything on the same system and processor type.
@@ -94,6 +119,8 @@ actors from this compiler. `LLVM` is a checkout of the commit in
 |---|---|
 | `host` | stored bytes, kills, replaced owners and damaged files, in .NET programs |
 | `native` | the same, in .NET programs that were compiled ahead of time |
+| `async`, `async-native` | the service that does not block: order, full queues, owners, effects, shutdown, kills |
+| `async-power` | power cuts of a simulated disk under that service (Linux, root) |
 | `storage` | the same as `host`, in C++ programs |
 | `syntax` | the same programs are accepted, and each one compiles, also its C# types |
 | `service` | the actors on the C++ actor runtime, with random kills |

@@ -1,6 +1,7 @@
 name: Canonical Philox .NET NativeAOT guest
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'compiler/**'
       - 'host/**'

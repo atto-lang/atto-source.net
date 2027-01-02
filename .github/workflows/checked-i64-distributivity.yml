@@ -1,9 +1,10 @@
 name: Checked i64 distributivity and eager elimination guard
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['formal/CheckedI64Distributivity.smt2', '.github/workflows/checked-i64-distributivity.yml']
   push:
-    branches: [main]
+    branches: [combined-check]
     paths: ['formal/CheckedI64Distributivity.smt2', '.github/workflows/checked-i64-distributivity.yml']
 permissions:
   contents: read

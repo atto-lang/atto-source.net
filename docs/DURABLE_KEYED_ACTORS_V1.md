@@ -5,13 +5,39 @@ messages in storage, so a key survives the loss of the process that owned it. Us
 `AttoKeyedActorShardsV1` instead when state may be lost with its owner: it is
 faster and moves live actors in memory.
 
-Both are host APIs. Neither is reachable from Atto source.
+Both are host APIs: a program cannot start such an actor itself.
 
 It is the .NET version of
 [Java's table](https://github.com/atto-lang/atto-source.java/blob/main/docs/runtime/DURABLE_KEYED_ACTORS_V1.md),
 with the same guarantees, the same SQLite tables and the same bytes. That page
 explains the guarantees, what happens in a crash, changing owner, and what
 happens to saved state when the code changes.
+
+## Declaring it
+
+```atto
+define durable actor Counter as
+  state { let int count = 0; }
+
+  receive(ActorMail<int> mail): void using state.write {
+    self.handle_state(critical-write |s| -> { set s.count <- s.count + mail.value; });
+  }
+end
+```
+
+`durable` says that the runtime stores the actor, so it never runs in memory only:
+
+- `spawn Counter()` does not compile. The host starts one actor per key, with this table.
+- `SpawnMailActor` refuses it, and neither an upgrade nor `atto-deploy` can switch an
+  actor without storage to a durable version (`E_PERSISTENCE_IO`).
+- Its fields are in a `state` block. An `ActorRef` cannot be one of them
+  (`E_NON_PERSISTABLE_STATE`).
+- It may not declare `load_state` or `save_state` (`E_DURABLE_HOOK_OVERRIDE`), and
+  `persistent`, for actors that do, is not supported yet.
+- `serial`, `shared` and `isolated` may be combined with it.
+
+The table also runs general actors without the word, as before. Adding or removing it
+does not change the saved state.
 
 ## Two kinds of actor code
 
@@ -22,7 +48,7 @@ table can only change between versions of the same kind:
 |---|---|---|
 | Declared with | a receive that takes an `int` | `receive(ActorMail<T> mail)`, a general actor |
 | Messages | `int` | `int`, `bool`, `String`; `T` can also be a union of them |
-| State | 1 to 16 fields of `int` and `bool` | fields of `int`, `bool` and `String` |
+| State | 1 to 16 fields of `int` and `bool` | fields of `int`, `bool` and `String`, enums of these, and arrays |
 | Outputs of a message | its reply | every `self.send(value)`, up to 4,096 |
 | `await` inside a receive | No | Yes |
 | `init` and `on_start` | No | Once in a key's life |
@@ -64,8 +90,8 @@ The .NET column is for general actors.
 | Order | One message at a time per key | One message at a time per shard; keys take turns |
 | Storage calls | On the executor | On the caller's thread, also in `Tell` |
 | Messages and outputs | `int`, `double`, `bool`, `String` | `int`, `bool`, `String` |
-| State fields | `int`, `bool`, `String` | The same |
-| State that an `upgrade from` or `downgrade to` block converts | `int`, `bool`, `String` | The same. `int` only for the other kind |
+| State fields | `int`, `bool`, `String`, enums of these | The same, and arrays |
+| State that an `upgrade from` or `downgrade to` block converts | `int`, `bool`, `String`, enums | The same. `int` only for the other kind |
 | A receive that waits | Holds no thread, and its key waits | Holds no thread, and its shard waits |
 
 A message or state of a kind that .NET does not support stops the key. Nothing is
@@ -78,6 +104,9 @@ of actors, and every type of waiting message, and says which of them a version w
 stop on. It only reads, so the current version can keep running. It also sees what
 Java stored. It compares schemas and types, not the values of each actor: a block
 can still fail on some of them.
+
+An enum whose cases changed is another type. Keep the old enum, give the new one
+another name, and convert the field in an `upgrade from` block.
 
 Trying a version on some shards first, the automatic rollout
 (`AttoDurableCanaryV1`) and `ConvertIdle` for keys that get no messages work as in
@@ -160,17 +189,95 @@ they are `let` or `val`. If their versions differ, the state is converted. Use t
 same tenant, domain and actor type on both sides. Close one owner before starting
 the other. If both run, the store still stops the earlier one from saving.
 
+`Array<T>` of `int`, `bool` or an enum without payloads, and `InvertedArray<T>` of a
+class with such fields, can be saved on .NET only, because Java does not have them in
+actor state yet. Arrays and columns of `String` or `double` can be in the state of an
+actor, but not in saved state. Each message saves the whole array again. A new version carries an
+array of the same type; a migration block cannot change one yet. A column starts with
+a letter for its type, so those two can follow later.
+
+An enum is saved as the name of its case and its payload. The backends give an enum
+the same schema unless it is declared in a named module or writes its own numbers
+(`Low = 5`). Then a key that the other backend saved stops, with its data kept.
+
+The table `durable_state_schemas` holds the fields and types of every state schema
+that was saved, with a fingerprint for each enum. A conversion needs it, because the
+saved bytes do not say what an enum's cases were. State with an enum that was saved
+before this table existed can be converted once the version that saved it has run
+again.
+
+## Several processes
+
+Several processes on one machine can run one actor type on one file, and share its shards:
+
+```csharp
+var table = new AttoDurableKeyedActorsV1(store, ..., share: new("web-1"));
+while (running) {
+    foreach (var shard in await table.ShareAsync()) await table.DispatchNextAsync(shard);
+    // ... and wait a little if there was nothing to do
+}
+```
+
+- **Who runs a shard.** Each process gets the same number of shards, or one more. When one
+  joins, the others give it some of theirs, each after its running message. All processes
+  need the same number of shards; `ShareAsync` refuses another one.
+- **Messages.** Any process may accept a message for any key. The process that has the
+  key's shard finds it in the file at its next `ShareAsync`.
+- **A process that dies.** It counts as dead when it has not called `ShareAsync` for the time
+  of its lease, 10 seconds if `share` does not say. Then the others take its shards and run
+  the messages that wait there. A process that disposes its table gives its shards back at
+  once.
+- **A process that was only slow** may still believe that it has a shard. That does no harm:
+  a key is activated only if the process has the shard, in the same transaction, and
+  activating raises the key's epoch, without which nothing is saved. `DispatchNextAsync`
+  then returns `NotOwner`. An output can be delivered by both, with the same id.
+- **A key that stopped** is stopped only in the process where it did. When its shard moves, the
+  next process tries it again.
+- **Code.** Each process has its own nodes and its own deploys. A process with an older version
+  cannot continue keys that a newer one saved, unless it was given the newer one.
+  They stop there. A canary counts only the messages of its own process: if the shards that try
+  the new version are in other processes, it ends without evidence and goes back.
+
+SQLite lets one process write at a time. A process that stands still in the middle of a
+write, for instance in a debugger, blocks all others until it goes on or ends. After 30
+seconds their calls fail, and the keys that they were saving stop. While one stands
+still in a read, the file's log (`-wal`) cannot be reset and grows with every message.
+
+The tables are `durable_processes` and `durable_shards`. A table without `share` does not
+look at them, so do not use both kinds on one file at the same time.
+
+## How long a message id is remembered
+
+The id of a message stays for 7 days after the message was accepted, because it is what
+recognizes a repeat. After that the same id runs again. The constructor's `remember` sets
+another time, and `Timeout.InfiniteTimeSpan` keeps ids for ever. An id also stays until
+its message has run and its outputs were delivered.
+
+Old ids are removed by the calls that run messages, 256 at a time, and a search starts at
+most once an hour. There is no thread for it, so a table that runs nothing removes nothing.
+The table `durable_inbox_times` notes which message was the newest at each search. A file
+that is older than this rule is therefore cleaned 7 days after its first note. Owners that
+share a file should use the same time: the shortest one counts for all.
+
 ## Limits
 
 - An `int` message has no other type than `int`. If the next version gives it another
   meaning, nothing notices. A value for a version whose messages carry none stops
   the key.
 - The sink runs under the shard's lock, so it must be short.
-- A key's actor stays in memory once started. One `AttoDurableActorRuntimeV1` holds at
-  most 65,536.
-- The state of one key is at most 1 MiB.
+- Each shard keeps the actors of up to 256 idle keys in memory (`idleKeys`). Of more, it drops
+  the one that was idle for longest. Its next message loads it again, which costs a write.
+  One `AttoDurableActorRuntimeV1` holds at most 65,536 actors.
+- The state of one key is at most 1 MiB, which is about 131,000 `int` elements. A message
+  that makes it larger stops the key and changes nothing.
 - A message needs one save to arrive and one to finish, and each waits for the drive.
-- Needs the system's `sqlite3` library.
+  Saves that wait at the same moment share one transaction, up to 64 of them, so many keys at
+  once are much faster than one key. A save holds its thread and its shard, so no more of them
+  share than there are threads and shards. If one save is refused, the others are still made. If the transaction itself
+  fails, as with a full disk, all of them fail and nothing is saved.
+- Needs the system's `sqlite3` library. On Windows that is `winsqlite3.dll`, unless
+  the application ships its own `sqlite3.dll` beside it. If that file does not load,
+  the store fails to open. PATH is not searched.
 
 ## Evidence
 
@@ -189,9 +296,9 @@ dotnet run --project verification/Ores.Net.DurableKeyedActors -c Release -- 100
 ```
 
 `ci/test-durable-general-actors.sh 100 native` does both for general actors. It
-compiles eight versions of `verification/fixtures/durable-general-actors-v1/ledger.atto`.
-Java runs the same file unchanged, and both check the same schema, state and message
-bytes.
+compiles several versions of `ledger.atto`, `gauge.atto` (enums) and `shelf.atto`
+(arrays) from `verification/fixtures/durable-general-actors-v1`. Java runs the first
+two unchanged, and both check the same schema, state and message bytes.
 
 The workflow `durable-keyed-actors.yml` runs all of this with NativeAOT binaries on
 Linux. SIGKILL does not show what a power loss would do.

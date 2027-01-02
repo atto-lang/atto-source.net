@@ -1,6 +1,7 @@
 name: Worker slot identity induction
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['formal/WorkerSlotIdentityInductionV1.smt2', '.github/workflows/worker-slot-identity-induction.yml']
   push:
     branches: [main, 'ci/worker-slot-identity-*']

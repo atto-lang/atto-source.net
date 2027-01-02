@@ -1,6 +1,7 @@
 name: Index loan range geometry
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'compiler/Atto.Cil.Compiler/IndexLoanLayoutV1.cs'
       - 'verification/index-loan-ranges-v1/Program.cs'

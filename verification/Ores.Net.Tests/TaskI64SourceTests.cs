@@ -81,15 +81,15 @@ internal static class TaskI64SourceTests
         string criticalSource = File.ReadAllText("examples/task-i64-critical.atto");
         _ = CriticalTaskI64Source.Check(criticalSource);
         _ = CriticalTaskI64Source.Check(criticalSource.Replace(
-            "item = item + 2;\n    }\n    return item;",
+            "set item <- item + 2;\n    }\n    return item;",
             "return item + 2;\n    }", StringComparison.Ordinal));
         foreach (var (bad, diagnostic) in new[]
         {
             (criticalSource.Replace("critical gate", "critical foreign", StringComparison.Ordinal), "E_LOCK_DOMAIN"),
-            (criticalSource.Replace("item = item + 2;", "await sleep(1ms);", StringComparison.Ordinal), "E_GUARD_SUSPEND"),
-            (criticalSource.Replace("item = item + 2;", "rt cooperate;", StringComparison.Ordinal), "E_GUARD_SUSPEND"),
-            (criticalSource.Replace("item = item + 2;", "critical gate {}", StringComparison.Ordinal), "E_GUARD_REENTRANT"),
-            (criticalSource.Replace("item = item + 2;", "item = gate;", StringComparison.Ordinal), "E_GUARD_ESCAPE"),
+            (criticalSource.Replace("set item <- item + 2;", "await sleep(1ms);", StringComparison.Ordinal), "E_GUARD_SUSPEND"),
+            (criticalSource.Replace("set item <- item + 2;", "rt cooperate;", StringComparison.Ordinal), "E_GUARD_SUSPEND"),
+            (criticalSource.Replace("set item <- item + 2;", "critical gate {}", StringComparison.Ordinal), "E_GUARD_REENTRANT"),
+            (criticalSource.Replace("set item <- item + 2;", "set item <- gate;", StringComparison.Ordinal), "E_GUARD_ESCAPE"),
             (criticalSource.Replace("pub suspends fnc", "pub fnc", StringComparison.Ordinal), "E_AWAIT_EFFECT"),
         })
         {
@@ -121,11 +121,11 @@ internal static class TaskI64SourceTests
         _ = ChannelTaskI64Source.Check(futuresSource);
         foreach (var rejected in new[]
         {
-            futuresSource.Replace("await pendingWrite;", "", StringComparison.Ordinal),
-            futuresSource.Replace("await pendingWrite;", "await pendingWrite; await pendingWrite;", StringComparison.Ordinal),
-            futuresSource.Replace("await pendingWrite;", "await pendingRead;", StringComparison.Ordinal),
-            futuresSource.Replace("await pendingRead", "await pendingWrite", StringComparison.Ordinal),
-            futuresSource.Replace("Future<int> pendingRead", "Future<void> pendingRead", StringComparison.Ordinal)
+            futuresSource.Replace("await pending_write;", "", StringComparison.Ordinal),
+            futuresSource.Replace("await pending_write;", "await pending_write; await pending_write;", StringComparison.Ordinal),
+            futuresSource.Replace("await pending_write;", "await pending_read;", StringComparison.Ordinal),
+            futuresSource.Replace("await pending_read", "await pending_write", StringComparison.Ordinal),
+            futuresSource.Replace("Future<int> pending_read", "Future<void> pending_read", StringComparison.Ordinal)
         })
         {
             try { _ = ChannelTaskI64Source.Check(rejected); }

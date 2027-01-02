@@ -51,6 +51,15 @@ public static partial class OresStructuredParser
             return source[end].Text == "self" && source[end + 1].Text is ")" or "," ? source[(template.Body + 1)..(end + 1)] : [];
         }
 
+        // Where the type of a formal starts and ends, and its name, for `mut T x` and `mut x: T`.
+        private static (int From, int To, string Name) TypeOfFormal(List<Token> source, (int From, int To) formal)
+        {
+            int at = formal.From;
+            while (source[at].Text is "take!" or "borrow!" or "mut" || source[at].Text == "rebind" && !NameFirst(source, at)) at++;
+            return NameFirst(source, at) ? (at + 2, formal.To, source[at].Text)
+                : (formal.From, formal.To - 1, source[formal.To - 1].Text);
+        }
+
         // The parameters, without the receiver.
         private static List<(int From, int To)> Formals(Template template)
         {

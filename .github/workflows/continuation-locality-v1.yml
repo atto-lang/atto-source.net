@@ -1,6 +1,7 @@
 name: Continuation locality contract v1
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - "contracts/v2/CONTINUATION_LOCALITY_V1.md"
       - "contracts/v2/test_continuation_locality_v1.py"

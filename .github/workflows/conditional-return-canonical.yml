@@ -1,6 +1,7 @@
 name: Canonical conditional return production CIL parity
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'compiler/**'
       - 'runtime/**'

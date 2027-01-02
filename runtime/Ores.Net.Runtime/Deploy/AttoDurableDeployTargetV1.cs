@@ -103,6 +103,7 @@ public sealed class AttoDurableDeployTargetV1(AttoDurableKeyedActorsV1 table, IR
         return change switch {
             // The shard decides, and its keys have no constructor arguments.
             AttoDeployChangeV1.Stage { KeyArgument: not 0 } => new(AttoDeployRouteV1.InvalidArgument, Reason: "saved actors get a version by shard, not by an argument"),
+            AttoDeployChangeV1.Stage { Drain: not AttoDeployDrainV1.Default } => new(AttoDeployRouteV1.InvalidArgument, Reason: "saved actors take no drain policy: their shard changes when the running message has ended"),
             AttoDeployChangeV1.Stage stage => Stage((Version)stage.Image),
             AttoDeployChangeV1.SetTraffic traffic => Route(traffic.Bps),
             AttoDeployChangeV1.Promote => Promote(),

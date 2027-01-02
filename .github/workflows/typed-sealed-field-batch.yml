@@ -1,6 +1,7 @@
 name: Typed .NET sealed field batch
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'formal/SealedFieldBatch/**'
       - '.github/workflows/typed-sealed-field-batch.yml'

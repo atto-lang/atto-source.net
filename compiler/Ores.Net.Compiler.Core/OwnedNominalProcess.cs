@@ -26,7 +26,7 @@ public static partial class OresStructuredParser
         {
             if (Take("SelectPlan")) { type = SelectPlanType; return true; }
             if (Take("SelectResult")) { type = SelectResultType; return true; }
-            if (currentScope.Imports.TryGetValue(Current.Text, out var imported) && IsProcessModule(imported.TargetIdentity))
+            if (currentScope.Imports.TryGetValue(Current.Text, out var imported) && AtProcessMember(imported, index + 1))
             {
                 index++;
                 Expect(".");
@@ -43,6 +43,40 @@ public static partial class OresStructuredParser
             }
             type = null!;
             return false;
+        }
+
+        // std.fs is the shared library file. Only its tails are built into this compiler.
+        private bool AtProcessMember(ResolvedSourceImport imported, int dot) => imported.TargetIdentity == SqliteModule ||
+            imported.TargetIdentity == FileModule && imported.Import.Qualifies && tokens[dot].Text == "." &&
+            tokens[dot + 1].Text is "open_text_tail" or "TextTail";
+
+        private sealed record HostOperation(string Library, string Code, NominalType Result, bool Suspends, params Parameter[] Parameters);
+
+        // What the runtime does for one library file each, which alone may call it.
+        private static HostOperation? FindHostOperation(string name) => name switch
+        {
+            "host_fs.read_text" => new("std/fs", "SourceHttpEnvironment.ReadTextAsync", Text, true, new Parameter("path", Text, ParameterMode.Value)),
+            "host_fs.write_text" => new("std/fs", "SourceHttpEnvironment.WriteTextAsync", Void, true,
+                new Parameter("path", Text, ParameterMode.Value), new Parameter("text", Text, ParameterMode.Value)),
+            _ => null,
+        };
+
+        private bool AtHostOperation(string identifier) => identifier is "host_fs" && Current.Text == "." &&
+            !currentScope.Imports.ContainsKey(identifier) && !scopes.Any(names => names.ContainsKey(identifier));
+
+        private Value HostOperationCall(string module)
+        {
+            Expect(".");
+            string name = module + "." + Name();
+            HostOperation operation = FindHostOperation(name) ?? throw Error("CALL", "unknown host operation " + name);
+            if (currentScope.Unit.Identity != "@atto." + operation.Library + ".atto")
+                throw Error("EFFECT", $"E_HOST_OPERATION: only atto.{operation.Library} can call {name}, so import that file");
+            if (inStateGuard || operation.Suspends && !method!.Suspend) throw Error("EFFECT", name + " requires a suspending callable");
+            string code = $"{operation.Code}({Arguments(operation.Parameters)})";
+            if (!operation.Suspends) return new Value(operation.Result, Access.Value, code);
+            var type = new NominalType("Future", operation.Result);
+            return new Value(type, Access.Owned, operation.Result.Void ? code : FutureExpression(operation.Result, code), Writable: true,
+                StartedCall: true, ReportOwner: borrowObserver?.InitializeTemporary(type, Current.Offset) ?? 0);
         }
 
         private Value ProcessOperation(NominalType success, NominalType error, string call) =>
@@ -219,6 +253,7 @@ public static partial class OresStructuredParser
                 else
                 {
                     Expect("await");
+                    keptCallAt = index;
                     Value ready = Prefix();
                     if (ready.Type.Name != "Future" || ready.Type.Argument!.Void)
                         throw Error("SELECT", "select await requires a typed non-void Future receipt");

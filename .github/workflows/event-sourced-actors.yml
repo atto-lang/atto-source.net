@@ -37,6 +37,10 @@ jobs:
           - {part: host, sanitize: "", os: ubuntu-24.04}
           - {part: native, sanitize: "", os: ubuntu-24.04}
           - {part: native, sanitize: "", os: ubuntu-24.04-arm}
+          - {part: async, sanitize: "", os: ubuntu-24.04}
+          - {part: async-native, sanitize: "", os: ubuntu-24.04}
+          - {part: async-native, sanitize: "", os: ubuntu-24.04-arm}
+          - {part: async-power, sanitize: "", os: ubuntu-24.04}
           - {part: compare, sanitize: "", os: ubuntu-24.04}
           - {part: power, sanitize: "", os: ubuntu-24.04}
     steps:
@@ -76,9 +80,10 @@ jobs:
         env:
           ES_SANITIZE: ${{ matrix.sanitize }}
           ES_STEPS: 20000
+          PART: ${{ matrix.part }}
         run: |
           set -euo pipefail
           run=(bash)
           # Only root can cut the power of a disk.
-          [[ "${{ matrix.part }}" != power ]] || run=(sudo "--preserve-env=ORESNET,PATH,HOME,DOTNET_ROOT,ES_SANITIZE" bash)
-          "${run[@]}" ci/test-event-sourced-actors.sh llvm ${{ matrix.part }}
+          [[ "$PART" != *power ]] || run=(sudo "--preserve-env=ORESNET,PATH,HOME,DOTNET_ROOT,ES_SANITIZE" bash)
+          "${run[@]}" ci/test-event-sourced-actors.sh llvm "$PART"

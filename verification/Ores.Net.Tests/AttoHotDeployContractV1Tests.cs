@@ -33,6 +33,7 @@ internal static class AttoHotDeployContractV1Tests
         string dir = ContractDir();
         CheckProvenance(dir);
         CheckKeys(dir);
+        int signatures = CheckSignatures(dir);
         int buckets = CheckBuckets(dir);
         (int cases, int steps) = CheckLeases(dir);
         int canaries = CheckCanaryDecisions(dir);
@@ -42,7 +43,7 @@ internal static class AttoHotDeployContractV1Tests
         CheckEdges();
         CheckMigratingCandidate();
         CheckMigrationBudgetPassThrough();
-        Console.WriteLine($"ATTO_HOT_DEPLOY_CONTRACT_V1_PASS buckets={buckets} lease_cases={cases} lease_steps={steps} canary_cases={canaries} receipt_cases={receipts}");
+        Console.WriteLine($"ATTO_HOT_DEPLOY_CONTRACT_V1_PASS buckets={buckets} lease_cases={cases} lease_steps={steps} canary_cases={canaries} receipt_cases={receipts} signatures={signatures}");
     }
 
     private static void CheckProvenance(string dir)
@@ -56,7 +57,7 @@ internal static class AttoHotDeployContractV1Tests
             Require(actual == m.Groups[1].Value, m.Groups[2].Value + " was edited; re-vendor from atto-common-source");
             checkedFiles++;
         }
-        Eq(5, checkedFiles, "provenance entries");
+        Eq(8, checkedFiles, "provenance entries");
     }
 
     private static int CheckBuckets(string dir)
@@ -90,6 +91,29 @@ internal static class AttoHotDeployContractV1Tests
             rows++;
         }
         Eq(28, rows, "key vector rows");
+    }
+
+    private static int CheckSignatures(string dir)
+    {
+        string file = Path.Combine(Directory.CreateTempSubdirectory("atto-trust-").FullName, "keys");
+        int rows = 0, accepted = 0;
+        foreach (string raw in File.ReadAllLines(Path.Combine(dir, "image-signature-vectors-v1.txt")))
+        {
+            if (raw.Length == 0 || raw.StartsWith('#')) continue;
+            string[] f = raw.Split(' ');
+            File.WriteAllText(file, $"p256 {f[1]} {f[0]}\n");
+            bool got;
+            // A key that is not valid stops the start of the program, so it accepts nothing either.
+            try { got = AttoDeployTrustV1.ReadAsync(file).GetAwaiter().GetResult().Signed(System.Text.Encoding.UTF8.GetString(Convert.FromHexString(f[2])), f[3], f[4]); }
+            catch (InvalidOperationException) { got = false; }
+            Require(got == (f[5] == "1"), "signature " + f[0]);
+            rows++;
+            accepted += got ? 1 : 0;
+        }
+        Directory.Delete(Path.GetDirectoryName(file)!, recursive: true);
+        Eq(24, rows, "signature vector rows");
+        Eq(5, accepted, "signatures that are accepted");
+        return rows;
     }
 
     private static int CheckCanaryDecisions(string dir)

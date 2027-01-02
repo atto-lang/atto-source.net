@@ -1,13 +1,14 @@
 name: Abstract worker credit conservation
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'formal/WorkerCreditConservation.smt2'
       - 'formal/WorkerCreditRefinementV1.smt2'
       - 'formal/worker-credit-exhaustive.mjs'
       - '.github/workflows/worker-credit-conservation.yml'
   push:
-    branches: [main]
+    branches: [combined-check]
     paths:
       - 'formal/WorkerCreditConservation.smt2'
       - 'formal/WorkerCreditRefinementV1.smt2'

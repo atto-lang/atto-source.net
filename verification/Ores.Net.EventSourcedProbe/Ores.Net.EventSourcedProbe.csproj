@@ -1,6 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <!-- ci/test-event-sourced-actors.sh builds this once without an actor, and then once for
        each actor: its C# is Actor.g.cs in ActorDirectory, and ActorName is its class.
+       Source is Program.cs, or Service.cs for the tests of the service.
        Those builds run at the same time, so they write only to their own directory. -->
   <PropertyGroup>
     <OutputType>Exe</OutputType>
@@ -10,6 +11,7 @@
     <InvariantGlobalization>true</InvariantGlobalization>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <Source Condition="'$(Source)' == ''">Program.cs</Source>
   </PropertyGroup>
   <PropertyGroup Condition="'$(ActorDirectory)' != ''">
     <IntermediateOutputPath>$(ActorDirectory)/obj/</IntermediateOutputPath>
@@ -20,7 +22,7 @@
     <ProjectReference Include="../../runtime/Ores.Net.Runtime/Ores.Net.Runtime.csproj" />
   </ItemGroup>
   <ItemGroup Condition="'$(ActorDirectory)' != ''">
-    <Compile Include="Program.cs" />
+    <Compile Include="$(Source)" />
     <Compile Include="$(ActorDirectory)/Actor.g.cs" Link="Actor.g.cs" />
     <Using Include="Atto.Generated.$(ActorName)" Alias="Actor" />
     <Reference Include="Ores.Net.Runtime" HintPath="$(RuntimeLibrary)" />

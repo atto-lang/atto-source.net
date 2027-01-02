@@ -1,6 +1,7 @@
 name: Deadline revoker isolation reference
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['formal/DeadlineRevokerIsolation.mjs', '.github/workflows/deadline-revoker-isolation.yml']
   workflow_dispatch:
 permissions:

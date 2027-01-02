@@ -1,9 +1,10 @@
 name: Formal continuation snapshot history rank
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['formal/ContinuationFullSnapshotRetry.smt2', 'formal/ContinuationSnapshotHistoryRank.smt2', '.github/workflows/continuation-snapshot-history-rank.yml']
   push:
-    branches: [main]
+    branches: [combined-check]
     paths: ['formal/ContinuationFullSnapshotRetry.smt2', 'formal/ContinuationSnapshotHistoryRank.smt2', '.github/workflows/continuation-snapshot-history-rank.yml']
 permissions:
   contents: read

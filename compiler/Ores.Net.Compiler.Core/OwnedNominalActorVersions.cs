@@ -32,7 +32,7 @@ public static partial class OresStructuredParser
 
         // An array of values that a program of another version can read.
         private bool StateArrayType(NominalType type) => type.Inverted || type.Array && type.Argument is { } element &&
-            (element == Int || element == Bool || element.Enum && EnumOf(element).Plain);
+            (element == Int || element == Double || element == Bool || element == Text || element.Enum && EnumOf(element).Plain);
 
         private void ReadMailMigration(string key)
         {
@@ -112,7 +112,7 @@ public static partial class OresStructuredParser
             {
                 Field field = source.Fields[at];
                 string number = $"(long)values[{at}]!", text = $"(string)values[{at}]!";
-                string read = field.Type == Int ? number : field.Type == Bool ? number + " != 0" : field.Type == Text ? text :
+                string read = field.Type == Int ? number : field.Type == Double ? DoubleOfBits(number) : field.Type == Bool ? number + " != 0" : field.Type == Text ? text :
                     field.Type.Targets ? text : field.Type.ActorReference ? $"SourceMailActorRef.OfId({number})" :
                     EnumOf(field.Type).Plain ? $"new({number})" : $"{TypeCode(field.Type)}.Decode({text})";
                 Line(1, $"internal {(field.Type.Targets ? "string" : TypeCode(field.Type))} {FieldIdentifier(field.Name)} => {read};");
@@ -120,7 +120,7 @@ public static partial class OresStructuredParser
             Line(0, "}");
         }
 
-        private string StoredCode(NominalType type, string code) => type == Int || type == Text ? code : type == Bool ? $"({code} ? 1L : 0L)" :
+        private string StoredCode(NominalType type, string code) => type == Int || type == Text ? code : type == Double ? DoubleBits(code) : type == Bool ? $"({code} ? 1L : 0L)" :
             type.ActorReference ? code + ".Id" : EnumOf(type).Plain ? code + ".Tag" : code + ".Encode()";
 
         // A start hook or a method it calls may replace a field's literal. An
@@ -386,7 +386,7 @@ public static partial class OresStructuredParser
             Line(3, $"return {behavior};");
             Line(2, "},");
             Line(2, $"{FactoryIdentifier(actor.Key)}({string.Join(", ", initial.Select(_ => "default!"))}),");
-            string end = $") {{ InitialNames = [{string.Join(", ", initial.Select(formal => $"\"{formal.Name}\""))}] }};";
+            string end = $") {{ InitialNames = [{string.Join(", ", initial.Select(formal => $"\"{formal.Name}\""))}]{(actor.Durable ? ", Durable = true" : "")} }};";
             Line(2, $"{Blocks(reverse: false)}, {Blocks(reverse: true)}{(CanStartElsewhere(actor) ? "," : end)}");
             if (!CanStartElsewhere(actor)) return;
             if (initial.Length == 0) Line(2, $"static _ => {FactoryIdentifier(actor.Key)}(){end}");

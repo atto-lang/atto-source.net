@@ -1,6 +1,7 @@
 name: Actual pool slot race history
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['verification/PoolSlotRace/**', 'verification/pool-slot-race-oracle.mjs', 'runtime/Ores.Net.Runtime/MultiPoolReservationLedgerV1.cs', '.github/workflows/pool-slot-race.yml']
   workflow_dispatch:
 permissions:

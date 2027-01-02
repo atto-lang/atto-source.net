@@ -1,6 +1,7 @@
 name: Contextual direct CIL arity NativeAOT
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'compiler/Atto.Cil.Compiler/**'
       - 'scripts/test-contextual-direct-arity-aot.sh'
