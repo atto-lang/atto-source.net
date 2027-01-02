@@ -307,7 +307,7 @@ NEGATIVE = {
         "return bad(borrow! a, take! a);}", "BORROW"),
 }
 
-# The same bodies, called with take!. These need the source runtime or a live
+# The same bodies, called with take!. These need a root task or a live
 # exchange, so they are only compiled here, not published and run.
 ACCEPTED = {
     **{name.replace("borrowed-", "given-"): NEGATIVE[name][0].replace("borrow! exchange", "take! exchange")
@@ -340,7 +340,9 @@ def main():
         guest = work / "guest"
         guest.mkdir()
         project = guest / "NominalGuest.csproj"
-        project.write_text("""
+        # Every generated program uses the runtime, as in build-native-source.py.
+        runtime = repo / "runtime/Ores.Net.Runtime.Http/Ores.Net.Runtime.Http.csproj"
+        project.write_text(f"""
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>Exe</OutputType>
@@ -348,6 +350,9 @@ def main():
     <PublishAot>true</PublishAot>
     <StripSymbols>true</StripSymbols>
   </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="{runtime}" />
+  </ItemGroup>
 </Project>
 """)
         (guest / "Program.cs").write_text("return checked((int)Oreslang.Generated.NominalProgram.Run());\n")
@@ -425,16 +430,7 @@ def main():
 
         result = compile_source("panic-bypasses-catch", PANIC)
         assert result.returncode == 0, result.stderr
-        # Panic and catch use the runtime's failure types, as every guest that
-        # build-native-source.py publishes does. The guests above need none.
-        standalone = project.read_text()
-        runtime = repo / "runtime/Ores.Net.Runtime.Http/Ores.Net.Runtime.Http.csproj"
-        project.write_text(standalone.replace("</Project>", f"""  <ItemGroup>
-    <ProjectReference Include="{runtime}" />
-  </ItemGroup>
-</Project>"""))
         publish_guest("panic-bypasses-catch", expected_exit=None)
-        project.write_text(standalone)
 
         package = work / "package"
         (package / "src").mkdir(parents=True)
