@@ -90,6 +90,7 @@ if (args is ["--interfaces"])
     OwnedNominalParameterOrderTests.Run();
     OwnedNominalGenericTests.Run();
     OwnedNominalPairTests.Run();
+    OwnedNominalConstantTests.Run();
     OwnedNominalErrorClassTests.Run();
     OwnedNominalNamespaceImportTests.Run();
     SharedLibraryImportTests.Run();
@@ -1926,6 +1927,7 @@ SuiteLedger.Run("OwnedNominalParameterOrderTests.Run", () => OwnedNominalParamet
 SuiteLedger.Run("OwnedNominalReservedNameTests.Run", () => OwnedNominalReservedNameTests.Run());
 SuiteLedger.Run("OwnedNominalGenericTests.Run", () => OwnedNominalGenericTests.Run());
 SuiteLedger.Run("OwnedNominalPairTests.Run", () => OwnedNominalPairTests.Run());
+SuiteLedger.Run("OwnedNominalConstantTests.Run", () => OwnedNominalConstantTests.Run());
 SuiteLedger.Run("OwnedNominalInvertedTests.Run", () => OwnedNominalInvertedTests.Run());
 SuiteLedger.Run("OwnedNominalDoubleTests.Run", () => OwnedNominalDoubleTests.Run());
 SuiteLedger.Run("OwnedNominalErrorClassTests.Run", () => OwnedNominalErrorClassTests.Run());

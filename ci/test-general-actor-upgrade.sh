@@ -47,6 +47,35 @@ careful=('s/^        stdio\.println("v1 waits");/        susp defer {\n         
 start careful store-v1 "${careful[@]}"
 start careful-panics store-v1 "${careful[@]}" 's/^          stdio\.println("v1 closed");/          panic! new Error("cleanup fails");/'
 start slow-start store-v1 's/^  on_start(): void { stdio\.println("on_start v1"); }/  susp on_start(): void {\n    stdio.println("on_start v1");\n    await process.sleep_async(1000);\n    stdio.println("v1 started");\n  }/'
+# Versions that turn out to be wrong while they are on trial. `bad FIELD CONDITION` is an edit
+# after which the store fails on every message while the condition holds.
+bad() { echo "s/^    do match mail\\.value over/    val sum = self.handle_state(critical-read |s| -> s.$1);\\n    if $2 do panic! new Error(\"bad state\"); fi\\n&/"; }
+newer=('s/"v2 /"v3 /' 's/on_start v2/on_start v3/')
+no_fail=('s/Fail, Show/Show/' '/^      on Fail -> /d')
+spoils=('s/set s\.count <- s\.count + by;/set s.count <- 0 - 5;/' 's/"v1 /"v3 /')
+start trial-wrong store-v2 's/^    s\.total = old\.count .*/    s.total = 0 - old.count - 1;/' "$(bad total 'sum < 0')"
+start trial-until73 store-v2 "$(bad total 'sum == 73')"
+start trial-until77 store-v2 "$(bad total 'sum == 77')"
+# What this one carries back is a count that trial-strict cannot run on.
+start trial-wrong-back store-v2 "$(bad total 'sum == 73')" 's/^    s\.count = Integer.*/    s.count = 0 - cur.total;/'
+start trial-strict store-v1 "$(bad count 'sum < 0')"
+start trial-one-way store-v2 '/^  downgrade to/,/^  }/d'
+start trial-slow-start store-v2 's/^  on_start(): void .*/  susp on_start(): void { await process.sleep_async(3000); panic! new Error("no start"); }/'
+start trial-rests-first store-v2 's/^  on_start(): void .*/  susp on_start(): void { await process.sleep_async(1000); }/'
+start trial-bad-start store-v2 's/stdio\.println("on_start v2");/panic! new Error("no start");/'
+# A start hook that changes the state and then fails.
+start trial-start-writes store-v2 's/^  on_start(): void .*/  susp on_start(): void using state.write {\n    self.handle_state(critical-write |s| -> { set s.total <- 5; });\n    await process.sleep_async(20);\n    throw! new Error("no start");\n  }/'
+# One that fails while a task of it waits.
+start trial-start-waits store-v2 's/^  on_start(): void .*/  susp on_start(): void {\n    val waits = task<int> { try { await process.sleep_async(600000); } finally { stdio.println("cleaned up"); } return 1; };\n    await process.sleep_async(20);\n    throw! new Error("no start");\n  }/'
+# A failure that lets a waiting receive clean up, which counts in the state.
+start trial-cleans store-v2 's/on Fail -> { panic! new/on Fail -> { throw! new/' 's/^      on Slow { ms } -> .*/      on Slow { ms } -> {\n        try { await process.sleep_async(600000 + ms); }\n        finally { await process.sleep_async(5); self.handle_state(critical-write |s| -> { set s.total <- s.total + 10; }); }\n      }/'
+start trial-newer store-v2 "${newer[@]}"
+start trial-newer-no-fail store-v2 "${newer[@]}" "${no_fail[@]}"
+start trial-spoils store-v1 "${spoils[@]}"
+start trial-spoils-no-fail store-v1 "${spoils[@]}" "${no_fail[@]}" '/text eq "fail"/d'
+start trial-lists lists 's/"one"/"two"/' 's/s\.rows\[0\]\.n + 1;/s.rows[0].n + 100;/'
+# Tills that take another Entry, and fail on each.
+start trial-tills desk 's/desk1/desk2/; s/till1/till2/; s/int scale;/bool scale;/; s/to_string(mail.value.cost.scale)/(mail.value.cost.scale ? "yes" : "no")/; s/new Money(5, 2)/new Money(5, true)/; s/^    stdio\.println(line);/    panic! new Error(line);/'
 start relay1 relay 's/VERSION/v1/'
 start relay2 relay 's/VERSION/v2/'
 start counter counter
@@ -214,7 +243,7 @@ actor Till: Entry messages are refused until it has switched, so upgrade it befo
 actor Desk: can be upgraded while it runs
 END
 # The shared rules, compiled by this compiler, give the published answers.
-vectors=(contracts/atto-hot-deploy-v1/upgrade-{wait,cleanup}-vectors-v1.txt)
+vectors=(contracts/atto-hot-deploy-v1/upgrade-{wait,cleanup,restore}-vectors-v1.txt)
 cp "${vectors[@]}" "$work/"
 mkdir -p "$work/source/rules"
 cat contracts/atto-hot-deploy-v1/deploy_upgrade.atto "$fixtures/wait-rules.atto" > "$work/source/rules/program.atto"

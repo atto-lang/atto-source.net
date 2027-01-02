@@ -213,7 +213,7 @@ internal static class OwnedNominalCallSiteOwnershipTests
     {
         static string Or(string type, string made, string other) => Items + $$"""
             fnc or<T>(rebind Option<T> made, rebind T other): T {
-              match made over
+              match take! made over
                 on Some(value) -> { return take! value; }
                 on None -> { return take! other; }
               end
