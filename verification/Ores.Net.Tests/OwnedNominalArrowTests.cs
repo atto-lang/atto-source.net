@@ -59,7 +59,7 @@ internal static class OwnedNominalArrowTests
         if (failures.Count != 0) throw new Exception(string.Join("\n\n", failures));
     }
 
-    // `set a <- b;` gives a new value. Without `set` only the older `a = b;` is read
+    // `set a <- b;` gives a new value. `a = b;` and a bare `a <- b;` are errors
     // (atto-spec language/copyable-ownership-v1.md, "bare arrow").
     private static void NeedsSet()
     {
@@ -78,9 +78,19 @@ internal static class OwnedNominalArrowTests
             Accept(body.Replace("{0}", "set "));
             Reject(body.Replace("{0}", ""), "ARROW_NEEDS_SET", "`set a <- value`");
         }
+        foreach (string body in new[]
+        {
+            "let int n = 0; n = 42; return n;",
+            "let int n = 0; set n = 42; return n;",
+            "let int n = 0; for (let int i = 0; i < 3; i = i + 1) { set n <- n + 1; } return n;",
+            "let string s = \"a\"; s = \"b\"; return 0;",
+            two + "a = take! b; return look(a);",
+        })
+            Reject(body, "ASSIGN_NEEDS_ARROW", "E_ASSIGN_NEEDS_ARROW: write `set ");
+        Accept("let mut Item a = new Item(1); a.x = 42; return a.x;");
         Reject("let mut Array<int> xs = [1, 2]; xs[0] <- 42; return xs[0];", "ARROW_NEEDS_SET", "`items[0] = value`");
         Accept("let mut Array<int> xs = [1, 2]; xs[0] = 42; return xs[0];");
-        Accept("let int n = 0; n = 42; return n < -1 ? 1 : n;");
+        Accept("let int n = 0; set n <- 42; return n < -1 ? 1 : n;");
     }
 
     private static void StraightLine()

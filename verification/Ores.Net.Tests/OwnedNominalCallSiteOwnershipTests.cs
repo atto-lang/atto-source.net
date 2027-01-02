@@ -290,7 +290,7 @@ internal static class OwnedNominalCallSiteOwnershipTests
             { ("int", "1"), ("bool", "true"), ("String", "\"x\""), ("Level", "Level.Low"), ("Level", "Level.High { by: 1 }") })
         {
             Emit(Body(type, value, "val b = a; val c = take! a; keep(b); keep(c);"));
-            Emit(Body(type, value, $"keep(take! a); a = {value}; keep(a);"));
+            Emit(Body(type, value, $"keep(take! a); set a <- {value}; keep(a);"));
             foreach (string use in new[]
             {
                 "val b = take! a; keep(a);", "keep(take! a); keep(take! a);", "if true do keep(take! a); fi keep(a);",
@@ -298,7 +298,7 @@ internal static class OwnedNominalCallSiteOwnershipTests
                 Reject(Body(type, value, use), "MOVED");
             string loop = "let int i = 0; while i < 2 do keep(take! a);{0} set i++; done";
             Reject(Body(type, value, string.Format(loop, "")), "OWNERSHIP", "repeating loop");
-            Emit(Body(type, value, string.Format(loop, $" a = {value};")));
+            Emit(Body(type, value, string.Format(loop, $" set a <- {value};")));
         }
     }
 

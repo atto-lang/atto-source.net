@@ -10,6 +10,9 @@ namespace Atto.Cil.Compiler;
 
 internal sealed class CompilerError(string code, string message, string? unresolvedValue = null) : Exception(message)
 {
+    internal static CompilerError AssignNeedsArrow(string name) =>
+        new("E_ASSIGN_NEEDS_ARROW", $"write `set {name} <- value` to give a variable a new value");
+
     internal string Code { get; } = code;
     // Resolver-owned detail, never reconstructed from legacy error text.
     internal string? UnresolvedValue { get; } = unresolvedValue;

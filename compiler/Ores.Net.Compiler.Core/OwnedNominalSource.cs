@@ -2789,7 +2789,7 @@ public static partial class OresStructuredParser
             return (TypeCode(type), binding.Code, value.Code);
         }
 
-        /// <summary>`set a &lt;- b`, and the older `a = b` without `set`. An arrow always needs `set`.</summary>
+        /// <summary>`set a &lt;- b` for a variable, and `self.f = b` for a field. An arrow always needs `set`.</summary>
         private string Assignment(bool set)
         {
             borrowObserver?.Unavailable("assignment ownership graph requires explicit reinitialization");
@@ -2807,6 +2807,7 @@ public static partial class OresStructuredParser
             }
             finally { parsingAssignmentTarget = false; }
             if (!set && Current.Text == "<-") throw ArrowNeedsSet(place.Element is not null);
+            if (Current.Text == "=" && index == placeStart + 1) throw Error("ASSIGN_NEEDS_ARROW", AssignNeedsArrow(tokens[placeStart].Text));
             if (place.Type.Row)
             {
                 if (!Take("<-")) Expect("=");
@@ -2880,6 +2881,8 @@ public static partial class OresStructuredParser
             return place.Type == BytesType
                 ? $"GuestBytes.Replace(ref {place.Code}, {value.Code})" : $"{place.Code} = {value.Code}";
         }
+
+        private static string AssignNeedsArrow(string name) => OresStructuredParser.AssignNeedsArrow(name);
 
         private FormatException ArrowNeedsSet(bool element) => Error("ARROW_NEEDS_SET", element
             ? "an element is replaced with `=`, as in `items[0] = value`"
