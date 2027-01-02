@@ -11,7 +11,7 @@ namespace Ores.Net.Compiler;
 /// vendor/atto-stdlib/lock.json names them and gives their digests, so a new shared
 /// file needs no change here.
 /// </summary>
-internal static class SharedLibraryUnits
+internal static partial class SharedLibraryUnits
 {
     private const string LockResource = "Atto.Library.Lock";
     private const string FilePrefix = "Atto.Library/";
@@ -27,6 +27,8 @@ internal static class SharedLibraryUnits
         ["std/html_text_width_v1"] = "core/html_text_width_v1",
         ["std/stream_watermarks"] = "core/stream_watermarks",
         ["std/sync"] = "core/policy/sync",
+        // Java, Graal and the specification call it std.task.
+        ["std/task"] = "alloc/task",
     }.ToFrozenDictionary(StringComparer.Ordinal);
 
     // Files that bind this compiler's runtime. In programs they hide shared files of
@@ -55,6 +57,21 @@ internal static class SharedLibraryUnits
         name = Aliases.GetValueOrDefault(name, name);
         return Locked.Value.ContainsKey(name) ? name : null;
     }
+
+    /// <summary>
+    /// The module that `import x from std.x;` stands for. Most library files have one module
+    /// of their own name or none. std.task calls its module task_api, and a few others differ too.
+    /// </summary>
+    internal static string ModuleName(string unit, string selected)
+    {
+        string[] modules = [.. ModuleHeader().Matches(System.Text.Encoding.UTF8.GetString(Read(unit)))
+            .Select(header => header.Groups[1].Value)];
+        return modules.Length == 0 || modules.Contains(selected) ? selected : modules[0];
+    }
+
+    [System.Text.RegularExpressions.GeneratedRegex(@"^\s*(?:pub\s+)?define\s+(?:pub\s+)?module\s+([A-Za-z0-9_.]+)",
+        System.Text.RegularExpressions.RegexOptions.Multiline)]
+    private static partial System.Text.RegularExpressions.Regex ModuleHeader();
 
     /// <summary>The checked bytes of a file that <see cref="Find"/> returned.</summary>
     internal static byte[] Read(string name)
