@@ -226,6 +226,7 @@ internal sealed class CoveragePlanV1
             }
             case StructuredWhile loop:
             {
+                if (loop.TraversalSource is not null) throw Unsupported("array iteration");
                 Site(loop, loop.Offset);
                 string head = Text(Token(loop.Offset));
                 if (head is not ("while" or "for" or "loop") || (head == "for") != (loop.Update is not null))

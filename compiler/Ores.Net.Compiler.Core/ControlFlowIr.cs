@@ -89,7 +89,8 @@ public enum CfgOpcode
     // Append-only opcode identity; closed capability-gated static scalar calls.
     DotnetMathMinI64,
     DotnetMathMaxI64,
-    DotnetMathAbsI64
+    DotnetMathAbsI64,
+    CheckedI8, CheckedI16, CheckedU8, CheckedU16, CheckedU32
 }
 
 public readonly record struct CfgParameter(int Id, IrValueType Type);
@@ -377,7 +378,8 @@ public static class OresCfgVerifier
                     op.Opcode is CfgOpcode.CheckedAdd or
                         CfgOpcode.CheckedSubtract or
                         CfgOpcode.CheckedMultiply or
-                        CfgOpcode.CheckedI32 or
+                        CfgOpcode.CheckedI8 or CfgOpcode.CheckedI16 or CfgOpcode.CheckedI32 or
+                        CfgOpcode.CheckedU8 or CfgOpcode.CheckedU16 or CfgOpcode.CheckedU32 or
                         CfgOpcode.ShiftLeftI64 or
                         CfgOpcode.ShiftRightLogicalI64 or
                         CfgOpcode.ShiftRightArithmeticI64 or
@@ -733,11 +735,16 @@ public static class OresCfgVerifier
                             op.Target is not null || op.Arguments is not null)
                             throw new FormatException("Malformed CFG bool constant");
                         break;
+                    case CfgOpcode.CheckedI8:
+                    case CfgOpcode.CheckedI16:
+                    case CfgOpcode.CheckedU8:
+                    case CfgOpcode.CheckedU16:
+                    case CfgOpcode.CheckedU32:
                     case CfgOpcode.CheckedI32:
                         RequireType(op.Type, IrValueType.I64);
                         if (op.Left is null || op.Right is not null || op.I64Constant is not null ||
                             op.BoolConstant is not null || op.Target is not null || op.Arguments is not null)
-                            throw new FormatException("Malformed CFG checked i32 boundary");
+                            throw new FormatException("Malformed CFG checked integer boundary");
                         Use(i, opIndex, op.Left.Value, IrValueType.I64);
                         break;
                     case CfgOpcode.CheckRefinement:

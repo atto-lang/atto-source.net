@@ -533,10 +533,25 @@ internal static class CfgCilEmitter
                                 _ => ILOpCode.Shr
                             });
                             break;
+                        case CfgOpcode.CheckedI8:
+                        case CfgOpcode.CheckedI16:
+                        case CfgOpcode.CheckedU8:
+                        case CfgOpcode.CheckedU16:
+                        case CfgOpcode.CheckedU32:
                         case CfgOpcode.CheckedI32:
                             il.LoadLocal(op.Left!.Value);
-                            il.OpCode(ILOpCode.Conv_ovf_i4);
-                            il.OpCode(ILOpCode.Conv_i8);
+                            il.OpCode(op.Opcode switch
+                            {
+                                CfgOpcode.CheckedI8 => ILOpCode.Conv_ovf_i1,
+                                CfgOpcode.CheckedI16 => ILOpCode.Conv_ovf_i2,
+                                CfgOpcode.CheckedI32 => ILOpCode.Conv_ovf_i4,
+                                CfgOpcode.CheckedU8 => ILOpCode.Conv_ovf_u1,
+                                CfgOpcode.CheckedU16 => ILOpCode.Conv_ovf_u2,
+                                CfgOpcode.CheckedU32 => ILOpCode.Conv_ovf_u4,
+                                _ => throw new FormatException("Unsupported integer conversion")
+                            });
+                            // Zero-extend uint32 values above Int32.MaxValue.
+                            il.OpCode(op.Opcode == CfgOpcode.CheckedU32 ? ILOpCode.Conv_u8 : ILOpCode.Conv_i8);
                             break;
                         case CfgOpcode.CheckRefinement:
                         {
