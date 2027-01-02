@@ -8,7 +8,7 @@ pub susp fnc main(): int {
   val content = await fs.read_text("./data/input.txt");
   await fs.write_text("./out/copy.txt", content);
   val again = await fs.read_text("out/copy.txt");
-  stdio.print("again: " + again);
+  stdio.println("again: " + again);
   await fs.write_text("out/empty.txt", "");
   val empty = await fs.read_text("out/empty.txt");
   stdio.println("empty: [" + empty + "]");
