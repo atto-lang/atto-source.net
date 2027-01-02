@@ -1914,6 +1914,30 @@ internal static partial class NominalProgram
         Class_u0_StructsJob Local_k_1 = Local_js_0.At(0L).Snapshot();
         return checked(checked(checked((((Local_k_1.Field_kind == new Enum_u0_StructsKind(1L)) ? 1000L : 0L)) + ((Local_k_1.Field_ended ? 100L : 0L))) + ((Local_js_0.At(1L).Field_ended ? 50L : 0L))) + (((Local_k_1.Field_name == "ab") ? 3L : 0L)));
     }
+    internal static long Call_u0_generic_structs()
+    {
+        Columns_u0_StructsEntry_of_String_double Local_es_0 = new Columns_u0_StructsEntry_of_String_double();
+        Local_es_0.Add("b", 1.5D, 1L);
+        Local_es_0.Add(new Class_u0_StructsEntry_of_String_double(Local_count: 2L, Local_value: 0.5D, Local_key: "a"));
+        foreach (Class_row_of_u0_StructsEntry_of_String_double Local_e_1 in Local_es_0.Entries)
+        {
+            Local_e_1.Set_value((Local_e_1.Field_value * 2D));
+        }
+        long Local_answer_2 = 0L;
+        if ((((Local_es_0.At(0L).Field_key == "b") && (Local_es_0.At(1L).Field_value == 1D))))
+        {
+            Local_answer_2 = Local_es_0.At(1L).Call_area();
+        }
+        Class_u0_StructsTwo_of_bool Local_two_3 = new Class_u0_StructsTwo_of_bool(Local_a: true, Local_b: false);
+        if (((Local_two_3.Field_a && Local_two_3.Call_ready())))
+        {
+            Local_answer_2 = checked(Local_answer_2 + checked(10L * NominalProgram.Call_u0_structs_rows_of_String(Local_es_0)));
+        }
+        Columns_u0_StructsTwo_of_int Local_ts_4 = new Columns_u0_StructsTwo_of_int();
+        NominalProgram.Call_u0_structs_fill_of_int(Local_ts_4, 3L, 4L);
+        Class_u0_StructsEntry_of_String_int Local_entry_5 = NominalProgram.Call_u0_structs_entry_of_String("k");
+        return checked(checked(checked(Local_answer_2 + checked(100L * (checked(Local_entry_5.Field_value + Local_entry_5.Field_count)))) + checked(1000L * Local_ts_4.Size)) + checked(10000L * Local_ts_4.At(3L).Field_b));
+    }
 }
 internal sealed partial class Class_u0_OrdinaryColumnsCell
 {
@@ -2961,6 +2985,291 @@ internal sealed class Columns_u0_StructsJob
         public readonly Class_row_of_u0_StructsJob Current => new(store, at);
     }
 }
+internal sealed partial class Class_u0_StructsEntry_of_String_double : Class_u0_StructsSized
+{
+    internal string Field_key;
+    internal double Field_value;
+    internal readonly long Field_count;
+    internal Class_u0_StructsEntry_of_String_double(string Local_key, double Local_value, long Local_count)
+    {
+        this.Field_key = Local_key;
+        this.Field_value = Local_value;
+        this.Field_count = Local_count;
+    }
+}
+internal sealed partial class Class_u0_StructsEntry_of_String_double
+{
+    internal Class_u0_StructsEntry_of_String_double(Columns_u0_StructsEntry_of_String_double store, int at, byte _)
+    {
+        this.Field_key = store.Column_key[at];
+        this.Field_value = store.Column_value[at];
+        this.Field_count = store.Column_count[at];
+    }
+    internal void AddTo(Columns_u0_StructsEntry_of_String_double store) => store.Add(this.Field_key, this.Field_value, this.Field_count);
+    internal void PutInto(Columns_u0_StructsEntry_of_String_double store, int at)
+    {
+        store.Column_key[at] = this.Field_key;
+        store.Column_value[at] = this.Field_value;
+        store.Column_count[at] = this.Field_count;
+    }
+}
+internal readonly partial struct Class_row_of_u0_StructsEntry_of_String_double(Columns_u0_StructsEntry_of_String_double store, int at)
+{
+    private readonly Columns_u0_StructsEntry_of_String_double store = store;
+    private readonly int at = at;
+    internal string Field_key => store.Column_key[at];
+    internal void Set_key(string value) => store.Column_key[at] = value;
+    internal double Field_value => store.Column_value[at];
+    internal void Set_value(double value) => store.Column_value[at] = value;
+    internal long Field_count => store.Column_count[at];
+    internal Class_u0_StructsEntry_of_String_double Snapshot() => new(store, at, 0);
+}
+internal sealed class Columns_u0_StructsEntry_of_String_double
+{
+    private int count;
+    internal string[] Column_key = [];
+    internal double[] Column_value = [];
+    internal long[] Column_count = [];
+    internal Columns_u0_StructsEntry_of_String_double() { }
+    internal Columns_u0_StructsEntry_of_String_double(long capacity)
+    {
+        if (capacity < 0) throw new ArgumentOutOfRangeException(nameof(capacity), "InvertedArray capacity is negative");
+    }
+    internal long Size => count;
+    private int Checked(long index) => (ulong)index < (ulong)count ? (int)index : throw new IndexOutOfRangeException("InvertedArray index out of bounds");
+    internal Class_row_of_u0_StructsEntry_of_String_double At(long index) => new(this, Checked(index));
+    private void Grow()
+    {
+        int length = count == 0 ? 4 : checked(count * 2);
+        Array.Resize(ref Column_key, length);
+        Array.Resize(ref Column_value, length);
+        Array.Resize(ref Column_count, length);
+    }
+    internal void Add(Class_u0_StructsEntry_of_String_double row) => row.AddTo(this);
+    internal void Add(string Local_key, double Local_value, long Local_count)
+    {
+        int at = count;
+        if (at == Column_key.Length) Grow();
+        Column_key[at] = Local_key;
+        Column_value[at] = Local_value;
+        Column_count[at] = Local_count;
+        count = at + 1;
+    }
+    internal void Put(long index, Class_u0_StructsEntry_of_String_double row) => row.PutInto(this, Checked(index));
+    internal void EraseSwap(long index)
+    {
+        int at = Checked(index), last = count - 1;
+        Column_key[at] = Column_key[last];
+        Column_value[at] = Column_value[last];
+        Column_count[at] = Column_count[last];
+        Column_key[last] = null!;
+        count = last;
+    }
+    internal void RemoveAt(long index)
+    {
+        int at = Checked(index), last = count - 1;
+        Array.Copy(Column_key, at + 1, Column_key, at, last - at);
+        Array.Copy(Column_value, at + 1, Column_value, at, last - at);
+        Array.Copy(Column_count, at + 1, Column_count, at, last - at);
+        Column_key[last] = null!;
+        count = last;
+    }
+    internal void Insert(long index, Class_u0_StructsEntry_of_String_double row)
+    {
+        int at = Opened(index);
+        row.PutInto(this, at);
+    }
+    internal void Insert(long index, string Local_key, double Local_value, long Local_count)
+    {
+        int at = Opened(index);
+        Column_key[at] = Local_key;
+        Column_value[at] = Local_value;
+        Column_count[at] = Local_count;
+    }
+    private int Opened(long index)
+    {
+        int at = index == count ? count : Checked(index), last = count;
+        if (last == Column_key.Length) Grow();
+        Array.Copy(Column_key, at, Column_key, at + 1, last - at);
+        Array.Copy(Column_value, at, Column_value, at + 1, last - at);
+        Array.Copy(Column_count, at, Column_count, at + 1, last - at);
+        count = last + 1;
+        return at;
+    }
+    internal void SortByKey<K>(Func<Class_row_of_u0_StructsEntry_of_String_double, K> key, Comparison<K> compare)
+    {
+        var keys = new K[count];
+        for (int at = 0; at < keys.Length; at++) keys[at] = key(new Class_row_of_u0_StructsEntry_of_String_double(this, at));
+        int[] order = RowOrder.Of(keys, compare);
+        {
+            var sorted = new string[Column_key.Length];
+            for (int at = 0; at < order.Length; at++) sorted[at] = Column_key[order[at]];
+            Column_key = sorted;
+        }
+        {
+            var sorted = new double[Column_value.Length];
+            for (int at = 0; at < order.Length; at++) sorted[at] = Column_value[order[at]];
+            Column_value = sorted;
+        }
+        {
+            var sorted = new long[Column_count.Length];
+            for (int at = 0; at < order.Length; at++) sorted[at] = Column_count[order[at]];
+            Column_count = sorted;
+        }
+    }
+    internal Rows Entries => new(this);
+    internal struct Rows(Columns_u0_StructsEntry_of_String_double store)
+    {
+        private int at = -1;
+        public readonly Rows GetEnumerator() => this;
+        public bool MoveNext() => ++at < store.count;
+        public readonly Class_row_of_u0_StructsEntry_of_String_double Current => new(store, at);
+    }
+}
+internal sealed partial class Class_u0_StructsTwo_of_bool
+{
+    internal bool Field_a;
+    internal bool Field_b;
+    internal Class_u0_StructsTwo_of_bool(bool Local_a, bool Local_b)
+    {
+        this.Field_a = Local_a;
+        this.Field_b = Local_b;
+    }
+}
+internal sealed partial class Class_u0_StructsTwo_of_int
+{
+    internal long Field_a;
+    internal long Field_b;
+    internal Class_u0_StructsTwo_of_int(long Local_a, long Local_b)
+    {
+        this.Field_a = Local_a;
+        this.Field_b = Local_b;
+    }
+}
+internal sealed partial class Class_u0_StructsEntry_of_String_int : Class_u0_StructsSized
+{
+    internal string Field_key;
+    internal long Field_value;
+    internal readonly long Field_count;
+    internal Class_u0_StructsEntry_of_String_int(string Local_key, long Local_value, long Local_count)
+    {
+        this.Field_key = Local_key;
+        this.Field_value = Local_value;
+        this.Field_count = Local_count;
+    }
+}
+internal sealed partial class Class_u0_StructsTwo_of_int
+{
+    internal Class_u0_StructsTwo_of_int(Columns_u0_StructsTwo_of_int store, int at, byte _)
+    {
+        this.Field_a = store.Column_a[at];
+        this.Field_b = store.Column_b[at];
+    }
+    internal void AddTo(Columns_u0_StructsTwo_of_int store) => store.Add(this.Field_a, this.Field_b);
+    internal void PutInto(Columns_u0_StructsTwo_of_int store, int at)
+    {
+        store.Column_a[at] = this.Field_a;
+        store.Column_b[at] = this.Field_b;
+    }
+}
+internal readonly partial struct Class_row_of_u0_StructsTwo_of_int(Columns_u0_StructsTwo_of_int store, int at)
+{
+    private readonly Columns_u0_StructsTwo_of_int store = store;
+    private readonly int at = at;
+    internal long Field_a => store.Column_a[at];
+    internal void Set_a(long value) => store.Column_a[at] = value;
+    internal long Field_b => store.Column_b[at];
+    internal void Set_b(long value) => store.Column_b[at] = value;
+    internal Class_u0_StructsTwo_of_int Snapshot() => new(store, at, 0);
+}
+internal sealed class Columns_u0_StructsTwo_of_int
+{
+    private int count;
+    internal long[] Column_a = [];
+    internal long[] Column_b = [];
+    internal Columns_u0_StructsTwo_of_int() { }
+    internal Columns_u0_StructsTwo_of_int(long capacity)
+    {
+        if (capacity < 0) throw new ArgumentOutOfRangeException(nameof(capacity), "InvertedArray capacity is negative");
+    }
+    internal long Size => count;
+    private int Checked(long index) => (ulong)index < (ulong)count ? (int)index : throw new IndexOutOfRangeException("InvertedArray index out of bounds");
+    internal Class_row_of_u0_StructsTwo_of_int At(long index) => new(this, Checked(index));
+    private void Grow()
+    {
+        int length = count == 0 ? 4 : checked(count * 2);
+        Array.Resize(ref Column_a, length);
+        Array.Resize(ref Column_b, length);
+    }
+    internal void Add(Class_u0_StructsTwo_of_int row) => row.AddTo(this);
+    internal void Add(long Local_a, long Local_b)
+    {
+        int at = count;
+        if (at == Column_a.Length) Grow();
+        Column_a[at] = Local_a;
+        Column_b[at] = Local_b;
+        count = at + 1;
+    }
+    internal void Put(long index, Class_u0_StructsTwo_of_int row) => row.PutInto(this, Checked(index));
+    internal void EraseSwap(long index)
+    {
+        int at = Checked(index), last = count - 1;
+        Column_a[at] = Column_a[last];
+        Column_b[at] = Column_b[last];
+        count = last;
+    }
+    internal void RemoveAt(long index)
+    {
+        int at = Checked(index), last = count - 1;
+        Array.Copy(Column_a, at + 1, Column_a, at, last - at);
+        Array.Copy(Column_b, at + 1, Column_b, at, last - at);
+        count = last;
+    }
+    internal void Insert(long index, Class_u0_StructsTwo_of_int row)
+    {
+        int at = Opened(index);
+        row.PutInto(this, at);
+    }
+    internal void Insert(long index, long Local_a, long Local_b)
+    {
+        int at = Opened(index);
+        Column_a[at] = Local_a;
+        Column_b[at] = Local_b;
+    }
+    private int Opened(long index)
+    {
+        int at = index == count ? count : Checked(index), last = count;
+        if (last == Column_a.Length) Grow();
+        Array.Copy(Column_a, at, Column_a, at + 1, last - at);
+        Array.Copy(Column_b, at, Column_b, at + 1, last - at);
+        count = last + 1;
+        return at;
+    }
+    internal void SortByKey<K>(Func<Class_row_of_u0_StructsTwo_of_int, K> key, Comparison<K> compare)
+    {
+        var keys = new K[count];
+        for (int at = 0; at < keys.Length; at++) keys[at] = key(new Class_row_of_u0_StructsTwo_of_int(this, at));
+        int[] order = RowOrder.Of(keys, compare);
+        {
+            var sorted = new long[Column_a.Length];
+            for (int at = 0; at < order.Length; at++) sorted[at] = Column_a[order[at]];
+            Column_a = sorted;
+        }
+        {
+            var sorted = new long[Column_b.Length];
+            for (int at = 0; at < order.Length; at++) sorted[at] = Column_b[order[at]];
+            Column_b = sorted;
+        }
+    }
+    internal Rows Entries => new(this);
+    internal struct Rows(Columns_u0_StructsTwo_of_int store)
+    {
+        private int at = -1;
+        public readonly Rows GetEnumerator() => this;
+        public bool MoveNext() => ++at < store.count;
+        public readonly Class_row_of_u0_StructsTwo_of_int Current => new(store, at);
+    }
+}
 internal static partial class NominalProgram
 {
     internal static long Call_u0_sort_id(Class_row_of_u0_SortRow Local_r_0)
@@ -3250,6 +3559,38 @@ internal readonly partial struct Class_row_of_u0_StructsBall
         return checked(this.Call_twice() + this.Call_one());
     }
 }
+internal readonly partial struct Class_row_of_u0_StructsEntry_of_String_double
+{
+    internal long Call_area()
+    {
+        System.Runtime.CompilerServices.RuntimeHelpers.EnsureSufficientExecutionStack();
+        return this.Field_count;
+    }
+}
+internal sealed partial class Class_u0_StructsTwo_of_bool
+{
+    internal bool Call_ready()
+    {
+        System.Runtime.CompilerServices.RuntimeHelpers.EnsureSufficientExecutionStack();
+        return true;
+    }
+}
+internal sealed partial class Class_u0_StructsEntry_of_String_double
+{
+    public long Call_area()
+    {
+        System.Runtime.CompilerServices.RuntimeHelpers.EnsureSufficientExecutionStack();
+        return this.Field_count;
+    }
+}
+internal sealed partial class Class_u0_StructsEntry_of_String_int
+{
+    public long Call_area()
+    {
+        System.Runtime.CompilerServices.RuntimeHelpers.EnsureSufficientExecutionStack();
+        return this.Field_count;
+    }
+}
 internal readonly partial struct Class_row_of_u0_ReceiversBall
 {
     internal void Call_move(long Local_by_0)
@@ -3285,5 +3626,33 @@ internal static partial class NominalProgram
     {
         System.Runtime.CompilerServices.RuntimeHelpers.EnsureSufficientExecutionStack();
         return Local_n_1;
+    }
+}
+internal static partial class NominalProgram
+{
+    internal static long Call_u0_structs_rows_of_String(Columns_u0_StructsEntry_of_String_double Local_es_0)
+    {
+        System.Runtime.CompilerServices.RuntimeHelpers.EnsureSufficientExecutionStack();
+        return Local_es_0.Size;
+    }
+}
+internal static partial class NominalProgram
+{
+    internal static void Call_u0_structs_fill_of_int(Columns_u0_StructsTwo_of_int Local_ts_0, long Local_value_1, long Local_n_2)
+    {
+        System.Runtime.CompilerServices.RuntimeHelpers.EnsureSufficientExecutionStack();
+        for (long Local_i_3 = 0L; (Local_i_3 < Local_n_2); Local_i_3 = checked(Local_i_3 + 1L))
+        {
+            Local_ts_0.Add(Local_value_1, Local_value_1);
+        }
+        return;
+    }
+}
+internal static partial class NominalProgram
+{
+    internal static Class_u0_StructsEntry_of_String_int Call_u0_structs_entry_of_String(string Local_key_0)
+    {
+        System.Runtime.CompilerServices.RuntimeHelpers.EnsureSufficientExecutionStack();
+        return new Class_u0_StructsEntry_of_String_int(Local_key: Local_key_0, Local_value: 4L, Local_count: 5L);
     }
 }
