@@ -1,0 +1,15 @@
+// expect: E_OWNERSHIP
+define class Item as
+  pub let int x;
+end
+
+fnc choose(rebind Item item, bool replace): Item {
+  if replace do set item <- new Item(42); fi
+  return take! item;
+}
+
+pub fnc main(): int {
+  val a = new Item(41);
+  val b = choose(a, false);
+  return b.x;
+}

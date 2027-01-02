@@ -53,6 +53,7 @@ internal static class OwnedNominalCallSiteOwnershipTests
     {
         KeepingNeedsATransfer();
         BorrowingAcceptsBoth();
+        ReplacingALoan();
         MarkersGrantNothingElse();
         EachParameterAlone();
         Interfaces();
@@ -88,6 +89,25 @@ internal static class OwnedNominalCallSiteOwnershipTests
             Reject(Guest($"{call}(take! a); return a.x;"), "MOVED");
         }
         Reject(Guest("bump(a); return a.x;"), "BORROW", "E_BORROW_MUT_REQUIRED");
+    }
+
+    private static void ReplacingALoan()
+    {
+        const string read = "fnc read(rebind Item p): int { set p <- new Item(42); return p.x; }";
+        const string write = "fnc write(rebind mut Item p): int { set p <- new Item(0); set p.x <- 42; return p.x; }";
+        const string start = "pub fnc main(): int { let mut Item a = new Item(41); ";
+        Emit(Items + read + start + "return read(a) + read(borrow! a) + a.x; }");
+        Emit(Items + write + start + "return write(borrow! a) + a.x; }");
+        Reject(Items + write + start + "return write(a); }", "BORROW", "E_BORROW_MUT_REQUIRED");
+        Reject(Items + write + start + "val n = write(take! a); return a.x; }", "MOVED", "E_MOVED");
+
+        const string choose = "fnc choose(rebind Item p, bool yes): Item { if yes do set p <- new Item(42); ";
+        const string finish = "fi return take! p; }";
+        const string lend = "val b = choose(a, true); return b.x + a.x; }";
+        Emit(Items + choose + "else set p <- new Item(43); " + finish + start + lend);
+        // The other arm may still hold the caller's object.
+        Reject(Items + choose + finish + start + lend, "OWNERSHIP", "E_OWNERSHIP");
+        Emit(Items + choose + finish + start + "val b = choose(take! a, false); return b.x; }");
     }
 
     private static void MarkersGrantNothingElse()
