@@ -50,6 +50,8 @@ public sealed class SocketReadinessReactor : SharedReactorPool.IReactor, IDispos
     // One pending notification is enough to interrupt a readiness snapshot.
     // The consumer—not the UDP drain—acknowledges it at the next snapshot.
     private int _wakePending;
+    // 1 from before a waiting poll reads the latch until its Select returns.
+    private int _parked;
     private bool _closed;
     private bool _disposed;
     private Exception? _failure;
@@ -78,6 +80,7 @@ public sealed class SocketReadinessReactor : SharedReactorPool.IReactor, IDispos
         if (capacity < 1 || capacity > 65_536)
             throw new ArgumentOutOfRangeException(nameof(capacity));
         _capacity = capacity;
+        _first = this;
         // A private loopback wake channel interrupts Select from any submitting
         // thread. Both ends are nonblocking and owned by this reactor only.
         _wakeReader = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
@@ -96,12 +99,57 @@ public sealed class SocketReadinessReactor : SharedReactorPool.IReactor, IDispos
         catch { _wakeReader.Dispose(); throw; }
     }
 
-    public int PendingCount
+    // ---- One reactor for each carrier. ----
+
+    // A pool with several carriers gives each one a member of its own, so that
+    // they share neither this gate nor one poll. This reactor is the first
+    // member, and it stands for all of them: it closes and fails with them.
+    private SocketReadinessReactor _first = null!;
+    private SocketReadinessReactor?[] _members = [];
+
+    /// <summary>The member that carrier <paramref name="lane"/> polls.</summary>
+    internal SocketReadinessReactor Member(int lane)
     {
-        get { lock (_gate) return _active.Count + _timers.Count + _processDescriptors.Count + _ready.Count + _delivering; }
+        if (lane == 0) return this;
+        lock (_gate)
+        {
+            if (_disposed) throw new ObjectDisposedException(nameof(SocketReadinessReactor));
+            if (_members.Length <= lane) Array.Resize(ref _members, lane + 1);
+            return _members[lane] ??= new SocketReadinessReactor(_capacity) { _first = this, _closed = _closed };
+        }
     }
 
-    public Exception? Failure { get { lock (_gate) return _failure; } }
+    internal bool IsMemberOf(SharedReactorPool.IReactor? reactor) =>
+        reactor is SocketReadinessReactor other && ReferenceEquals(other._first, _first);
+
+    /// <summary>The member of the calling carrier. A wait registered there needs
+    /// no wake, and its continuation stays on this carrier.</summary>
+    internal SocketReadinessReactor Local =>
+        ActorDispatchDomains.CurrentReactor is { } current && current.IsMemberOf(this) ? current : this;
+
+    private SocketReadinessReactor[] OtherMembers()
+    {
+        lock (_gate) return [.. _members.OfType<SocketReadinessReactor>()];
+    }
+
+    public int PendingCount
+    {
+        get
+        {
+            int own;
+            lock (_gate) own = _active.Count + _timers.Count + _processDescriptors.Count + _ready.Count + _delivering;
+            return own + OtherMembers().Sum(member => member.PendingCount);
+        }
+    }
+
+    public Exception? Failure
+    {
+        get
+        {
+            lock (_gate) if (_failure is not null) return _failure;
+            return OtherMembers().Select(member => member.Failure).FirstOrDefault(failure => failure is not null);
+        }
+    }
 
     public Watch? TryWatch(Socket socket, SelectMode direction, TimeSpan timeout,
         Action<SocketReadiness> publish)
@@ -230,23 +278,53 @@ public sealed class SocketReadinessReactor : SharedReactorPool.IReactor, IDispos
         count = 0;
         ValidateDataLength(source.Length);
         if (TaskScheduler.Current is not HostContinuationScheduler scheduler ||
-            !ReferenceEquals(scheduler.Reactor, this))
+            !IsMemberOf(scheduler.Reactor))
             return SocketReadiness.Retry;
+        if (ImmediateState(socket, SelectMode.SelectWrite) is { } refused) return refused;
+        try
+        {
+            int written = SendReady(socket, source, out SocketError error);
+            SocketReadiness disposition = Disposition(error);
+            if (disposition == SocketReadiness.Ready) count = written;
+            return disposition;
+        }
+        catch (ObjectDisposedException) { return SocketReadiness.Closed; }
+        catch (SocketException error) { return Disposition(error.SocketErrorCode); }
+    }
+
+    /// <summary>The read counterpart of <see cref="TryWriteOnCarrier"/>. Ready
+    /// with zero bytes denotes TCP EOF. A caller off its carrier is a host bug:
+    /// waiting for readiness would never help it.</summary>
+    internal SocketReadiness TryReadOnCarrier(Socket socket, Span<byte> destination, out int count)
+    {
+        count = 0;
+        ValidateDataLength(destination.Length);
+        if (TaskScheduler.Current is not HostContinuationScheduler scheduler ||
+            !IsMemberOf(scheduler.Reactor))
+            throw new InvalidOperationException("Socket read requires its owning host carrier");
+        if (ImmediateState(socket, SelectMode.SelectRead) is { } refused) return refused;
+        try
+        {
+            int read = ReceiveReady(socket, destination, out SocketError error);
+            SocketReadiness disposition = Disposition(error);
+            if (disposition == SocketReadiness.Ready) count = read;
+            return disposition;
+        }
+        catch (ObjectDisposedException) { return SocketReadiness.Closed; }
+        catch (SocketException error) { return Disposition(error.SocketErrorCode); }
+    }
+
+    // The transfer itself runs outside the gate: one direction of a socket has
+    // one owner, and a copy of 64 KiB must not stop every other carrier.
+    private SocketReadiness? ImmediateState(Socket socket, SelectMode direction)
+    {
         lock (_gate)
         {
             if (_closed) return SocketReadiness.Closed;
             if (_failure is not null) return SocketReadiness.Failed;
-            if (_active.ContainsKey((socket, SelectMode.SelectWrite)))
-                throw new InvalidOperationException("Socket write already has a readiness owner");
-            try
-            {
-                int written = SendReady(socket, source, out SocketError error);
-                SocketReadiness disposition = Disposition(error);
-                if (disposition == SocketReadiness.Ready) count = written;
-                return disposition;
-            }
-            catch (ObjectDisposedException) { return SocketReadiness.Closed; }
-            catch (SocketException error) { return Disposition(error.SocketErrorCode); }
+            if (_active.ContainsKey((socket, direction)))
+                throw new InvalidOperationException("Socket direction already has a readiness owner");
+            return null;
         }
     }
 
@@ -386,6 +464,7 @@ public sealed class SocketReadinessReactor : SharedReactorPool.IReactor, IDispos
             CompleteAllLocked(SocketReadiness.Closed);
         }
         Wake();
+        foreach (SocketReadinessReactor member in OtherMembers()) member.Close();
     }
 
     private bool CompleteLocked(Watch watch, SocketReadiness outcome)
@@ -430,6 +509,8 @@ public sealed class SocketReadinessReactor : SharedReactorPool.IReactor, IDispos
         // polling carrier has acknowledged the first. Keep the latch even
         // if the nonblocking UDP send fails due to a full socket buffer.
         if (Interlocked.CompareExchange(ref _wakePending, 1, 0) != 0) return;
+        // A poll that is not waiting yet finds the latch and does not wait.
+        if (Volatile.Read(ref _parked) == 0) return;
         try
         {
             ReadOnlySpan<byte> signal = stackalloc byte[] { 1 };
@@ -460,6 +541,7 @@ public sealed class SocketReadinessReactor : SharedReactorPool.IReactor, IDispos
             _writable.Clear();
             _failed.Clear();
             _processReadiness.Clear();
+            Volatile.Write(ref _parked, 0);
             Volatile.Write(ref _polling, 0);
         }
     }
@@ -485,6 +567,9 @@ public sealed class SocketReadinessReactor : SharedReactorPool.IReactor, IDispos
             // if the UDP datagram was dropped, an outstanding latch prevents
             // this poll from parking; the bounded wait covers a drop while
             // a poll is already parked.
+            // Announce the wait first: then either the producer sees it and
+            // sends, or this sees the latch.
+            if (mayWait) Interlocked.Exchange(ref _parked, 1);
             bool notified = Interlocked.Exchange(ref _wakePending, 0) != 0;
             _pollSnapshot.AddRange(_active.Values);
             _pollSnapshot.AddRange(_timers);
@@ -525,6 +610,10 @@ public sealed class SocketReadinessReactor : SharedReactorPool.IReactor, IDispos
                 wait = 0;
             }
             Socket.Select(_pollReads, _pollWrites, _pollErrors, wait);
+            // The notifications up to here have done their work: this carrier
+            // now looks at its queue and takes a new snapshot before it waits.
+            Volatile.Write(ref _parked, 0);
+            Interlocked.Exchange(ref _wakePending, 0);
             foreach (Watch watch in _pollProcessWatches)
             {
                 if (_processReadiness.ContainsKey(watch)) continue;
@@ -615,6 +704,7 @@ public sealed class SocketReadinessReactor : SharedReactorPool.IReactor, IDispos
             _disposed = true;
             _closed = true;
         }
+        foreach (SocketReadinessReactor member in OtherMembers()) member.Dispose();
         _wakeWriter.Dispose();
         _wakeReader.Dispose();
     }

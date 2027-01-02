@@ -92,6 +92,7 @@ internal sealed class SourceHttpActorPool : IAsyncDisposable
     }
 
     private readonly object _gate = new();
+    private volatile bool _someEnded;
     private readonly ActorRuntime _runtime;
     private readonly HostContinuationScheduler _scheduler;
     private const int RetryMilliseconds = 1000;
@@ -134,17 +135,17 @@ internal sealed class SourceHttpActorPool : IAsyncDisposable
         {
             invocation = await AcquireAsync(lease, cancellation);
             _runtime.PostHostMessage(invocation.Slot.Actor, invocation.Initial.ToByteArray());
-            await lease.Completion.WaitAsync(cancellation);
+            await lease.Completion.Until(cancellation);
             if (invocation.Code.SourceGeneralAsync)
             {
-                await invocation.Finished.Task.WaitAsync(cancellation);
+                await invocation.Finished.Task.Until(cancellation);
                 bool ended = invocation.Mail?.EndRequested ?? false;
                 // A fresh receive which explicitly returns without self.end
                 // retains its admission through its configured deadline.
                 if (_ephemeral && !ended)
                 {
                     lease.RetainAdmissionAfterResponse();
-                    await invocation.Slot.Termination.WaitAsync(cancellation);
+                    await invocation.Slot.Termination.Until(cancellation);
                 }
                 retain = !_ephemeral && !ended;
             }
@@ -156,7 +157,7 @@ internal sealed class SourceHttpActorPool : IAsyncDisposable
                     invocation.Slot.Tokens.Add(invocation.Response, new Delivery(invocation, Phase.Response));
                 }
                 _runtime.PostHostMessage(invocation.Slot.Actor, invocation.Response.ToByteArray());
-                await invocation.Finished.Task.WaitAsync(cancellation);
+                await invocation.Finished.Task.Until(cancellation);
                 retain = !invocation.Code.SourceEndsAfterResponse;
             }
         }
@@ -182,7 +183,13 @@ internal sealed class SourceHttpActorPool : IAsyncDisposable
             lock (_gate)
             {
                 if (_closed) throw new ObjectDisposedException(nameof(SourceHttpActorPool));
-                _slots.RemoveAll(slot => !slot.Retiring && slot.Active.Count == 0 && slot.Termination.IsCompleted);
+                if (_someEnded)
+                {
+                    _someEnded = false;
+                    _slots.RemoveAll(slot => !slot.Retiring && slot.Active.Count == 0 && slot.Termination.IsCompleted);
+                    // One that still has requests goes another time.
+                    _someEnded |= _slots.Exists(slot => slot.Termination.IsCompleted);
+                }
                 Slot? slot = SelectSlot();
                 if (slot is not null)
                 {
@@ -196,7 +203,7 @@ internal sealed class SourceHttpActorPool : IAsyncDisposable
                 }
                 changed = _changed.Task;
             }
-            await changed.WaitAsync(cancellation);
+            await changed.Until(cancellation);
         }
     }
 
@@ -210,6 +217,8 @@ internal sealed class SourceHttpActorPool : IAsyncDisposable
             var slot = new Slot { Code = version?.Endpoint ?? _handler.Endpoint, Version = version };
             slot.Actor = _runtime.Spawn(slot.Code.Kind, (context, bytes) => Receive(slot, context, bytes));
             slot.Termination = _runtime.ObserveTermination(slot.Actor);
+            slot.Termination.ContinueWith(_ => _someEnded = true, CancellationToken.None,
+                TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
             _slots.Add(slot);
             _handler.RecordCreation();
             return slot;
@@ -414,12 +423,8 @@ internal sealed class SourceHttpActorPool : IAsyncDisposable
         AwaitSuspension suspension = RegisterAwait(invocation, actor, continuation);
         try
         {
-            _ = _scheduler.Run(async () =>
-            {
-                try { await task.WaitAsync(invocation.Lease.SourceCancellation); }
-                catch (Exception) { /* Resume delivers the actual typed terminal outcome. */ }
-                PublishAwait(invocation, suspension);
-            });
+            // Resume delivers the actual typed terminal outcome.
+            task.Until(invocation.Lease.SourceCancellation).Start(_scheduler, () => PublishAwait(invocation, suspension));
         }
         catch
         {

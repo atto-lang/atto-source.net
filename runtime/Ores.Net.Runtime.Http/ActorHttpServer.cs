@@ -48,6 +48,8 @@ public sealed class ActorHttpServerOptions
     public int MaxRequests { get; init; } = 128;
     public int MaxBodyBytes { get; init; } = 1024 * 1024;
     public int MaxResponseBytes { get; init; } = 1024 * 1024;
+    /// <summary>Also admit absolute-form targets, and authority-form for CONNECT.</summary>
+    public bool Proxy { get; init; }
     public TimeSpan RequestTimeout { get; init; } = TimeSpan.FromSeconds(30);
     // Explicit capability admission: neither a TCP HTTP listener nor an
     // HTTP actor ticket currently grants an Oreslang guest WebSocket socket.
@@ -274,7 +276,7 @@ public sealed class ActorHttpServer : IAsyncDisposable
             failures = 0;
             try { accepted.Socket.NoDelay = true; }
             catch (SocketException) { accepted.Socket.Dispose(); continue; }
-            var http = new CarrierHttpConnection(accepted.Socket, _reactor);
+            var http = new CarrierHttpConnection(accepted.Socket, _actors.NextSocketReactor(), _options.Proxy);
             if (!await _connections.WaitAsync(0))
             {
                 http.Dispose();
@@ -355,7 +357,7 @@ public sealed class ActorHttpServer : IAsyncDisposable
     private async Task DispatchAsync(CarrierHttpConnection http, TaskCompletionSource<bool> transportReady)
     {
         var timeout = CancellationTokenSource.CreateLinkedTokenSource(_stopping.Token);
-        timeout.CancelAfter(_options.RequestTimeout);
+        var deadline = new RequestDeadline(timeout, _options.RequestTimeout);
         HttpExchangeLease? lease = null; ActorRef actor = default; byte[]? body = null;
         SourceHttpExchange? sourceExchange = null;
         SourceHttpHandler? sourceHandler = null;
@@ -373,7 +375,8 @@ public sealed class ActorHttpServer : IAsyncDisposable
                 metadata = new SourceHttpMetadata(http, _sourceStdout, _sourceClient);
                 sourceExchange = new SourceHttpExchange(metadata, timeout.Token);
                 _publishSource(sourceExchange);
-                SourceHttpSelection selected = await sourceExchange.Selection.WaitAsync(timeout.Token);
+                await sourceExchange.Selection.Until(timeout.Token);
+                SourceHttpSelection selected = await sourceExchange.Selection;
                 if (selected.Direct is { } direct)
                 {
                     if (direct.Status is < 200 or > 599 || direct.ContentType.Any(c => c < ' ' || c > '~') ||
@@ -403,7 +406,7 @@ public sealed class ActorHttpServer : IAsyncDisposable
             if (endpoint.Kind is not (ActorKind.Private or ActorKind.Shared))
                 throw new ArgumentException("HTTP route requires a shared or isolated actor");
             lease = new HttpExchangeLease(_actors, _scheduler, http, body, _options.MaxResponseBytes, timeout.Token,
-                transportReady, metadata) { SourceVersion = fresh };
+                transportReady, metadata, deadline) { SourceVersion = fresh };
             lock (_retirementGate) _requestAdmissions[http] = lease;
             body = null;
             if (sourceHandler?.PoolSize > 0)
@@ -452,7 +455,7 @@ public sealed class ActorHttpServer : IAsyncDisposable
             _actors.PostHostMessage(actor);
             if (responseTicket is not null)
                 responseContinuation = EnqueueResponseContinuationAsync(lease, actor, responseTicket, timeout.Token);
-            await lease.Completion.WaitAsync(timeout.Token);
+            await lease.Completion.Until(timeout.Token);
             Answered(null);
         }
         catch (HttpFramingException failure)
@@ -516,7 +519,7 @@ public sealed class ActorHttpServer : IAsyncDisposable
     {
         try
         {
-            await lease.Completion.WaitAsync(cancellation);
+            await lease.Completion.Until(cancellation);
         }
         catch (Exception)
         {
@@ -602,9 +605,10 @@ public sealed class ActorHttpServer : IAsyncDisposable
                 var transportReady = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
                 Task retirement = DispatchAsync(http, transportReady);
                 actorRetirements.Add(retirement);
-                Task outcome = await Task.WhenAny(retirement, transportReady.Task);
-                if (outcome == retirement) await retirement;
-                if (!await transportReady.Task || _stopping.IsCancellationRequested) return;
+                // Dispatch sets this on every path, before it ends.
+                bool reusable = await transportReady.Task;
+                if (retirement.IsFaulted) await retirement;
+                if (!reusable || _stopping.IsCancellationRequested) return;
                 using var idle = CancellationTokenSource.CreateLinkedTokenSource(_stopping.Token);
                 idle.CancelAfter(_options.RequestTimeout);
                 try
