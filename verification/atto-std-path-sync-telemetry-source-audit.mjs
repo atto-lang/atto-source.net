@@ -2,6 +2,7 @@
 // Backend-owned Atto stdlib SOURCE admission; NEVER a compiler/NativeAOT guest receipt.
 import { readFileSync, lstatSync } from "node:fs";
 import { execFileSync } from "node:child_process";
+import { canonicalPath, lockPath, vendoredPath, readPinnedPath, verifyPathForwarders } from "./path-compatibility-source.mjs";
 
 const expected = {
   path: "stdlib/path.atto",
@@ -10,7 +11,8 @@ const expected = {
 };
 const fixturePath = "tests/fixtures/path_sync_telemetry_policy_v1.atto";
 const maxBytes = 1_048_576;
-const sourceFiles = [...Object.values(expected), fixturePath];
+const sourceFiles = [...Object.values(expected), canonicalPath, lockPath, vendoredPath, fixturePath];
+const canonical = readPinnedPath();
 
 function fail(message) { throw new Error("ATTO_STDLIB_SOURCE_REJECTED: " + message); }
 
@@ -41,13 +43,15 @@ function check(inputs, guest) {
   }
   if (!inputs.path.includes("pub define class Path as"))
     fail("native Path value class not exposed");
-  if (!inputs.path.includes("normalized_component_start_points") ||
+  try { verifyPathForwarders(inputs.path, canonical); }
+  catch (error) { fail(error.message); }
+  if (!canonical.includes("normalized_component_start_points") ||
       !inputs.sync.includes("mutex_release_receipt_admissible") ||
       !inputs.Telemetry.includes("traceparent_v00_header_valid"))
     fail("security policy anchor missing");
-  if (!guest.includes('import path from "../../stdlib/path.atto"') ||
-      !guest.includes('import sync from "../../stdlib/sync.atto"') ||
-      !guest.includes('import Telemetry from "../../stdlib/telemetry.atto"'))
+  if (!guest.includes('import module path from "../../stdlib/path.atto"') ||
+      !guest.includes('import module sync from "../../stdlib/sync.atto"') ||
+      !guest.includes('import module telemetry as Telemetry from "../../stdlib/telemetry.atto"'))
     fail("fixture does not use independent backend-local .atto imports");
   let calls = 0;
   for (const match of guest.matchAll(/\b(path|sync|Telemetry)\.([a-z][a-z0-9_]*)\s*\(/g)) {
@@ -102,6 +106,8 @@ rejectMutation("nonpublic Path class",
   { ...sources, path: sources.path.replace("pub define class Path as", "define class Path as") }, guest);
 rejectMutation("host island",
   { ...sources, path: sources.path + "\njava:untrusted\n" }, guest);
+rejectMutation("incorrect canonical forwarding",
+  { ...sources, path: sources.path.replace("return lexical.normalized_depth(value, true);", "return lexical.normalized_depth(value, false);") }, guest);
 rejectMutation("case count",
   sources, guest.replace("then return 1; fi", "then return 999; fi"));
 rejectMutation("early success bypass",
@@ -114,6 +120,6 @@ for (const file of sourceFiles) {
     { encoding: "utf8" }).trim();
   if (workingSha !== treeSha) fail("working file differs from exact Git tree: " + file);
 }
-console.log(`ATTO_STDLIB_NET_SOURCE_AUDIT=CHECKED cases=${valid.caseCount} calls=${valid.nativeCalls} path_methods=${valid.nativePathMethods} mutation_negatives=5`);
+console.log(`ATTO_STDLIB_NET_SOURCE_AUDIT=CHECKED cases=${valid.caseCount} calls=${valid.nativeCalls} path_methods=${valid.nativePathMethods} mutation_negatives=6`);
 console.log("ATTO_STDLIB_NET_LINKED_GUEST=NOT_EXECUTED");
 console.log("ATTO_STDLIB_NET_NATIVE_AOT=NOT_EXECUTED");

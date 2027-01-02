@@ -1,8 +1,7 @@
-// .NET NativeAOT guest behavior candidate. Must be compiled and executed,
-// not counted as passing from source-only inspection.
-import path from "../../stdlib/path.atto";
-import sync from "../../stdlib/sync.atto";
-import Telemetry from "../../stdlib/telemetry.atto";
+// .NET nominal-module guest. Compile and execute to verify the 65 cases.
+import module path from "../../stdlib/path.atto";
+import module sync from "../../stdlib/sync.atto";
+import module telemetry as Telemetry from "../../stdlib/telemetry.atto";
 
 pub fnc main(): int {
   if path.normalized_windows_depth("a/./b/../c") != 2 then return 1; fi
@@ -72,6 +71,7 @@ pub fnc main(): int {
   if clean.extension_offset() != 12 then return 62; fi
   if clean.stem_length() != 11 then return 63; fi
   if clean.is_canonical() != true then return 64; fi
-  if clean.can_join("parts") != true then return 65; fi
+  val direct = new path.Path("a/b", false);
+  if clean.can_join("parts") != true || direct.component_count() != 2 then return 65; fi
   return 0;
 }
