@@ -108,6 +108,7 @@ public static partial class OresStructuredParser
             borrowObserver?.Unavailable("a thread requires its own ownership graph");
             Expect("(");
             Method entry = ThreadEntry();
+            if (indexObserver is not null) ValueInIndex(entry);
             Expect(",");
             NominalType parameter = entry.Parameters[0].Type, result = entry.Result;
             if (!CrossesThreads(parameter) || !CrossesThreads(result))

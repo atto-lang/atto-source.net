@@ -96,6 +96,8 @@ public static partial class OresStructuredParser
                 formal.AddRange(ErrorFields(errorClasses[type.Name]).Where(field => field.Field.Default is null)
                     .Select(field => new Parameter(field.Field.Name, field.Field.Type, ParameterMode.Value)));
                 code = "new " + ErrorIdentifier(type);
+                indexObserver?.Fill(index, [null, .. ErrorFields(errorClasses[type.Name]).Where(field => field.Field.Default is null)
+                    .Select(field => InEntryFile(field.Owner.Scope.Unit.Identity) ? $"field:{ModulePrefix(field.Owner.Scope.Unit.Identity)}{field.Owner.Name}.{field.Field.Name}" : null)]);
                 int given = CallArity();
                 if (given == 0 && formal.Count == 1)
                 {
@@ -182,6 +184,7 @@ public static partial class OresStructuredParser
                         ValidateType(type);
                     }
                     name = Name();
+                    declaredName = index - 1;
                     Expect(")");
                 }
                 all = type is null;
@@ -197,6 +200,12 @@ public static partial class OresStructuredParser
                     ? " or OverflowException or DivideByZeroException)" : $" {{ Error: {ErrorIdentifier(type)} }})"));
                 Line(indentation, "{");
                 scopes.Add(new Dictionary<string, Binding>(StringComparer.Ordinal));
+                if (name is not null && indexObserver is not null)
+                {
+                    indexObserver.Gap(IndexObserver.Caught);
+                    declaredAt = declaredName;
+                    if (!UsesInBlock(name, braced)) DeclareInIndex(new Binding(name, type ?? ErrorValue, true, false, true), parameter: false);
+                }
                 if (name is not null && UsesInBlock(name, braced))
                 {
                     borrowObserver?.Unavailable("a caught error value requires a typed exception graph");

@@ -186,6 +186,7 @@ public static partial class OresStructuredParser
         // A function named without calling it.
         private Value FunctionReference(Method target)
         {
+            if (indexObserver is not null) ValueInIndex(target);
             RefuseInMigration();
             borrowObserver?.Unavailable("function value requires its call graph");
             // Printing may wait, which a Sendable function may do.
@@ -353,6 +354,8 @@ public static partial class OresStructuredParser
         // front if the body waits.
         private Value ReadLambda()
         {
+            int lambdaStart = index;
+            indexObserver?.EnterAnswer();
             RefuseInMigration();
             bool suspends = SuspendWord(Current.Text);
             if (suspends) index++;
@@ -438,6 +441,7 @@ public static partial class OresStructuredParser
                 }
                 else
                 {
+                    indexObserver?.Statement(index);
                     Value value = Expression(expected: result);
                     result ??= value.Type;
                     if (sendable && value.Type.Future && value.Type.Argument == result)
@@ -450,6 +454,7 @@ public static partial class OresStructuredParser
             }
             finally
             {
+                indexObserver?.LeaveLambda(lambdaStart, index);
                 LeaveScope();
                 method = prior;
                 selfBinding = priorSelf;

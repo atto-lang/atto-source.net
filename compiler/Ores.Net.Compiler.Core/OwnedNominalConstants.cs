@@ -157,6 +157,7 @@ public static partial class OresStructuredParser
         /// <summary>Reads the name of a constant and gives its value.</summary>
         private Value UseConstant(Constant constant, int length)
         {
+            if (indexObserver is not null) ConstantInIndex(constant, index, index + length);
             index += length;
             if (Current.Text == "(") throw ConstantError($"E_CONST: {constant.Name} is not a function");
             Known known = ValueOf(constant);

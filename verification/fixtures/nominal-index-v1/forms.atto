@@ -1,0 +1,47 @@
+define enum Shape { Dot, Line { length: int } }
+define class Box as
+    pub let int v;
+    pub constructor(int v) { self.v = v; }
+    pub fnc bump(mut self)(int by): int { set self.v <- self.v + by; return self.v; }
+end
+define actor Counter as
+    state { let int n = 0; }
+    receive(ActorMail<int> mail): void using state.write {
+        const int seen = self.handle_state(critical-write |st| -> {
+            set st.n <- st.n + mail.value;
+            return st.n;
+        });
+        stdio.println(seen);
+    }
+end
+fnc area(Shape s): int {
+    do match s over
+        on Shape.Dot -> { return 0; }
+        on Shape.Line { length } -> { return length; }
+    end
+}
+fnc pick(int a, int b): int {
+    let int r = 0;
+    if a > 1 {
+        if b > 2 { set r <- 1; }
+        set r <- r + 1;
+    } else {
+        set r <- a;
+    }
+    while r < 10 { set r <- r + 2; }
+    val t = a > b ? a : b;
+    return r + t;
+}
+fnc half(int a): int { return Integer.div_trunc(a, 2); }
+pub susp fnc main(): int {
+    val b = new Box(3);
+    b.bump(4);
+    val a0 = b.v;
+    val f = |int x| -> x + a0;
+    val list = Array.of(1, 2, 3);
+    let int sum = 0;
+    for (const x of list) { set sum <- sum + x; }
+    val t = task<int> { return pick(1, 2); };
+    val got = await t;
+    return area(Shape.Dot) + got + sum;
+}
