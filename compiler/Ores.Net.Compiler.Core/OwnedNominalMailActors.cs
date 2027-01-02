@@ -533,9 +533,27 @@ public static partial class OresStructuredParser
                 $"GuestMailActors.Send<{TypeCode(message.Type)}>({receiver.Code}, {message.Code})", Writable: true);
         }
 
+        private readonly Dictionary<string, string> behaviorEnums = new(StringComparer.Ordinal);
+
         private Value MailActorSelfMember(string member)
         {
             LocalActor actor = localActors[method!.ActorKey!];
+            if (member is "become" or "is_behavior")
+            {
+                if (inStateGuard || method!.ActorHook || !actor.Serial || actor.Isolated)
+                    throw Error("ACTOR", "E_ACTOR_BEHAVIOR: serial local receive required");
+                Expect("(");
+                Value value = Expression();
+                Expect(")");
+                if (!value.Type.Enum || !EnumOf(value.Type).Plain ||
+                    behaviorEnums.TryGetValue(actor.Key, out string? existing) && existing != value.Type.Name)
+                    throw Error("TYPE", "E_ACTOR_BEHAVIOR: use one fieldless enum per actor");
+                behaviorEnums[actor.Key] = value.Type.Name;
+                evaluatedEffects++;
+                bool set = member == "become";
+                string operation = set ? "Become" : "IsBehavior";
+                return new Value(set ? Void : Bool, Access.Value, $"SourceMailActorRef.{operation}({value.Code}.Tag)");
+            }
             if (member == "handle_state") return StateGuard();
             if (actor.Helpers.TryGetValue(member, out Method? helper)) return CallLocalActorHelper(helper);
             if (member == "send") return SendOutput();

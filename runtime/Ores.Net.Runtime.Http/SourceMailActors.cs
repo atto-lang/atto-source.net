@@ -229,6 +229,9 @@ public sealed partial class SourceMailActorRef
     private long _incarnation = 1;
     public long Incarnation { get { lock (_gate) return _incarnation; } }
     public ActorWatch Watch() => new(this);
+    private long? _behaviorTag;
+    public static void Become(long tag) => TimerOwner()._behaviorTag = tag;
+    public static bool IsBehavior(long tag) => TimerOwner()._behaviorTag == tag;
 
     public bool BindName(string key, bool remove)
     {
@@ -1360,6 +1363,7 @@ public sealed partial class SourceMailActorRef
         state?.Release(context);
         _behavior = null;
         lock (_gate) _incarnation = checked(_incarnation + 1);
+        _behaviorTag = null;
         _restarted = true;
         Settle(abandoned);
         Start(context);
