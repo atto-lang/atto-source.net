@@ -93,7 +93,7 @@ public static partial class OresStructuredParser
             // An array is only lent. An option or a result that holds only copyable values stays
             // where it is, as in a match.
             receiver = lent ? CheckArgument(receiver, receiver.Type, ParameterMode.Borrow)
-                : CopyableSum(receiver.Type) && receiver.Mode != Access.Owned ? CheckArgument(receiver, receiver.Type, ParameterMode.Take)
+                : PlainSum(receiver.Type) && receiver.Mode != Access.Owned ? CheckArgument(receiver, receiver.Type, ParameterMode.Take)
                 : ConsumeIntrinsicReceiver(receiver);
             Method body = InstantiateFunction(name, template, receiver.Type);
             string arguments = Arguments([.. body.Parameters.Skip(1)], lent ? receiver : null);
