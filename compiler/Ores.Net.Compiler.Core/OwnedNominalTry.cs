@@ -93,6 +93,7 @@ public static partial class OresStructuredParser
             hoistedEffects = evaluatedEffects;
             if (never || value.Type is not { } type) throw TryError("no body of this try gives a value");
             output.Insert(at, new string(' ', indentation * 4) + $"{TypeCode(type)} {value.Local} = default!;\n");
+            finishedTries[start] = index;
             return new Value(type, type.Owned ? Access.Owned : Access.Value, value.Local, Writable: type.Owned && !type.Shared);
         }
 
@@ -113,6 +114,12 @@ public static partial class OresStructuredParser
         }
 
         /// <summary>
+        /// Where the <c>try</c> values that are read already end, by their first token.
+        /// Their bodies have run, and only their own results are left of them.
+        /// </summary>
+        private readonly Dictionary<int, int> finishedTries = [];
+
+        /// <summary>
         /// Whether the statement so far names anything that the <c>try</c> could change before
         /// it is read. What cannot change is a local that nothing can set, and its methods. A
         /// number, bool or text in a local changes only where its name is assigned: a lambda
@@ -125,6 +132,7 @@ public static partial class OresStructuredParser
             for (int at = AfterTarget(statementStart, start); at < start; at++)
             {
                 if (keptReads.TryGetValue(at, out var kept)) { at = kept.End - 1; continue; }
+                if (finishedTries.TryGetValue(at, out int past)) { at = past - 1; continue; }
                 string word = tokens[at].Text;
                 if (word == "[" || word.StartsWith('"') && word.Contains("${", StringComparison.Ordinal)) return true;
                 if (tokens[at - 1].Text == ".") continue;
