@@ -38,6 +38,18 @@ public sealed class SourceMail : SourceLocalActorContext
         if (_payload is SourceQueuedMessage waiting) _payload = waiting.Take(_owner?.CurrentVersion);
     }
 
+    /// <summary>What the receive has answered. It counts if the receive ends well.</summary>
+    internal object? Answer { get; private set; }
+
+    public SourceOperation<bool, SourceRequestError> RespondWith<T>(T reply)
+    {
+        Actor.ValidateActiveTurn();
+        if (Answer is not null || reply is null)
+            return SourceOperation<bool, SourceRequestError>.Failure(new SourceRequestError(2, "This request already has an answer"));
+        Answer = reply;
+        return SourceOperation<bool, SourceRequestError>.Success(true);
+    }
+
     public bool Is<T>() => Payload is T;
     public T Value<T>() => Payload is T value ? value :
         throw new InvalidOperationException("Actor mail has a different message type or was already taken");
@@ -261,6 +273,9 @@ public sealed partial class SourceMailActorRef
         if (Frame.Active is { } frame) frame.Panic ??= failure;
         return true;
     }
+    /// <summary>Those of the receive or hook that is running; null in a task or outside an actor.</summary>
+    internal static SourceConversations? Conversations => Frame.Active is { } frame && frame.Identity == SourceHttpEnvironment.TaskIdentity.Value
+        ? frame.Conversations ??= new() : null;
     internal static bool Panicked => Frame.Active?.Panic is not null;
 
     internal void AddTask()
@@ -340,10 +355,10 @@ public sealed partial class SourceMailActorRef
     internal static SourceMailActorRef Spawn(long id, ActorRuntime runtime, HostContinuationScheduler scheduler, ActorKind kind,
         string name, bool serial, SourceMailQuiescence quiescence, Action<string> report, Func<Func<Task>, Task> enter,
         Func<SourceLocalActorContext, Task<SourceMailActorBehavior>>? factory,
-        ActorRuntime.ActorWorkersSupervisor? workers = null, int mailboxCapacity = 0, bool nested = false, SourceActorVersion? version = null, string type = "", Func<int, ulong?>? key = null, SourceActorTrialLimits? trial = null)
+        ActorRuntime.ActorWorkersSupervisor? workers = null, int mailboxCapacity = 0, bool nested = false, SourceActorVersion? version = null, string type = "", Func<int, ulong?>? key = null, SourceActorTrialLimits? trial = null, bool conversation = false)
     {
         var actor = new SourceMailActorRef(runtime, name, serial ? 1 : MaximumLiveReceives,
-            mailboxCapacity == 0 ? DataCapacity : Math.Min(1024, mailboxCapacity), quiescence, report, enter, factory, version) { Id = id, Workers = workers, Type = type, _key = key, TrialLimits = trial ?? SourceActorTrialLimits.Default };
+            mailboxCapacity == 0 ? DataCapacity : Math.Min(1024, mailboxCapacity), quiescence, report, enter, factory, version) { Id = id, Workers = workers, Type = type, _key = key, TrialLimits = trial ?? SourceActorTrialLimits.Default, _converses = conversation };
         if (AttoActorBoundaryCheckV1.On) actor._boundary = new(name + " " + id);
         if (factory is not null) actor._boundary?.Spawn(false);
         // The DATA bound is enforced here. The runtime mailbox stays wider so
@@ -599,6 +614,7 @@ public sealed partial class SourceMailActorRef
                 catch (InvalidOperationException) { }
             if (--_outstanding == 0 && _stopping) PostStopLocked();
         }
+        FailCaller(sequence, 1, "did not get the message, because the sender failed");
         _quiescence.Release();
     }
 
@@ -696,7 +712,7 @@ public sealed partial class SourceMailActorRef
     internal int Unhandled { get { lock (_gate) return _unhandled; } }
     private int _unhandled;
 
-    private void Drop(object payload)
+    private void Drop(long sequence, object payload)
     {
         lock (_gate)
         {
@@ -704,6 +720,7 @@ public sealed partial class SourceMailActorRef
             if (_interrupted) ++_unhandled;
         }
         (payload as SourceQueuedMessage)?.Free();
+        FailCaller(sequence, 5, "dropped the message");
         Settle(1);
     }
 
@@ -715,6 +732,8 @@ public sealed partial class SourceMailActorRef
         if (_holder == frame) _holder = null;
         if (commit) CommitTurn();
         else UndoTurn(context);
+        FailCaller(frame);
+        frame.Conversations?.Stop();
         if (frame.Completed is not null) { End(context); return; }
         Leave(context, frame);
         SchedulePump();
@@ -790,8 +809,8 @@ public sealed partial class SourceMailActorRef
             };
         }
         if (payload is null) throw new InvalidOperationException("Actor mail lost its payload");
-        if (_interrupted) Drop(payload);
-        else if (DropUnreadable(payload)) SchedulePump();
+        if (_interrupted) Drop(sequence, payload);
+        else if (DropUnreadable(sequence, payload)) SchedulePump();
         else if (!CanBegin || _deferred.Count != 0 || _heldResumes.Count != 0)
         {
             _deferred.Enqueue((sequence, payload));
@@ -939,7 +958,7 @@ public sealed partial class SourceMailActorRef
         {
             var waiting = _deferred.Dequeue();
             if (Reads(pending.Version, waiting.Payload)) { _deferred.Enqueue(waiting); continue; }
-            Drop(waiting.Payload);
+            Drop(waiting.Sequence, waiting.Payload);
             ++lost;
         }
         if (lost != 0) pending.Drain.Cancel!.Add(0, lost);
@@ -1236,6 +1255,7 @@ public sealed partial class SourceMailActorRef
                 _version?.Tally?.Complete();
                 FinishedOnTrial();
                 if (_durable) StageResult(context);
+                else Answer(context, frame);
                 Leave(context, frame);
             }
         }
@@ -1257,6 +1277,7 @@ public sealed partial class SourceMailActorRef
     {
         // A failed start settles READY and DONE; it is never restarted.
         DiscardOutbox();
+        frame.Conversations?.Stop();
         _version?.Tally?.Fail();
         if (StartsInstead(context, frame, failure)) return;
         _failure = failure;
@@ -1286,7 +1307,7 @@ public sealed partial class SourceMailActorRef
         _pumpPosted = false;
         if (_ended || _holder is not null) return;
         if (_heldResumes.TryDequeue(out var held)) Run(context, held.Scheduler, held.Task);
-        else if (_interrupted) while (_deferred.TryDequeue(out var unread)) Drop(unread.Payload);
+        else if (_interrupted) while (_deferred.TryDequeue(out var unread)) Drop(unread.Sequence, unread.Payload);
         else if (CanBegin && _deferred.TryDequeue(out var next)) Begin(context, next.Sequence, next.Payload);
         SchedulePump();
     }
@@ -1307,6 +1328,8 @@ public sealed partial class SourceMailActorRef
     private void Fail(ActorContext context, Frame failed, Exception failure)
     {
         UndoTurn(context);
+        FailCaller(failed);
+        failed.Conversations?.Stop();
         if (_recovering is not null)
         {
             // A panic ends the other cleanup too.
@@ -1332,7 +1355,7 @@ public sealed partial class SourceMailActorRef
         _failures.Enqueue(now);
         _trial?.Begin();
         if (_interrupted) _failure = failure;
-        else _failedForGood = _failures.Count > MaximumRestarts;
+        else _failedForGood = _converses || _failures.Count > MaximumRestarts;
         _recovering = failure;
         ++_recoveries;
         failed.Retired = true;
@@ -1364,7 +1387,7 @@ public sealed partial class SourceMailActorRef
         Exception failure = _recovering!;
         _recovering = null;
         int abandoned = _live.Count + 1;
-        foreach (Frame frame in _live) frame.Retired = true;
+        foreach (Frame frame in _live) Forget(frame);
         ForgetRetired();
         _live.Clear();
         _heldResumes.Clear();
@@ -1382,7 +1405,8 @@ public sealed partial class SourceMailActorRef
         }
         if (_failure is not null)
         {
-            _report("actor " + _name + " ended after a failure: " + failure.Message);
+            _clientKnows = _converses;
+            if (!_clientKnows) _report("actor " + _name + " ended after a failure: " + failure.Message);
             End(context);
             return;
         }
@@ -1401,6 +1425,13 @@ public sealed partial class SourceMailActorRef
             lock (_gate) if (!_interrupted) _boundary.Restarted(_stopping);
         Settle(abandoned);
         Start(context);
+    }
+
+    private void Forget(Frame frame)
+    {
+        frame.Retired = true;
+        FailCaller(frame);
+        frame.Conversations?.Stop();
     }
 
     // An ended receive never runs its suspended segments.
@@ -1431,8 +1462,9 @@ public sealed partial class SourceMailActorRef
         foreach (var (_, message) in _deferred) (message as SourceQueuedMessage)?.Free();
         _deferred.Clear();
         _heldResumes.Clear();
-        foreach (Frame frame in _live) frame.Retired = true;
+        foreach (Frame frame in _live) Forget(frame);
         _live.Clear();
+        FailCallers();
         _ending.Cancel();
         StopCleaning();
         _quiet.TrySetResult();
@@ -1469,6 +1501,7 @@ public sealed partial class SourceMailActorRef
             _result?.TrySetException(fault ?? new InvalidOperationException("Actor " + _name + " ended"));
             _result = null;
         }
+        FailCallers();
         if (abandoned != 0) _quiescence.Release(abandoned);
         AcceptUpgrade();
         _quiet.TrySetResult();
@@ -1478,7 +1511,7 @@ public sealed partial class SourceMailActorRef
         _onEnd?.Invoke(this);
         _ready.TrySetException(fault ?? new SourceActorFailureException("actor " + _name + " stopped before it was ready"));
         _ = _ready.Task.Exception;
-        if (fault is null) _done.TrySetResult();
+        if (fault is null || _clientKnows) _done.TrySetResult();
         else
         {
             _done.TrySetException(new SourceActorFailureException("actor " + _name + (starts ? " failed to start: " : " failed: ") + fault.Message, fault));
@@ -1517,6 +1550,8 @@ public sealed partial class SourceMailActorRef
         internal Action<ActorContext>? Completed { get; } = completed;
         internal Task Entry { get; set; } = null!;
         internal Task? Body { get; set; }
+        internal SourceMail? Mail => context as SourceMail;
+        internal SourceConversations? Conversations { get; set; }
         internal SourceMailActorRef Owner => owner;
         /// <summary>Cancelled when this receive shall end. Later ones may go on.</summary>
         internal CancellationToken Ending { get; } = owner._ending.Token;
