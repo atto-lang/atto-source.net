@@ -863,8 +863,9 @@ internal static class SourceModuleLinkingSelfTest
             const string baseSource = "namespace base.api; define pub module base as pub fnc one(): int { return 1; } end";
             File.WriteAllText(Path.Combine(packageApp, "base.atto"), baseSource);
             File.WriteAllText(Path.Combine(packageProvider, "base.atto"), baseSource.Replace("return 1;", "return 900;"));
-            File.WriteAllText(providerFile, "import module base as app from pkg '@acme.demo.app/base'; " +
-                providerSource.Replace("return n * 2;", "return n * 2 + app.one() - 1;"));
+            File.WriteAllText(providerFile, providerSource
+                .Replace("namespace routing.api;", "namespace routing.api; import module base as app from pkg '@acme.demo.app/base';")
+                .Replace("return n * 2;", "return n * 2 + app.one() - 1;"));
             var circle = CompilePackage();
             Require(circle.Warnings.SequenceEqual([wayRound]), "a dependency that imports the root gives one warning");
             string circleAssembly = Path.Combine(packageApp, "OresCircle.dll");
