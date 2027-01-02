@@ -26,7 +26,7 @@ define actor Other as
   receive(ActorMail<int> mail): void { stdio.println("other shared actor"); }
 end
 define isolated actor Ticker as
-  val ActorRef<Other> other;
+  state { let ActorRef<Other> other; }
   init(ActorRef<Other> other): void using state.write {
     self.handle_state(critical-write |s| -> { set s.other <- other; });
   }
