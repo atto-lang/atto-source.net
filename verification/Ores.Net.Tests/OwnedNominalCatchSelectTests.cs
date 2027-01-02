@@ -5,7 +5,7 @@ using Ores.Net.Compiler;
 internal static class OwnedNominalCatchSelectTests
 {
     private const string Sources = """
-        susp fnc source(take! Array<int> values): int { return values.size; }
+        susp fnc source(rebind Array<int> values): int { return values.size; }
 
         """;
 

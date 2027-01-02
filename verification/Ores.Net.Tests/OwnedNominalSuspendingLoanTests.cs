@@ -10,20 +10,20 @@ internal static class OwnedNominalSuspendingLoanTests
             return self.value;
           }
         end
-        susp fnc read_later(borrow! Parcel p) -> int {
+        susp fnc read_later(Parcel p) -> int {
           await process.sleep_async(10);
           return p.value;
         }
         susp fnc plain_later(Parcel p) -> int { return await read_later(p); }
-        susp fnc take_later(take! Parcel p) -> int {
+        susp fnc take_later(rebind Parcel p) -> int {
           await process.sleep_async(10);
           return p.value;
         }
-        susp fnc wait_for(borrow! Parcel p) -> void {
+        susp fnc wait_for(Parcel p) -> void {
           await process.sleep_async(p.value);
           return;
         }
-        fnc both(borrow! Parcel p, int n) -> int { return p.value + n; }
+        fnc both(Parcel p, int n) -> int { return p.value + n; }
         """;
 
     private static string Emit(string body) =>
@@ -41,7 +41,7 @@ internal static class OwnedNominalSuspendingLoanTests
     {
         string source = Helpers + "\n" + $$"""
             define actor Reader as
-              susp inspect(borrow! Parcel p): int { rt cooperate; return p.value; }
+              susp inspect(Parcel p): int { rt cooperate; return p.value; }
               susp receive(ActorMail<String> mail): void {
                 val request = http.claim(mail.value);
                 val p = new Parcel(21);

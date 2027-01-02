@@ -150,12 +150,25 @@ public static partial class OresStructuredParser
 
         private bool IsTemplate(string name, TemplateKind kind) => templates.TryGetValue(name, out Template? template) && template.Kind == kind;
 
+        // A template can remain uninstantiated. Check its signature now, but
+        // keep ownership expressions valid in initializers and expression bodies.
+        private void CheckTemplateHeader(ref bool result, ref bool expression)
+        {
+            if (Current.Text is ";" or "{") { result = expression = false; return; }
+            if (Current.Text == "=" || result && Current.Text == "->") expression = true;
+            if (expression) return;
+            if (Current.Text is ":" or "->" && index > 0 && tokens[index - 1].Text == ")") result = true;
+            RejectOwnershipInSignature();
+        }
+
         // Moves past a generic class or interface, whose name was just read.
         private void SkipTypeDeclaration(string name)
         {
+            bool result = false, expression = false;
             for (int braces = 0; braces != 0 || Current.Text != "end"; index++)
             {
                 if (Current.Text.Length == 0) throw Error("SYNTAX", "unterminated declaration " + name);
+                if (braces == 0) CheckTemplateHeader(ref result, ref expression);
                 braces += Current.Text == "{" ? 1 : Current.Text == "}" ? -1 : 0;
             }
             Expect("end");
@@ -164,9 +177,11 @@ public static partial class OresStructuredParser
         // Moves past a generic function or method, from anywhere in its signature.
         private void SkipCallable()
         {
+            bool result = false, expression = false;
             while (Current.Text is not ("{" or ";"))
             {
                 if (Current.Text.Length == 0) throw Error("SYNTAX", "unterminated callable");
+                CheckTemplateHeader(ref result, ref expression);
                 index++;
             }
             if (Take(";")) return;

@@ -55,7 +55,7 @@ public static partial class OresStructuredParser
         private static (int From, int To, string Name) TypeOfFormal(List<Token> source, (int From, int To) formal)
         {
             int at = formal.From;
-            while (source[at].Text is "take!" or "borrow!" or "mut" || source[at].Text == "rebind" && !NameFirst(source, at)) at++;
+            while (source[at].Text == "mut" || source[at].Text is "rebind" or "byval" && !NameFirst(source, at)) at++;
             return NameFirst(source, at) ? (at + 2, formal.To, source[at].Text)
                 : (formal.From, formal.To - 1, source[formal.To - 1].Text);
         }
