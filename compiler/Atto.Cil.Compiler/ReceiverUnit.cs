@@ -5,9 +5,10 @@ namespace Atto.Cil.Compiler;
 // cannot be spelled by source code. No runtime lookup or dynamic loading.
 internal sealed partial class Parser
 {
-    private sealed record ReceiverSlot(string Name, bool Instance, bool Public, bool Writer,
+    private sealed record ReceiverSlot(string Name, bool Instance, bool Public, string Receiver, string? WrittenField,
         List<string> Parameters, int Start, int End)
     {
+        internal bool Writer => WrittenField != null;
         internal string Symbol => Instance ? $"$self_{Name}_{Parameters.Count}" : Name;
     }
 
@@ -33,34 +34,55 @@ internal sealed partial class Parser
             _position++;
             return negative ? -value : value;
         }
+        void UpdateOperator(bool directional)
+        {
+            if (!directional || Peek == "=") { Require("="); return; }
+            int start = _offsets[_position];
+            Require("<");
+            if (_offsets[_position] != start + 1) throw new CompilerError("E_PARSE", "expected contiguous <-");
+            Require("-");
+        }
         void Declare(bool instance)
         {
             bool exported = Eat("pub");
             if (!instance) Require("fnc");
             string name = Identifier();
             Require("(");
-            bool writer = instance && Eat("mut");
-            if (writer) { Require("self"); Require(")"); Require("("); }
+            bool explicitMut = instance && Eat("mut");
+            bool written = instance && (explicitMut || Peek is "self" or "this");
+            string receiver = written && Eat("this") ? "this" : "self";
+            if (written)
+            {
+                if (receiver == "self") Require("self");
+                if (!Eat(",")) { Require(")"); Require("("); }
+                else if (Peek == ")") throw new CompilerError("E_PARSE", "expected a method parameter");
+            }
             List<string> args = [];
             if (Peek != ")") do
             {
                 Require("int");
                 var arg = Identifier();
-                if (args.Contains(arg)) throw new CompilerError("E_DUP_PARAM", arg);
+                if (args.Contains(arg) || (instance && arg == receiver)) throw new CompilerError("E_DUP_PARAM", arg);
                 args.Add(arg);
                 if (args.Count > 8) throw new CompilerError("E_LIMIT", "receiver parameters");
             } while (Eat(","));
             Require(")"); Require(":");
             bool returnsVoid = Eat("void");
             if (!returnsVoid) Require("int");
-            if (writer && !returnsVoid) throw new CompilerError("E_RECEIVER_CONTEXT", "writer must return void");
+            if (explicitMut && !returnsVoid) throw new CompilerError("E_RECEIVER_CONTEXT", "writer must return void");
             Require("{");
-            if (returnsVoid && !writer)
+            // Only straight-line, single-assignment void writers are representable.
+            // Record the exact field in the slot before checking any callers.
+            string? writtenField = null;
+            if (returnsVoid)
             {
-                if (instance && Peek == "self" && _position + 3 < _tokens.Count &&
-                    _tokens[_position + 1] == "." && fields.ContainsKey(_tokens[_position + 2]) && _tokens[_position + 3] == "=")
-                    throw new CompilerError("E_RECEIVER_MUT", "write requires mutable self");
-                throw new CompilerError("E_RECEIVER_CONTEXT", "void requires a writer");
+                if (!instance) throw new CompilerError("E_RECEIVER_CONTEXT", "void requires a writer");
+                if (written && !explicitMut) throw new CompilerError("E_RECEIVER_MUT", "read-only receiver");
+                int target = _position + (Peek == "set" ? 1 : 0);
+                if (target + 2 >= _tokens.Count || _tokens[target] != receiver || _tokens[target + 1] != "."
+                    || !fields.ContainsKey(_tokens[target + 2]))
+                    throw new CompilerError("E_RECEIVER_VALUE", "expected a write to a declared receiver field");
+                writtenField = _tokens[target + 2];
             }
             if ((instance && fields.ContainsKey(name)) || slots.Any(m =>
                     m.Instance == instance && m.Name == name && (!instance || m.Parameters.Count == args.Count)))
@@ -73,7 +95,7 @@ internal sealed partial class Parser
                 else if (Eat("}")) braces--;
                 else _position++;
             }
-            slots.Add(new(name, instance, exported, writer, args, start, _position - 1));
+            slots.Add(new(name, instance, exported, receiver, writtenField, args, start, _position - 1));
             if (slots.Count > 64) throw new CompilerError("E_LIMIT", "receiver slots");
         }
         while (Peek != "<eof>")
@@ -104,24 +126,33 @@ internal sealed partial class Parser
             if (slot.Instance) parameters.InsertRange(0, fields.Keys.Select(k => "$field_" + k));
             if (parameters.Count > 8) throw new CompilerError("E_LIMIT", "receiver ABI exceeds eight slots");
             List<Statement> body = [];
-            string? local = null;
-            bool writable = false;
-            Expression? version = null;
+            // Each fresh local owns its own field versions. An update replaces
+            // only the target field after evaluating the call on the old values.
+            var owners = new Dictionary<string, bool>(StringComparer.Ordinal);
+            var versions = new Dictionary<(string Owner, string Field), Expression>();
+            (string Owner, string Field)? destination = null;
             if (!slot.Instance && slot.Name == "main")
             {
-                Require("let"); writable = Eat("mut"); Require(type); local = Identifier(); Require("="); Require("new");
-                Require(type); Require("("); Require(")"); Require(";");
+                do
+                {
+                    Require("let"); bool mutable = Eat("mut"); Require(type); var local = Identifier();
+                    if (owners.Count >= 8) throw new CompilerError("E_LIMIT", "receiver locals");
+                    if (slot.Parameters.Contains(local) || !owners.TryAdd(local, mutable))
+                        throw new CompilerError("E_DUP_LOCAL", local);
+                    Require("="); Require("new"); Require(type); Require("("); Require(")"); Require(";");
+                } while (Peek == "let");
             }
             var bindings = new Dictionary<string, Expression>(StringComparer.Ordinal);
             foreach (var p in slot.Parameters) bindings.Add(p, new Arg(p));
             Expression Atom(int depth, bool update = false)
             {
                 if (depth > 6) throw new CompilerError("E_LIMIT", "receiver expression depth");
-                if (update && Peek != local) throw new CompilerError("E_RECEIVER_BODY", "expected receiver call");
+                if (update && !owners.ContainsKey(Peek)) throw new CompilerError("E_RECEIVER_BODY", "expected receiver call");
                 if (Peek == "-" || char.IsAsciiDigit(Peek[0])) return new Literal(Number());
-                bool self = Eat("self");
+                bool self = slot.Instance ? Eat(slot.Receiver) : Eat("self");
                 if (self && !slot.Instance) throw new CompilerError("E_RECEIVER_SCOPE", "no self");
-                bool external = !self && local != null && Eat(local);
+                string owner = Peek;
+                bool external = !self && owners.ContainsKey(owner) && Eat(owner);
                 if (self || external) Require(".");
                 string name = Identifier();
                 if (Peek != "(")
@@ -144,13 +175,15 @@ internal sealed partial class Parser
                 var target = slots.Find(m => m.Name == name && m.Instance == instance && m.Parameters.Count == actuals.Count);
                 if (target == null) throw new CompilerError("E_RECEIVER_ARITY", "no matching method or function: " + name);
                 if (external && !target.Public) throw new CompilerError("E_PRIVATE", name);
-                if (target.Writer && external && !writable)
+                if (target.Writer && external && !owners[owner])
                     throw new CompilerError("E_RECEIVER_MUT", "write requires mutable receiver");
                 if (target.Writer != update)
                     throw new CompilerError("E_RECEIVER_CONTEXT", "writer requires a standalone call on a fresh receiver");
+                if (target.WrittenField is string destinationField) destination = (owner, destinationField);
                 if (instance)
                     actuals.InsertRange(0, fields.Select(f => external
-                        ? version ?? (Expression)new Literal(f.Value) : new Arg("$field_" + f.Key)));
+                        ? versions.GetValueOrDefault((owner, f.Key)) ?? (Expression)new Literal(f.Value)
+                        : new Arg("$field_" + f.Key)));
                 return new Call(target.Symbol, actuals);
             }
             Expression Sum(int depth)
@@ -165,14 +198,12 @@ internal sealed partial class Parser
                 return value;
             }
 
-            // A writer returns the new scalar internally. Its source signature
-            // remains void. Only a single-field fresh local can consume this ABI.
-            if (slot.Writer || (slot.Instance && Peek == "self"))
+            // The internal scalar result is only materialized for a standalone call.
+            if (slot.WrittenField is string fieldName)
             {
-                if (fields.Count != 1) throw new CompilerError("E_RECEIVER_LAYOUT", "writer requires one field");
-                Require("self"); Require("."); Require(fields.Keys.Single());
-                if (!slot.Writer) throw new CompilerError("E_RECEIVER_MUT", "write requires mutable self");
-                Require("=");
+                bool directional = Eat("set");
+                Require(slot.Receiver); Require("."); Require(fieldName);
+                UpdateOperator(directional);
                 var next = Sum(0);
                 Require(";"); Require("return"); Require(";");
                 if (_position != slot.End) throw new CompilerError("E_RECEIVER_BODY", "one assignment required");
@@ -180,14 +211,15 @@ internal sealed partial class Parser
                     CompilerGenerated: true));
                 continue;
             }
-            while (local != null && Peek == local)
+            while (owners.ContainsKey(Peek))
             {
                 if (body.Count == 4) throw new CompilerError("E_LIMIT", "four receiver updates");
                 var call = Atom(0, update: true);
                 Require(";");
                 var name = "$receiver_" + body.Count;
                 body.Add(new LocalBinding(name, call));
-                version = new Arg(name);
+                versions[destination ?? throw new CompilerError("E_RECEIVER_BODY", "missing writer target")] = new Arg(name);
+                destination = null;
             }
 
             // Both branches must typecheck even when their predicate is literal.
@@ -228,7 +260,8 @@ internal sealed partial class Parser
                         var count = Number();
                         if (count is < 1 or > 16 || bindings.ContainsKey(index) || prefix.Count + count > 32)
                             throw new CompilerError("E_LIMIT", "receiver loop");
-                        Require(";"); Require(index); Require("="); Require(index); Require("+"); Require("1");
+                        Require(";"); bool directional = Eat("set");
+                        Require(index); UpdateOperator(directional); Require(index); Require("+"); Require("1");
                         Require(")"); Require("{");
                         int body = _position;
                         for (int i = 0; i < count; i++)
