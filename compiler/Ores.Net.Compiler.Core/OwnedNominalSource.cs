@@ -1967,7 +1967,7 @@ public static partial class OresStructuredParser
             foreach (Parameter parameter in declaration.Parameters)
                 Bind(parameter.Name, parameter.Type, parameter.Mode == ParameterMode.Take, parameter.Rebind,
                     parameter.Mode is ParameterMode.Take or ParameterMode.MutBorrow && parameter.Writable && !parameter.Type.Shared,
-                    parameter: true);
+                    reportParameter: true);
             bool localActor = declaration.ActorKey is { } key && localActors.ContainsKey(key);
             Binding? hookMail = declaration.ActorHook || declaration.ActorHelper
                 ? Bind("_actor_mail", localActor ? LocalActorContextType : HttpMail, false, false) : null;
@@ -2059,12 +2059,12 @@ public static partial class OresStructuredParser
 
         private Binding Bind(string name, NominalType type, bool owner, bool mutable,
             bool writable = false, Loan? loan = null, bool responseFuture = false,
-            int reportOwner = 0, bool parameter = false)
+            int reportOwner = 0, bool reportParameter = false)
         {
             if (currentScope.Imports.ContainsKey(name) || scopes.Any(scope => scope.ContainsKey(name)))
                 throw Error("DUPLICATE", "shadowing/duplicate nominal local " + name);
             var binding = new Binding(name, type, owner, mutable, writable, loan, nextBinding++, responseFuture,
-                lentParameter: parameter && mutable && type.Owned && !owner);
+                lentParameter: reportParameter && mutable && type.Owned && !owner);
             scopes[^1].Add(name, binding);
             if (loan is not null)
             {
@@ -2074,7 +2074,7 @@ public static partial class OresStructuredParser
             if (borrowObserver is { } observer)
             {
                 if (!ReportTypeSupported(type)) observer.Unavailable("nominal value type outside the ownership report profile");
-                observer.Bind(binding, Current.Offset, reportOwner, parameter);
+                observer.Bind(binding, Current.Offset, reportOwner, reportParameter);
             }
             return binding;
         }
