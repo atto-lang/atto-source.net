@@ -1,13 +1,15 @@
 // Compares a live actor that waits to change its code with the shared rules,
-// `upgrade_wait` and `upgrade_send` of atto-common-source (atto-spec chapter
-// 27, rules 10 to 13). LLVM and Java test the same situations.
+// `upgrade_wait`, `upgrade_send` and `upgrade_cleanup` of atto-common-source
+// (atto-spec chapter 27, rules 10 to 13). LLVM and Java test the same situations,
+// without `upgrade_cleanup` so far.
 internal static class RuleScenarios
 {
     private static readonly string[] Waits = ["SWITCH", "WAIT", "STAY", "CANCEL"], Sends = ["ADMIT", "FULL", "CLOSED"];
 
     private static string Ask(string images, string question, string[] answers)
     {
-        foreach (string row in File.ReadLines(Path.Combine(images, "upgrade-wait-vectors-v1.txt")))
+        string file = question.StartsWith("cleanup ", StringComparison.Ordinal) ? "upgrade-cleanup-vectors-v1.txt" : "upgrade-wait-vectors-v1.txt";
+        foreach (string row in File.ReadLines(Path.Combine(images, file)))
             if (row.StartsWith(question + " ", StringComparison.Ordinal) && int.TryParse(row[(question.Length + 1)..], out int answer))
                 return answers[answer];
         throw new Failed("no answer for: " + question);
@@ -24,7 +26,36 @@ internal static class RuleScenarios
          from cancel in late ? new[] { false, true } : [false]
          select ($"shared rules: {program} to {program}{next}, {running} receives, {old} old messages{(late ? ", too late" : "")}{(cancel ? ", gives way" : "")}", program,
              (Func<App, Func<string, string>, string, Task>)((app, image, images) => Waiting(app, image(program + next), images, program == "desk", running, old, late, cancel))))
-        .Append(("shared rules: sends to a waiting actor", "desk", Sending));
+        .Append(("shared rules: sends to a waiting actor", "desk", Sending))
+        .Append(("shared rules: a cleanup in time", "desk-careful", (app, image, images) => Cleaning(app, image, images, tooLong: false)))
+        .Append(("shared rules: a cleanup that takes too long", "desk-careful", (app, image, images) => Cleaning(app, image, images, tooLong: true)));
+
+    // After a cancel, with one old message waiting.
+    private static async Task Cleaning(App app, Func<string, string> image, string images, bool tooLong)
+    {
+        string next = await app.Load(image("desk-variants-state"));
+        long desk = (await app.Actor("Desk")).Id;
+        // The receive takes 9 seconds and its cleanup 2.5.
+        app.Send("longer"); await app.Line("desk1 waits");
+        app.Send("gone"); await app.Queued("Desk", 1);
+        Task<string> upgrade = app.Publish(desk, next, 0, tooLong ? 300 : 5000, cancel: true);
+        await app.Line("desk1 closing");
+        if (!tooLong)
+        {
+            Scenarios.Same("WAIT", Ask(images, "cleanup 1 1 5", Waits), "rule while the cleanup runs");
+            Scenarios.Same((upgrade.IsCompleted, (await app.Actor("Desk")).Upgrading), (false, true), "while the cleanup runs");
+        }
+        string answer = await upgrade switch { "Committed 1" => "SWITCH", "DrainTimeout 0" => "STAY", var other => throw new Failed("upgrade: " + other) };
+        Scenarios.Same(answer, Ask(images, tooLong ? "cleanup 1 5 5" : "cleanup 0 4 5", Waits), "answer");
+        app.Send("add");
+        string last = tooLong ? "desk1 add 7!" : "desk2 add 7!";
+        await app.Line(last);
+        Scenarios.Same(string.Join('|', app.Lines.Where(line => line.StartsWith("desk", StringComparison.Ordinal))),
+            "desk1 waits|desk1 closing|desk1 closed|" + (tooLong ? "desk1 old gone|" : "") + last, "order");
+        await app.Finish();
+        Scenarios.Same(string.Join('|', app.Errors.Where(line => line.StartsWith("actor Desk", StringComparison.Ordinal))),
+            DrainScenarios.Late("Desk", 1, 0) + "|" + (tooLong ? DrainScenarios.DeskKept : DrainScenarios.Late("Desk", 0, 1)), "reports");
+    }
 
     private static async Task Waiting(App app, string path, string images, bool serial, int running, int old, bool late, bool cancel)
     {
@@ -41,9 +72,9 @@ internal static class RuleScenarios
         app.Send("add");
         string result = await upgrade;
         await app.Until("the last message is missing", () => app.Lines.Any(line => line.EndsWith(" add 7!", StringComparison.Ordinal)));
-        string gaveWay = $"actor Desk changes its code late: receives cancelled={running} messages lost={old}";
+        string[] gaveWay = [DrainScenarios.Late("Desk", running, 0), .. old == 0 ? Array.Empty<string>() : [DrainScenarios.Late("Desk", 0, old)]];
         if (!cancel) await app.Line("desk1 wakes", running);
-        else await app.Until("no report", () => app.Errors.Contains(gaveWay));
+        else await app.Until("no report", () => gaveWay.All(line => app.Errors.Contains(line)));
 
         // What the actor printed tells which code ran, and that no new code ran beside old code.
         string[] lines = [.. app.Lines.Where(line => line.StartsWith("desk", StringComparison.Ordinal))];

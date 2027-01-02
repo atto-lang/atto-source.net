@@ -76,6 +76,22 @@ public readonly struct GuestResultI64
     internal string? TextError { get; }
 }
 
+/// <summary>The error that left the block of a `finally`, and what a second one does.
+/// It takes the place of the first. But a raise stays when the second is only thrown,
+/// and nothing takes the place of a panic.</summary>
+public struct GuestFinally
+{
+    private Exception? _first;
+    /// <summary>Sees what leaves the block, and always lets it pass.</summary>
+    public bool Note(Exception failure) { _first = failure; return false; }
+    /// <summary>Whether something else than the error of the `finally` goes on.</summary>
+    public readonly bool Changes(Exception second) => _first is not null && GuestResults.IsOrdinary(second) &&
+        (!GuestResults.IsOrdinary(_first) || _first is GuestRaiseSignal && second is not GuestRaiseSignal);
+    public readonly Exception Outcome(Exception second) => _first ?? second;
+    /// <summary>Whether both are errors of the source.</summary>
+    public readonly bool Both(Exception second) => _first is not null && GuestResults.IsOrdinary(_first) && GuestResults.IsOrdinary(second);
+}
+
 public static class GuestResults
 {
     public static GuestError CreateError(string message) => new("Error", message);

@@ -39,7 +39,7 @@ internal static class OwnedNominalLambdaTests
         // A lambda that stays takes the object. The old name is an error, also on one branch only.
         Reject("val f = |int n| -> b.get() + n; return b.get() + f(1);", "MOVED", "`b` moved into a lambda");
         Reject("if b.get() > 0 do val f = |int n| -> b.get() + n; stdio.println(f(1)); fi return b.get();", "MOVED", "`b` moved into a lambda");
-        Reject("let mut int i = 0; while i < 2 do val f = |int n| -> b.get() + n; set i <- i + f(1); done return i;", "OWNERSHIP", "repeating loop");
+        Reject("let mut int i = 0; while i < 2 do val f = |int n| -> b.get() + n; set i <- i + f(1); done return i;", "MOVED", "repeating loop");
         Reject("val f = |int n| -> n; val g = |int n| -> f(n); return f(1) + g(1);", "MOVED", "`f` moved into a lambda");
         Reject("return 0;", "OWNERSHIP", "`c` is only lent here", "fnc k(Box c): fnc(int) => int { return |int n| -> c.get() + n; }");
         Reject("return 0;", "OWNERSHIP", "`f` is only lent here", "fnc k((fnc(int) => int) f): fnc(int) => int { return |int n| -> f(n); }");

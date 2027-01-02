@@ -20,7 +20,7 @@ susp fnc nested(int n, String tag): int {
   return first + second;
 }
 define actor Worker receives int as
-  val ActorRef<Printer> printer;
+  state { val ActorRef<Printer> printer; }
   init(ActorRef<Printer> printer): void using state.write {
     self.handle_state(critical-write |s| -> { set s.printer <- printer; });
   }

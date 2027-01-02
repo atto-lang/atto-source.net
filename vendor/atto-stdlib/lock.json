@@ -1,8 +1,8 @@
 {
   "version": 1,
   "upstream": {
-    "commit": "2f4408bfbd93463d4ee762d69444ae9ef2f9ed55",
-    "tree": "5866a6dbcb07a417e03818f1c162b4e17ba000a2"
+    "commit": "3c716b366eaa0ed6be6ce5711299d02636eb1f17",
+    "tree": "a2bb9e5c077d255c1799520f995c0bb6a4197d5e"
   },
   "units": [
     {
@@ -110,8 +110,8 @@
     {
       "source": "stdlib/alloc/data_pool.atto",
       "output": "stdlib/alloc/data_pool.atto",
-      "source_sha256": "eb816c420e7165308b11e993930a0eef59bce9bb0f6eff05597f828b54ca53b0",
-      "output_sha256": "eb816c420e7165308b11e993930a0eef59bce9bb0f6eff05597f828b54ca53b0"
+      "source_sha256": "deaf9ce9baebcfd4d5fa6e9230dde95c3161b1ebeee780732c3ec8b72ac5d9fd",
+      "output_sha256": "deaf9ce9baebcfd4d5fa6e9230dde95c3161b1ebeee780732c3ec8b72ac5d9fd"
     },
     {
       "source": "stdlib/alloc/db_pool.atto",
@@ -353,6 +353,12 @@
       "output": "stdlib/core/atomic.atto",
       "source_sha256": "fd7064cc89f408de31b01c69d34ca860e151849a175bb95194d359590d343575",
       "output_sha256": "fd7064cc89f408de31b01c69d34ca860e151849a175bb95194d359590d343575"
+    },
+    {
+      "source": "stdlib/core/backoff.atto",
+      "output": "stdlib/core/backoff.atto",
+      "source_sha256": "e147254ea35432556bbe9ce70517483d5a75097e4098c56900f0c5c8c3158f53",
+      "output_sha256": "e147254ea35432556bbe9ce70517483d5a75097e4098c56900f0c5c8c3158f53"
     },
     {
       "source": "stdlib/core/bits.atto",
@@ -1095,8 +1101,8 @@
     {
       "source": "stdlib/std/timer.atto",
       "output": "stdlib/std/timer.atto",
-      "source_sha256": "f62a91c57cf852bd1fbf538f9ce9742adc8cb81788782ab36dec51f872ff5df0",
-      "output_sha256": "f62a91c57cf852bd1fbf538f9ce9742adc8cb81788782ab36dec51f872ff5df0"
+      "source_sha256": "14845344bc0e23c4c0467c90fe5e20e898bfc5b848b076fb45164dd69e16a5fc",
+      "output_sha256": "14845344bc0e23c4c0467c90fe5e20e898bfc5b848b076fb45164dd69e16a5fc"
     },
     {
       "source": "stdlib/std/zorde.atto",

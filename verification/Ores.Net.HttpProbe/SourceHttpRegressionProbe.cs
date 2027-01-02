@@ -151,6 +151,10 @@ internal static partial class SourceHttpRegressionProbe
                 }
                 using var peer = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp)
                 { ReceiveTimeout = 5000, SendTimeout = 5000 };
+                // This test blocks one pool thread, and the accept delay ends on
+                // another. CoreCLR cannot start a thread without a descriptor.
+                using (var together = new Barrier(3))
+                    Task.WaitAll([.. Enumerable.Range(0, 2).Select(_ => Task.Run(() => together.SignalAndWait())), Task.Run(() => together.SignalAndWait())]);
                 LimitDescriptors(256);
                 var held = new List<int>();
                 for (int fd; (fd = Duplicate(0)) >= 0;) held.Add(fd);

@@ -356,7 +356,7 @@ internal sealed partial class Parser
             offset >= 0 && offset + subject.Length <= _source.Length &&
             _source.AsSpan(offset, subject.Length).SequenceEqual(subject.AsSpan());
     }
-    internal Parser(string source, bool countedReady = false, bool typedScalar = false, int localLimit = 4)
+    internal Parser(string source, bool countedReady = false, bool typedScalar = false, int localLimit = 4, bool boundedFp64 = false)
     {
         _source = source;
         _localLimit = localLimit;
@@ -445,7 +445,8 @@ internal sealed partial class Parser
             else if (c == '<' && i < source.Length && source[i] == '|') i++;
             // Tokenize < so unsupported nominal ADT patterns reach the
             // typed E_UNSUPPORTED_TYPE gate; it is not a scalar operator.
-            else if (!"(){}:;,+-*/^<>=.!".Contains(c) && !(typedScalar && c == '?') &&
+            else if (!"(){}:;,+-*/^<>=.!".Contains(c) &&
+                !(c == '?' && (typedScalar || (!countedReady && _tokens.Count > 0 && _tokens[0] is "define" or "constructor"))) &&
                 !(!typedScalar && !countedReady && (c == '|' || c == '•')))
                 throw new CompilerError("E_LEX", $"unsupported source character at {start}");
             // Only the contiguous seq! spelling is a sequence marker.
@@ -467,7 +468,10 @@ internal sealed partial class Parser
             _tokens.Add(Ores.Net.Compiler.PrimitiveSpelling.Resolve(rawToken,
                 _tokens.Count > 0 && _tokens[^1] == "."));
             _offsets.Add(start);
-            if (_tokens.Count > 8192) throw new CompilerError("E_LIMIT", "8192 token limit");
+            // The closed FP64 profile has independent cell, operation and
+            // expression bounds and shares the 64 KiB byte limit above.
+            if (_tokens.Count > (boundedFp64 ? 65536 : 8192))
+                throw new CompilerError("E_LIMIT", boundedFp64 ? "FP64 token limit" : "8192 token limit");
         }
         _tokens.Add("<eof>");
         _offsets.Add(source.Length);
@@ -709,6 +713,11 @@ internal sealed partial class Parser
         for (int i = 0; i + 1 < _tokens.Count; i++)
             if (_tokens[i] == "define" && _tokens[i + 1] == "class")
                 return ParseReceiverUnit();
+        if (Peek is "define" or "constructor")
+            for (int i = 1; i + 3 < _tokens.Count; i++)
+                if (_tokens[i] == ":" && _tokens[i + 1] == ":" && _tokens[i + 2] == "make"
+                    && _tokens[i + 3] is "(" or "{")
+                    return new ClosedStructs(_tokens, _offsets, _source).Parse();
         return ParseCore(false);
     }
 
@@ -3602,6 +3611,7 @@ internal static class Program
         }
         if (args.Length > 0 && args[0] is "--checked-i32-cil-v1" or "--static-checked-i32-cil-v1" or "--static-checked-i32-scale-cil-v1")
             return CheckedI32Compiler.Run(args);
+        if (args.Length > 0 && args[0] == "--bounded-fp64-cil-v1") return Parser.RunBoundedFp64(args);
         if (args.Length > 0 && (args[0] == "--sequence-cil-v1" || args[0] == "--sequence-heap32-cil-v1")) return SequenceCompiler.Run(args);
         if (args.Length > 0 && args[0] == "--index-facts-v1")
             return IndexDeclarationsV1.Run(args);
