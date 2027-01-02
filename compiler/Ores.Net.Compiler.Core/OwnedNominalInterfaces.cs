@@ -28,7 +28,10 @@ public static partial class OresStructuredParser
             Expect("as");
             while (!Take("end"))
             {
-                Method member = ReadMethod(owner.Name, true, signatureOnly: true);
+                // `susp next(): T;`, with or without `fnc`, is a method that may wait.
+                bool suspend = Take("susp") || Take("suspends") || Take("async");
+                Take("fnc");
+                Method member = ReadMethod(owner.Name, true, suspend: suspend, signatureOnly: true);
                 if (!owner.Methods.TryGetValue(member.Name, out List<Method>? overloads))
                     owner.Methods.Add(member.Name, overloads = []);
                 if (overloads.Any(candidate => candidate.Parameters.Count == member.Parameters.Count))
@@ -159,14 +162,19 @@ public static partial class OresStructuredParser
         }
 
         private static bool SameSignature(Method first, Method second) => first.Result == second.Result &&
-            first.MutableReceiver == second.MutableReceiver &&
+            first.MutableReceiver == second.MutableReceiver && first.Suspend == second.Suspend &&
             first.Parameters.Select(parameter => (parameter.Type, parameter.Mode))
                 .SequenceEqual(second.Parameters.Select(parameter => (parameter.Type, parameter.Mode)));
 
         private static bool Conforms(Method candidate, Method required) => candidate.Result == required.Result &&
-            candidate.MutableReceiver == required.MutableReceiver &&
+            candidate.MutableReceiver == required.MutableReceiver && candidate.Suspend == required.Suspend &&
             candidate.Parameters.Count == required.Parameters.Count &&
             candidate.Parameters.Zip(required.Parameters).All(pair => pair.First.Implements(pair.Second));
+
+        // A caller sees only the interface, so a method waits exactly when its interface says so.
+        private static bool DiffersInWaiting(IEnumerable<Method>? candidates, Method required) => (candidates ?? [])
+            .Any(candidate => candidate.Public && !candidate.Static && candidate.Suspend != required.Suspend &&
+                Conforms(candidate with { Suspend = required.Suspend }, required));
 
         // The formal that is the only reason why a method does not implement `required`.
         private static string? KeptButLent(IEnumerable<Method>? candidates, Method required) => (candidates ?? [])
