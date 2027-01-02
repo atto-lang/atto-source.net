@@ -17,6 +17,10 @@ public sealed record StructuredNone(int At) : StructuredExpr(At, IrValueType.Opt
 // Neither a CLR array nor actor-heap allocation is exposed to guest source.
 public sealed record StructuredFixedArray(int At, IReadOnlyList<StructuredExpr> Elements)
     : StructuredExpr(At, IrValueType.FixedArrayI64);
+public sealed record StructuredArraySlice(int At, StructuredExpr Array, long Start, long? End)
+    : StructuredExpr(At, IrValueType.FixedArrayI64);
+public sealed record StructuredArrayLength(int At, StructuredExpr Array)
+    : StructuredExpr(At, IrValueType.I64);
 public sealed record StructuredArrayGet(int At, StructuredExpr Array, StructuredExpr Index)
     : StructuredExpr(At, IrValueType.OptionI64);
 public sealed record StructuredOptionPresent(int At, StructuredExpr Option)
@@ -1190,6 +1194,26 @@ public static partial class OresStructuredParser
         private bool insideConditionalSelectorList;
         private bool previousWasConst;
         private bool sawTupleDeclaration;
+        private bool sawArray;
+        private int sliceClose = -1;
+
+        // Lex only potential constant slices. ArrayPostfix must still prove
+        // both punctuation offsets against an immutable fixed array.
+        private bool SliceBracket(char ch, int offset)
+        {
+            if (!allowStaticTupleProjection || !sawArray) return false;
+            if (ch == ']') return offset == sliceClose;
+            if (ch != '[') return false;
+            bool colon = false;
+            for (int i = offset + 1; i < source.Length; i++)
+            {
+                char c = source[i];
+                if (c == ']' && colon) { sliceClose = i; return true; }
+                if (c == ':' && !colon) colon = true;
+                else if (!char.IsAsciiDigit(c) && !char.IsWhiteSpace(c) && c != '-') return false;
+            }
+            return false;
+        }
         private bool sawPatternDeclaration;
         private int patternBracketDepth;
         private bool scalarAliasLexicalCandidate;
@@ -1310,7 +1334,8 @@ public static partial class OresStructuredParser
                 insideConditionalSelectorList = false;
                 conditionalSelectorBracket = true;
             }
-            if (!ownedNominal && !conditionalSelectorBracket && !patternBracket && !booleanPackBracket &&
+            bool sliceBracket = SliceBracket(ch, offset);
+            if (!sliceBracket && !ownedNominal && !conditionalSelectorBracket && !patternBracket && !booleanPackBracket &&
                 !(allowStaticTupleProjection && sawTupleDeclaration))
                 SafeCollectionSourceAdmission.RejectUnverifiedBracket(ch, offset);
             // Injection changes ownership and lifetime authority. The scalar
@@ -1509,7 +1534,7 @@ public static partial class OresStructuredParser
             else if (ch is '⧖' or '∂') index++;
             else if (conditionalSelectorBracket || patternBracket || booleanPackBracket || "()+-*/{}:;=<>.,?~&".IndexOf(ch) >= 0 ||
                 (ch == '|' && (precededByString || ownedUnwind || scalarAliasLexicalCandidate)) ||
-                (allowStaticTupleProjection && sawTupleDeclaration && ch is ('[' or ']')) ||
+                sliceBracket || (allowStaticTupleProjection && sawTupleDeclaration && ch is ('[' or ']')) ||
                 (moduleMode && "[]/>!|&".IndexOf(ch) >= 0)) index++;
             else throw new FormatException($"Invalid character at offset {offset}");
             // Longest contiguous conditional-return marker; no trivia synthesis.
@@ -1538,6 +1563,7 @@ public static partial class OresStructuredParser
                 throw new FormatException($"E_LINKED_GUEST_EFFECT_UNSUPPORTED: linked guest effect ABI is not verified at offset {offset}");
             previousWasString = tokenText is "String" or "string";
             previousWasSync = tokenText == "sync";
+            sawArray |= tokenText == "Array";
             sawTupleDeclaration |= previousWasConst && tokenText == "Tuple";
             sawPatternDeclaration |= previousWasConst && tokenText == "Pattern";
             // A single bar is only a candidate union separator in a
@@ -1727,7 +1753,7 @@ public static partial class OresStructuredParser
             var program = ReadDeclarations(true);
             foreach (var token in tokens)
             {
-                if (token.Text is "[" or "]" && !verifiedTupleBrackets.Contains(token.Offset) &&
+                if (token.Text is "[" or "]" && !verifiedTupleBrackets.Contains(token.Offset) && !verifiedSliceBrackets.Contains(token.Offset) &&
                     !verifiedBooleanPackBrackets.Contains(token.Offset) && !verifiedPatternBrackets.Contains(token.Offset) &&
                     !verifiedConditionalSelectorBrackets.Contains(token.Offset))
                     SafeCollectionSourceAdmission.RejectUnverifiedBracket(token.Text[0], token.Offset);
@@ -4584,22 +4610,54 @@ public static partial class OresStructuredParser
         // The signed index is evaluated once, and no address/loan escapes.
         // This does not enable mutable Array<T>, general copy traits, or
         // LLVM's full actor-owned dynamic collection semantics.
+        private readonly HashSet<int> verifiedSliceBrackets = new();
+
+        private long SliceBound(int depth) => Expr(depth + 1) switch
+        {
+            StructuredInt n => n.Value,
+            StructuredNegate { Value: StructuredInt n } when n.Value >= 0 => -n.Value,
+            _ => throw Error("E_SLICE_BOUND: fixed array requires constant integer bounds")
+        };
+
         private StructuredExpr ArrayPostfix(StructuredExpr array, int depth)
         {
             if (array.Type != IrValueType.FixedArrayI64)
                 return array;
-            // Linked/module parsing tokenizes brackets for unrelated syntax.
-            // A fixed array must never slip past the typed Option access
-            // verifier through an indexed postfix, even on an out-of-bounds
-            // miss. Keep this negative compiler-owned, not a parse accident.
+            if (depth > MaxDepth) throw Error("Array postfix nesting exceeds limit");
             if (Current.Text == "[")
-                throw Error("E_SAFE_COLLECTION_ACCESS_UNSUPPORTED: use typed checked get/get_copy; [] lowering is unsupported");
+            {
+                int start = Current.Offset;
+                index++;
+                long lo = Current.Text == ":" ? 0 : SliceBound(depth);
+                if (!Take(":"))
+                    throw Error("E_SAFE_COLLECTION_ACCESS_UNSUPPORTED: use typed checked get/get_copy");
+                long? hi = Current.Text == "]" ? null : SliceBound(depth);
+                verifiedSliceBrackets.Add(start);
+                verifiedSliceBrackets.Add(Current.Offset);
+                Expect("]");
+                return ArrayPostfix(new StructuredArraySlice(start, array, lo, hi), depth + 1);
+            }
             if (!Take("."))
                 return array;
             int at = Current.Offset;
             string operation = Current.Text;
+            if (Take("len"))
+            {
+                Expect("(");
+                Expect(")");
+                return new StructuredArrayLength(at, array);
+            }
+            if (Take("slice"))
+            {
+                Expect("(");
+                long lo = SliceBound(depth);
+                Expect(",");
+                long hi = SliceBound(depth);
+                Expect(")");
+                return ArrayPostfix(new StructuredArraySlice(at, array, lo, hi), depth + 1);
+            }
             if (!Take("get") && !Take("get_copy"))
-                throw Error("E_ARRAY_METHOD_UNSUPPORTED: fixed Array<int> only supports get(int) or get_copy(int)");
+                throw Error("E_ARRAY_METHOD_UNSUPPORTED: fixed Array<int> supports len(), slice(int,int), get(int) or get_copy(int)");
             Expect("(");
             var atIndex = Expr(depth + 1);
             Require(atIndex, IrValueType.I64,

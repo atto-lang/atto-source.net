@@ -119,6 +119,11 @@ internal static class FixedArrayOptionCompilerTests
     {
         var positives = new (string Name, string Source, long Expected)[]
         {
+            ("slice-middle", "fnc main():int{val Array<int> a=Array.of(10,42,30);return a[1:2].get(0).unwrap_or(0);}", 42),
+            ("slice-chain", "fnc main():int{val Array<int> a=Array.of(10,42,30);return a[:2][1:].get_copy(0).unwrap_or(0);}", 42),
+            ("slice-full", "fnc main():int{val Array<int> a=Array.of(10,42,30);return a[:].slice(-2,2).len()+41;}", 42),
+            ("slice-reversed", "fnc main():int{val Array<int> a=Array.of(1,2);return a[2:1].get(0).unwrap_or(42);}", 42),
+            ("slice-end", "fnc main():int{val Array<int> a=Array.of(1,2);return a[2:].len()+42;}", 42),
             ("single", "fnc main():int{val Array<int> a=Array.of(42);return a.get(0).unwrap_or(0);}", 42),
             ("copy-first", "fnc main():int{val Array<int> a=Array.of(42);return a.get_copy(0).unwrap_or(0);}", 42),
             ("copy-zero-present", "fnc main():int{val Array<int> a=Array.of(0);if a.get_copy(0).is_some(){return 42;}return 0;}", 42),
@@ -188,6 +193,9 @@ internal static class FixedArrayOptionCompilerTests
             ("copy-no-map", "fnc main():int{val Map<int,int> m=Map.of();return m.get_copy(0).unwrap_or(0);}"),
             ("index-no-args", "fnc main():int{val Array<int> a=Array.of(42);return a.get().unwrap_or(0);}"),
             ("index-extra-args", "fnc main():int{val Array<int> a=Array.of(42);return a.get(0,1).unwrap_or(0);}"),
+            ("slice-low", "fnc main():int{val Array<int> a=Array.of(42);return a[-2:].len();}"),
+            ("slice-high", "fnc main():int{val Array<int> a=Array.of(42);return a[:4294967297].len();}"),
+            ("slice-write", "fnc main():int{val Array<int> a=Array.of(42);a[:]=a;return 42;}"),
             ("unchecked-index", "fnc main():int{val Array<int> a=Array.of(42);return a[0];}"),
             ("unchecked-negative-index", "fnc main():int{val Array<int> a=Array.of(42);return a[-1];}"),
             ("unchecked-equal-length-index", "fnc main():int{val Array<int> a=Array.of(42);return a[1];}"),

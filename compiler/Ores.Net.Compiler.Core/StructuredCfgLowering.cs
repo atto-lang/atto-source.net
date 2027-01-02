@@ -227,6 +227,19 @@ public static partial class OresStructuredCfgLowering
         {
             switch (array)
             {
+                case StructuredArraySlice slice:
+                {
+                    var source = ArrayElements(slice.Array, ref block, variables);
+                    int Bound(long n)
+                    {
+                        if (n < -source.Count || n > source.Count)
+                            throw new FormatException("E_SLICE_BOUND: endpoint outside fixed array");
+                        return (int)(n < 0 ? n + source.Count : n);
+                    }
+                    int lo = Bound(slice.Start), hi = Bound(slice.End ?? source.Count);
+                    // Project verified SSA ids, keeping all source evaluations in order.
+                    return source.Skip(lo).Take(Math.Max(0, hi - lo)).ToArray();
+                }
                 case StructuredFixedArray literal:
                 {
                     if (literal.Elements.Count > OresCfgVerifier.MaxFixedArrayElements)
@@ -417,6 +430,9 @@ public static partial class OresStructuredCfgLowering
         {
             switch (expression)
             {
+                case StructuredArrayLength length:
+                    int count = ArrayElements(length.Array, ref block, variables).Count;
+                    return Emit(block, CfgOpcode.ConstantI64, IrValueType.I64, value: count);
                 case StructuredInt number:
                     return Emit(block, CfgOpcode.ConstantI64, IrValueType.I64,
                         value: number.Value);
