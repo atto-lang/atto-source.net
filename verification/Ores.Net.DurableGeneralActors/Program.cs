@@ -7,6 +7,7 @@
 // `crash FILE` is for tests/saved_actor_host_v1.mjs of atto-source.llvm, whose own host uses the same file in turn.
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using Ores.Net.Runtime.Deploy;
 using Ores.Net.Runtime.Http;
 using Durable = Ores.Net.Runtime.Deploy.AttoDurableStatusV1;
@@ -27,7 +28,7 @@ else if (args is [var only] && !int.TryParse(only, out _))
 else
     await Checks.RunAsync(args.Length > 0 ? int.Parse(args[0]) : 20, args.Length > 1 ? int.Parse(args[1]) : Environment.TickCount);
 
-internal static class Checks
+internal static partial class Checks
 {
     private static readonly SourceActorVersion V1 = LedgerV1.ProgramActors.Versions.Single(), V2 = LedgerV2.ProgramActors.Versions.Single(),
         OneWay = LedgerOneWay.ProgramActors.Versions.Single(), Fails = LedgerFails.ProgramActors.Versions.Single(),
@@ -151,6 +152,65 @@ internal static class Checks
             Same(Outputs(texts)[6..], h.Of("x"), "after"); // on_start did not run again
             Equal(new AttoDurableNodeStatsV1(2, 0, 0), h.Table.Stats("a"), "stats");
         }
+    }
+
+    private static partial class Sqlite
+    {
+        [LibraryImport("sqlite3", EntryPoint = "sqlite3_open", StringMarshalling = StringMarshalling.Utf8)]
+        internal static partial int Open(string path, out IntPtr database);
+        [LibraryImport("sqlite3", EntryPoint = "sqlite3_exec", StringMarshalling = StringMarshalling.Utf8)]
+        internal static partial int Run(IntPtr database, string sql, IntPtr row, IntPtr context, IntPtr error);
+        [LibraryImport("sqlite3", EntryPoint = "sqlite3_close")]
+        internal static partial int Close(IntPtr database);
+    }
+
+    private static async Task SavesThatWaitShareATransactionAsync()
+    {
+        var file = NewFile();
+        using var store = new AttoSqliteActorStoreV1(file);
+        string[] keys = [.. Enumerable.Range(0, 20).Select(i => "k" + i)];
+        bool Tell(string key, string id, string text) => store.Enqueue(new("t", "d", "a", key), new(id, System.Text.Encoding.UTF8.GetBytes(text)));
+        foreach (var key in keys) store.Bootstrap(new("t", "d", "a", key), "s", []);
+        Require(Tell("k7", "m0", "a"), "new");
+        Equal(0, Sqlite.Open(file, out var other), "open");
+        void Sql(string sql) => Equal(0, Sqlite.Run(other, sql, 0, 0, 0), sql);
+
+        // While another process writes, the first save waits for it and the rest wait for the first.
+        async Task<Task<bool>[]> TogetherAsync(Func<string, string> id)
+        {
+            Sql("BEGIN IMMEDIATE");
+            var (told, threads) = (new List<Task<bool>>(), new List<Thread>());
+            foreach (var key in keys) {
+                var one = new TaskCompletionSource<bool>();
+                var thread = new Thread(() => { try { one.SetResult(Tell(key, id(key), "b")); } catch (Exception failure) { one.SetException(failure); } });
+                thread.Start();
+                told.Add(one.Task);
+                threads.Add(thread);
+                if (told.Count == 1) await Task.Delay(200);
+            }
+            foreach (var thread in threads.Skip(1)) while ((thread.ThreadState & System.Threading.ThreadState.WaitSleepJoin) == 0) await Task.Delay(1);
+            Sql("COMMIT");
+            return [.. told];
+        }
+        try {
+            var told = await TogetherAsync(key => key == "k7" ? "m0" : "m1");
+            await RefusedAsync<ArgumentException>(() => told[7], "the same ID with other contents");
+            for (var i = 0; i < 20; i++) if (i != 7) Require(await told[i], "k" + i);
+            for (var i = 0; i < 20; i++) Require(!(i == 7 ? Tell("k7", "m0", "a") : Tell("k" + i, "m1", "b")), "saved: k" + i);
+
+            // A failure that ends the transaction fails all that are in it, and none of them is saved.
+            Sql("CREATE TRIGGER ends BEFORE INSERT ON durable_inbox WHEN NEW.node='k9' BEGIN SELECT RAISE(ROLLBACK,'disk full'); END");
+            var lost = await TogetherAsync(_ => "m2");
+            Require(await lost[0], "it was alone");
+            foreach (var one in lost[1..]) {
+                var failure = await RefusedAsync<InvalidOperationException>(() => one, "it was not saved");
+                Require(failure.Message.Contains("disk full"), failure.Message);
+            }
+            Sql("DROP TRIGGER ends");
+            Require(!Tell("k0", "m2", "b"), "the first is saved");
+            foreach (var key in keys[1..]) Require(Tell(key, "m2", "b"), "the others are not: " + key);
+        }
+        finally { Sqlite.Close(other); }
     }
 
     private static async Task KeysThatWereIdleForLongestAreDroppedAsync()
@@ -333,14 +393,19 @@ internal static class Checks
     /// <summary>One of several processes. It tells messages and runs those of its shards until it is killed.</summary>
     internal static async Task ShareShardsAsync(string name, string file)
     {
-        using var says = new StreamWriter(Console.OpenStandardOutput()) { AutoFlush = true };
+        using var says = TextWriter.Synchronized(new StreamWriter(Console.OpenStandardOutput()) { AutoFlush = true });
         await using var h = await Host.OpenAsync(file, V1, shards: 8, share: new(name, TimeSpan.FromMilliseconds(500)));
-        for (var n = 0;; n++) {
+        for (var n = 0;; n += 5) {
+            await Task.WhenAll(Enumerable.Range(n, 5).Select(one => Task.Run(() => TellAsync(one)))); // they may share a save
+            await h.ShareAsync();
+        }
+
+        async Task TellAsync(int n)
+        {
             var (key, text) = ($"k{n % 5}", $"{name}.{n}");
             says.Write($"?{key} {text}\n");
             Require(await h.Table.TellAsync(key, text, text) is Durable.Ok, "accepted");
             says.Write($"!{key} {text}\n");
-            await h.ShareAsync();
         }
     }
 
@@ -839,7 +904,7 @@ internal static class Checks
     {
         _folder = Directory.CreateTempSubdirectory("atto-durable-").FullName;
         try {
-            foreach (var check in new Func<Task>[] { StateAndUnreadMessagesSurviveARestartAsync, OldReceiptsAreRemovedAsync, KeysThatWereIdleForLongestAreDroppedAsync, ProcessesShareTheShardsAsync, AFailureStopsOnlyItsKeyAndNothingOfItLeavesAsync,
+            foreach (var check in new Func<Task>[] { StateAndUnreadMessagesSurviveARestartAsync, OldReceiptsAreRemovedAsync, KeysThatWereIdleForLongestAreDroppedAsync, SavesThatWaitShareATransactionAsync, ProcessesShareTheShardsAsync, AFailureStopsOnlyItsKeyAndNothingOfItLeavesAsync,
                 ATakeoverDoesNotWaitForAReceiveThatWaitsAsync, AWaitingReceiveHoldsNoThreadAsync, OnStartRunsOnceForSeveralFirstMessagesAsync, ABlockConvertsSavedStateAndAnotherGoesBackAsync, AFailedBlockStopsTheKeyAndChangesNothingAsync,
                 TwoVersionsRunSideBySideAsync, OneKeyReceivesEveryTypeAsync, AVersionIsCheckedBeforeItRunsAsync, CodeThatCannotBeSavedIsRefusedAsync, SavedStateIsTheSameAsJavasAsync, EnumsAreTheSameAsJavasAsync, EnumsAreConvertedAsync, ArraysAreSavedAndCarriedAsync, ADurableActorRunsOnlyWhereItIsStoredAsync, StateWithoutADescriptionIsConvertedIfItsBytesSayEnoughAsync,
                 ManyKeysRunAsync, NothingIsLostRepeatedOrReorderedWhileShardsMoveAsync }) {
