@@ -4,12 +4,12 @@ fnc choose(bool enabled): int {
     on true {
       do match Some(39) over
         on None -> { return; }
-        on Some(n) -> { count = n; ^ void; }
+        on Some(n) -> { set count <- n; ^ void; }
       end
-      if count > 0 { count = count + 1; return void; } fi
-      count = 99;
+      if count > 0 { set count <- count + 1; return void; } fi
+      set count <- 99;
     }
-    on false { count = 1; }
+    on false { set count <- 1; }
   }
   return count + 1;
 }

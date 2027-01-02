@@ -55,6 +55,19 @@ public static partial class OresStructuredParser
                 return new Value(new NominalType("Future", ClientResponse), Access.Owned,
                     FutureExpression(ClientResponse, $"GuestClientIo.Request({args}, {mail})"));
             }
+            if (operation == "forward")
+            {
+                if (!method!.Suspend || method.ActorKey is null || !httpActors.TryGetValue(method.ActorKey, out HttpActor? actor) || actor.Unary)
+                    throw Error("EFFECT", "HTTP forward requires a suspending HTTP actor");
+                var tuple = new NominalType("Tuple", Text, Arity: 2);
+                fixedTupleArities.Add(2);
+                string args = Arguments([new Parameter("request", HttpExchange, ParameterMode.Borrow),
+                    new Parameter("method", Text, ParameterMode.Value), new Parameter("url", Text, ParameterMode.Value),
+                    new Parameter("headers", new NominalType("Array", tuple), ParameterMode.Borrow),
+                    new Parameter("max_body", Int, ParameterMode.Value)]);
+                return new Value(new NominalType("Future", ClientResponse), Access.Owned,
+                    FutureExpression(ClientResponse, $"GuestClientIo.Forward({args}, {ContextMailCode()})"));
+            }
             throw Error("HTTP", "unknown hosted HTTP client operation " + operation);
         }
 
@@ -103,14 +116,19 @@ public static partial class OresStructuredParser
                         GuestError? error = SourceHttpEnvironment.ConfigureHttpPool(origin, connections, waiters, idle, age, timeout);
                         return error is null ? GuestResult<GuestUnit, GuestError>.Ok(default) : GuestResult<GuestUnit, GuestError>.Err(error);
                     }
-                    internal static Task<SourceClientResponse> Request(string method, string url, GuestArray<GuestTuple2<string>> headers, SourceHttpMail? mail)
+                    private static List<KeyValuePair<string, string>> Entries(GuestArray<GuestTuple2<string>> headers)
                     {
                         if (headers.Size > 128) throw GuestResults.Throw(GuestResults.CreateError("HTTP request header count exceeds quota"));
                         var entries = new List<KeyValuePair<string, string>>();
                         foreach (var header in headers.Entries)
                             entries.Add(new(header.Get(0), header.Get(1)));
-                        return SourceHttpEnvironment.HttpRequest(method, url, entries, mail);
+                        return entries;
                     }
+                    internal static Task<SourceClientResponse> Request(string method, string url, GuestArray<GuestTuple2<string>> headers, SourceHttpMail? mail) =>
+                        SourceHttpEnvironment.HttpRequest(method, url, Entries(headers), mail);
+                    internal static Task<SourceClientResponse> Forward(SourceHttpExchange request, string method, string url,
+                        GuestArray<GuestTuple2<string>> headers, long maximum, SourceHttpMail? mail) =>
+                        SourceHttpEnvironment.HttpForward(request, method, url, Entries(headers), maximum, mail);
                 }
                 """);
         }

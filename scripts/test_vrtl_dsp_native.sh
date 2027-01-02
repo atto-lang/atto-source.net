@@ -8,8 +8,8 @@ else
   keyword_only=0
 fi
 case "$profile" in
-  canonical) fixture=contracts/atto-parity-v1/vrtl_dsp_const_set.atto; blob=82383c52ee509a95df805c33d498d3dc2f4b6a7c ;;
-  historical) fixture=contracts/atto-parity-v1/vrtl_dsp.atto; blob=db4f9b451b28dfe5bfb3383febd05d37999dc0db ;;
+  canonical) fixture=contracts/atto-parity-v1/vrtl_dsp_const_set.atto; blob=3a4c34e49784e5105dc9f712a5fd7aa3d5153da1 ;;
+  historical) fixture=contracts/atto-parity-v1/vrtl_dsp.atto; blob=37e9eee288527be38f750eae26ee46d1224131bd ;;
   *) echo "Unknown DSP profile" >&2; exit 1 ;;
 esac
 test "$(git hash-object --no-filters "$fixture")" = "$blob"
@@ -38,10 +38,10 @@ pub fnc main(): int {
     while x < 3 do
         let int y = 0;
         while y < 2 {
-            set total = total + 7;
-            set y = y + 1;
+            set total <- total + 7;
+            set y <- y + 1;
         }
-        set x = x + 1;
+        set x <- x + 1;
     done
     return total;
 }
@@ -117,7 +117,7 @@ echo "VRTL_NET_DSP profile=$profile fixture_checks=12 matrix_cases=$cases execut
 
 # Canonical shared loop guest: no source rewrite or CFG budget relaxation.
 if [[ "$profile" = canonical ]]; then
-  test "$(git hash-object --no-filters contracts/atto-parity-v1/vrtl_dsp_complete_main.atto)" = "112a45fd94235f5bb98481e3259ed1320d777981"
+  test "$(git hash-object --no-filters contracts/atto-parity-v1/vrtl_dsp_complete_main.atto)" = "74f1425a449d1294df54aa196d19529472a938dc"
   cat "$fixture" > "$work/complete-counts.atto"
   printf '\n' >> "$work/complete-counts.atto"
   cat contracts/atto-parity-v1/vrtl_dsp_complete_main.atto >> "$work/complete-counts.atto"

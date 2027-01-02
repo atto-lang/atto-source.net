@@ -83,7 +83,7 @@ internal static class PreludeWidthTests
         Alike("""
             define actor Worker as
               init { int seed; int step; }
-              let int count;
+              state { let int count; }
               on_start(): void {
                 const data = self.take_init();
                 self.handle_state(critical-write |s| -> { s.count = data.seed + data.step; });
@@ -98,7 +98,7 @@ internal static class PreludeWidthTests
             pub async routine main(): void {
               let int step = 2;
               val left = spawn Worker() with { init { step = step; seed = 40; } };
-              step = 9;
+              set step <- 9;
               val right = spawn Worker() with { init { seed = 40; step = step; } };
               await left.get_ready();
               await right.get_ready();
@@ -116,7 +116,7 @@ internal static class PreludeWidthTests
             """, OresActorDeclarationParser.TryEmitStartup);
         Alike(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "AwaitCounter.atto")),
             source => System.Text.Json.JsonSerializer.Serialize(OresParser.InspectActorAwait(source)));
-        Alike("define durable actor Ledger as state balance: int = -7; state open: bool = true; end",
+        Alike("define durable actor Ledger as state { let int balance = -7; let bool open = true; } end",
             OresParser.EmitDurableScalarV1);
         Alike("fnc main(): Future<int> { return Future.from_task(task { return 42; }); }",
             source => OresAsyncSourceSlice.Parse(source).ToString());

@@ -1,7 +1,7 @@
 pub fnc main(): int {
   let int count = 0;
   loop {
-    count = count + 1;
+    set count <- count + 1;
     if count eq 21 { break; } fi
     continue;
   }

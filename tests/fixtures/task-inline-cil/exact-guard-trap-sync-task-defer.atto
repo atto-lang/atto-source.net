@@ -3,12 +3,12 @@ pub fnc main(): int {
     val Option<int> missing = None;
 
     val Result<int, Error> failure = trap! sync task<int> {
-        count = count + 2;
+        set count <- count + 2;
         defer stdio.out.write("D");
 
         val int value = missing.unwrap();
 
-        count = count + 100;
+        set count <- count + 100;
         return value;
     };
 

@@ -284,16 +284,23 @@ internal sealed class SourcePendingOperation<T> : ISourceChildTask
 /// consuming it on a losing arm.</summary>
 public sealed class SourceTaskReady<T>
 {
-    private readonly Task<T> _task;
+    private readonly Task<T>? _given;
+    private readonly Lazy<Task<T>>? _later;
     private readonly Action? _cancel, _observe;
     private int _taken;
+    private Task<T> _task => _given ?? _later!.Value;
+    private SourceTaskReady(Lazy<Task<T>> later) => _later = later;
     internal SourceTaskReady(Task<T> task, Action? cancel = null, Action? observe = null)
     {
-        _task = task;
+        _given = task;
         _cancel = cancel;
         _observe = observe;
     }
     public static SourceTaskReady<T> FromTask(Task<T> task) => new(task);
+
+    /// <summary>Starts the work when somebody waits for it.</summary>
+    public static SourceTaskReady<T> WhenTaken<TGiven>(TGiven given, Func<TGiven, Task<T>> start) =>
+        new(new Lazy<Task<T>>(() => start(given)));
 
     public Task<T> TakeAsync()
     {

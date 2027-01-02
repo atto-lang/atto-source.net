@@ -51,9 +51,9 @@ internal static class ActorSealedStateTests
     {
         string expected = OresParser.TryEmitActorLifecycle(Block)
             ?? throw new Exception("sealed state: state block not recognised");
-        string plain = Swap(Block, "state { let int count: 3; }", "let int count = 3;");
-        if (OresParser.TryEmitActorLifecycle(plain) != expected)
-            throw new Exception("sealed state: a plain field and a state block emit different programs");
+        string equals = Swap(Block, "count: 3;", "count = 3;");
+        if (OresParser.TryEmitActorLifecycle(equals) != expected)
+            throw new Exception("sealed state: 'count: 3' and 'count = 3' emit different programs");
 
         // Only `stop!` is reserved.
         if (OresParser.TryEmitActorLifecycle(Block.Replace("worker.", "stop.")
@@ -66,14 +66,14 @@ internal static class ActorSealedStateTests
         }
         catch (FormatException error) when (error.Message.Contains("E_STOP_REQUIRES_BANG") &&
             error.Message.Contains("'stop! worker'")) { }
-        foreach (string source in new[] { Block, plain })
+        foreach (string source in new[] { Block, equals })
         {
             if (OresParser.TryEmitActorLifecycle(Swap(source, "= handle_state(", "= self.handle_state(")) != expected)
                 throw new Exception("sealed state: self.handle_state and handle_state emit different programs");
         }
 
         int refused = 0;
-        foreach (string source in new[] { Block, plain })
+        foreach (string source in new[] { Block, equals })
         {
             foreach (string direct in new[]
             {

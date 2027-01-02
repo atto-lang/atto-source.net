@@ -121,6 +121,16 @@ public static class OresSourceModuleCompiler
         throw new FormatException($"unknown compiler-owned atto.{layer} module '{specifier}'{legacy}");
     }
 
+    /// <summary>The library file that <c>std.task</c>, <c>std/task</c> or <c>atto.std/task.atto</c> names, or null.</summary>
+    internal static string? LibraryUnit(string specifier)
+    {
+        string name = WithoutDots(specifier);
+        if (name.StartsWith("atto.", StringComparison.Ordinal)) name = name["atto.".Length..];
+        if (name.EndsWith(".atto", StringComparison.Ordinal)) name = name[..^".atto".Length];
+        return LibraryLayers.Any(layer => name.StartsWith(layer + "/", StringComparison.Ordinal))
+            ? SharedLibraryUnits.Find(name, fromLibrary: false) : null;
+    }
+
     /// <summary>`import module x from "atto.layer/x"` also names a library file that declares no module.</summary>
     internal static bool IsLibraryFileWithoutModule(string identity, string? moduleName) =>
         moduleName is null && IsBundled(identity);

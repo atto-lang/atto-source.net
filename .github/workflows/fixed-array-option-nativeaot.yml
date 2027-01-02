@@ -1,7 +1,7 @@
 name: .NET immutable fixed Array<int> checked lookup NativeAOT proof
 
 on:
-  pull_request:
+  workflow_call: # from other-systems-nightly.yml
   workflow_dispatch:
 
 permissions:
@@ -33,7 +33,7 @@ jobs:
           test "$(git hash-object contracts/collections/v1/array-inline-some42.atto)" = 25b31e47b22cbe9a6670a0d493591438c75bec46
           test "$(git hash-object contracts/collections/v1/array-get-copy-immutable42.atto)" = d934d5b494406b7e3753173a445af1c0d446a763
           test "$(git hash-object contracts/collections/v1/array-get-copy-signed-boundaries42.atto)" = c7fac378157f5c42a886f2b80bd3b6df0c18b762
-          test "$(git hash-object contracts/collections/v1/array-get-copy-loop-option42.atto)" = 6cbb6be65250d343b5c1195cc650ea14075001cb
+          test "$(git hash-object contracts/collections/v1/array-get-copy-loop-option42.atto)" = 54102b7c4e81e339bba44d34cedb8400f7f08d9d
           test "$(git hash-object contracts/collections/v1/reject-array-get-copy-bool-index.atto)" = 55649e692ddfae4346d4de5ef4d8cded5e4874fb
           test "$(git hash-object contracts/collections/v1/array-inline-none42.atto)" = ab483900d565f26854db6cf600caaebe897787c1
           test "$(git hash-object contracts/collections/v1/array-inline-empty42.atto)" = 4bd862d443281d4b09d668f709417ed1f1a87f77
@@ -159,7 +159,7 @@ jobs:
             'contracts/collections/v1/array-inline-some42.atto' = '25b31e47b22cbe9a6670a0d493591438c75bec46'
             'contracts/collections/v1/array-get-copy-immutable42.atto' = 'd934d5b494406b7e3753173a445af1c0d446a763'
             'contracts/collections/v1/array-get-copy-signed-boundaries42.atto' = 'c7fac378157f5c42a886f2b80bd3b6df0c18b762'
-            'contracts/collections/v1/array-get-copy-loop-option42.atto' = '6cbb6be65250d343b5c1195cc650ea14075001cb'
+            'contracts/collections/v1/array-get-copy-loop-option42.atto' = '54102b7c4e81e339bba44d34cedb8400f7f08d9d'
             'contracts/collections/v1/reject-array-get-copy-bool-index.atto' = '55649e692ddfae4346d4de5ef4d8cded5e4874fb'
             'contracts/collections/v1/array-inline-none42.atto' = 'ab483900d565f26854db6cf600caaebe897787c1'
             'contracts/collections/v1/array-inline-empty42.atto' = '4bd862d443281d4b09d668f709417ed1f1a87f77'

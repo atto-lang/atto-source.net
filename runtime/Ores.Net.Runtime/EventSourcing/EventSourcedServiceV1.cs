@@ -18,7 +18,10 @@ public sealed class EventSourcedServiceV1 : IAsyncDisposable
     private readonly HashSet<EventSourcedAsyncActorV1> _open = [];
     private readonly ActorRuntime _runtime;
     private readonly ActorRef _storage;
-    private readonly ConcurrentQueue<(EventSourcedNativeV1.Actor Actor, TaskCompletionSource Done)> _work = new();
+    private readonly ConcurrentQueue<(Action Do, TaskCompletionSource Done)> _work = new();
+    private readonly Lock _joining = new();
+    private readonly CancellationTokenSource _ends = new();
+    private readonly Task _renewing;
     private int _waiting;
     private bool _closing;
     private readonly Lazy<Task> _closed;
@@ -45,9 +48,26 @@ public sealed class EventSourcedServiceV1 : IAsyncDisposable
         }
         _ = runtime.ObserveTermination(_storage).ContinueWith(_ => Stopped(), CancellationToken.None,
             TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+        // It returns at its first await, so this does not wait.
+        _renewing = store.OnNodes ? RenewAsync() : Task.CompletedTask;
     }
 
-    /// <summary>Takes an actor from its last owner and recovers its state.</summary>
+    /// <summary>The native library knows when a lease needs it, and does nothing before.</summary>
+    private async Task RenewAsync()
+    {
+        using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(50));
+        try
+        {
+            while (await timer.WaitForNextTickAsync(_ends.Token).ConfigureAwait(false))
+                await Work(Store.Renew).WaitAsync(_ends.Token).ConfigureAwait(false);
+        }
+        catch (Exception) { } // The service or its runtime has ended.
+    }
+
+    /// <summary>
+    /// Takes an actor from its last owner and recovers its state. On several computers, this waits
+    /// until the last owner has closed the actor or its lease is over.
+    /// </summary>
     /// <exception cref="EventSourcedExceptionV1">It cannot start, for example because its data is damaged.</exception>
     public Task<EventSourcedAsyncActorV1<TState, TCommand>> OpenAsync<TState, TCommand>(EventSourcedProgramV1<TState, TCommand> program, string key) =>
         OpenAsync(new EventSourcedAsyncActorV1<TState, TCommand>(this, program, key));
@@ -64,6 +84,11 @@ public sealed class EventSourcedServiceV1 : IAsyncDisposable
             _open.Add(actor);
         }
         var opened = await actor.OpenAsync().ConfigureAwait(false);
+        while (opened is { Status: EventSourcedStatusV1.Unavailable, Detail: "HELD" })
+        {
+            await Task.Delay(100).ConfigureAwait(false);
+            opened = await actor.OpenAsync().ConfigureAwait(false);
+        }
         if (opened.Status == EventSourcedStatusV1.Committed) return actor;
         await actor.DisposeAsync().ConfigureAwait(false);
         throw new EventSourcedExceptionV1(opened.Detail);
@@ -74,11 +99,43 @@ public sealed class EventSourcedServiceV1 : IAsyncDisposable
         lock (_lock) _open.Remove(actor);
     }
 
-    /// <summary>Does the work that an actor waits for, in the storage actor.</summary>
-    internal Task Work(EventSourcedNativeV1.Actor actor)
+    /// <summary>
+    /// Stores one command for each of several actors together. Either all of the actors change or
+    /// none does, also after a crash. If one of them says no, none changes, and that answer is stored.
+    /// Each actor finishes the commands that it got before, and takes no other one until the reply.
+    ///
+    /// <para>To retry, use the same operation ID with the same actors and commands, in any order.
+    /// It is stored once. After <c>OutcomeUnknown</c>, open all of the actors again first.</para>
+    /// </summary>
+    /// <param name="operation">Names the transaction, with at most 128 printable ASCII characters.</param>
+    /// <param name="commands">From <see cref="EventSourcedAsyncActorV1{TState, TCommand}.Command"/> of different actors of this service, at most 64.</param>
+    public Task<EventSourcedTransactionReplyV1> CommitAsync(string operation, params IReadOnlyList<EventSourcedCommandV1> commands)
+    {
+        ArgumentNullException.ThrowIfNull(commands);
+        var name = EventSourcedNativeV1.Name(operation);
+        EventSourcedCommandV1[] all = [.. commands];
+        if (all.Length is 0 or > 64) return Fault(null, "INVALID_TRANSACTION");
+        var seen = new HashSet<EventSourcedAsyncActorV1>();
+        for (var i = 0; i < all.Length; i++)
+        {
+            ArgumentNullException.ThrowIfNull(all[i], nameof(commands));
+            if (all[i].Actor.Service != this) return Fault(i, "DIFFERENT_STORES");
+            if (!seen.Add(all[i].Actor)) return Fault(i, "SAME_ACTOR_TWICE");
+        }
+        var transaction = new EventSourcedTransactionV1(this, name, all);
+        // Two transactions have the same order in every queue, so they never wait for each other.
+        lock (_joining) transaction.Join();
+        return transaction.Answer;
+
+        static Task<EventSourcedTransactionReplyV1> Fault(int? part, string code) =>
+            Task.FromResult(new EventSourcedTransactionReplyV1(EventSourcedStatusV1.Fault, part, code, []));
+    }
+
+    /// <summary>Does something that waits for the disk, in the storage actor.</summary>
+    internal Task Work(Action work)
     {
         var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        _work.Enqueue((actor, done));
+        _work.Enqueue((work, done));
         if (Interlocked.Increment(ref _waiting) == 1) _runtime.PostHostMessage(_storage);
         return done.Task;
     }
@@ -88,8 +145,13 @@ public sealed class EventSourcedServiceV1 : IAsyncDisposable
         do
         {
             _work.TryDequeue(out var next);
-            EventSourcedNativeV1.Work(next.Actor);
-            next.Done.SetResult();
+            try
+            {
+                next.Do();
+                next.Done.SetResult();
+            }
+            // The store was disposed too early. Its actors can still finish, but there is no renewal.
+            catch (ObjectDisposedException error) { next.Done.SetException(error); }
         } while (Interlocked.Decrement(ref _waiting) != 0);
     }
 
@@ -102,6 +164,7 @@ public sealed class EventSourcedServiceV1 : IAsyncDisposable
             open = [.. _open];
             _open.Clear();
         }
+        _ends.Cancel();
         foreach (var actor in open) actor.Stopped();
     }
 
@@ -118,6 +181,9 @@ public sealed class EventSourcedServiceV1 : IAsyncDisposable
         }
         // Not under the lock: the runtime has locks of its own, and it calls Stopped.
         await Task.WhenAll(open.Select(actor => actor.DisposeAsync().AsTask())).ConfigureAwait(false);
+        // Not before, because the last commands also need the lease.
+        await _ends.CancelAsync().ConfigureAwait(false);
+        await _renewing.ConfigureAwait(false);
         try { await _runtime.DrainAndStop(_storage).ConfigureAwait(false); }
         catch (InvalidOperationException) { return; } // The runtime has ended, and its carriers too.
         Carriers.Dispose();
@@ -133,12 +199,14 @@ public sealed class EventSourcedServiceV1 : IAsyncDisposable
 /// </summary>
 public class EventSourcedAsyncActorV1 : IAsyncDisposable
 {
-    private sealed record Request(Func<EventSourcedNativeV1.Actor, int> Start, Action<EventSourcedReplyV1> Answer);
+    /// <param name="All">The transaction that this actor waits for. It has its own start and answer.</param>
+    private sealed record Request(Func<EventSourcedNativeV1.Actor, int> Start, Action<EventSourcedReplyV1> Answer, EventSourcedTransactionV1? All = null);
     private sealed record Now(long Version, long Replayed, long Epoch, byte[] State);
 
     private readonly Lock _lock = new();
     private readonly EventSourcedServiceV1 _service;
     private readonly EventSourcedNativeV1.Actor _actor;
+    private readonly Action _work;
     private readonly ConcurrentQueue<EventSourcedEffectV1> _effects = new();
     // Guarded by _lock. The first request is the one that runs.
     private readonly Queue<Request> _requests = new();
@@ -153,7 +221,11 @@ public class EventSourcedAsyncActorV1 : IAsyncDisposable
     {
         _service = service;
         _actor = EventSourcedNativeV1.Create(service.Store, program, key);
+        _work = () => EventSourcedNativeV1.Work(_actor);
     }
+
+    internal EventSourcedServiceV1 Service => _service;
+    internal EventSourcedNativeV1.Actor Native => _actor;
 
     // These are from the last reply.
     public long Version => _now.Version;
@@ -166,6 +238,10 @@ public class EventSourcedAsyncActorV1 : IAsyncDisposable
     /// <param name="operation">Names this command, with at most 128 printable ASCII characters.</param>
     /// <param name="command">The encoded command.</param>
     public Task<EventSourcedReplyV1> SubmitEncodedAsync(string operation, ReadOnlyMemory<byte> command) => SubmitAsync(operation, command.ToArray(), reply => reply);
+
+    /// <summary>A command for <see cref="EventSourcedServiceV1.CommitAsync"/>. It does nothing else.</summary>
+    /// <param name="command">The encoded command.</param>
+    public EventSourcedCommandV1 EncodedCommand(ReadOnlyMemory<byte> command) => new(this, command.ToArray());
 
     private protected Task<T> SubmitAsync<T>(string operation, byte[] command, Func<EventSourcedReplyV1, T> answer)
     {
@@ -223,16 +299,21 @@ public class EventSourcedAsyncActorV1 : IAsyncDisposable
             try { done.TrySetResult(answer(reply)); }
             catch (Exception error) { done.TrySetException(error); }
         });
+        if (Enqueue(request, last) is { } reason) request.Answer(Unavailable(reason));
+        return done.Task;
+    }
+
+    /// <summary>Waits for the other actors of a transaction when its turn comes. Returns why not, if it is refused.</summary>
+    internal string? Join(EventSourcedTransactionV1 all) => Enqueue(new(_ => 0, _ => all.Stop(), all));
+
+    private string? Enqueue(Request request, bool last = false)
+    {
         lock (_lock)
         {
             // The one that runs does not count.
-            if ((_refuses ?? (_requests.Count > _service.Queue && !last ? "FULL" : null)) is { } reason)
-            {
-                request.Answer(Unavailable(reason));
-                return done.Task;
-            }
+            if ((_refuses ?? (_requests.Count > _service.Queue && !last ? "FULL" : null)) is { } reason) return reason;
             _requests.Enqueue(request);
-            if (_requests.Count > 1) return done.Task;
+            if (_requests.Count > 1) return null;
         }
         try
         {
@@ -240,7 +321,7 @@ public class EventSourcedAsyncActorV1 : IAsyncDisposable
             using (ExecutionContext.SuppressFlow()) _ = _service.Carriers.Run(RunAsync);
         }
         catch (TaskSchedulerException) { Stopped(); }
-        return done.Task;
+        return null;
     }
 
     private static EventSourcedReplyV1 Unavailable(string reason) => new(EventSourcedStatusV1.Unavailable, 0, false, null, reason);
@@ -255,15 +336,19 @@ public class EventSourcedAsyncActorV1 : IAsyncDisposable
         lock (_lock) _requests.TryPeek(out request);
         while (request is not null)
         {
-            EventSourcedReplyV1 reply;
+            EventSourcedReplyV1? reply = null;
             try
             {
-                for (var more = request.Start(_actor); more != 0; more = EventSourcedNativeV1.Next(_actor))
+                if (request.All is { } all) await all.ArriveAsync();
+                else
                 {
-                    if (AskStorage() is not { } work) return; // Stopped has answered it.
-                    await work;
+                    for (var more = request.Start(_actor); more != 0; more = EventSourcedNativeV1.Next(_actor))
+                    {
+                        if (AskStorage() is not { } work) return; // Stopped has answered it.
+                        await work;
+                    }
+                    reply = Finished();
                 }
-                reply = Finished();
             }
             catch (Exception)
             {
@@ -282,7 +367,8 @@ public class EventSourcedAsyncActorV1 : IAsyncDisposable
                     closed = true;
                     _actor.Dispose();
                 }
-                request.Answer(reply);
+                if (reply is null) request.All!.Leave();
+                else request.Answer(reply);
                 request = next;
             }
             if (closed) _service.Forget(this);
@@ -301,7 +387,7 @@ public class EventSourcedAsyncActorV1 : IAsyncDisposable
             _asking = true;
         }
         Task? work = null;
-        try { work = _service.Work(_actor); }
+        try { work = _service.Work(_work); }
         catch (Exception) { } // The runtime has ended and takes no more work.
         lock (_lock)
         {
@@ -313,7 +399,8 @@ public class EventSourcedAsyncActorV1 : IAsyncDisposable
         return null;
     }
 
-    private EventSourcedReplyV1 Finished()
+    /// <summary>The reply of the library, once everything that came with it is here.</summary>
+    internal EventSourcedReplyV1 Finished()
     {
         var reply = EventSourcedNativeV1.Reply(_actor);
         EventSourcedNativeV1.StateOf(_actor, out var now);
@@ -360,6 +447,9 @@ public class EventSourcedAsyncActorV1<TState, TCommand> : EventSourcedAsyncActor
 
     /// <summary>The state after the last reply.</summary>
     public TState State => _program.State.Decode(EncodedState);
+
+    /// <inheritdoc cref="EventSourcedAsyncActorV1.EncodedCommand"/>
+    public EventSourcedCommandV1 Command(TCommand command) => new(this, _program.Command.Encode(command));
 
     /// <inheritdoc cref="EventSourcedAsyncActorV1.SubmitEncodedAsync"/>
     /// <param name="command">The command. Send an equal one to retry.</param>

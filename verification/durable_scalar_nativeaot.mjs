@@ -5,21 +5,21 @@ import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 assert.ok(process.env.ATTO_NET_COMPILER);
 const cli=resolve(process.env.ATTO_NET_COMPILER),dir=mkdtempSync(join(tmpdir(),'atto-net-scalar-'));
-const source='define durable actor Ledger as state balance: int = -9223372036854775808; state open: bool = true; state last: int = 9223372036854775807; end';
+const source='define durable actor Ledger as state { let int balance = -9223372036854775808; let bool open = true; let int last = 9223372036854775807; } end';
 const golden='4154544f5354303101f9b8eff04a5474590300010000000000000080020101ffffffffffffff7f4191e1156e4df645';
 function run(command,args,timeout=30000,ok=true){const r=spawnSync(command,args,{cwd:dir,encoding:'utf8',timeout,maxBuffer:8<<20});assert.equal(r.error,undefined);assert.equal(r.signal,null);if(ok)assert.equal(r.status,0,r.stdout+'\n'+r.stderr);else assert.notEqual(r.status,0);return r.stdout.trim();}
 const input=join(dir,'ledger.atto'),output=join(dir,'Codec.g.cs');
 function emit(s,ok=true){writeFileSync(input,s);rmSync(output,{force:true});run(cli,['emit-durable-scalar-codec-v1',input,'--out',output],30000,ok);assert.equal(existsSync(output),ok);return ok?readFileSync(output,'utf8'):null;}
 try{
  const first=emit(source);assert.equal(emit(source),first);
- const fields=Array.from({length:256},(_,i)=>`state f${i}: int = ${i};`).join(' ');
- for(const s of [source.replace('durable','persistent'),source.replace('balance','self'),source.replace('state last','state balance'),source.replace('-9223372036854775808','-9223372036854775809'),source.replace('9223372036854775807','9223372036854775808'),source.replace('bool = true','bool = 1'),source.replace('bool = true','Socket = true'),source+' //comment',source+'\u0000',source+' fnc main(): int {return 0;}',source.replace('Ledger','"Ledger"'),source.replace('int = -9223372036854775808','int = 00'),'define durable actor Maximum as '+fields+' state extra: bool = true; end'])emit(s,false);
+ const fields=Array.from({length:256},(_,i)=>`let int f${i} = ${i};`).join(' ');
+ for(const s of [source.replace('durable','persistent'),source.replace('balance','self'),source.replace('int last','int balance'),source.replace('-9223372036854775808','-9223372036854775809'),source.replace('9223372036854775807','9223372036854775808'),source.replace('open = true','open = 1'),source.replace('bool open','Socket open'),source+' //comment',source+'\u0000',source+' fnc main(): int {return 0;}',source.replace('Ledger','"Ledger"'),source.replace('= -9223372036854775808','= 00'),'define durable actor Maximum as state { '+fields+' let bool extra = true; } end','define durable actor Ledger as state balance: int = 1; end']){assert.notEqual(s,source);emit(s,false);}
  const vectors=[
- ['define durable actor Counter as state count: int = 100; state enabled: bool = true; end','4154544f5354303101c9a1af17fc8684bd020001640000000000000002018fd7fcf2f2744e29'],
- ['define durable actor Counter as state count: int = -9223372036854775808; state enabled: bool = false; end','4154544f5354303101c9a1af17fc8684bd0200010000000000000080020058ebbfc357901b30'],
+ ['define durable actor Counter as state { let int count = 100; let bool enabled = true; } end','4154544f5354303101c9a1af17fc8684bd020001640000000000000002018fd7fcf2f2744e29'],
+ ['define durable actor Counter as state { let int count = -9223372036854775808; let bool enabled = false; } end','4154544f5354303101c9a1af17fc8684bd0200010000000000000080020058ebbfc357901b30'],
  ['define durable actor EmptyActor as end','4154544f5354303101c3fbc65066197bff0000b3c015f0f5029da5'],
- ['define durable actor OtherCounter as state count: int = 100; end','4154544f53543031010201d7f4b9c36b6c0100016400000000000000eb0202552d636527'],
- ['define durable actor Maximum as '+fields+' end',null]];
+ ['define durable actor OtherCounter as state { let int count = 100; } end','4154544f53543031010201d7f4b9c36b6c0100016400000000000000eb0202552d636527'],
+ ['define durable actor Maximum as state { '+fields+' } end',null]];
  // Distinct class names for harness only; no semantic code rewrite.
  for(let i=0;i<vectors.length;i++){const generated=emit(vectors[i][0]);writeFileSync(join(dir,'Vector'+i+'.cs'),generated.replace('class AttoDurableScalarV1','class Vector'+i));}
  emit(source);

@@ -10,6 +10,9 @@ namespace Atto.Cil.Compiler;
 
 internal sealed class CompilerError(string code, string message, string? unresolvedValue = null) : Exception(message)
 {
+    internal static CompilerError AssignNeedsArrow(string name) =>
+        new("E_ASSIGN_NEEDS_ARROW", $"write `set {name} <- value` to give a variable a new value");
+
     internal string Code { get; } = code;
     // Resolver-owned detail, never reconstructed from legacy error text.
     internal string? UnresolvedValue { get; } = unresolvedValue;
@@ -173,6 +176,7 @@ internal enum CheckedType { Int, Bool, Void, Float }
 internal sealed record Function(string Name, List<string> Args,
     CheckedType ReturnType, List<Statement> Body, long? MutableWrite = null, bool MutableScalar = false, bool CompilerGenerated = false, PointPlacement? Placement = null, IReadOnlyList<CheckedType>? ParameterTypes = null)
 {
+    internal int StructLocals { get; init; }
     internal CheckedType ParameterType(int index) => ParameterTypes?[index] ?? CheckedType.Int;
 }
 
@@ -305,6 +309,7 @@ internal sealed partial class Parser
 {
     private readonly List<string> _tokens = [];
     private readonly List<int> _offsets = [];
+    private readonly int _localLimit;
     private readonly string _source;
     private int _position;
     private bool _originalTokenStream = true;
@@ -352,9 +357,10 @@ internal sealed partial class Parser
             offset >= 0 && offset + subject.Length <= _source.Length &&
             _source.AsSpan(offset, subject.Length).SequenceEqual(subject.AsSpan());
     }
-    internal Parser(string source, bool countedReady = false, bool typedScalar = false)
+    internal Parser(string source, bool countedReady = false, bool typedScalar = false, int localLimit = 4, bool boundedFp64 = false)
     {
         _source = source;
+        _localLimit = localLimit;
         if (Encoding.UTF8.GetByteCount(source) > 65536)
             throw new CompilerError("E_LIMIT", "64 KiB source limit");
         // Keep the existing raw control/format policy. A supplementary scalar
@@ -440,7 +446,8 @@ internal sealed partial class Parser
             else if (c == '<' && i < source.Length && source[i] == '|') i++;
             // Tokenize < so unsupported nominal ADT patterns reach the
             // typed E_UNSUPPORTED_TYPE gate; it is not a scalar operator.
-            else if (!"(){}:;,+-*/^<>=.!".Contains(c) && !(typedScalar && c == '?') &&
+            else if (!"(){}:;,+-*/^<>=.!".Contains(c) &&
+                !(c == '?' && (typedScalar || (!countedReady && _tokens.Count > 0 && _tokens[0] is "define" or "constructor"))) &&
                 !(!typedScalar && !countedReady && (c == '|' || c == '•')))
                 throw new CompilerError("E_LEX", $"unsupported source character at {start}");
             // Only the contiguous seq! spelling is a sequence marker.
@@ -462,7 +469,10 @@ internal sealed partial class Parser
             _tokens.Add(Ores.Net.Compiler.PrimitiveSpelling.Resolve(rawToken,
                 _tokens.Count > 0 && _tokens[^1] == "."));
             _offsets.Add(start);
-            if (_tokens.Count > 8192) throw new CompilerError("E_LIMIT", "8192 token limit");
+            // The closed FP64 profile has independent cell, operation and
+            // expression bounds and shares the 64 KiB byte limit above.
+            if (_tokens.Count > (boundedFp64 ? 65536 : 8192))
+                throw new CompilerError("E_LIMIT", boundedFp64 ? "FP64 token limit" : "8192 token limit");
         }
         _tokens.Add("<eof>");
         _offsets.Add(source.Length);
@@ -704,6 +714,11 @@ internal sealed partial class Parser
         for (int i = 0; i + 1 < _tokens.Count; i++)
             if (_tokens[i] == "define" && _tokens[i + 1] == "class")
                 return ParseReceiverUnit();
+        if (Peek is "define" or "constructor")
+            for (int i = 1; i + 3 < _tokens.Count; i++)
+                if (_tokens[i] == ":" && _tokens[i + 1] == ":" && _tokens[i + 2] == "make"
+                    && _tokens[i + 3] is "(" or "{")
+                    return new ClosedStructs(_tokens, _offsets, _source).Parse();
         return ParseCore(false);
     }
 
@@ -937,9 +952,9 @@ internal sealed partial class Parser
                     if (depth == 0 && AtInstanceLocal())
                         ReadInstanceLocal(Identifier, n => args.Contains(n) || _instances.ContainsKey(n) ||
                             statements.Any(s => s is LocalBinding local && local.Name == n));
-                    else if (depth == 0 && Eat("const"))
+                    else if (depth == 0 && (Eat("const") || (_localLimit > 4 && Eat("val"))))
                     {
-                        if (++locals > 4) throw new CompilerError("E_LIMIT", "4 local bindings per function");
+                        if (++locals > _localLimit) throw new CompilerError("E_LIMIT", $"{_localLimit} local bindings per function");
                         Require("int"); string key = Identifier(); Require("=");
                         if (_instances.ContainsKey(key)) throw new CompilerError("E_DUP_LOCAL", key);
                         statements.Add(new LocalBinding(key, Expr(0, 0))); Require(";");
@@ -3039,10 +3054,21 @@ internal sealed class CIL(List<Function> functions, bool allowStdio)
         // Only methods with a reordered call receive additional i64 stack locals.
         // Scratch never overlaps ordinary, match or loop locals.
         var callSig = new BlobBuilder();
+        const int NamedLocalSlots = 4;
         const int callLocalCount = CallScratchBase + CallScratchWidth * CallScratchLevels;
         var callLocals = new BlobEncoder(callSig).LocalVariableSignature(callLocalCount);
         for (int i = 0; i < callLocalCount; i++) callLocals.AddVariable().Type().Int64();
         var callSigHandle = metadata.AddStandaloneSignature(metadata.GetOrAddBlob(callSig));
+        // Lowered select arms bind more than four names. The extra names live after
+        // every scratch range, and the method reserves exactly as many as it has.
+        StandaloneSignatureHandle WideLocals(int names)
+        {
+            int count = callLocalCount + names - NamedLocalSlots;
+            var blob = new BlobBuilder();
+            var wide = new BlobEncoder(blob).LocalVariableSignature(count);
+            for (int i = 0; i < count; i++) wide.AddVariable().Type().Int64();
+            return metadata.AddStandaloneSignature(metadata.GetOrAddBlob(blob));
+        }
         static bool ContainsLoop(Expression e) => e switch
         {
             RecurLoop => true,
@@ -3193,7 +3219,8 @@ internal sealed class CIL(List<Function> functions, bool allowStdio)
                 {
                     case LocalBinding l:
                         Generate(l.Initializer, f, il, bindings, 0);
-                        int slot = bindings.Count;
+                        int slot = bindings.Count < NamedLocalSlots || f.StructLocals > 0
+                            ? bindings.Count : callLocalCount + bindings.Count - NamedLocalSlots;
                         il.StoreLocal(slot);
                         bindings.Add(l.Name, slot);
                         break;
@@ -3271,9 +3298,24 @@ internal sealed class CIL(List<Function> functions, bool allowStdio)
                         throw new CompilerError("E_INTERNAL", "unchecked statement");
                 }
             }
+            var signatureHandle = f.StructLocals == 0 && bindings.Count > NamedLocalSlots ? WideLocals(bindings.Count) :
+                _reorderedOwners.Contains(f.Name) ? callSigHandle :
+                f.Body.Any(StatementLoop) ? loopSigHandle : localSigHandle;
+            if (f.StructLocals > 21)
+            {
+                // Only the straight-line closed struct profile can opt in. Do not
+                // change the match, call or loop scratch layout of ordinary methods.
+                if (f.StructLocals > ClosedStructs.MaxStructLocals || f.Body.Count != f.StructLocals + 1 ||
+                    f.Body[^1] is not ReturnStmt || f.Body.Take(f.StructLocals).Any(s => s is not LocalBinding) ||
+                    signatureHandle != localSigHandle)
+                    throw new CompilerError("E_INTERNAL", "invalid closed struct locals");
+                var flat = new BlobBuilder();
+                var flatLocals = new BlobEncoder(flat).LocalVariableSignature(f.StructLocals);
+                for (int i = 0; i < f.StructLocals; i++) flatLocals.AddVariable().Type().Int64();
+                signatureHandle = metadata.AddStandaloneSignature(metadata.GetOrAddBlob(flat));
+            }
             bodyOffsets.Add(bodyStream.AddMethodBody(il, maxStack: f.ParameterTypes is null ? 64 : 256,
-                localVariablesSignature: _reorderedOwners.Contains(f.Name) ? callSigHandle :
-                    f.Body.Any(StatementLoop) ? loopSigHandle : localSigHandle));
+                localVariablesSignature: signatureHandle));
         }
         int nextParameter = 1;
         for (int i = 0; i < _functions.Count; i++)
@@ -3597,6 +3639,7 @@ internal static class Program
         }
         if (args.Length > 0 && args[0] is "--checked-i32-cil-v1" or "--static-checked-i32-cil-v1" or "--static-checked-i32-scale-cil-v1")
             return CheckedI32Compiler.Run(args);
+        if (args.Length > 0 && args[0] == "--bounded-fp64-cil-v1") return Parser.RunBoundedFp64(args);
         if (args.Length > 0 && (args[0] == "--sequence-cil-v1" || args[0] == "--sequence-heap32-cil-v1")) return SequenceCompiler.Run(args);
         if (args.Length > 0 && args[0] == "--index-facts-v1")
             return IndexDeclarationsV1.Run(args);
@@ -3611,6 +3654,8 @@ internal static class Program
             { Console.Error.WriteLine("E_ASSEMBLY_NAME: invalid simple guest name"); return 64; }
             args = args[1..];
         }
+        bool selectArms = args.Length == 3 && args[0] == "--select-arms-v1";
+        if (selectArms) args = args[1..];
         bool typedScalar = args.Length == 3 && args[0] == "--typed-scalar-v1";
         if (typedScalar) args = args[1..];
         if ((args.Length != 2 && args.Length != 3) ||
@@ -3618,7 +3663,7 @@ internal static class Program
             !args[1].EndsWith(".dll", StringComparison.Ordinal) ||
             (args.Length == 3 && args[2] != "--allow-stdio"))
         {
-            Console.Error.WriteLine("usage: atto-cil input.atto output.dll [--allow-stdio] | atto-cil --typed-scalar-v1 input.atto output.dll");
+            Console.Error.WriteLine("usage: atto-cil input.atto output.dll [--allow-stdio] | atto-cil --typed-scalar-v1 input.atto output.dll | atto-cil --select-arms-v1 input.atto output.dll");
             return 64;
         }
         string source = "";
@@ -3633,7 +3678,11 @@ internal static class Program
             if (ActorStateAdmission.Inspect(source) is not null)
                 throw new CompilerError("E_UNSUPPORTED_ACTOR_STATE",
                     "attached actor state parsed, but guarded CIL lowering and actor lifecycle are unavailable");
-            var parser = new Parser(source, typedScalar: typedScalar);
+            // Select arms are checked and lowered before the ordinary parser runs.
+            string program = selectArms ? SelectArmsV1.Lower(source) : source;
+            // Lowered select arms are typed scalar code with one `val` per received value.
+            typedScalar |= selectArms;
+            var parser = new Parser(program, typedScalar: typedScalar, localLimit: selectArms ? 64 : 4);
             var fns = typedScalar ? parser.ParseTypedScalar() : parser.Parse();
             new CIL(fns, allowStdio: args.Length == 3).Emit(args[1], source, assemblyName);
             foreach (int offset in parser.RedundantReturnOffsets)
@@ -3647,6 +3696,7 @@ internal static class Program
             Console.Error.WriteLine($"{e.Code}: {e.Message}");
             return 2;
         }
+        catch (SelectArmsError e) { Console.Error.WriteLine(e.Message); return 2; }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or DecoderFallbackException)
         { Console.Error.WriteLine($"E_IO: {e.Message}"); return 3; }
     }

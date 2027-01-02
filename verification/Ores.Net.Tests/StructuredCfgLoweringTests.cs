@@ -334,7 +334,7 @@ internal static class StructuredCfgLoweringTests
             fnc main():int {
                 let int i = 0;
                 loop {
-                    i = i + 1;
+                    set i <- i + 1;
                     do ifnot true then break; fi
                     do unless true then break; fi
                     do ifnot i < 3 then break; fi
@@ -346,7 +346,7 @@ internal static class StructuredCfgLoweringTests
             fnc main():int {
                 let int i = 0;
                 loop {
-                    i = i + 1;
+                    set i <- i + 1;
                     do unless i < 4 then break; fi
                 }
                 return i;
@@ -356,7 +356,7 @@ internal static class StructuredCfgLoweringTests
             fnc main():int {
                 let int i = 0;
                 loop {
-                    i = i + 1;
+                    set i <- i + 1;
                     do ifnot i eq 3 then continue; fi
                     break;
                 }
@@ -368,13 +368,13 @@ internal static class StructuredCfgLoweringTests
                 let int outer = 0;
                 let int total = 0;
                 loop {
-                    outer = outer + 1;
+                    set outer <- outer + 1;
                     do unless outer < 3 then break; fi
                     let int inner = 0;
                     loop {
-                        inner = inner + 1;
+                        set inner <- inner + 1;
                         do ifnot inner < 2 then break; fi
-                        total = total + 1;
+                        set total <- total + 1;
                     }
                 }
                 return total;
@@ -582,10 +582,10 @@ internal static class StructuredCfgLoweringTests
 
         // Loop-carried scalar transfer targets; distinct values expose clobbering.
         foreach (var body in new[]{
-            "let a=1; let b=42; let i=0; while i<3 { let t <- a; set a <- b; set b <- t; set i=i+1; } return a;",
-            "let a=42; let b=1; let i=0; while i<2 { let t <- a; set a <- b; set b <- t; set i=i+1; } return a;",
-            "let a=1; let b=42; let i=0; while i<3 { let t <- a; set a <- b; set b <- t; set i=i+1; } return a+b-1;",
-            "let a=42; let b=1; let i=0; while i<0 { let t <- a; set a <- b; set b <- t; set i=i+1; } return a;"})
+            "let a=1; let b=42; let i=0; while i<3 { let t <- a; set a <- b; set b <- t; set i <- i+1; } return a;",
+            "let a=42; let b=1; let i=0; while i<2 { let t <- a; set a <- b; set b <- t; set i <- i+1; } return a;",
+            "let a=1; let b=42; let i=0; while i<3 { let t <- a; set a <- b; set b <- t; set i <- i+1; } return a+b-1;",
+            "let a=42; let b=1; let i=0; while i<0 { let t <- a; set a <- b; set b <- t; set i <- i+1; } return a;"})
             Check("fnc main():int{"+body+"}",42,"scalar arrow loop edge "+body,executeClr:true,requireScalarOnly:true);
 
         // Arrow self-transfer must compare the resolved storage identity,
@@ -606,7 +606,7 @@ internal static class StructuredCfgLoweringTests
             "let int x=40; set x++; set ++x; return x;",
             "let int x=44; set x--; set --x; return x;",
             "let int x=20; set x+=2; set x-=1; set x*=2; return x;",
-            "let int x=40; set x=x+2; return x;",
+            "let int x=40; set x <- x+2; return x;",
             "let int x=0; while x<42 { set x++; } return x;"})
             Check("fnc main():int{"+body+"}",42,"explicit update "+body);
         foreach (var body in new[]{
@@ -619,7 +619,7 @@ internal static class StructuredCfgLoweringTests
         CheckOverflow("fnc main():int{let int x=9223372036854775807;set x++;return x;}",
             "explicit counter overflow");
         Check("fnc main():int{let int x=40;set! (x=x+2);return x;}",42,"wrapped local explicit update");
-        Check("fnc main():int{let int x=40;set! (x=x+1);set! x=x+1;return x;}",42,"wrapped and unwrapped update");
+        Check("fnc main():int{let int x=40;set! (x=x+1);set x <- x+1;return x;}",42,"wrapped and unwrapped update");
         RejectWithDiagnostic("fnc main():int{val int x=40;set! (x=x+2);return x;}",
             "E_IMMUTABLE_REBIND","wrapped fixed binding");
         foreach (var body in new[]{
@@ -636,9 +636,9 @@ internal static class StructuredCfgLoweringTests
             "let x=32;for let i=0;i<10;set i++{set x++;}return x;",
             "let x=32;for (let i=10;i>0;set --i){set x++;}return x;",
             "let x=32;for let i=0;i<10;set i+=2{set x+=2;}return x;",
-            "let x=0;for (set x=40;x<42;set x++){}return x;",
+            "let x=0;for (set x <- 40;x<42;set x++){}return x;",
             "let n=0;for let i=0;i<10;set i++{if i==2{continue;}if i==5{break;}set n+=10;}return n+2;",
-            "let x=42;for let i=9223372036854775807;i<0;set i++{set x=0;}return x;",
+            "let x=42;for let i=9223372036854775807;i<0;set i++{set x <- 0;}return x;",
             "let x=42;for let i=9223372036854775807;i>0;set i++{break;}return x;",
             "let x=30;for let i=0;i<3;set i++{for let j=0;j<4;set j++{set x++;}}return x;",
             "let x=40;for let i=0;i<2;set i++{set x++;continue;}return x;"})
@@ -659,14 +659,14 @@ internal static class StructuredCfgLoweringTests
 
         Check("fnc main():int{return match 42 over on _ as int z -> z end;}", 42, "typed scalar alias");
         Check("fnc main():int{return match 42 over on 41 as z when z==42 -> 0, on _ as const z -> z end;}", 42, "guard fallback scalar alias");
-        Check("fnc main():int{let n=20;let r=0;do match n over on _ as rebind int z -> {z=z+2;r=z;} end return n+r;}", 42, "rebind alias does not write back subject");
-        CheckModule("fnc bump(rebind int n):int{n=n+2;return n;} fnc main():int{let n=20;return bump(n)+n;}", 42, "rebind formal does not write back caller");
-        CheckModule("fnc bump(rebind n:int):int{n=n+2;return n;} fnc main():int{let n=20;return bump(n)+n;}", 42, "name-first rebind formal");
-        RejectWithDiagnostic("fnc main():int{do match 42 over on _ as int z -> {z=0;} end return 0;}", "E_IMMUTABLE_REBIND", "fixed alias");
+        Check("fnc main():int{let n=20;let r=0;do match n over on _ as rebind int z -> {set z <- z+2;set r <- z;} end return n+r;}", 42, "rebind alias does not write back subject");
+        CheckModule("fnc bump(rebind int n):int{set n <- n+2;return n;} fnc main():int{let n=20;return bump(n)+n;}", 42, "rebind formal does not write back caller");
+        CheckModule("fnc bump(rebind n:int):int{set n <- n+2;return n;} fnc main():int{let n=20;return bump(n)+n;}", 42, "name-first rebind formal");
+        RejectWithDiagnostic("fnc main():int{do match 42 over on _ as int z -> {set z <- 0;} end return 0;}", "E_IMMUTABLE_REBIND", "fixed alias");
         RejectWithDiagnostic("fnc main():int{return match 42 over on _ as bool z -> 0 end;}", "MATCH_ALIAS_TYPE", "wrong alias type");
         RejectWithDiagnostic("fnc main():int{return match 42 over on _ as rebind rebind int z -> z end;}", "MATCH_ALIAS_MODIFIER", "duplicate marker");
         RejectWithDiagnostic("fnc main():int{return match 42 over on _ as mut z -> 0 end;}", "MATCH_ALIAS_MUT_UNSUPPORTED", "scalar referent mutation");
-        RejectWithDiagnostic("fnc bump(int n):int{n=n+2;return n;} fnc main():int{return bump(40);}", "E_IMMUTABLE_REBIND", "fixed formal");
+        RejectWithDiagnostic("fnc bump(int n):int{set n <- n+2;return n;} fnc main():int{return bump(40);}", "E_IMMUTABLE_REBIND", "fixed formal");
         Check("denote type Count = int; fnc main():int{let Count x=20;let Count x=40;set x+=2;return x;}",
             42, "denoted shadow storage identity with explicit update");
         Check("denote type Count = int; denote type Total = Count; fnc main():Total{val Count a=42;return a;}",
@@ -821,8 +821,8 @@ internal static class StructuredCfgLoweringTests
                 let int total=0;
                 let int i=0;
                 while i<10 {
-                    total=total+i;
-                    i=i+1;
+                    set total <- total+i;
+                    set i <- i+1;
                 }
                 return total;
             }
@@ -842,7 +842,7 @@ internal static class StructuredCfgLoweringTests
                 "untyped const runtime helper stays a readonly binding")
         })
             Check(source, 7, "const-versus-val CIL binding: " + label);
-        Check("fnc main():int{let int x=7;x=8;return x;}",
+        Check("fnc main():int{let int x=7;set x <- 8;return x;}",
             8, "explicit let actually rebinds in emitted CIL");
         foreach (var source in new[] {
             "fnc inc(int p):int{return p+1;}fnc main():int{int x=inc(6);return x;}",
@@ -852,7 +852,7 @@ internal static class StructuredCfgLoweringTests
             Check(source, 7, "runtime helper initializes implicit/explicit const");
         Check("fnc inc(int p):int{return p+1;}fnc main():int{const x as int=inc(41);return x;}",
             42, "name-first runtime const through typed CFG/CIL");
-        Check("fnc main():int{let int x=40;const int y=x;x=0;return y+2;}",
+        Check("fnc main():int{let int x=40;const int y=x;set x <- 0;return y+2;}",
             42, "runtime const snapshots before later assignment");
         Check("fnc main():int{const mut x as int=42;return x;}", 42,
             "const mut normalizes to fixed val in CIL");
@@ -866,9 +866,9 @@ internal static class StructuredCfgLoweringTests
             "fixed binding collision remains rejected");
         Reject("fnc main():int{let int z=1;const int z=42;return z;}",
             "mixed fixed binding collision remains rejected");
-        RejectWithDiagnostic("fnc main():int{int x=7;x=8;return x;}",
+        RejectWithDiagnostic("fnc main():int{int x=7;set x <- 8;return x;}",
             "E_IMMUTABLE_REBIND", "type-first constant cannot rebind");
-        RejectWithDiagnostic("fnc main():int{const int x=7;x=8;return x;}",
+        RejectWithDiagnostic("fnc main():int{const int x=7;set x <- 8;return x;}",
             "E_IMMUTABLE_REBIND", "explicit constant cannot rebind");
         // Signed relational source must execute through verified CFG and
         // emitted CIL; parser-only acceptance is not parity evidence.
@@ -898,7 +898,7 @@ internal static class StructuredCfgLoweringTests
         CheckSignedOpcode("-9223372036854775808 >= 0", Code.Clt, true);
         Check("fnc main():int{let int lhs=-8;val int rhs=-7;if lhs<=rhs{return 42;}return 0;}",
             42, "runtime local signed comparison");
-        Check("fnc main():int{let int x=0;while x<3{x=x+1;}if x>=3{return 42;}return 0;}",
+        Check("fnc main():int{let int x=0;while x<3{set x <- x+1;}if x>=3{return 42;}return 0;}",
             42, "relational operator after loop SSA join");
         Check("fnc main():int{const bool no=7>8;if no{return 0;}return 42;}",
             42, "compile-time false signed relation");
@@ -932,10 +932,10 @@ internal static class StructuredCfgLoweringTests
             ("fnc main():int{int x=7;return x+1;}", 8L, "readonly scalar read"),
             ("fnc main():int{bool yes=true;if yes{return 42;}else{return 0;}}",
                 42L, "readonly bool flow"),
-            ("fnc main():int{let int x=7;x=8;return x;}", 8L, "existing explicit let")
+            ("fnc main():int{let int x=7;set x <- 8;return x;}", 8L, "existing explicit let")
         }) Check(source, expected, label);
         foreach (var (source, label) in new[] {
-            ("fnc main():int{int x=7;x=8;return x;}", "readonly rebinding"),
+            ("fnc main():int{int x=7;set x <- 8;return x;}", "readonly rebinding"),
             ("fnc main():int{int x=7;int x=8;return x;}", "duplicate local"),
             ("fnc main():int{int x=7;return x+undefined_name;}", "unknown name"),
             ("fnc main():int{int x=x+1;return x;}", "self initializer"),
@@ -955,7 +955,7 @@ internal static class StructuredCfgLoweringTests
                 "fnc main():int{return plus_one(41);}",
             "Statement-bodied helper requires the independent MethodDef ABI",
             "statement-bodied helper stays fail-closed until MethodDef ABI");
-        Reject("fnc plus_one(int p):int{val int local=p+1;local=0;return local;}" +
+        Reject("fnc plus_one(int p):int{val int local=p+1;set local <- 0;return local;}" +
                 "fnc main():int{return plus_one(41);}",
             "runtime readonly helper local cannot be reassigned");
 
@@ -1064,7 +1064,7 @@ internal static class StructuredCfgLoweringTests
             "const Tuple t=(1,2);const (a,b) as Array r=t;return 0;",
             "const Tuple t=(1,2);const (a,let b) as r=t;return 0;",
             "const Tuple t=(1,2);const [a,b] as r=t;return 0;",
-            "const Tuple t=(1,2);const (a,b) as r=t;a=3;return a;"
+            "const Tuple t=(1,2);const (a,b) as r=t;set a <- 3;return a;"
         }) Reject("fnc main():int{"+body+"}", "scalar destructure safety: "+body);
         foreach (string body in new[] {
             "const r={foo:=40\nbar:=2};return r.foo+r.bar;",
@@ -1098,7 +1098,7 @@ internal static class StructuredCfgLoweringTests
         RunMarkedRecordCapture();
         // Runtime-valued immutable rows snapshot scalars into private verified
         // SSA places: later mutation of the original local cannot change them.
-        Check("fnc main():int{let int source=20;val row=infer struct{x:source,y:28};source=99;return row.x+row.y;}",
+        Check("fnc main():int{let int source=20;val row=infer struct{x:source,y:28};set source <- 99;return row.x+row.y;}",
             48, "runtime val aggregate snapshot survives source reassignment");
         Check("fnc main():int{val int seed=20;val a=record{x:seed};val b=record{...a,y:29};return b.x+b.y;}",
             49, "runtime readonly record spread into immutable result");
@@ -1108,7 +1108,7 @@ internal static class StructuredCfgLoweringTests
             51, "runtime val type-changing scalar override");
         Check("fnc twice(int n):int{return n*2;}fnc main():int{val row=infer record{x:twice(26)};return row.x;}",
             52, "typed helper call evaluated by emitted CIL in row construction");
-        Check("fnc main():int{let int source=20;val original=record{x:source};val changed=record{...original,x:53};source=99;return changed.x-original.x+20;}",
+        Check("fnc main():int{let int source=20;val original=record{x:source};val changed=record{...original,x:53};set source <- 99;return changed.x-original.x+20;}",
             53, "runtime spread never aliases or mutates original owner");
         Reject("fnc main():int{let int seed=20;val runtime=record{x:seed};const illegal=record{...runtime,y:22};return illegal.x+illegal.y;}",
             "compile-time const row cannot spread a runtime val row");
@@ -1142,7 +1142,7 @@ internal static class StructuredCfgLoweringTests
             42, "val runtime helper result (type-first int is const)");
         Check("fnc plus(int n):int{return n+1;}fnc main():int{int x=plus(41);return x;}",
             42, "type-first int eagerly evaluates runtime helper");
-        Reject("fnc main():int{int x=7;x=8;return x;}",
+        Reject("fnc main():int{int x=7;set x <- 8;return x;}",
             "type-first int binding is immutable by default");
         Reject("fnc main():int{int x=true;return 0;}",
             "type-first int initializer type mismatch");
@@ -1160,15 +1160,15 @@ internal static class StructuredCfgLoweringTests
             ("fnc main():int{const x=7 as int as int;return x+35;}", "chained identity proofs"),
             ("fnc main():int{const yes=true as bool;if yes{return 42;}else{return 0;}}", "bool inference never int"),
             ("fnc main():int{const yes=(6*7 eq 42) as bool;if yes{return 42;}else{return 0;}}", "bool comparison checked cast"),
-            ("fnc main():int{let x=7 as int;x=42;return x;}", "explicit let permits rebinding"),
+            ("fnc main():int{let x=7 as int;set x <- 42;return x;}", "explicit let permits rebinding"),
             ("fnc main():int{let int x=40;val y=x;return y+2;}", "val runtime initializer is fixed binding"),
             ("fnc plus(int n):int{return n+1;}fnc main():int{val x=plus(41) as int;return x;}", "checked cast of function result"),
             ("fnc plus(int n):int{return n+1;}fnc main():int{val x=plus(41);return x;}", "inferred function result without cast"),
             ("fnc main():int{const x=7;if true{const z=x as int;return z+35;}else{return 0;}}", "scope-local inference"),
             ("fnc main():int{const x=true as bool as bool;if x{return 42;}else{return 0;}}", "chained bool identity casts"),
             ("fnc main():int{val x=7;val y=x as int;return y+35;}", "inferred val preserves int"),
-            ("fnc main():int{let x=7;x=42;return x;}", "inferred let preserves mutable int"),
-            ("fnc main():int{let x=false;x=true;if x{return 42;}else{return 0;}}", "inferred mutable bool"),
+            ("fnc main():int{let x=7;set x <- 42;return x;}", "inferred let preserves mutable int"),
+            ("fnc main():int{let x=false;set x <- true;if x{return 42;}else{return 0;}}", "inferred mutable bool"),
             ("fnc yes():bool{return true;}fnc main():int{val x=yes();if x{return 42;}else{return 0;}}", "inferred bool helper result"),
             ("fnc yes():bool{return true;}fnc main():int{val x=yes() as bool;if x{return 42;}else{return 0;}}", "checked bool helper result"),
             ("fnc seven():int{return 7 as int;}fnc main():int{return seven()+35;}", "checked identity cast at helper return"),
@@ -1181,12 +1181,12 @@ internal static class StructuredCfgLoweringTests
             ("fnc main():int{return ((2+5) as int)*6;}", "cast binds before multiplication"),
             ("fnc main():int{return (7 as int as int)*6;}", "chained cast binds before multiplication"),
             ("fnc main():int{const x=7 as int;const y=x as int;return y*6;}", "checked cast through inferred constant reference"),
-            ("fnc main():int{let x=7;x=x+1;x=x+34;return x;}", "SSA let multiwrite matches Cranelift LLVM"),
-            ("fnc main():int{let x=7;const snap=x;x=42;return snap+35;}", "untyped const captures prior SSA version"),
-            ("fnc main():int{let x=7;val snap=x;x=42;return snap+35;}", "val captures prior SSA version"),
-            ("fnc main():int{let x=7;val snap=x as int;x=42;return snap+35;}", "checked cast snapshot cannot alias mutable local"),
-            ("fnc main():int{let x=7 as int;x=(x+35) as int;return x;}", "cast applied to mutable SSA replacement"),
-            ("fnc main():int{const base=7;let x=base;x=42;return x;}", "mutable sourced from immutable const")
+            ("fnc main():int{let x=7;set x <- x+1;set x <- x+34;return x;}", "SSA let multiwrite matches Cranelift LLVM"),
+            ("fnc main():int{let x=7;const snap=x;set x <- 42;return snap+35;}", "untyped const captures prior SSA version"),
+            ("fnc main():int{let x=7;val snap=x;set x <- 42;return snap+35;}", "val captures prior SSA version"),
+            ("fnc main():int{let x=7;val snap=x as int;set x <- 42;return snap+35;}", "checked cast snapshot cannot alias mutable local"),
+            ("fnc main():int{let x=7 as int;set x <- (x+35) as int;return x;}", "cast applied to mutable SSA replacement"),
+            ("fnc main():int{const base=7;let x=base;set x <- 42;return x;}", "mutable sourced from immutable const")
         })
             Check(source, 42, "scalar cast/inference " + label);
         foreach (var (source, label) in new[] {
@@ -1195,7 +1195,7 @@ internal static class StructuredCfgLoweringTests
             ("fnc main():int{const x=7 as? int;return 42;}", "optional cast without tagged Option lowering"),
             ("fnc main():int{const x=7 as Phantom;return 42;}", "nominal cast without runtime tag"),
             ("fnc main():int{const x=true;return x+1;}", "inferred bool arithmetic"),
-            ("fnc main():int{const x=7 as int;x=8;return 42;}", "cast does not grant mutation"),
+            ("fnc main():int{const x=7 as int;set x <- 8;return 42;}", "cast does not grant mutation"),
             ("fnc main():int{const x=false as int;return 0;}", "false cannot cast to int"),
             ("fnc main():int{const x=0 as bool;return 0;}", "zero cannot cast to bool"),
             ("fnc main():int{const x=(2+5) as bool;return 0;}", "int expression cannot cast to bool"),
@@ -1203,8 +1203,8 @@ internal static class StructuredCfgLoweringTests
             ("fnc yes():bool{return true;}fnc main():int{const x=yes() as int;return 0;}", "bool helper cannot cast to int"),
             ("fnc seven():int{return 7;}fnc main():int{const x=seven() as bool;return 0;}", "int helper cannot cast to bool"),
             ("fnc main():int{const x=true as? bool;return 0;}", "optional bool cast lacks Option lowering"),
-            ("fnc main():int{let x=true;x=7;return 0;}", "inferred bool let rejects int write"),
-            ("fnc main():int{let x=7;x=false;return 0;}", "inferred int let rejects bool write"),
+            ("fnc main():int{let x=true;set x <- 7;return 0;}", "inferred bool let rejects int write"),
+            ("fnc main():int{let x=7;set x <- false;return 0;}", "inferred int let rejects bool write"),
             ("fnc main():int{const x=true as bool as int;return 0;}", "identity chain cannot cross scalar types"),
             ("fnc main():int{const x=7;const y=x as bool;return 0;}", "inferred int variable cannot cast to bool"),
             ("fnc main():int{return (7 as int) as bool;}", "nested int cast may not reinterpret bool"),
@@ -1213,7 +1213,7 @@ internal static class StructuredCfgLoweringTests
             ("fnc main():int{return (7 as int)+true;}", "identity cast does not permit bool arithmetic")
         })
             Reject(source, "scalar cast/inference " + label);
-        Check("fnc main():int{let int x=5;val int y=x+1;x=x+1;return y;}",
+        Check("fnc main():int{let int x=5;val int y=x+1;set x <- x+1;return y;}",
             6, "runtime val has independent SSA identity");
         Check("fnc main():int{const bool b=2<3;if b{return 42;}else{return 0;}}",
             42, "compile-time boolean branch in emitted CIL");
@@ -1301,7 +1301,7 @@ internal static class StructuredCfgLoweringTests
             Reject("fnc main():int{" + body + "}", "canonical XOR rejection " + body);
         Check("fnc main():int{if true != false{return 42;}else{return 7;}}",
             42, "typed bool inequality");
-        Check("fnc main():int{let int n=0;while (n<3) and (n<10) {n=n+1;}return n+39;}",
+        Check("fnc main():int{let int n=0;while (n<3) and (n<10) {set n <- n+1;}return n+39;}",
             42, "loop condition short-circuits through SSA backedges");
         Check("fnc inc(int x):int{return x+1;}" +
             "fnc main():int{return inc((false xor true) ? 41 : 0);}",
@@ -1315,7 +1315,7 @@ internal static class StructuredCfgLoweringTests
         Check("fnc main():int{const bool b=true or (9223372036854775807+1>0);" +
             "return b ? 42 : 7;}",
             42, "compile-time true or skips unchecked RHS");
-        Check("fnc main():int{let bool b=true; b=false;" +
+        Check("fnc main():int{let bool b=true; set b <- false;" +
             "if (b or true) and (true xor false) {return 42;}else{return 7;}}",
             42, "logical word expressions and assignments");
         // Lower() intentionally inlines simple helper bodies. Exercise the
@@ -1381,7 +1381,7 @@ internal static class StructuredCfgLoweringTests
             42, "callee cannot capture caller local");
         Check("fnc from_constant():int{return 42;}fnc main():int{return from_constant();}",
             42, "zero argument call");
-        Check("fnc plus_one(int x):int{return x+1;}fnc main():int{let int result=0;let int i=0;while i<3{result=plus_one(result);i=i+1;}return result;}",
+        Check("fnc plus_one(int x):int{return x+1;}fnc main():int{let int result=0;let int i=0;while i<3{set result <- plus_one(result);set i <- i+1;}return result;}",
             3, "helper calls inside loop body");
         Check("fnc add(int x,int y):int{return x+y;}fnc main():int{return add(10,add(20,12));}",
             42, "nested call evaluation");
@@ -1453,15 +1453,15 @@ internal static class StructuredCfgLoweringTests
         Reject("fnc main():int{if 1 ! 2{return 42;}return 0;}",
             "bare exclamation is not an admitted operator");
         Check("fnc main():int{return 2+3*4;}", 14, "arithmetic");
-        Check("fnc main():int{let int i=0;while i<10 {i=i+1;}return i;}",
+        Check("fnc main():int{let int i=0;while i<10 {set i <- i+1;}return i;}",
             10, "single loop-carried variable");
-        Check("fnc main():int{let int x=1;if x<2{x=x+2;}else{x=x+100;}return x;}",
+        Check("fnc main():int{let int x=1;if x<2{set x <- x+2;}else{set x <- x+100;}return x;}",
             3, "diamond join");
-        Check("fnc main():int{let int x=5;if x<2{x=x+2;}else{x=x+100;}return x;}",
+        Check("fnc main():int{let int x=5;if x<2{set x <- x+2;}else{set x <- x+100;}return x;}",
             105, "diamond else branch");
-        Check("fnc main():int{let int x=5;if false{x=9;}return x;}",
+        Check("fnc main():int{let int x=5;if false{set x <- 9;}return x;}",
             5, "implicit else preserves value");
-        Check("fnc main():int{let int x=5;if true{x=9;}return x;}",
+        Check("fnc main():int{let int x=5;if true{set x <- 9;}return x;}",
             9, "implicit else joins updated value");
         Check("fnc main():int{if true{return 11;}else{return 22;}}",
             11, "both branches return");
@@ -1471,13 +1471,13 @@ internal static class StructuredCfgLoweringTests
             2, "early return in conditional");
         Check("fnc main():int{let int x=2;if x<1{return x;}return 99;}",
             99, "fallthrough from conditional");
-        Check("fnc main():int{let int x=1;if true{let int y=7;x=x+y;}return x;}",
+        Check("fnc main():int{let int x=1;if true{let int y=7;set x <- x+y;}return x;}",
             8, "block local plus enclosing write");
         Check("fnc main():int{if false{let int x=1;}else{let int x=2;}return 3;}",
             3, "sibling block local names");
-        Check("fnc main():int{let bool ok=true;let int n=0;while ok{n=n+1;ok=n<3;}return n;}",
+        Check("fnc main():int{let bool ok=true;let int n=0;while ok{set n <- n+1;set ok <- n<3;}return n;}",
             3, "bool loop-carried binding");
-        Check("fnc main():int{let int n=0;while n<5{if n==3{return n;}n=n+1;}return 99;}",
+        Check("fnc main():int{let int n=0;while n<5{if n==3{return n;}set n <- n+1;}return 99;}",
             3, "nested branch return inside loop");
         Check("fnc main():int{return -9223372036854775808;}",
             long.MinValue, "signed minimum");
@@ -1498,9 +1498,9 @@ internal static class StructuredCfgLoweringTests
         Check("fnc main():int{const int quotient=Integer.div_trunc(7, 2); return quotient;}", 3,
             "compile-time division agrees with the runtime quotient");
 
-        Reject("fnc main():int{val int x=1;x=2;return x;}", "val reassignment");
-        Reject("fnc main():int{const int x=1;x=2;return x;}", "const reassignment");
-        Reject("fnc main():int{val int x=1;if true{x=2;}return x;}",
+        Reject("fnc main():int{val int x=1;set x <- 2;return x;}", "val reassignment");
+        Reject("fnc main():int{const int x=1;set x <- 2;return x;}", "const reassignment");
+        Reject("fnc main():int{val int x=1;if true{set x <- 2;}return x;}",
             "val cannot be mutated inside nested block");
         Check("fnc main():int{let int x=40;val int y=x;return y+2;}",
             42, "val snapshots current mutable binding value");
@@ -1526,9 +1526,9 @@ internal static class StructuredCfgLoweringTests
         CheckOverflow("fnc main():int{return -9223372036854775808-1;}",
             "checked subtract minimum");
         CheckOverflow(
-            "fnc main():int{let int x=9223372036854775807;if true{x=x+1;}return x;}",
+            "fnc main():int{let int x=9223372036854775807;if true{set x <- x+1;}return x;}",
             "overflow through structured if/SSA join");
-        CheckOverflow("fnc main():int{let int x=9223372036854775807;while x==9223372036854775807{x=x+1;}return x;}",
+        CheckOverflow("fnc main():int{let int x=9223372036854775807;while x==9223372036854775807{set x <- x+1;}return x;}",
             "checked overflow inside loop");
         Console.WriteLine("Structured source to verified SSA CFG and CIL passed");
     }

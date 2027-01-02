@@ -18,8 +18,9 @@ internal sealed class HttpFramingException(int status) : IOException
 /// non-pipelined exchange can admit its next request.</summary>
 internal sealed class CarrierHttpConnection : IDisposable
 {
-    private sealed class Transport(Socket socket, SocketReadinessReactor reactor)
+    private sealed class Transport(Socket socket, SocketReadinessReactor reactor, bool proxy)
     {
+        internal bool Proxy { get; } = proxy;
         internal Socket Socket { get; } = socket;
         internal SocketReadinessReactor Reactor { get; } = reactor;
         internal byte[] Input { get; } = new byte[8192];
@@ -27,8 +28,9 @@ internal sealed class CarrierHttpConnection : IDisposable
     }
 
     private readonly Transport _transport;
-    internal CarrierHttpConnection(Socket socket, SocketReadinessReactor reactor)
-        : this(new Transport(socket, reactor)) { }
+    /// <param name="proxy">Also admit absolute-form targets, and authority-form for CONNECT.</param>
+    internal CarrierHttpConnection(Socket socket, SocketReadinessReactor reactor, bool proxy = false)
+        : this(new Transport(socket, reactor, proxy)) { }
     private CarrierHttpConnection(Transport transport) => _transport = transport;
 
     private const int MaxHeaderBytes = 8192;
@@ -58,6 +60,51 @@ internal sealed class CarrierHttpConnection : IDisposable
     }
 
     internal Dictionary<string, string> Headers { get; } = new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>Every field as it arrived, in order and with its duplicates.</summary>
+    internal List<KeyValuePair<string, string>> Fields { get; } = [];
+    internal bool BodyChunked { get; private set; }
+    internal bool BodyDeclared { get; private set; }
+
+    // ---- Host copies, which write the response themselves. ----
+
+    internal Socket Socket => _transport.Socket;
+
+    /// <summary>After this the exchange can no longer get another response.</summary>
+    internal void CommitTransfer()
+    {
+        if (Interlocked.Exchange(ref _started, 1) != 0)
+            throw new InvalidOperationException("HTTP response already started");
+    }
+
+    internal void FinishTransfer() => _finished = true;
+
+    /// <summary>What the client sent after the head of a CONNECT request.</summary>
+    internal ReadOnlyMemory<byte> TunnelPrefix => _transport.Input.AsMemory(_transport.Begin, _transport.End - _transport.Begin);
+
+    /// <summary>Writes a response head for a copied body and returns its length.</summary>
+    /// <param name="contentType">Null if <paramref name="origin"/> has it.</param>
+    /// <param name="length">Null for no declared length.</param>
+    /// <param name="own">Each replaces every origin field of its name.</param>
+    /// <param name="origin">Fields to pass on, except those of the origin's own connection.</param>
+    internal int WriteTransferHead(Span<byte> target, int status, string? contentType, long? length, bool chunked,
+        Dictionary<string, string> own, List<KeyValuePair<string, string>>? origin)
+    {
+        var head = new HeadWriter(target);
+        head.Add("HTTP/1.1 "u8); head.Add(status); head.Add(" "u8); head.Add(Reason(status)); head.Add("\r\n"u8);
+        if (_closeAfterResponse) head.Add("Connection: close\r\n"u8);
+        if (contentType is not null) head.Field("Content-Type", contentType);
+        if (length is { } declared) { head.Add("Content-Length: "u8); head.Add(declared); head.Add("\r\n"u8); }
+        if (chunked) head.Add("Transfer-Encoding: chunked\r\n"u8);
+        if (origin is not null)
+        {
+            HashSet<string>? named = HopByHop.Named(origin);
+            foreach (var (name, value) in origin)
+                if (!HopByHop.Owns(name) && named?.Contains(name) != true && !own.ContainsKey(name)) head.Field(name, value);
+        }
+        foreach (var (name, value) in own) head.Field(name, value);
+        head.Add("\r\n"u8);
+        return head.Length;
+    }
 
     internal async Task<byte[]> ReadRequestAsync(int maximumBody, CancellationToken cancellation)
     {
@@ -78,6 +125,7 @@ internal sealed class CarrierHttpConnection : IDisposable
             if (!ValidHeaderValue(trimmed)) throw new HttpFramingException(400);
             string name = line[..delimiter];
             string value = trimmed.ToString();
+            Fields.Add(new(name, value));
             if (Headers.TryGetValue(name, out string? previous))
             {
                 if (name.Equals("Host", StringComparison.OrdinalIgnoreCase) ||
@@ -94,6 +142,10 @@ internal sealed class CarrierHttpConnection : IDisposable
         bool chunked = Headers.TryGetValue("Transfer-Encoding", out string? encoding);
         if (chunked && (hasLength || !string.Equals(encoding, "chunked", StringComparison.OrdinalIgnoreCase)))
             throw new HttpFramingException(400);
+        // A tunnel has no request body: what follows its head belongs to the other end.
+        if (Method == "CONNECT" && (hasLength || chunked)) throw new HttpFramingException(400);
+        BodyChunked = chunked;
+        BodyDeclared = hasLength;
         int length = 0;
         if (hasLength)
         {
@@ -266,7 +318,7 @@ internal sealed class CarrierHttpConnection : IDisposable
     internal Task FillAsync(CancellationToken cancellation)
     {
         if (TaskScheduler.Current is not HostContinuationScheduler scheduler ||
-            !ReferenceEquals(scheduler.Reactor, _transport.Reactor))
+            !_transport.Reactor.IsMemberOf(scheduler.Reactor))
             throw new InvalidOperationException("HTTP refill requires its owning host carrier");
         return new FillOperation(_transport, cancellation, scheduler).Start();
     }
@@ -518,13 +570,33 @@ internal sealed class CarrierHttpConnection : IDisposable
         if (second <= 0 || !rest[(second + 1)..].SequenceEqual("HTTP/1.1"))
             throw new HttpFramingException(400);
         ReadOnlySpan<char> target = rest[..second];
-        if (target[0] != '/') throw new HttpFramingException(400);
         foreach (char c in target)
             if (c <= ' ' || c >= 127 || c == '#') throw new HttpFramingException(400);
         Method = line[..first].ToString();
         Target = target.ToString();
-        int query = Target.IndexOf('?');
-        Path = query < 0 ? Target : Target[..query];
+        string path = Target;
+        if (!_transport.Proxy)
+        {
+            if (target[0] != '/') throw new HttpFramingException(400);
+        }
+        else if (Method == "CONNECT")
+        {
+            // Authority-form: a host and always a port.
+            int port = Target.LastIndexOf(':');
+            if (port <= 0 || port == Target.Length - 1 || Target[port - 1] == ':' || !ValidAuthority(Target))
+                throw new HttpFramingException(400);
+            path = "/";
+        }
+        else if (target[0] != '/')
+        {
+            if (!target.StartsWith("http://", StringComparison.OrdinalIgnoreCase)) throw new HttpFramingException(400);
+            int end = target[7..].IndexOfAny('/', '?');
+            if (!ValidAuthority(end < 0 ? Target[7..] : Target.Substring(7, end))) throw new HttpFramingException(400);
+            path = end < 0 ? "/" : Target[(7 + end)..];
+            if (path[0] == '?') path = "/";
+        }
+        int query = path.IndexOf('?');
+        Path = query < 0 ? path : path[..query];
     }
 
     private static bool ValidToken(ReadOnlySpan<char> value)

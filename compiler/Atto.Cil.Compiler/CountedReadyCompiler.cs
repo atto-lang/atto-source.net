@@ -249,7 +249,8 @@ internal sealed class CountedReadyCompiler
                 foreach (var s in slots.Values) s.Moved = before[s.Code];
                 statements.Add("if(" + cond + ")return " + value + ";");
             }
-            else if (pos + 1 < tokens.Count && tokens[pos+1] == "=") { var s = Get(Name(),"int"); if (!s.Mutable) throw Bad("immutable binding"); Need("="); string v = Check(Expr(),"int"); Need(";"); statements.Add(s.Code+"="+v+";"); }
+            else if (pos + 1 < tokens.Count && tokens[pos+1] == "=") throw CompilerError.AssignNeedsArrow(Name());
+            else if (Eat("set")) { string name = Name(); var s = Get(name,"int"); if (!s.Mutable) throw Bad("immutable binding"); if (Peek == "=") throw CompilerError.AssignNeedsArrow(name); if (!Eat("<-")) { Need("<"); Need("-"); } string v = Check(Expr(),"int"); Need(";"); statements.Add(s.Code+"="+v+";"); }
             else throw Bad("unsupported statement");
         }
         Need("return"); statements.Add("return " + Check(Expr(),"int") + ";"); Need(";"); Need("}");
