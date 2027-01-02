@@ -2,7 +2,7 @@
 // several outputs per message, and receives that wait. The actor is ledger.atto
 // in several versions, compiled. Its state lists every message it handled, so a
 // message that was lost, repeated or reordered shows in what it sends.
-// gauge.atto keeps enums, and shelf.atto arrays.
+// gauge.atto keeps enums, shelf.atto arrays, and notes.atto text and doubles in arrays.
 // Arguments: [kills [seed]], or a part of the names of the checks to run.
 // `crash FILE` is for tests/saved_actor_host_v1.mjs of atto-source.llvm, whose own host uses the same file in turn.
 using System.Collections.Concurrent;
@@ -39,7 +39,9 @@ internal static partial class Checks
         Shelf = LedgerShelfV1.ProgramActors.Versions.Single(), ShelfMore = LedgerShelfMore.ProgramActors.Versions.Single(),
         Echo = LedgerEcho.ProgramActors.Versions.Single(),
         Declared = LedgerDeclared.ProgramActors.Versions.Single(), DeclaredSerial = LedgerDeclaredSerial.ProgramActors.Versions.Single(),
-        ShelfRow = LedgerShelfRow.ProgramActors.Versions.Single(), ShelfUnit = LedgerShelfUnit.ProgramActors.Versions.Single();
+        ShelfRow = LedgerShelfRow.ProgramActors.Versions.Single(), ShelfUnit = LedgerShelfUnit.ProgramActors.Versions.Single(),
+        Notes = LedgerNotesV1.ProgramActors.Versions.Single(), NotesMore = LedgerNotesMore.ProgramActors.Versions.Single(),
+        NotesRow = LedgerNotesRow.ProgramActors.Versions.Single();
     private static string _folder = "";
     private static int _files;
 
@@ -795,6 +797,53 @@ internal static partial class Checks
         }
     }
 
+    private static async Task TextAndDoublesAreSavedAndCarriedAsync()
+    {
+        // Computed from the format by a separate script, not by this runtime. Other backends read the same file.
+        using var hex = new StreamReader(typeof(Checks).Assembly.GetManifestResourceStream("notes-state-v1.hex")!);
+        string state = hex.ReadToEnd().Trim();
+        var file = NewFile();
+        await using (var h = await Host.OpenAsync(file, Notes)) {
+            await h.TellAsync("x", 0, "牛乳", "nan", "c");
+            await h.TellAsync("full", 0, "a", "many");
+            await h.TellAsync("bits", 0, "é");
+            var stopped = await h.RunAllAsync();
+            Require(stopped is { Key: "full" } && stopped.Failure!.Message.Contains("larger than 1 MiB"), "too large: " + stopped);
+            Same(["m1/0=0.1 0.05,牛乳, 0.1 牛乳!?1.0+", "m2/0=0.2 0.1,牛乳,,nan, 0.1 NaN 0.2 牛乳!??1.0- nan!2.0-",
+                "m3/0=0.30000000000000004 0.15000000000000002,牛乳,,nan,,c, 0.1 NaN 0.2 0.30000000000000004 牛乳!???1.0+ c!3.0000000000000004-"], h.Of("x"), "first");
+        }
+        using (var store = new AttoSqliteActorStoreV1(file)) {
+            var saved = store.Activate(new("tenant", "test", "Notes", "bits")).Snapshot;
+            Equal(state, Convert.ToHexString(saved.State), "state");
+            AttoDurableUpgradeCheckV1 Check(SourceActorVersion version) => AttoDurableKeyedActorsV1.Check(store, "tenant", "test", "Notes", version);
+            Require(Check(Notes).Ok && Check(NotesMore).Ok, "these can continue");
+            Require(Check(NotesRow).States.All(one => one.Problem!.Contains("field 'items' changed its type")), "another field in a row");
+            // A NaN keeps every bit, and -0.0 its sign. A type number that this runtime does not know stops the key.
+            const string negativeZero = "8000000000000000", odd = "7FF8000000000123";
+            Require(state.Split(negativeZero).Length == 2, "one -0.0");
+            store.Bootstrap(new("tenant", "test", "Notes", "odd"), saved.Schema, Convert.FromHexString(state.Replace(negativeZero, odd)));
+            store.Bootstrap(new("tenant", "test", "Notes", "unknown"), saved.Schema, Convert.FromHexString(state.Replace("746F74616C08", "746F74616C09")));
+        }
+        await using (var h = await Host.OpenAsync(file, NotesMore)) {
+            await h.TellAsync("x", 3, "d");
+            await h.TellAsync("full", 2, "b");
+            Equal("full", (await h.RunAllAsync())?.Key, "it is too large again");
+            h.Table.Resume("full", Resume.Discard);
+            Require(await h.RunAllAsync() is null, "nothing stops");
+            Same(["m4/0=0.4 0.2,牛乳,,nan,,c,,d, 0.1 NaN 0.2 0.30000000000000004 0.4 牛乳!????1.0- d!4.0-"], h.Of("x"), "carried");
+            Same(["m3/0=0.2 0.1,a,,b, 0.1 0.2 a!??1.0- b!2.0-"], h.Of("full"), "without the message that was too large");
+        }
+        await using (var h = await Host.OpenAsync(file, Notes)) {
+            await h.TellAsync("odd", 0, "b");
+            await h.TellAsync("unknown", 0, "b");
+            Equal("unknown", (await h.RunAllAsync())?.Key, "an unknown type");
+        }
+        using (var store = new AttoSqliteActorStoreV1(file)) {
+            Require(Convert.ToHexString(store.Activate(new("tenant", "test", "Notes", "odd")).Snapshot.State).Contains("7FF8000000000123"), "the same NaN");
+            Equal(state.Replace("746F74616C08", "746F74616C09"), Convert.ToHexString(store.Activate(new("tenant", "test", "Notes", "unknown")).Snapshot.State), "left as it was");
+        }
+    }
+
     /// <summary>State that was saved before the store kept descriptions: enough for a conversion, unless there is an enum in it.</summary>
     private static async Task StateWithoutADescriptionIsConvertedIfItsBytesSayEnoughAsync()
     {
@@ -837,22 +886,29 @@ internal static partial class Checks
         Same(Outputs("a", "a"), h.Of("k" + (keys - 1)), "the last key");
     }
 
+    /// <summary>The sender goes on until the shards have moved often enough, so a slow mover has time for it.</summary>
     private static async Task NothingIsLostRepeatedOrReorderedWhileShardsMoveAsync()
     {
         await using var h = await Host.OpenAsync(NewFile(), V1, V2);
         var keys = Enumerable.Range(0, 8).Select(i => "key-" + i).ToArray();
-        var texts = Enumerable.Range(1, 12).Select(n => n % 4 == 0 ? "wait" : "t" + n).ToArray();
-        var (moves, clock) = (0, Stopwatch.StartNew());
-        bool Late() => clock.Elapsed > TimeSpan.FromSeconds(100);
-        var sent = 0; // to each key
-        // It goes on until shards have moved often enough, however slow the machine is.
+        const int each = 12, enoughMoves = 11;
+        var (sent, moves) = (0, 0);
+        static string TextOf(int n) => n % 4 == 0 ? "wait" : "t" + n;
+        var clock = Stopwatch.StartNew();
+        int Unanswered() => Volatile.Read(ref sent) - h.Out.Count / 3;
+        bool MoreMoves() => Volatile.Read(ref moves) < enoughMoves && clock.Elapsed < TimeSpan.FromSeconds(60);
         var sender = Task.Run(async () => {
-            for (var n = 0; n < texts.Length || Volatile.Read(ref moves) <= 10 && !Late(); n++) {
-                foreach (var key in keys) await h.TellAsync(key, n, texts[n % texts.Length]);
-                Volatile.Write(ref sent, n + 1);
+            for (var n = 1; n <= each || MoreMoves(); n++) {
+                // Enough to keep the actors busy, and not more than they can answer.
+                while (n > each && Unanswered() > 2 * keys.Length && MoreMoves()) await Task.Delay(1);
+                foreach (var key in keys) {
+                    await h.TellAsync(key, n - 1, TextOf(n));
+                    Interlocked.Increment(ref sent);
+                }
             }
         });
-        bool Done() => sender.IsCompleted && h.Out.Count >= keys.Length * sent * 3 || Late();
+        bool Done() => sender.IsCompleted && h.Out.Count >= sent * 3
+            || clock.Elapsed > TimeSpan.FromSeconds(100) || sender.IsFaulted;
         var carriers = Enumerable.Range(0, 2).Select(_ => Task.Run(async () => { while (!Done()) for (var s = 0; s < 4; s++) await h.Table.DispatchNextAsync(s); })).ToArray();
         for (var i = 0; !Done(); i++) {
             var (_, owner, epoch, _) = h.Table.Placement(i % 4);
@@ -861,9 +917,10 @@ internal static partial class Checks
             await Task.Delay(3);
         }
         await Task.WhenAll([sender, .. carriers]).WaitAsync(TimeSpan.FromSeconds(60));
-        var all = Enumerable.Range(0, sent).Select(n => texts[n % texts.Length]).ToArray();
-        foreach (var key in keys) Same(Outputs(all), h.Of(key), key);
-        Require(moves > 10, "shards moved while busy: " + moves);
+        var texts = Enumerable.Range(1, sent / keys.Length).Select(TextOf).ToArray();
+        Require(texts.Length >= each, "messages for each key: " + texts.Length);
+        foreach (var key in keys) Same(Outputs(texts), h.Of(key), key);
+        Require(moves >= enoughMoves, "shards moved while busy: " + moves);
     }
 
     /// <summary>
@@ -945,7 +1002,7 @@ internal static partial class Checks
         try {
             foreach (var check in new Func<Task>[] { StateAndUnreadMessagesSurviveARestartAsync, OldReceiptsAreRemovedAsync, KeysThatWereIdleForLongestAreDroppedAsync, SavesThatWaitShareATransactionAsync, ProcessesShareTheShardsAsync, AFailureStopsOnlyItsKeyAndNothingOfItLeavesAsync,
                 ATakeoverDoesNotWaitForAReceiveThatWaitsAsync, AWaitingReceiveHoldsNoThreadAsync, OnStartRunsOnceForSeveralFirstMessagesAsync, ABlockConvertsSavedStateAndAnotherGoesBackAsync, AFailedBlockStopsTheKeyAndChangesNothingAsync,
-                TwoVersionsRunSideBySideAsync, ATrialThatWasCutShortStopsOnlyWhatItSavedAsync, TheReportIsOpenMetricsAsync, OneKeyReceivesEveryTypeAsync, AVersionIsCheckedBeforeItRunsAsync, CodeThatCannotBeSavedIsRefusedAsync, SavedStateIsTheSameAsJavasAsync, EnumsAreTheSameAsJavasAsync, EnumsAreConvertedAsync, ArraysAreSavedAndCarriedAsync, ADurableActorRunsOnlyWhereItIsStoredAsync, StateWithoutADescriptionIsConvertedIfItsBytesSayEnoughAsync,
+                TwoVersionsRunSideBySideAsync, ATrialThatWasCutShortStopsOnlyWhatItSavedAsync, TheReportIsOpenMetricsAsync, OneKeyReceivesEveryTypeAsync, AVersionIsCheckedBeforeItRunsAsync, CodeThatCannotBeSavedIsRefusedAsync, SavedStateIsTheSameAsJavasAsync, EnumsAreTheSameAsJavasAsync, EnumsAreConvertedAsync, ArraysAreSavedAndCarriedAsync, TextAndDoublesAreSavedAndCarriedAsync, ADurableActorRunsOnlyWhereItIsStoredAsync, StateWithoutADescriptionIsConvertedIfItsBytesSayEnoughAsync,
                 ManyKeysRunAsync, NothingIsLostRepeatedOrReorderedWhileShardsMoveAsync }) {
                 if (!check.Method.Name.Contains(only)) continue;
                 var clock = Stopwatch.StartNew();

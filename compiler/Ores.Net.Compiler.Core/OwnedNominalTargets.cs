@@ -165,7 +165,7 @@ public static partial class OresStructuredParser
             string payload = Arguments([new Parameter("message", message, ParameterMode.Value)]);
             string state = TypeIdentifier(actor.State!.Name);
             return new Value(DeliveryReportType, Access.Value,
-                $"{CurrentActorMail().Code}.HandleState(actorState, false, ({state} s) => s.{FieldIdentifier(field.Name)}).Broadcast({payload})");
+                $"{CurrentActorMail().Code}.HandleState(actorState, false, ({state} s) => s.{FieldIdentifier(field.Name)}).Broadcast({SendMark(message)}{payload})");
         }
 
         private void EmitTargetCoreTypes()
