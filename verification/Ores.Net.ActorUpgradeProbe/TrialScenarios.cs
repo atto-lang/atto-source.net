@@ -307,7 +307,11 @@ internal static class TrialScenarios
             Same(await app.Publish(lists, next, 0), "Committed 1", "upgrade");
             app.Send("add"); await app.Line("two 1 2 3 -111 +20 -30");
             // The text is out before the turn has ended.
-            await app.Until("the change of an array does not count", async () => await app.Kept("Lists") == "1 1");
+            for (int i = 0; await app.Kept("Lists") != "1 1"; i++)
+            {
+                if (i == 100) throw new Failed("the change of an array does not count");
+                await Task.Delay(50);
+            }
             Same(await app.Ask($"restore {lists} 1 1"), "Committed 2", "restore");
             app.Send("add"); await app.Line("one 1 2 3 -12 +20 -30");
             await app.Finish();
