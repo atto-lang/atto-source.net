@@ -59,7 +59,7 @@ internal static class OwnedNominalLifetimeTests
             define class Left as pub let int value = 20; end
             define class Right as pub let int value = 22; end
             fnc identity<T, lt! a>(Borrow<T, lt=a> x): Borrow<T, lt=a> { return x; }
-            fnc select<T, lifetime! a>(bool first, Borrow<T, lt=a> x, Borrow<T, lt=a> y): Borrow<T, lt=a> {
+            fnc pick<T, lifetime! a>(bool first, Borrow<T, lt=a> x, Borrow<T, lt=a> y): Borrow<T, lt=a> {
                 if first { return x; }
                 return y;
             }
@@ -79,9 +79,9 @@ internal static class OwnedNominalLifetimeTests
             !source.Contains("<Class_u0_Right>", StringComparison.Ordinal))
             throw new Exception("Generic borrowed selector did not emit closed checked instantiations");
         EmitGeneric("val first = identity(borrow! x); val old = first.value; update(borrow! x); return old + y.value;");
-        EmitGeneric("val z = new Left(); return select(false, x, z).value + y.value;");
-        RejectGeneric("return select(true, x, y).value;", "LIFETIME");
-        RejectGeneric("val z = new Left(); val v = select(true, x, z); return v.value;", "LIFETIME");
+        EmitGeneric("val z = new Left(); return pick(false, x, z).value + y.value;");
+        RejectGeneric("return pick(true, x, y).value;", "LIFETIME");
+        RejectGeneric("val z = new Left(); val v = pick(true, x, z); return v.value;", "LIFETIME");
         RejectGeneric("val v = identity(x); update(borrow! x); return v.value;", "BORROW");
         RejectGeneric("val v = identity(x); val q = take! v; return q.value;", "OWNERSHIP");
     }

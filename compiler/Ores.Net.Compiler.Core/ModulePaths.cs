@@ -7,7 +7,8 @@ public static partial class OresStructuredParser
 {
     private const int MaxModuleComponents = 8;
 
-    // The keyword table of atto-spec chapter 16. None of them names a module.
+    // The keyword table of atto-spec chapter 16. None of them names a module or a declaration,
+    // except that `do` and `done` may name a function or a method.
     private static readonly HashSet<string> ModuleKeywords = new((
         "abstract actor arr as async await block break catch cb class conforms const continue " +
         "contract cpu def default defer define do done elif else elseif end eq extends false fi " +

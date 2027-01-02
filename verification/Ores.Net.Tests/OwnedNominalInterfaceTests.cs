@@ -16,12 +16,12 @@ internal static class OwnedNominalInterfaceTests
           pub at(int index): int { return self.items.get(index); }
           pub put(mut self)(int value): bool { self.items.add(value); return true; }
         end
-        fnc total(Indexed<int> from): int {
+        fnc total(Indexed<int> items): int {
           let mut int sum = 0;
-          for (let int i = 0; i < from.size(); set i <- i + 1) { set sum <- sum + from.at(i); }
+          for (let int i = 0; i < items.size(); set i <- i + 1) { set sum <- sum + items.at(i); }
           return sum;
         }
-        fnc count(Sized from): int { return from.size(); }
+        fnc count(Sized items): int { return items.size(); }
         fnc fill(mut Sink to): bool { return to.put(1); }
         """;
 
@@ -73,20 +73,20 @@ internal static class OwnedNominalInterfaceTests
         Reject(Contracts + "\ndefine class Short implements Indexed<int> as pub at(int index): int { return index; } end" + Entry("return 0;"), "TYPE");
         Reject(Contracts + "\ndefine class Wrong implements Indexed<int> as pub size(): int { return 0; } pub at(int index): bool { return true; } end" + Entry("return 0;"), "TYPE");
         Reject(Contracts + Entry("let Numbers n = new Numbers(); fill(borrow! mut n); return 0;"), "BORROW");
-        Reject(Contracts + "\nfnc text(Indexed<String> from): int { return from.size(); }" + Entry("val n = new Numbers(); return text(n);"), "TYPE");
+        Reject(Contracts + "\nfnc text(Indexed<String> items): int { return items.size(); }" + Entry("val n = new Numbers(); return text(n);"), "TYPE");
         Reject("define interface A extends B as a(): int; end\ndefine interface B extends A as b(): int; end" + Entry("return 0;"), "TYPE");
         Reject("define interface A as a(): int; end\ndefine interface B extends A, A as b(): int; end" + Entry("return 0;"), "DUPLICATE");
         Reject("define interface A as a(): int; end\ndefine interface B extends A as a(): bool; end" + Entry("return 0;"), "TYPE");
         Reject("define class A as pub val int a = 1; end\ndefine interface B extends A as b(): int; end" + Entry("return 0;"), "TYPE");
-        Reject(Contracts + "\nfnc pair(Indexed<int, int> from): int { return 0; }" + Entry("return 0;"), "TYPE");
+        Reject(Contracts + "\nfnc pair(Indexed<int, int> items): int { return 0; }" + Entry("return 0;"), "TYPE");
         // Two parents may declare the same method when the signatures agree.
         Emit("""
             define interface Left as size(): int; end
             define interface Right as size(): int; end
             define interface Both extends Left, Right as end
             define class One implements Both as pub size(): int { return 1; } end
-            fnc of(Both b): int { return b.size(); }
-            """ + Entry("val o = new One(); return of(o);"));
+            fnc both(Both b): int { return b.size(); }
+            """ + Entry("val o = new One(); return both(o);"));
     }
 
     private static void Receivers()
