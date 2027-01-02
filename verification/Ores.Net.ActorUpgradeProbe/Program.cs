@@ -4,7 +4,8 @@
 //   Ores.Net.ActorUpgradeProbe pause IMAGES ROUNDS   measures how long an upgrade takes, see Pause.cs
 //   Ores.Net.ActorUpgradeProbe child PROGRAM SOCKET [CONTROL_SOCKET DRAIN_MS [STORE CONFIRM_MS]]
 //     PROBE_TRUSTED_KEYS names the file with the keys that may sign images, and
-//     PROBE_DRAIN_POLICY is "cancel" if actors that are late give way.
+//     PROBE_DRAIN_POLICY is "cancel" if actors that are late give way, and
+//     PROBE_TRIAL has the receives and milliseconds after which new code has proven itself.
 //
 // The child runs one compiled program. The program owns stdin and stdout, so the
 // scenario talks to its operator over a socket.
@@ -42,8 +43,10 @@ internal static class Child
         if (service.Length != 0) Environment.SetEnvironmentVariable("ATTO_DEPLOY_DIR", service[2]);
         TimeSpan limit = TimeSpan.FromMilliseconds(drain);
         var policy = Environment.GetEnvironmentVariable("PROBE_DRAIN_POLICY") == "cancel" ? AttoDeployDrainV1.Cancel : AttoDeployDrainV1.Default;
+        int[] trial = [.. (Environment.GetEnvironmentVariable("PROBE_TRIAL") ?? "100,60000").Split(',').Select(int.Parse)];
         var actorOperator = new SourceActorOperator
         {
+            TrialReceives = trial[0], TrialTime = TimeSpan.FromMilliseconds(trial[1]),
             Deploy = control is null ? null : service.Length != 0 ? SourceActorDeploy.ForService(service[1], own, SourceActorImage.LoadAsync, limit, http, policy)
                 : new SourceActorDeploy(control, own, SourceActorImage.LoadAsync) { Drain = limit, Http = http, DrainPolicy = policy, Store = store, Confirm = TimeSpan.FromMilliseconds(confirm),
                     TrustedKeys = Environment.GetEnvironmentVariable("PROBE_TRUSTED_KEYS") }
@@ -79,7 +82,10 @@ internal static class Child
         switch (request)
         {
             case ["actors"]:
-                return string.Join(';', actorOperator.Actors().Select(actor => $"{actor.Id} {actor.Name} {actor.Generation} {actor.Upgrading} {actor.Queued}"));
+                return string.Join(';', actorOperator.Actors().Select(actor => $"{actor.Id} {actor.Name} {actor.Generation} {actor.Upgrading} {actor.Queued} {Number(actor.Kept)} {actor.Changes}"));
+
+                // What it still has from before an upgrade: 1 is the program itself.
+                string Number(SourceActorVersion? kept) => kept is null ? "-" : own.Contains(kept) ? "1" : Images.First(image => image.Value.Versions.Contains(kept)).Key.ToString();
             case ["load", var sha256, var path]:
                 return await LoadAsync(path, sha256);
             case ["publish", var id, var image, var generation, var drain, var late]:
@@ -89,6 +95,13 @@ internal static class Child
                 var result = await actorOperator.UpgradeAsync(long.Parse(id), version, long.Parse(generation), TimeSpan.FromMilliseconds(int.Parse(drain)), late == "cancel");
                 return $"{result.Outcome} {result.Generation} {string.Join("; ", result.Reasons)}".TrimEnd();
             }
+            case ["restore", var id, var generation, var changes]:
+            {
+                var result = await actorOperator.RestoreAsync(long.Parse(id), long.Parse(generation), long.Parse(changes), TimeSpan.FromSeconds(30));
+                return $"{result.Outcome} {result.Generation} {string.Join("; ", result.Reasons)}".TrimEnd();
+            }
+            case ["accept", var id, var generation]:
+                return actorOperator.AcceptUpgrade(long.Parse(id), long.Parse(generation)).ToString();
             case ["unload", var image]:
                 Forget(int.Parse(image));
                 return "ok";
@@ -163,7 +176,7 @@ internal sealed class App : IAsyncDisposable
     internal async Task Kill() { _process.Kill(); await _process.WaitForExitAsync(); }
 
     /// <param name="under">A command that runs the program and keeps its process.</param>
-    internal static async Task<App> StartAsync(string program, string? control = null, int drain = 0, string? store = null, int confirm = 0, string[]? under = null, string? trust = null, string? policy = null)
+    internal static async Task<App> StartAsync(string program, string? control = null, int drain = 0, string? store = null, int confirm = 0, string[]? under = null, string? trust = null, string? policy = null, string? trial = null)
     {
         string path = Path.Combine(Path.GetTempPath(), "atto-" + Guid.NewGuid().ToString("N")[..12]);
         var listener = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
@@ -173,6 +186,7 @@ internal sealed class App : IAsyncDisposable
         ProcessStartInfo start = Command([.. under ?? [], .. Self(["child", program, path, .. deploy])]);
         if (trust is not null) start.Environment["PROBE_TRUSTED_KEYS"] = trust;
         if (policy is not null) start.Environment["PROBE_DRAIN_POLICY"] = policy;
+        if (trial is not null) start.Environment["PROBE_TRIAL"] = trial;
         if (OneCarrier.Value) start.Environment["ATTO_ROOT_CARRIERS"] = "1";
         var app = new App(Process.Start(start)!, listener, path);
         app._process.OutputDataReceived += (_, line) => app.Add(app._lines, line.Data);
@@ -242,6 +256,10 @@ internal sealed class App : IAsyncDisposable
     internal async Task<(long Id, long Generation, bool Upgrading)[]> Actors(string name) =>
         [.. (await Ask("actors")).Split(';').Select(text => text.Split(' ')).Where(known => known[1] == name)
             .Select(actor => (long.Parse(actor[0]), long.Parse(actor[2]), bool.Parse(actor[3])))];
+
+    /// <summary>The image whose state an actor keeps, and how often it has changed its state since. "- 0" if it keeps none.</summary>
+    internal async Task<string> Kept(string name) =>
+        string.Join(' ', (await Ask("actors")).Split(';').Select(text => text.Split(' ')).Single(known => known[1] == name)[5..]);
 
     internal Task Queued(string name, int count) => Queue(name, queued => queued >= count, "never had " + count);
     // Programs here ignore it when their own mailbox is full, so a test must not overrun it.
@@ -727,6 +745,14 @@ internal static class Scenarios
         })))).Concat(DrainScenarios.Deploys.Select(scenario => (scenario.Name, (Func<Task>)(async () =>
         {
             await using Operator app = await Operator.StartAsync(scenario.Program, Image, scenario.Drain, policy: scenario.Policy);
+            await scenario.Run(app);
+        })))).Concat(TrialScenarios.Each.Select(scenario => (scenario.Name, (Func<Task>)(async () =>
+        {
+            await using App app = await App.StartAsync(Image(scenario.Program), trial: scenario.Trial);
+            await scenario.Run(app, Image);
+        })))).Concat(TrialScenarios.Deploys.Select(scenario => (scenario.Name, (Func<Task>)(async () =>
+        {
+            await using Operator app = await Operator.StartAsync(scenario.Program, Image);
             await scenario.Run(app);
         })))).Where(scenario => scenario.Name.Contains(name, StringComparison.Ordinal))];
         int failed = chosen.Length == 0 ? 1 : 0;

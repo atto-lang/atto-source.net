@@ -589,6 +589,7 @@ public sealed partial class AttoDeployEndpointV1 : IAsyncDisposable
             ("traffic", 7) when Number(fields[6], out ulong bps) && bps <= AttoDeployRouteV1.Buckets => new AttoDeployChangeV1.SetTraffic((int)bps),
             ("promote", 6) => new AttoDeployChangeV1.Promote(),
             ("abort", 6) => new AttoDeployChangeV1.Abort(),
+            ("restore", 7) when Number(fields[6], out ulong changes) => new AttoDeployChangeV1.Restore((long)Math.Min(changes, long.MaxValue)),
             ("canary-continue", 6) => new AttoDeployChangeV1.ContinueCanary(),
             ("canary-start", 8) when Policy(fields[6], fields[7]) is { } policy => new AttoDeployChangeV1.StartCanary(policy),
             _ => null
@@ -697,6 +698,7 @@ public sealed partial class AttoDeployEndpointV1 : IAsyncDisposable
             $"ran\t1\nreplayed\t{(replayed ? 1 : 0)}\nkind\t{receipt.Kind}\noperation\t{entry.Namespace}:{receipt.Sequence}\nresult\t{StatusName(outcome.Status)}\n" +
             $"epoch\t{after.Epoch}\ncandidate_bps\t{after.CandidateBps}\nmembers\t{after.StableMembers + after.CandidateMembers}\non_candidate\t{after.CandidateMembers}\n" +
             $"moved_to_candidate\t{outcome.MovedToCandidate}\nmoved_to_stable\t{outcome.MovedToStable}\n";
+        if (receipt.Kind == "restore") text += $"restored\t{outcome.Restored}\ncarried\t{outcome.Carried}\n";
         if (outcome.Reason is { } reason) text += "reason\t" + OneLine(reason) + "\n";
         return receipt.Kind == "promote" ? text + $"stable\t{ImageName(entry, entry.Target.State().Stable, "host")}\n{AfterRestart(entry)}" : text;
     }
@@ -717,6 +719,7 @@ public sealed partial class AttoDeployEndpointV1 : IAsyncDisposable
         Put("held_canary", 1);
         Put("rollout_key", 1);
         Put("drain_policy", 1);
+        Put("restore", 1);
         Put("images", _entries.Sum(entry => entry.Images.Count));
         if (_entries.Select(entry => (entry.Target as IAttoCodeDeployTargetV1)?.ProgramCode).FirstOrDefault(code => code is not null) is { } main) Put("main_code", main);
         foreach (Entry entry in _entries)

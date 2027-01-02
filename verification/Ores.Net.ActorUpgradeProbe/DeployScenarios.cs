@@ -146,12 +146,12 @@ internal sealed class Operator(App app, string socket, Func<string, string> imag
                 .. Option("drain-policy") is { } policy ? new[] { "drain:" + policy } : []],
             "traffic" => [space, sequence, epoch, Bps(Option("percent")!)],
             "rollback" when before.GetValueOrDefault("canary") == "running" => [space, sequence],
-            "rollback" => [space, sequence, epoch, "0"],
+            "rollback" => [space, sequence, epoch, Option("lose-changes") ?? "0"],
             "canary" => [space, sequence, epoch, string.Join(',', Option("steps")!.Split(',').Select(Bps)),
                 $"{Option("samples")},{int.Parse(Option("step-timeout")!) * 1000},{Option("failures") ?? "0"}"],
             _ => [space, sequence, epoch]
         };
-        string sent = verb switch { "rollback" => request.Length == 2 ? "canary-cancel" : "traffic", "canary" => "canary-start", _ => verb };
+        string sent = verb switch { "rollback" => request.Length == 2 ? "canary-cancel" : Option("lose-changes") is not null ? "restore" : "traffic", "canary" => "canary-start", _ => verb };
         Reply reply = await Ask([sent, cohort, .. request]);
         string text = string.Join('\n', reply.Fields.Select(field => field.Key + "\t" + field.Value));
         if (reply.Code != 0 || verb != "canary" || Option("wait") == "0") return (reply.Code == 0 ? 0 : 1, reply.Status + "\n" + text);
