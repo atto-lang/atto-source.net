@@ -565,6 +565,29 @@ internal static class DeployScenarios
         await app.App.Kill();
     }
 
+    /// <summary>UPGRADE-06 in atto-spec conformance/actor-hot-upgrade-v1.json.</summary>
+    private static async Task OnlyActors(Operator app)
+    {
+        string folder = Directory.CreateTempSubdirectory("atto-plain-").FullName;
+        try
+        {
+            foreach (var (name, source) in new[]
+            {
+                ("functions", "pub fnc worker(int n): int { return n * 2; }\n\npub fnc main(): int { return worker(4); }\n"),
+                ("class", "define class Worker as\n  let int n = 1;\n  pub twice(): int { return self.n * 2; }\nend\n\npub fnc main(): int { val w = new Worker(); return w.twice(); }\n")
+            })
+            {
+                string path = Path.Combine(folder, name + ".atto");
+                File.WriteAllText(path, source);
+                Contains(await Operator.Together(2, [app], "stage", "--source", path, "--compiler", "atto-net"), "E_UPGRADE_NO_ACTORS");
+            }
+        }
+        finally { Directory.Delete(folder, recursive: true); }
+        Same(Show(await app.Inspect(), "stable", "candidate", "epoch", "images"), "host none 1 0", "nothing was staged");
+        Same(await app.Work(), All("v1"), "after");
+        await app.App.Finish();
+    }
+
     internal static readonly (string Name, string Program, int Drain, Func<Operator, Task> Run)[] Each =
     [
         ("a process tells which code it runs", "crew", 30000, app => TellsItsCode(app, "crew", "crew-built", "Worker", "Late")),
@@ -572,6 +595,7 @@ internal static class DeployScenarios
         // ATTO_NET names the compiler that atto-deploy runs.
         .. Operator.HasCommand && Environment.GetEnvironmentVariable("ATTO_NET") is { Length: > 0 } ? new (string, string, int, Func<Operator, Task>)[] { ("a release builds the new source", "crew", 30000, ReleasesASource) } : [],
         ("only signed versions are taken", "crew", 30000, SignedOnly),
+        .. Operator.HasCommand && Environment.GetEnvironmentVariable("ATTO_NET") is { Length: > 0 } ? new (string, string, int, Func<Operator, Task>)[] { ("only actors can be deployed", "crew", 30000, OnlyActors) } : [],
         .. Operator.HasCommand ? new (string, string, int, Func<Operator, Task>)[] { ("a process that restarts in the middle of a canary takes the version back from all", "crew", 30000, RestartInCanary) } : [],
         .. Crash is null ? [] : new (string, string, int, Func<Operator, Task>)[] { ("no crash while the store is written loses a version", "crew", 30000, other => Crashes(other, Crash)) },
         ("promoted versions survive a restart", "crew", 30000, other => WithStore(async (store, start) =>
