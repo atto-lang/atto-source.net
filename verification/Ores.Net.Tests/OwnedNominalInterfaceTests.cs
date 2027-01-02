@@ -116,8 +116,10 @@ internal static class OwnedNominalInterfaceTests
             Entry("val Result<Chunk, String> r = Ok(new Chunk()); return size(r) + size(r);"), ".Peek()");
         Reject(chunk + "fnc steal(Result<Chunk, String> r): Chunk { match r over on Ok(c) -> { return take! c; } on Err(e) -> { return new Chunk(); } end }" +
             Entry("return 0;"), "OWNERSHIP");
-        Has(chunk + "fnc own(take! Option<Chunk> o): Chunk { match o over on Some(c) -> { return take! c; } on None -> { return new Chunk(); } end }" +
+        Has(chunk + "fnc own(take! Option<Chunk> o): Chunk { match take! o over on Some(c) -> { return take! c; } on None -> { return new Chunk(); } end }" +
             Entry("val c = own(Some(new Chunk())); return c.size;"), ".Unwrap()");
+        Reject(chunk + "fnc own(take! Option<Chunk> o): Chunk { match o over on Some(c) -> { return take! c; } on None -> { return new Chunk(); } end }" +
+            Entry("return 0;"), "OWNERSHIP");
         // Small sums are copied out of a borrow; others still have to be moved.
         Has("fnc same(Option<int> o): Option<int> { return o; }" + Entry("return same(Some(1)).unwrap_or(0);"), ".Copy()");
         Reject(chunk + "fnc same(Option<Chunk> o): Option<Chunk> { return o; }" + Entry("return 0;"), "OWNERSHIP");
