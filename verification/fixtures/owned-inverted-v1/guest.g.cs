@@ -1,4 +1,5 @@
 // Generated from checked Atto nominal ownership and types.
+#pragma warning disable CS0162, CS1718 // `x != x` finds NaN, and constants decide some branches.
 #nullable enable
 using System;
 using System.Text;
@@ -147,6 +148,34 @@ internal static class GuestText
     internal static string Format(bool value) => value ? "true" : "false";
 }
 
+/// <summary>The ascending orders of <c>InvertedArray.sort_by_key</c>.</summary>
+internal static class RowOrder
+{
+    /// <summary>The row numbers in the order of their keys. Equal keys keep their order.</summary>
+    internal static int[] Of<K>(K[] keys, Comparison<K> compare)
+    {
+        var order = new int[keys.Length];
+        for (int at = 0; at < order.Length; at++) order[at] = at;
+        Array.Sort(order, (left, right) => compare(keys[left], keys[right]) is not 0 and int by ? by : left - right);
+        return order;
+    }
+    /// <summary>-0.0 comes before 0.0, and everything that is not a number comes last.</summary>
+    internal static int Doubles(double left, double right) =>
+        left < right ? -1 : left > right ? 1
+        : left == right ? double.IsNegative(right).CompareTo(double.IsNegative(left))
+        : double.IsNaN(left).CompareTo(double.IsNaN(right));
+    /// <summary>By code points. A surrogate belongs to one above every other character.</summary>
+    internal static int Texts(string left, string right)
+    {
+        for (int at = 0; at < left.Length && at < right.Length; at++)
+        {
+            char a = left[at], b = right[at];
+            if (a == b) continue;
+            return char.IsSurrogate(a) == char.IsSurrogate(b) ? a - b : char.IsSurrogate(a) ? 1 : -1;
+        }
+        return left.Length - right.Length;
+    }
+}
 internal readonly record struct Enum_u0_EnumsKind(long Tag)
 {
 }
@@ -250,6 +279,81 @@ internal sealed partial class Class_u0_OrdinaryColumnsCell
             this.Field_n = checked(this.Field_n + Local_by_0);
         }
         return;
+    }
+}
+internal sealed partial class Class_u0_SortRow
+{
+    internal long Field_id;
+    internal string Field_name;
+    internal double Field_weight;
+    internal bool Field_gone;
+    internal Class_u0_SortRow(long Local_id, string Local_name, double Local_weight, bool Local_gone)
+    {
+        this.Field_id = Local_id;
+        this.Field_name = Local_name;
+        this.Field_weight = Local_weight;
+        this.Field_gone = Local_gone;
+    }
+}
+internal sealed partial class Class_u0_SortShelf
+{
+    private Columns_u0_SortRow Field_rows = new Columns_u0_SortRow();
+    internal Class_u0_SortShelf()
+    {
+    }
+    internal void Call_fill()
+    {
+        this.Field_rows.SortByKey<long>(((Func<Class_row_of_u0_SortRow, long>)((Class_row_of_u0_SortRow Local_r_0) => Local_r_0.Field_id)), Comparer<long>.Default.Compare);
+        this.Field_rows.Add(1L, "\uD800\uDC00", 0D, true);
+        this.Field_rows.Add(2L, "\uE000", (0D * (-(1D))), false);
+        this.Field_rows.Add(3L, "ab", (0D / 0D), true);
+        this.Field_rows.Add(4L, "a", ((-(1D)) / 0D), true);
+        this.Field_rows.Add(5L, "\u00E9", (1D / 0D), false);
+        this.Field_rows.Add(6L, "ab", (0D / 0D), false);
+        this.Field_rows.Add(7L, "", 0D, true);
+        return;
+    }
+    internal void Call_by_name()
+    {
+        this.Field_rows.SortByKey<string>(((Func<Class_row_of_u0_SortRow, string>)((Class_row_of_u0_SortRow Local_r_0) => Local_r_0.Field_name)), RowOrder.Texts);
+        return;
+    }
+    internal void Call_by_weight()
+    {
+        this.Field_rows.SortByKey<double>(((Func<Class_row_of_u0_SortRow, double>)((Class_row_of_u0_SortRow Local_r_0) => Local_r_0.Field_weight)), RowOrder.Doubles);
+        return;
+    }
+    internal void Call_by_gone()
+    {
+        this.Field_rows.SortByKey<bool>(((Func<Class_row_of_u0_SortRow, bool>)((Class_row_of_u0_SortRow Local_r_0) => Local_r_0.Field_gone)), Comparer<bool>.Default.Compare);
+        return;
+    }
+    internal void Call_by_distance(long Local_base_0)
+    {
+        this.Field_rows.SortByKey<long>(((Func<Class_row_of_u0_SortRow, long>)((Class_row_of_u0_SortRow Local_r_1) => {
+long Local_far_2 = checked(Local_r_1.Field_id - Local_base_0);
+return checked(Local_far_2 * Local_far_2);
+})), Comparer<long>.Default.Compare);
+        return;
+    }
+    internal void Call_by_id()
+    {
+        this.Field_rows.SortByKey<long>(((Func<Class_row_of_u0_SortRow, long>)((Class_row_of_u0_SortRow Local__row_0) => NominalProgram.Call_u0_sort_id(Local__row_0))), Comparer<long>.Default.Compare);
+        return;
+    }
+    internal void Call_by_broken()
+    {
+        this.Field_rows.SortByKey<long>(((Func<Class_row_of_u0_SortRow, long>)((Class_row_of_u0_SortRow Local_r_0) => checked(0L - NominalProgram.Call_u0_sort_broken(Local_r_0)))), Comparer<long>.Default.Compare);
+        return;
+    }
+    internal long Call_digits()
+    {
+        long Local_all_0 = 0L;
+        foreach (Class_row_of_u0_SortRow Local_r_1 in this.Field_rows.Entries)
+        {
+            Local_all_0 = checked(checked(Local_all_0 * 10L) + Local_r_1.Field_id);
+        }
+        return Local_all_0;
     }
 }
 internal sealed partial class Class_u0_ReceiversBall
@@ -596,6 +700,152 @@ internal sealed partial class Class_u0_StructsJob
         this.Field_ended = Local_ended;
     }
 }
+internal sealed partial class Class_u0_SortRow
+{
+    internal Class_u0_SortRow(Columns_u0_SortRow store, int at, byte _)
+    {
+        this.Field_id = store.Column_id[at];
+        this.Field_name = store.Column_name[at];
+        this.Field_weight = store.Column_weight[at];
+        this.Field_gone = store.Column_gone[at];
+    }
+    internal void AddTo(Columns_u0_SortRow store) => store.Add(this.Field_id, this.Field_name, this.Field_weight, this.Field_gone);
+    internal void PutInto(Columns_u0_SortRow store, int at)
+    {
+        store.Column_id[at] = this.Field_id;
+        store.Column_name[at] = this.Field_name;
+        store.Column_weight[at] = this.Field_weight;
+        store.Column_gone[at] = this.Field_gone;
+    }
+}
+internal readonly partial struct Class_row_of_u0_SortRow(Columns_u0_SortRow store, int at)
+{
+    private readonly Columns_u0_SortRow store = store;
+    private readonly int at = at;
+    internal long Field_id => store.Column_id[at];
+    internal void Set_id(long value) => store.Column_id[at] = value;
+    internal string Field_name => store.Column_name[at];
+    internal void Set_name(string value) => store.Column_name[at] = value;
+    internal double Field_weight => store.Column_weight[at];
+    internal void Set_weight(double value) => store.Column_weight[at] = value;
+    internal bool Field_gone => store.Column_gone[at];
+    internal void Set_gone(bool value) => store.Column_gone[at] = value;
+    internal Class_u0_SortRow Snapshot() => new(store, at, 0);
+}
+internal sealed class Columns_u0_SortRow
+{
+    private int count;
+    internal long[] Column_id = [];
+    internal string[] Column_name = [];
+    internal double[] Column_weight = [];
+    internal bool[] Column_gone = [];
+    internal Columns_u0_SortRow() { }
+    internal Columns_u0_SortRow(long capacity)
+    {
+        if (capacity < 0) throw new ArgumentOutOfRangeException(nameof(capacity), "InvertedArray capacity is negative");
+    }
+    internal long Size => count;
+    private int Checked(long index) => (ulong)index < (ulong)count ? (int)index : throw new IndexOutOfRangeException("InvertedArray index out of bounds");
+    internal Class_row_of_u0_SortRow At(long index) => new(this, Checked(index));
+    private void Grow()
+    {
+        int length = count == 0 ? 4 : checked(count * 2);
+        Array.Resize(ref Column_id, length);
+        Array.Resize(ref Column_name, length);
+        Array.Resize(ref Column_weight, length);
+        Array.Resize(ref Column_gone, length);
+    }
+    internal void Add(Class_u0_SortRow row) => row.AddTo(this);
+    internal void Add(long Local_id, string Local_name, double Local_weight, bool Local_gone)
+    {
+        int at = count;
+        if (at == Column_id.Length) Grow();
+        Column_id[at] = Local_id;
+        Column_name[at] = Local_name;
+        Column_weight[at] = Local_weight;
+        Column_gone[at] = Local_gone;
+        count = at + 1;
+    }
+    internal void Put(long index, Class_u0_SortRow row) => row.PutInto(this, Checked(index));
+    internal void EraseSwap(long index)
+    {
+        int at = Checked(index), last = count - 1;
+        Column_id[at] = Column_id[last];
+        Column_name[at] = Column_name[last];
+        Column_weight[at] = Column_weight[last];
+        Column_gone[at] = Column_gone[last];
+        Column_name[last] = null!;
+        count = last;
+    }
+    internal void RemoveAt(long index)
+    {
+        int at = Checked(index), last = count - 1;
+        Array.Copy(Column_id, at + 1, Column_id, at, last - at);
+        Array.Copy(Column_name, at + 1, Column_name, at, last - at);
+        Array.Copy(Column_weight, at + 1, Column_weight, at, last - at);
+        Array.Copy(Column_gone, at + 1, Column_gone, at, last - at);
+        Column_name[last] = null!;
+        count = last;
+    }
+    internal void Insert(long index, Class_u0_SortRow row)
+    {
+        int at = Opened(index);
+        row.PutInto(this, at);
+    }
+    internal void Insert(long index, long Local_id, string Local_name, double Local_weight, bool Local_gone)
+    {
+        int at = Opened(index);
+        Column_id[at] = Local_id;
+        Column_name[at] = Local_name;
+        Column_weight[at] = Local_weight;
+        Column_gone[at] = Local_gone;
+    }
+    private int Opened(long index)
+    {
+        int at = index == count ? count : Checked(index), last = count;
+        if (last == Column_id.Length) Grow();
+        Array.Copy(Column_id, at, Column_id, at + 1, last - at);
+        Array.Copy(Column_name, at, Column_name, at + 1, last - at);
+        Array.Copy(Column_weight, at, Column_weight, at + 1, last - at);
+        Array.Copy(Column_gone, at, Column_gone, at + 1, last - at);
+        count = last + 1;
+        return at;
+    }
+    internal void SortByKey<K>(Func<Class_row_of_u0_SortRow, K> key, Comparison<K> compare)
+    {
+        var keys = new K[count];
+        for (int at = 0; at < keys.Length; at++) keys[at] = key(new Class_row_of_u0_SortRow(this, at));
+        int[] order = RowOrder.Of(keys, compare);
+        {
+            var sorted = new long[Column_id.Length];
+            for (int at = 0; at < order.Length; at++) sorted[at] = Column_id[order[at]];
+            Column_id = sorted;
+        }
+        {
+            var sorted = new string[Column_name.Length];
+            for (int at = 0; at < order.Length; at++) sorted[at] = Column_name[order[at]];
+            Column_name = sorted;
+        }
+        {
+            var sorted = new double[Column_weight.Length];
+            for (int at = 0; at < order.Length; at++) sorted[at] = Column_weight[order[at]];
+            Column_weight = sorted;
+        }
+        {
+            var sorted = new bool[Column_gone.Length];
+            for (int at = 0; at < order.Length; at++) sorted[at] = Column_gone[order[at]];
+            Column_gone = sorted;
+        }
+    }
+    internal Rows Entries => new(this);
+    internal struct Rows(Columns_u0_SortRow store)
+    {
+        private int at = -1;
+        public readonly Rows GetEnumerator() => this;
+        public bool MoveNext() => ++at < store.count;
+        public readonly Class_row_of_u0_SortRow Current => new(store, at);
+    }
+}
 internal sealed partial class Class_u0_ReceiversBall
 {
     internal Class_u0_ReceiversBall(Columns_u0_ReceiversBall store, int at, byte _)
@@ -671,6 +921,17 @@ internal sealed class Columns_u0_ReceiversBall
         Array.Copy(Column_x, at, Column_x, at + 1, last - at);
         count = last + 1;
         return at;
+    }
+    internal void SortByKey<K>(Func<Class_row_of_u0_ReceiversBall, K> key, Comparison<K> compare)
+    {
+        var keys = new K[count];
+        for (int at = 0; at < keys.Length; at++) keys[at] = key(new Class_row_of_u0_ReceiversBall(this, at));
+        int[] order = RowOrder.Of(keys, compare);
+        {
+            var sorted = new long[Column_x.Length];
+            for (int at = 0; at < order.Length; at++) sorted[at] = Column_x[order[at]];
+            Column_x = sorted;
+        }
     }
     internal Rows Entries => new(this);
     internal struct Rows(Columns_u0_ReceiversBall store)
@@ -778,6 +1039,27 @@ internal sealed class Columns_u0_Particle
         count = last + 1;
         return at;
     }
+    internal void SortByKey<K>(Func<Class_row_of_u0_Particle, K> key, Comparison<K> compare)
+    {
+        var keys = new K[count];
+        for (int at = 0; at < keys.Length; at++) keys[at] = key(new Class_row_of_u0_Particle(this, at));
+        int[] order = RowOrder.Of(keys, compare);
+        {
+            var sorted = new long[Column_x.Length];
+            for (int at = 0; at < order.Length; at++) sorted[at] = Column_x[order[at]];
+            Column_x = sorted;
+        }
+        {
+            var sorted = new long[Column_v.Length];
+            for (int at = 0; at < order.Length; at++) sorted[at] = Column_v[order[at]];
+            Column_v = sorted;
+        }
+        {
+            var sorted = new long[Column_id.Length];
+            for (int at = 0; at < order.Length; at++) sorted[at] = Column_id[order[at]];
+            Column_id = sorted;
+        }
+    }
     internal Rows Entries => new(this);
     internal struct Rows(Columns_u0_Particle store)
     {
@@ -873,6 +1155,22 @@ internal sealed class Columns_u0_Point
         Array.Copy(Column_y, at, Column_y, at + 1, last - at);
         count = last + 1;
         return at;
+    }
+    internal void SortByKey<K>(Func<Class_row_of_u0_Point, K> key, Comparison<K> compare)
+    {
+        var keys = new K[count];
+        for (int at = 0; at < keys.Length; at++) keys[at] = key(new Class_row_of_u0_Point(this, at));
+        int[] order = RowOrder.Of(keys, compare);
+        {
+            var sorted = new long[Column_x.Length];
+            for (int at = 0; at < order.Length; at++) sorted[at] = Column_x[order[at]];
+            Column_x = sorted;
+        }
+        {
+            var sorted = new long[Column_y.Length];
+            for (int at = 0; at < order.Length; at++) sorted[at] = Column_y[order[at]];
+            Column_y = sorted;
+        }
     }
     internal Rows Entries => new(this);
     internal struct Rows(Columns_u0_Point store)
@@ -1090,6 +1388,87 @@ internal static partial class NominalProgram
         Local_ps_0.Add(1L, 2L);
         Local_ps_0.RemoveAt(1L);
         return 0L;
+    }
+    internal static long Call_u0_sort_id(Class_u0_SortRow Local_r_0)
+    {
+        return Local_r_0.Field_id;
+    }
+    internal static long Call_u0_sort_broken(Class_u0_SortRow Local_r_0)
+    {
+        if (((Local_r_0.Field_id == 5L)))
+        {
+            throw Ores.Net.Runtime.GuestResults.Throw(Ores.Net.Runtime.GuestResults.CreateError("no key"));
+        }
+        return Local_r_0.Field_id;
+    }
+    internal static Class_u0_SortShelf Call_u0_sort_shelf()
+    {
+        Class_u0_SortShelf Local_shelf_0 = new Class_u0_SortShelf();
+        Local_shelf_0.Call_fill();
+        return OwnedMove.Take(ref Local_shelf_0);
+    }
+    internal static long Call_u0_sort_name()
+    {
+        Class_u0_SortShelf Local_s_0 = NominalProgram.Call_u0_sort_shelf();
+        Local_s_0.Call_by_name();
+        return Local_s_0.Call_digits();
+    }
+    internal static long Call_u0_sort_weight()
+    {
+        Class_u0_SortShelf Local_s_0 = NominalProgram.Call_u0_sort_shelf();
+        Local_s_0.Call_by_weight();
+        return Local_s_0.Call_digits();
+    }
+    internal static long Call_u0_sort_gone()
+    {
+        Class_u0_SortShelf Local_s_0 = NominalProgram.Call_u0_sort_shelf();
+        Local_s_0.Call_by_gone();
+        return Local_s_0.Call_digits();
+    }
+    internal static long Call_u0_sort_distance()
+    {
+        Class_u0_SortShelf Local_s_0 = NominalProgram.Call_u0_sort_shelf();
+        Local_s_0.Call_by_distance(3L);
+        return Local_s_0.Call_digits();
+    }
+    internal static long Call_u0_sort_function()
+    {
+        Class_u0_SortShelf Local_s_0 = NominalProgram.Call_u0_sort_shelf();
+        Local_s_0.Call_by_gone();
+        Local_s_0.Call_by_id();
+        return Local_s_0.Call_digits();
+    }
+    internal static long Call_u0_sort_failing()
+    {
+        Class_u0_SortShelf Local_s_0 = NominalProgram.Call_u0_sort_shelf();
+        try
+        {
+            Local_s_0.Call_by_broken();
+        }
+        catch (Exception guestCatch_7382) when (guestCatch_7382 is Ores.Net.Runtime.GuestThrowSignal or OverflowException or DivideByZeroException)
+        {
+            return checked(Local_s_0.Call_digits() * 10L);
+        }
+        return Local_s_0.Call_digits();
+    }
+    internal static long Call_u0_sort_many()
+    {
+        Columns_u0_Point Local_ps_0 = new Columns_u0_Point();
+        long Local_seed_1 = 12345L;
+        for (long Local_i_2 = 0L; (Local_i_2 < 3000L); Local_i_2 = checked(Local_i_2 + 1L))
+        {
+            Local_seed_1 = Ores.Net.Runtime.StrictSigned64Arithmetic.Rem(checked(checked(Local_seed_1 * 1103515245L) + 12345L), 2147483648L);
+            Local_ps_0.Add(Ores.Net.Runtime.StrictSigned64Arithmetic.Rem(Local_seed_1, 97L), Local_i_2);
+        }
+        Local_ps_0.SortByKey<long>(((Func<Class_row_of_u0_Point, long>)((Class_row_of_u0_Point Local_p_3) => Local_p_3.Field_x)), Comparer<long>.Default.Compare);
+        for (long Local_i_4 = 1L; (Local_i_4 < Local_ps_0.Size); Local_i_4 = checked(Local_i_4 + 1L))
+        {
+            if ((((Local_ps_0.At(checked(Local_i_4 - 1L)).Field_x > Local_ps_0.At(Local_i_4).Field_x) || (((Local_ps_0.At(checked(Local_i_4 - 1L)).Field_x == Local_ps_0.At(Local_i_4).Field_x) && (Local_ps_0.At(checked(Local_i_4 - 1L)).Field_y > Local_ps_0.At(Local_i_4).Field_y))))))
+            {
+                return 0L;
+            }
+        }
+        return Local_ps_0.Size;
     }
     internal static long Call_u0_growing_grow(Columns_u0_Particle Local_ps_0, long Local_by_1)
     {
@@ -1634,6 +2013,27 @@ internal sealed class Columns_u0_OrdinaryColumnsCell
         count = last + 1;
         return at;
     }
+    internal void SortByKey<K>(Func<Class_row_of_u0_OrdinaryColumnsCell, K> key, Comparison<K> compare)
+    {
+        var keys = new K[count];
+        for (int at = 0; at < keys.Length; at++) keys[at] = key(new Class_row_of_u0_OrdinaryColumnsCell(this, at));
+        int[] order = RowOrder.Of(keys, compare);
+        {
+            var sorted = new long[Column_n.Length];
+            for (int at = 0; at < order.Length; at++) sorted[at] = Column_n[order[at]];
+            Column_n = sorted;
+        }
+        {
+            var sorted = new string[Column_name.Length];
+            for (int at = 0; at < order.Length; at++) sorted[at] = Column_name[order[at]];
+            Column_name = sorted;
+        }
+        {
+            var sorted = new bool[Column_live.Length];
+            for (int at = 0; at < order.Length; at++) sorted[at] = Column_live[order[at]];
+            Column_live = sorted;
+        }
+    }
     internal Rows Entries => new(this);
     internal struct Rows(Columns_u0_OrdinaryColumnsCell store)
     {
@@ -1752,6 +2152,22 @@ internal sealed class Columns_u0_GenericsPair_of_int_bool
         count = last + 1;
         return at;
     }
+    internal void SortByKey<K>(Func<Class_row_of_u0_GenericsPair_of_int_bool, K> key, Comparison<K> compare)
+    {
+        var keys = new K[count];
+        for (int at = 0; at < keys.Length; at++) keys[at] = key(new Class_row_of_u0_GenericsPair_of_int_bool(this, at));
+        int[] order = RowOrder.Of(keys, compare);
+        {
+            var sorted = new long[Column_first.Length];
+            for (int at = 0; at < order.Length; at++) sorted[at] = Column_first[order[at]];
+            Column_first = sorted;
+        }
+        {
+            var sorted = new bool[Column_second.Length];
+            for (int at = 0; at < order.Length; at++) sorted[at] = Column_second[order[at]];
+            Column_second = sorted;
+        }
+    }
     internal Rows Entries => new(this);
     internal struct Rows(Columns_u0_GenericsPair_of_int_bool store)
     {
@@ -1847,6 +2263,22 @@ internal sealed class Columns_u0_GenericsPair_of_bool_int
         Array.Copy(Column_second, at, Column_second, at + 1, last - at);
         count = last + 1;
         return at;
+    }
+    internal void SortByKey<K>(Func<Class_row_of_u0_GenericsPair_of_bool_int, K> key, Comparison<K> compare)
+    {
+        var keys = new K[count];
+        for (int at = 0; at < keys.Length; at++) keys[at] = key(new Class_row_of_u0_GenericsPair_of_bool_int(this, at));
+        int[] order = RowOrder.Of(keys, compare);
+        {
+            var sorted = new bool[Column_first.Length];
+            for (int at = 0; at < order.Length; at++) sorted[at] = Column_first[order[at]];
+            Column_first = sorted;
+        }
+        {
+            var sorted = new long[Column_second.Length];
+            for (int at = 0; at < order.Length; at++) sorted[at] = Column_second[order[at]];
+            Column_second = sorted;
+        }
     }
     internal Rows Entries => new(this);
     internal struct Rows(Columns_u0_GenericsPair_of_bool_int store)
@@ -1944,6 +2376,22 @@ internal sealed class Columns_u0_ConstructorUsesSelfNode
         count = last + 1;
         return at;
     }
+    internal void SortByKey<K>(Func<Class_row_of_u0_ConstructorUsesSelfNode, K> key, Comparison<K> compare)
+    {
+        var keys = new K[count];
+        for (int at = 0; at < keys.Length; at++) keys[at] = key(new Class_row_of_u0_ConstructorUsesSelfNode(this, at));
+        int[] order = RowOrder.Of(keys, compare);
+        {
+            var sorted = new long[Column_a.Length];
+            for (int at = 0; at < order.Length; at++) sorted[at] = Column_a[order[at]];
+            Column_a = sorted;
+        }
+        {
+            var sorted = new long[Column_b.Length];
+            for (int at = 0; at < order.Length; at++) sorted[at] = Column_b[order[at]];
+            Column_b = sorted;
+        }
+    }
     internal Rows Entries => new(this);
     internal struct Rows(Columns_u0_ConstructorUsesSelfNode store)
     {
@@ -2038,6 +2486,22 @@ internal sealed class Columns_u0_EnumsJob
         Array.Copy(Column_cost, at, Column_cost, at + 1, last - at);
         count = last + 1;
         return at;
+    }
+    internal void SortByKey<K>(Func<Class_row_of_u0_EnumsJob, K> key, Comparison<K> compare)
+    {
+        var keys = new K[count];
+        for (int at = 0; at < keys.Length; at++) keys[at] = key(new Class_row_of_u0_EnumsJob(this, at));
+        int[] order = RowOrder.Of(keys, compare);
+        {
+            var sorted = new Enum_u0_EnumsKind[Column_kind.Length];
+            for (int at = 0; at < order.Length; at++) sorted[at] = Column_kind[order[at]];
+            Column_kind = sorted;
+        }
+        {
+            var sorted = new long[Column_cost.Length];
+            for (int at = 0; at < order.Length; at++) sorted[at] = Column_cost[order[at]];
+            Column_cost = sorted;
+        }
     }
     internal Rows Entries => new(this);
     internal struct Rows(Columns_u0_EnumsJob store)
@@ -2135,6 +2599,22 @@ internal sealed class Columns_u0_LambdasPoint
         count = last + 1;
         return at;
     }
+    internal void SortByKey<K>(Func<Class_row_of_u0_LambdasPoint, K> key, Comparison<K> compare)
+    {
+        var keys = new K[count];
+        for (int at = 0; at < keys.Length; at++) keys[at] = key(new Class_row_of_u0_LambdasPoint(this, at));
+        int[] order = RowOrder.Of(keys, compare);
+        {
+            var sorted = new long[Column_x.Length];
+            for (int at = 0; at < order.Length; at++) sorted[at] = Column_x[order[at]];
+            Column_x = sorted;
+        }
+        {
+            var sorted = new long[Column_y.Length];
+            for (int at = 0; at < order.Length; at++) sorted[at] = Column_y[order[at]];
+            Column_y = sorted;
+        }
+    }
     internal Rows Entries => new(this);
     internal struct Rows(Columns_u0_LambdasPoint store)
     {
@@ -2231,6 +2711,22 @@ internal sealed class Columns_u0_StructsPoint
         count = last + 1;
         return at;
     }
+    internal void SortByKey<K>(Func<Class_row_of_u0_StructsPoint, K> key, Comparison<K> compare)
+    {
+        var keys = new K[count];
+        for (int at = 0; at < keys.Length; at++) keys[at] = key(new Class_row_of_u0_StructsPoint(this, at));
+        int[] order = RowOrder.Of(keys, compare);
+        {
+            var sorted = new long[Column_x.Length];
+            for (int at = 0; at < order.Length; at++) sorted[at] = Column_x[order[at]];
+            Column_x = sorted;
+        }
+        {
+            var sorted = new long[Column_y.Length];
+            for (int at = 0; at < order.Length; at++) sorted[at] = Column_y[order[at]];
+            Column_y = sorted;
+        }
+    }
     internal Rows Entries => new(this);
     internal struct Rows(Columns_u0_StructsPoint store)
     {
@@ -2315,6 +2811,17 @@ internal sealed class Columns_u0_StructsBall
         Array.Copy(Column_x, at, Column_x, at + 1, last - at);
         count = last + 1;
         return at;
+    }
+    internal void SortByKey<K>(Func<Class_row_of_u0_StructsBall, K> key, Comparison<K> compare)
+    {
+        var keys = new K[count];
+        for (int at = 0; at < keys.Length; at++) keys[at] = key(new Class_row_of_u0_StructsBall(this, at));
+        int[] order = RowOrder.Of(keys, compare);
+        {
+            var sorted = new long[Column_x.Length];
+            for (int at = 0; at < order.Length; at++) sorted[at] = Column_x[order[at]];
+            Column_x = sorted;
+        }
     }
     internal Rows Entries => new(this);
     internal struct Rows(Columns_u0_StructsBall store)
@@ -2424,6 +2931,27 @@ internal sealed class Columns_u0_StructsJob
         count = last + 1;
         return at;
     }
+    internal void SortByKey<K>(Func<Class_row_of_u0_StructsJob, K> key, Comparison<K> compare)
+    {
+        var keys = new K[count];
+        for (int at = 0; at < keys.Length; at++) keys[at] = key(new Class_row_of_u0_StructsJob(this, at));
+        int[] order = RowOrder.Of(keys, compare);
+        {
+            var sorted = new Enum_u0_StructsKind[Column_kind.Length];
+            for (int at = 0; at < order.Length; at++) sorted[at] = Column_kind[order[at]];
+            Column_kind = sorted;
+        }
+        {
+            var sorted = new string[Column_name.Length];
+            for (int at = 0; at < order.Length; at++) sorted[at] = Column_name[order[at]];
+            Column_name = sorted;
+        }
+        {
+            var sorted = new bool[Column_ended.Length];
+            for (int at = 0; at < order.Length; at++) sorted[at] = Column_ended[order[at]];
+            Column_ended = sorted;
+        }
+    }
     internal Rows Entries => new(this);
     internal struct Rows(Columns_u0_StructsJob store)
     {
@@ -2431,6 +2959,24 @@ internal sealed class Columns_u0_StructsJob
         public readonly Rows GetEnumerator() => this;
         public bool MoveNext() => ++at < store.count;
         public readonly Class_row_of_u0_StructsJob Current => new(store, at);
+    }
+}
+internal static partial class NominalProgram
+{
+    internal static long Call_u0_sort_id(Class_row_of_u0_SortRow Local_r_0)
+    {
+        return Local_r_0.Field_id;
+    }
+}
+internal static partial class NominalProgram
+{
+    internal static long Call_u0_sort_broken(Class_row_of_u0_SortRow Local_r_0)
+    {
+        if (((Local_r_0.Field_id == 5L)))
+        {
+            throw Ores.Net.Runtime.GuestResults.Throw(Ores.Net.Runtime.GuestResults.CreateError("no key"));
+        }
+        return Local_r_0.Field_id;
     }
 }
 internal readonly partial struct Class_row_of_u0_ReceiversBall

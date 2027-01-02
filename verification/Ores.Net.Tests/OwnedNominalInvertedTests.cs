@@ -35,6 +35,13 @@ internal static class OwnedNominalInvertedTests
         ("inserts", 3412L),
         ("removes", 235L),
         ("whole_inserts", 6514321L),
+        ("sort_name", 7436521L),
+        ("sort_weight", 4217536L),
+        ("sort_gone", 2561347L),
+        ("sort_distance", 3241567L),
+        ("sort_function", 1234567L),
+        ("sort_failing", 12345670L),
+        ("sort_many", 3000L),
         ("insert_after_the_last", null),
         ("insert_before_the_first", null),
         ("remove_nothing", null),
@@ -128,6 +135,16 @@ internal static class OwnedNominalInvertedTests
         Reject(Points("for (borrow! mut p of ps) { ps.erase_swap(0); } return 0;"), "BORROW");
         Reject(Points("for (const p of ps) { ps.insert(0, new Point(1, 2)); } return 0;"), "BORROW");
         Reject(Points("for (const p of ps) { ps.remove_at(0); } return 0;"), "BORROW");
+        foreach (var (call, code) in new[]
+        {
+            ("ps.sort_by_key(5);", "SORT_KEY"), ("ps.sort_by_key(susp |p| -> p.x);", "SORT_KEY"),
+            ("ps.sort_by_key(|p| -> new Array<int>());", "SORT_KEY"), ("ps.sort_by_key(|a, b| -> 1);", "TYPE"),
+            ("let int n = 0; ps.sort_by_key(|p|: int -> { set n <- n + 1; return n; });", "SORT_KEY"),
+            ("for (const p of ps) { ps.sort_by_key(|q| -> q.x); }", "BORROW"),
+            ("const qs = new InvertedArray<Point>(); qs.sort_by_key(|q| -> q.x);", "BORROW"),
+            ("ps.sort_by_key(|p|: int -> { ps.push(1, 2); return 1; });", "BORROW"),
+        })
+            Reject(Points(call + " return 0;"), code);
         Reject(Points("ps.insert(0); return 0;"), "INVERTED");
         Reject(Points("val q = keep(ps[0]); return q.x;", "fnc keep(Point p): Point { return p; }"), "OWNERSHIP");
         Reject(Points("return eat(ps[0]);", "fnc eat(take! Point p): int { return p.x; }"), "INVERTED");
