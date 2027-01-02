@@ -370,7 +370,8 @@ public static partial class OresStructuredParser
 
         // A variant may be called like one of Option or Result: `Reply.Ok`.
         private bool AtOutcomeName => Current.Text is "Some" or "None" or "Ok" or "Err";
-        private string VariantName() => AtOutcomeName ? tokens[index++].Text : Name();
+        private string VariantName() => AtOutcomeName ? tokens[index++].Text :
+            Current.Text is "do" or "done" ? throw Error("NAME", "E_RESERVED: expected an unreserved source identifier, and '" + Current.Text + "' is a reserved word") : Name();
 
         private void SkipEnumDeclaration()
         {

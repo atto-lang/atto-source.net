@@ -59,15 +59,15 @@ public unsafe class EventSourcedProgramV1
     }
 }
 
-/// <summary>Why a store or an actor did not open, such as <c>NOT_A_JOURNAL</c>.</summary>
+/// <summary>Why a store or an actor did not open, such as <c>NOT_A_JOURNAL</c>. <c>HELD</c> means that another process still has the actor.</summary>
 public sealed class EventSourcedExceptionV1(string code) : Exception("event-sourced actor: " + code)
 {
     public string Code { get; } = code;
 }
 
 /// <summary>
-/// A journal in one SQLite file on a local disk. Its actors can work on different threads, but
-/// they wait for each other.
+/// A journal in one SQLite file on a local disk, or on several computers. Its actors can work on
+/// different threads, but they wait for each other.
 /// </summary>
 public sealed class EventSourcedStoreV1 : IDisposable
 {
@@ -87,7 +87,34 @@ public sealed class EventSourcedStoreV1 : IDisposable
         if (Handle.IsInvalid) throw new EventSourcedExceptionV1(Marshal.PtrToStringUTF8((nint)error)!);
     }
 
-    /// <summary>The file closes when the last actor of this store is closed too.</summary>
+    private EventSourcedStoreV1(EventSourcedNativeV1.Store handle) => (Handle, OnNodes) = (handle, true);
+
+    /// <summary>
+    /// A journal on the nodes of atto-eventlog.rs. A command is stored once most of them have it.
+    /// An owner has a lease, 5 seconds by default, and <see cref="EventSourcedServiceV1"/> renews
+    /// it. Without a service, call <see cref="Renew"/>.
+    /// </summary>
+    /// <param name="directory">It holds <c>journal.conf</c>, which also names the tenant, and the certificates.</param>
+    /// <exception cref="EventSourcedExceptionV1">The configuration cannot be used, or the native library was built without this (<c>NOT_BUILT_IN</c>).</exception>
+    public static unsafe EventSourcedStoreV1 OpenNodes(string directory)
+    {
+        var error = stackalloc byte[512];
+        var path = EventSourcedNativeV1.Name(directory);
+        EventSourcedNativeV1.Store handle;
+        fixed (byte* start = path) handle = EventSourcedNativeV1.OpenNodes(new(start, path.Length), error);
+        return handle.IsInvalid ? throw new EventSourcedExceptionV1(Marshal.PtrToStringUTF8((nint)error)!) : new(handle);
+    }
+
+    /// <summary>Whether owners have a lease here.</summary>
+    internal bool OnNodes { get; }
+
+    /// <summary>
+    /// Keeps all actors of this store for another lease. Call it several times in each lease, also
+    /// while nothing else happens. Blocks, but most calls do nothing. A file needs no renewal.
+    /// </summary>
+    public void Renew() => EventSourcedNativeV1.Renew(Handle);
+
+    /// <summary>The journal closes when the last actor of this store is closed too.</summary>
     public void Dispose() => Handle.Dispose();
 }
 

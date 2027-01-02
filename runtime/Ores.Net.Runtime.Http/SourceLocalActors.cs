@@ -94,6 +94,31 @@ public sealed class SourceLocalActorRef
         internal Type ReplyType { get; } = replyType;
         internal CancellationToken Cancellation { get; } = cancellation;
         internal bool Delivered;
+        private Timer? _timer;
+        private long _start, _budget;
+        internal void Arm(long milliseconds)
+        {
+            _start = System.Diagnostics.Stopwatch.GetTimestamp();
+            _budget = milliseconds;
+            _timer = new Timer(static state => ((Invocation)state!).Expire(), this, Timeout.Infinite, Timeout.Infinite);
+            _timer.Change(milliseconds, Timeout.Infinite);
+        }
+        private void Expire()
+        {
+            // Timer resolution can round down. Recheck against a monotonic clock.
+            double remaining = _budget - System.Diagnostics.Stopwatch.GetElapsedTime(_start).TotalMilliseconds;
+            if (remaining <= 0) Fail(new SourceRequestError(6, "Request timed out"));
+            else
+            {
+                try { _timer?.Change((long)Math.Ceiling(remaining), Timeout.Infinite); }
+                catch (ObjectDisposedException) { /* completion already won */ }
+            }
+        }
+        protected bool CloseDeadline()
+        {
+            _timer?.Dispose();
+            return _budget != 0 && System.Diagnostics.Stopwatch.GetElapsedTime(_start).TotalMilliseconds >= _budget;
+        }
         internal void Complete(object reply) => owner.Settle(token, this, reply, null);
         internal void Fail(SourceRequestError error) => owner.Settle(token, this, null, error);
         internal abstract void Finish(object? reply, SourceRequestError? error);
@@ -106,6 +131,7 @@ public sealed class SourceLocalActorRef
             new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal override void Finish(object? reply, SourceRequestError? error)
         {
+            if (CloseDeadline()) error = new SourceRequestError(6, "Request timed out");
             if (Cancellation.IsCancellationRequested) Completion.TrySetCanceled(Cancellation);
             else if (error is not null) Completion.TrySetResult(SourceOperation<TReply, SourceRequestError>.Failure(error));
             else Completion.TrySetResult(SourceOperation<TReply, SourceRequestError>.Success((TReply)reply!));
@@ -150,8 +176,14 @@ public sealed class SourceLocalActorRef
     }
 
     public Task<SourceOperation<TReply, SourceRequestError>> Request<TRequest, TReply>(TRequest request,
-        CancellationToken cancellation)
+        CancellationToken cancellation) => Request<TRequest, TReply>(request, cancellation, null);
+
+    public Task<SourceOperation<TReply, SourceRequestError>> Request<TRequest, TReply>(TRequest request,
+        CancellationToken cancellation, long? timeoutMs)
     {
+        if (timeoutMs is < 0 or > int.MaxValue) return FailedRequest<TReply>("Invalid request timeout_ms");
+        if (timeoutMs == 0) return Task.FromResult(SourceOperation<TReply, SourceRequestError>.Failure(
+            new SourceRequestError(6, "Request timed out")));
         if (cancellation.IsCancellationRequested) return Task.FromCanceled<SourceOperation<TReply, SourceRequestError>>(cancellation);
         if (request is null || !_contracts.Any(contract => contract.Request == typeof(TRequest) && contract.Reply == typeof(TReply)))
             return FailedRequest<TReply>("Request does not match the actor's nominal protocol");
@@ -160,6 +192,7 @@ public sealed class SourceLocalActorRef
             if (_stopping || _requests.Count >= _maximumRequests) return FailedRequest<TReply>("Actor admission is closed or full");
             Guid token = Guid.NewGuid();
             var invocation = new Invocation<TReply>(this, token, request, typeof(TRequest), cancellation);
+            if (timeoutMs is long delay) invocation.Arm(delay);
             _requests.Add(token, invocation);
             try { _runtime.PostHostMessage(_actor, token.ToByteArray()); }
             catch (InvalidOperationException)

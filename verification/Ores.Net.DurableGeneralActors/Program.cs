@@ -535,6 +535,45 @@ internal static partial class Checks
         Require(Refused<ArgumentException>(() => h.Table.AddNode(h.Node("d", Numbers)), "other messages").Message.Contains("receives other messages"), "the reason");
     }
 
+    /// <summary>The next process starts with the stable version, and has the candidate only later.</summary>
+    private static async Task ATrialThatWasCutShortStopsOnlyWhatItSavedAsync()
+    {
+        var file = NewFile();
+        string[] keys = [.. Enumerable.Range(0, 12).Select(i => "k" + i)], saved;
+        await using (var h = await Host.OpenAsync(file, V1, V2)) {
+            foreach (var key in keys) await h.TellAsync(key, 0, "a");
+            Require(await h.RunAllAsync() is null, "nothing stops");
+            for (var shard = 0; shard < 2; shard++) Equal(Durable.Ok, (await h.Table.MoveAsync(shard, "b", 1)).Status, "the candidate gets it");
+            foreach (var key in keys) await h.TellAsync(key, 1, "b");
+            Require(await h.RunAllAsync() is null, "nothing stops");
+            saved = [.. keys.Where(key => h.Table.ShardOf(key) < 2).Order(StringComparer.Ordinal)];
+            Require(saved.Length > 0 && saved.Length < keys.Length, "keys on both");
+        }
+        await using (var h = await Host.OpenAsync(file, V1)) {
+            foreach (var key in keys) await h.TellAsync(key, 2, "c");
+            await h.RunAllAsync();
+            var report = h.Table.Report(99);
+            Same(saved, report.StoppedKeys.Select(one => one.Key).Order(StringComparer.Ordinal), "only these stop");
+            Equal((long)saved.Length, report.WaitingMessages, "their messages wait");
+            foreach (var key in keys.Except(saved)) Same(Outputs("a", "b", "c").Skip(6), h.Of(key), key);
+        }
+        await using (var h = await Host.OpenAsync(file, V1, newer: V2)) {
+            foreach (var key in saved) h.Table.Resume(key, Resume.Retry);
+            Require(await h.RunAllAsync() is null, "with that version they go on");
+            foreach (var key in saved) Same(Outputs("a", "b", "c").Skip(6), h.Of(key), key);
+        }
+    }
+
+    /// <summary>The text is the same as Java's.</summary>
+    private static async Task TheReportIsOpenMetricsAsync()
+    {
+        using var expected = new StreamReader(typeof(Checks).Assembly.GetManifestResourceStream("report.txt")!);
+        var report = new AttoDurableReportV1("Order", 8, 3, 2, [new("private", 1, "v1", "why")],
+            new Dictionary<string, AttoDurableNodeStatsV1> { ["v2"] = new(7, 1, 5), ["v\"1\\"] = new(40, 1, 0) }, 6, 1,
+            new(1, 1_500_000_002, [0, 2, 3, 3, 3, 4, 4, 4]), "disk full");
+        Equal(await expected.ReadToEndAsync(), report.OpenMetrics(), "the text");
+    }
+
     private static async Task OneKeyReceivesEveryTypeAsync()
     {
         var file = NewFile();
@@ -906,7 +945,7 @@ internal static partial class Checks
         try {
             foreach (var check in new Func<Task>[] { StateAndUnreadMessagesSurviveARestartAsync, OldReceiptsAreRemovedAsync, KeysThatWereIdleForLongestAreDroppedAsync, SavesThatWaitShareATransactionAsync, ProcessesShareTheShardsAsync, AFailureStopsOnlyItsKeyAndNothingOfItLeavesAsync,
                 ATakeoverDoesNotWaitForAReceiveThatWaitsAsync, AWaitingReceiveHoldsNoThreadAsync, OnStartRunsOnceForSeveralFirstMessagesAsync, ABlockConvertsSavedStateAndAnotherGoesBackAsync, AFailedBlockStopsTheKeyAndChangesNothingAsync,
-                TwoVersionsRunSideBySideAsync, OneKeyReceivesEveryTypeAsync, AVersionIsCheckedBeforeItRunsAsync, CodeThatCannotBeSavedIsRefusedAsync, SavedStateIsTheSameAsJavasAsync, EnumsAreTheSameAsJavasAsync, EnumsAreConvertedAsync, ArraysAreSavedAndCarriedAsync, ADurableActorRunsOnlyWhereItIsStoredAsync, StateWithoutADescriptionIsConvertedIfItsBytesSayEnoughAsync,
+                TwoVersionsRunSideBySideAsync, ATrialThatWasCutShortStopsOnlyWhatItSavedAsync, TheReportIsOpenMetricsAsync, OneKeyReceivesEveryTypeAsync, AVersionIsCheckedBeforeItRunsAsync, CodeThatCannotBeSavedIsRefusedAsync, SavedStateIsTheSameAsJavasAsync, EnumsAreTheSameAsJavasAsync, EnumsAreConvertedAsync, ArraysAreSavedAndCarriedAsync, ADurableActorRunsOnlyWhereItIsStoredAsync, StateWithoutADescriptionIsConvertedIfItsBytesSayEnoughAsync,
                 ManyKeysRunAsync, NothingIsLostRepeatedOrReorderedWhileShardsMoveAsync }) {
                 if (!check.Method.Name.Contains(only)) continue;
                 var clock = Stopwatch.StartNew();
