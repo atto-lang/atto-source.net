@@ -10,6 +10,8 @@ mkdir -p "$work"
 fixtures=verification/fixtures/general-actor-upgrade-v1
 dotnet build compiler/Ores.Net.Compiler -c Release -o "$work/compiler" --nologo -v q
 dotnet build verification/Ores.Net.ActorUpgradeProbe -c Release -o "$work/probe" --nologo -v q
+dotnet build verification/Ores.Net.ActorCodeProbe -c Release -o "$work/code" --nologo -v q
+dotnet "$work/code/Ores.Net.ActorCodeProbe.dll" $fixtures/web.atto
 
 build() { # NAME FIXTURE [SED...]
   local name=$1 source=$fixtures/$2.atto expression
@@ -149,6 +151,12 @@ define unary http actor Fresh receives HttpRequest sends HttpResponse as\
   }\
 end'
 start web-serial web 's/define isolated actor Solo/define serial actor Solo/'
+for pid in "${pids[@]}"; do wait "$pid"; done
+# What each version of the code is called. The probe compares it with a live process.
+pids=()
+for name in crew crew-v2 web web-v2; do
+  dotnet "$work/compiler/oresnet.dll" print-actor-code-v1 "$work/source/$name/program.atto" > "$work/$name.code" & pids+=($!)
+done
 for pid in "${pids[@]}"; do wait "$pid"; done
 # What the compiler says before an upgrade. The probe compares it with the live answer.
 check() { # OLDER NEWER EXPECTED_STATUS

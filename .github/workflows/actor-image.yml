@@ -20,6 +20,8 @@ on:
       - 'runtime/Ores.Net.Runtime.Http/SourceHttp*.cs'
       - 'runtime/Ores.Net.Runtime.Http/ActorHttp*.cs'
       - 'compiler/Ores.Net.Compiler.Core/OwnedNominalHttp.cs'
+      - 'compiler/Ores.Net.Compiler.Core/ActorCodeDigests.cs'
+      - 'verification/Ores.Net.ActorCodeProbe/**'
       - 'ci/test-general-actor-upgrade.sh'
       - 'verification/Ores.Net.ActorUpgradeProbe/**'
       - 'verification/fixtures/general-actor-upgrade-v1/**'

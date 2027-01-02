@@ -386,7 +386,7 @@ public static partial class OresStructuredParser
             Line(3, $"return {behavior};");
             Line(2, "},");
             Line(2, $"{FactoryIdentifier(actor.Key)}({string.Join(", ", initial.Select(_ => "default!"))}),");
-            string end = $") {{ InitialNames = [{string.Join(", ", initial.Select(formal => $"\"{formal.Name}\""))}]{(actor.Durable ? ", Durable = true" : "")} }};";
+            string end = $") {{ InitialNames = [{string.Join(", ", initial.Select(formal => $"\"{formal.Name}\""))}]{(actor.Durable ? ", Durable = true" : "")}{CodePlace(QualifiedName(actor.Key, actor.Unit))} }};";
             Line(2, $"{Blocks(reverse: false)}, {Blocks(reverse: true)}{(CanStartElsewhere(actor) ? "," : end)}");
             if (!CanStartElsewhere(actor)) return;
             if (initial.Length == 0) Line(2, $"static _ => {FactoryIdentifier(actor.Key)}(){end}");
@@ -439,7 +439,7 @@ public static partial class OresStructuredParser
                     actorContracts[actor.Key] = new(actor.Key, actor.Isolated ? ActorKind.Private : ActorKind.Shared, actor.Serial, [],
                         SourceActorContract.Requests(actor.Unary), known, [], []);
                     Line(2, $"new({name}, ActorKind.{(actor.Isolated ? "Private" : "Shared")}, {(actor.Serial ? "true" : "false")}, " +
-                        $"{(actor.Unary ? "true" : "false")}, [{fields}], static () => NominalProgram.BindHttpActor({name})),");
+                        $"{(actor.Unary ? "true" : "false")}, [{fields}], static () => NominalProgram.BindHttpActor({name})) {{ {CodePlace(actor.Key)[2..]} }},");
                 }
                 Line(1, "];");
             }
