@@ -185,6 +185,23 @@ internal static partial class AttoDurableKeyedActorsChecks
         mover.Leave("tenant", "domain", "counter", "B");
         var local = writer.Activate(key);
         Require(local.Snapshot.State is [2] && local.Inbox.Count == 0 && local.Outbox.Count == 0, "settled once");
+
+        var high = new AttoDurableAddressV1("tenant", "domain", "shrink", "high");
+        var orphan = writer.Share("tenant", "domain", "shrink", "C", 2, TimeSpan.FromMilliseconds(1), [])
+            .Claims.Single(c => c.Shard == 1);
+        Require(writer.Bootstrap(high, "counter", [0]), "provision before resizing");
+        var before = writer.Activate(high, orphan);
+        Require(writer.Enqueue(high, new("late", [1])), "input before resizing");
+        Thread.Sleep(20);
+        var sole = mover.Share("tenant", "domain", "shrink", "D", 1, lease, []).Claims.Single();
+        Require(!writer.Holds("tenant", "domain", "shrink", orphan), "retired shard");
+        Refused<InvalidOperationException>(() => writer.Commit(high, before.Epoch, "late", new("counter", 1, [1]), []),
+            "obsolete shard after resize");
+        var recovered = mover.Activate(high, sole);
+        Require(recovered.Snapshot.Version == 0 && recovered.Inbox is [{ Id: "late" }], "recover resized key");
+        mover.Leave("tenant", "domain", "shrink", "D");
+        var grown = writer.Share("tenant", "domain", "shrink", "C", 2, lease, []).Claims;
+        Require(grown.Any(c => c.Shard == 1 && c.Epoch > orphan.Epoch), "regrown shard has a later epoch");
     }
 
     private static void StateAndUnreadMessagesSurviveARestart()

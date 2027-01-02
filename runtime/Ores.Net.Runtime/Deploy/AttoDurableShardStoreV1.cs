@@ -74,6 +74,9 @@ public sealed unsafe partial class AttoSqliteActorStoreV1 : IAttoDurableShardSto
         object[] type = [tenant, domain, actorType];
         // A lease that ends later than it can was made before the clock was set back.
         Change($"DELETE FROM durable_processes WHERE {Type} AND (until_ms<=?4 OR until_ms>?4+lease_ms)", [.. type, now]);
+        // Keep epoch rows, but retire even the shards outside a smaller new layout.
+        Change($"UPDATE durable_shards SET owner='' WHERE {Type} AND owner<>'' "
+            + $"AND owner NOT IN (SELECT process FROM durable_processes WHERE {Type})", type);
         Change("INSERT OR REPLACE INTO durable_processes (tenant,workflow,run,process,shards,until_ms,lease_ms) VALUES (?1,?2,?3,?4,?5,?6,?7)",
             [.. type, process, (long)shards, now + time, time]);
         var live = Query($"SELECT process,shards FROM durable_processes WHERE {Type} ORDER BY process", type, row => (Name: row.Text(0), Shards: row.Int(1)));
