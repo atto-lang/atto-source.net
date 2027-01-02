@@ -29,7 +29,7 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED"
           test "$(git hash-object compiler/Atto.Cil.Compiler/CheckedI32Compiler.cs)" = 0f83081036837ef6dba9e1abd9332cdb39fa61d0
-          test "$(git hash-object compiler/Atto.Cil.Compiler/Program.cs)" = 2b5bb16354aa96b1314435ff0bb5224a29572543
+          test "$(git hash-object compiler/Atto.Cil.Compiler/Program.cs)" = 6732c5ae2377afb5cb3fa160fecbd202570ecbec
           test "$(git hash-object verification/GuardedI32Cil/scale-matrix.mjs)" = 6eb70f1472d4129c0c02ce0574e66e6ab959e858
           sudo apt-get update -qq
           sudo apt-get install -y clang zlib1g-dev
