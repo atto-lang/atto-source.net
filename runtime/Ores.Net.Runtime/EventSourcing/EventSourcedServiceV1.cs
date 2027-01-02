@@ -48,7 +48,8 @@ public sealed class EventSourcedServiceV1 : IAsyncDisposable
         }
         _ = runtime.ObserveTermination(_storage).ContinueWith(_ => Stopped(), CancellationToken.None,
             TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
-        _renewing = store.OnNodes ? Task.Run(RenewAsync) : Task.CompletedTask;
+        // It returns at its first await, so this does not wait.
+        _renewing = store.OnNodes ? RenewAsync() : Task.CompletedTask;
     }
 
     /// <summary>The native library knows when a lease needs it, and does nothing before.</summary>

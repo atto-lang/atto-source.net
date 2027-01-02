@@ -151,6 +151,12 @@ if (args.Length == 2 && args[0] == "--frozen-cil-cache-guests")
     return;
 }
 
+if (args is ["--reserved-names"])
+{
+    OwnedNominalReservedNameTests.Run();
+    return;
+}
+
 if (args.Length == 1 && args[0] == "--protocol-actors")
 {
     OwnedNominalProtocolTests.Run();
@@ -1906,6 +1912,7 @@ SuiteLedger.Run("OwnedNominalControlMoveTests.Run", () => OwnedNominalControlMov
 SuiteLedger.Run("OwnedNominalLocalAuthorityTests.Run", () => OwnedNominalLocalAuthorityTests.Run());
 SuiteLedger.Run("OwnedNominalInterfaceTests.Run", () => OwnedNominalInterfaceTests.Run());
 SuiteLedger.Run("OwnedNominalParameterOrderTests.Run", () => OwnedNominalParameterOrderTests.Run());
+SuiteLedger.Run("OwnedNominalReservedNameTests.Run", () => OwnedNominalReservedNameTests.Run());
 SuiteLedger.Run("OwnedNominalGenericTests.Run", () => OwnedNominalGenericTests.Run());
 SuiteLedger.Run("OwnedNominalPairTests.Run", () => OwnedNominalPairTests.Run());
 SuiteLedger.Run("OwnedNominalInvertedTests.Run", () => OwnedNominalInvertedTests.Run());
