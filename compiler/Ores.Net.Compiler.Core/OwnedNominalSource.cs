@@ -2074,7 +2074,8 @@ public static partial class OresStructuredParser
             Line(1, "{");
             if (MayRecurse(declaration))
                 Line(2, "System.Runtime.CompilerServices.RuntimeHelpers.EnsureSufficientExecutionStack();");
-            CountLine(2, 'f', index);
+            int firstToken = index;
+            CountCall(firstToken);
             int scopeOutput = output.Length;
             startsTasks = false;
             bool returns;
@@ -2122,6 +2123,7 @@ public static partial class OresStructuredParser
                     main: declaration is { Name: "main", Owner: null, ActorKey: null } && declaration.Unit == entryScope.Unit.Identity);
                 output.Insert(scopeOutput, before).Append(after);
             }
+            CountReturn(firstToken);
             Line(1, "}");
             CompleteSavedAwaits(bodyOutput);
             if (!returns) borrowObserver?.Return(ActiveLocalLoans, Current.Offset);
