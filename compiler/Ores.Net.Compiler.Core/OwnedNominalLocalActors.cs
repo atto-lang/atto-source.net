@@ -374,10 +374,23 @@ public static partial class OresStructuredParser
         }
 
         private bool IsLocalActorNativeType(NominalType type) => type.ActorReference || type == RequestErrorType ||
-            type == SendAckType || type == SendErrorType || type.Future || InLocalActor && (type == ActorSelf || type.Name == "ActorMail");
+            type == WatchType || type == SendAckType || type == SendErrorType || type.Future || InLocalActor && (type == ActorSelf || type.Name == "ActorMail");
 
         private Value LocalActorMember(Value receiver, string member)
         {
+            if (receiver.Type == WatchType)
+            {
+                WatchArguments();
+                return member switch
+                {
+                    "get_done" => new Value(new NominalType("Future", Void), Access.Owned, receiver.Code + ".GetDone()"),
+                    "unwatch" => new Value(Bool, Access.Value, receiver.Code + ".Unwatch()"),
+                    "logical_id" => new Value(Int, Access.Value, receiver.Code + ".LogicalId"),
+                    "incarnation" => new Value(Int, Access.Value, receiver.Code + ".Incarnation"),
+                    "reason" => new Value(Int, Access.Value, receiver.Code + ".Reason()"),
+                    _ => throw Error("ACTOR", "E_ACTOR_WATCH: unknown watch operation")
+                };
+            }
             if (receiver.Type.ActorReference)
             {
                 LocalActor actor = localActors[receiver.Type.Name["ActorRef:".Length..]];

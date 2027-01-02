@@ -285,7 +285,7 @@ public static partial class OresStructuredParser
             internal bool Callable => Function || Sendable;
             internal bool Scalar => Argument is null && Name is "int" or "double" or "bool" or "String";
             internal bool Void => Name == "void" && Argument is null;
-            internal bool Copy => Scalar || ActorReference || Enum || Name.StartsWith(CasePrefix, StringComparison.Ordinal) || Targets || Name == "DeliveryReport" || Channel || Sendable || Tuple && Argument!.Scalar ||
+            internal bool Copy => Scalar || Name == "$ActorWatch" || ActorReference || Enum || Name.StartsWith(CasePrefix, StringComparison.Ordinal) || Targets || Name == "DeliveryReport" || Channel || Sendable || Tuple && Argument!.Scalar ||
                 Product && Elements.All(element => element.Copy);
             internal bool Owned => !Copy && !Void;
         }
@@ -598,6 +598,7 @@ public static partial class OresStructuredParser
             _ when IsErrorClass(type) => "Ores.Net.Runtime.GuestError",
             { Name: "IoError", Argument: null } => "Ores.Net.Runtime.Http.SourceIoError",
             { Name: "RequestError" } => "SourceRequestError",
+            { Name: "$ActorWatch" } => "SourceMailActorRef.ActorWatch",
             { Name: "$SendAck" } => "SourceSendAck",
             { Name: "$SendError" } => "SourceSendError",
             { Name: var name } when name.StartsWith("ActorRef:", StringComparison.Ordinal) =>

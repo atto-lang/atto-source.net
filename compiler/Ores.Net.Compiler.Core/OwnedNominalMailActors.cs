@@ -479,8 +479,23 @@ public static partial class OresStructuredParser
                 : new Value(reference, Access.Value, code);
         }
 
+        private static readonly NominalType WatchType = new("$ActorWatch");
+        private void WatchArguments()
+        {
+            if (inStateGuard) throw Error("EFFECT", "watch operation inside a state guard");
+            Expect("(");
+            if (!Take(")")) throw Error("ACTOR", "E_ACTOR_WATCH: expected no arguments");
+            evaluatedEffects++;
+        }
+
         private Value MailActorReferenceMember(Value receiver, LocalActor actor, string member)
         {
+            if (member is "watch" or "logical_id" or "incarnation")
+            {
+                WatchArguments();
+                if (member == "watch") return new Value(WatchType, Access.Value, receiver.Code + ".Watch()");
+                return new Value(Int, Access.Value, receiver.Code + (member == "logical_id" ? ".Id" : ".Incarnation"));
+            }
             if (member is "get_ready" or "get_done")
             {
                 Expect("("); Expect(")");
