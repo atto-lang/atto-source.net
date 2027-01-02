@@ -136,6 +136,7 @@ public static partial class OresStructuredParser
                     while (all[header].Text is not (";" or "")) header++;
                     if (all[header].Text.Length != 0) header++;
                 }
+                WriteConstantsWithEquals(all, header);
                 all = JoinModulePaths(all, header, unit.Imports.Where(import => import.Import.Kind == "module")
                     .Select(import => import.Import.Binding), plainNames: false);
                 all = QualifyImportedTypes(all, header, unit.Imports);
@@ -143,12 +144,21 @@ public static partial class OresStructuredParser
                 GroupFunctionMethods(all);
                 var modules = new List<(string Name, int Start, int End)>();
                 int at = header;
-                while (unit.Entry && ModuleEnd(all, at, out string name) is int end)
-                {
-                    modules.Add((name, at, end));
-                    at = end;
-                }
-                if (modules.Count == 0 || all[at].Text.Length == 0 && modules.Count == 1)
+                // Constants may stand before and between the modules. They belong to the file.
+                var constants = new List<Token>();
+                while (unit.Entry)
+                    if (ConstantEnd(all, at) is int after)
+                    {
+                        constants.AddRange(all[at..after]);
+                        at = after;
+                    }
+                    else if (ModuleEnd(all, at, out string name) is int end)
+                    {
+                        modules.Add((name, at, end));
+                        at = end;
+                    }
+                    else break;
+                if (modules.Count == 0 || all[at].Text.Length == 0 && modules.Count == 1 && constants.Count == 0)
                 {
                     scopes.Add(new SourceScope(unit, scopes.Count, all));
                     continue;
@@ -160,7 +170,7 @@ public static partial class OresStructuredParser
                         scopes.Count, [.. all[..header], .. all[start..end], all[^1]]));
                     scopes.Add(file[^1]);
                 }
-                file.Add(new SourceScope(unit, scopes.Count, [.. all[..header], .. all[at..]]));
+                file.Add(new SourceScope(unit, scopes.Count, [.. all[..header], .. constants, .. all[at..]]));
                 scopes.Add(file[^1]);
                 foreach (SourceScope scope in file)
                     for (int module = 0; module < modules.Count; module++)
@@ -390,6 +400,8 @@ public static partial class OresStructuredParser
             // Synthetic iteration and temporary call loans have no lexical
             // borrower. Their authority cannot expire via local liveness.
             internal Binding? Borrower { get; set; }
+            /// <summary>An arm of a match reads the value through it.</summary>
+            internal bool Arm { get; init; }
             internal bool Active => Borrower?.Live != false;
         }
 
@@ -409,7 +421,12 @@ public static partial class OresStructuredParser
         private readonly List<CallTemporary> callTemporaries = [];
         private readonly List<Loan> localLoans = [];
         private IEnumerable<Loan> ActiveLocalLoans => localLoans.Where(loan => loan.Active).Concat(ArrowLoans);
-        private bool HasActiveLocalLoans => ActiveLocalLoans.Any(loan => !hiddenLoans.Contains(loan));
+        private bool HasActiveLocalLoans => ActiveLocalLoans.Any(loan => !hiddenLoans.Contains(loan) && !WaitsWithFrame(loan));
+
+        // A function can wait inside an arm that reads one of its own locals. The
+        // local waits with it, and the loan still keeps it from being changed or moved.
+        private static bool WaitsWithFrame(Loan loan) => loan is { Arm: true, Mutable: false } &&
+            (loan.Root.Owns || loan.Root.Loan is { } outer && WaitsWithFrame(outer));
         private bool HasCallLoans => callLoans.Any(loan => !hiddenLoans.Contains(loan));
         private int nonRetiringFlowDepth;
         private readonly List<LoopFlow> loops = [];
@@ -800,6 +817,11 @@ public static partial class OresStructuredParser
                 if (Current.Text == "<" && GenericEnumType(named) != type)
                     throw Error("TYPE", "initializer names another enum");
                 return EnumLiteral(declared, constant: true).Code;
+            }
+            if (type.Scalar && ConstantAhead(out int length) is { } constant)
+            {
+                Value known = UseConstant(constant, length);
+                return known.Type == type ? known.Code : throw Error("TYPE", $"{constant.Name} has another type than the field");
             }
             if (type.Option && Take("None")) return $"{TypeCode(type)}.None()";
             if (type.Option && Take("Some"))
@@ -1231,6 +1253,7 @@ public static partial class OresStructuredParser
         private void ReadDeclarations(bool allowLibrary)
         {
             DiscoverAliases();
+            DiscoverConstants();
             DiscoverTemplates();
             // An enum can hold references to actors.
             DiscoverMailActors();
@@ -1266,7 +1289,10 @@ public static partial class OresStructuredParser
                 }
                 while (Current.Text.Length != 0 && (!module || Current.Text != "end"))
                 {
+                    if (Current.Text == "internal" && ConstantEnd(tokens, index) is not null) index++;
                     bool isPublic = Take("pub");
+                    if (Current.Text is "let" or "val" or "var")
+                        throw ConstantError($"E_GLOBAL_MUTABLE: a file or module has only constants; write `define const` instead of `{Current.Text}`");
                     if (AtAlias(index, "=")) SkipAlias();
                     else if (AtExtension()) ReadExtension(isPublic);
                     else if (!isPublic && Take("impl")) SkipImplementation();
@@ -1282,6 +1308,7 @@ public static partial class OresStructuredParser
                         if (!isPublic) isPublic = Take("pub");
                         if (AtEnumDeclaration(index)) { SkipEnumDeclaration(); continue; }
                         if (AtAlias(index, "as")) { SkipAlias(); continue; }
+                        if (Current.Text == "const") { SkipConstant(); continue; }
                         if (Current.Text is "actor" or "isolated" or "shared" or "serial" or "unary" or "durable" or "persistent")
                         {
                             if (IsMailActorDeclaration(index, out _)) ReadMailActor(isPublic);
@@ -1343,12 +1370,18 @@ public static partial class OresStructuredParser
                             throw Error("VISIBILITY", $"{ImportRefusal(target, exported, "fnc")}: import does not select a public function {exported}");
                     }
                     else if (import.Kind == "extension") continue;
+                    else if (import.Kind == "const")
+                    {
+                        if (ConstantOf(target, exported) is null)
+                            throw Error("VISIBILITY", $"{ImportRefusal(target, exported, "const")}: import does not select a constant {exported}");
+                    }
                     else if (!import.SelectsType)
                         throw Error("IMPORT", "unsupported nominal import selector " + import.Kind);
                     else if (!HasPublicType(import.Kind, target.Canonical(exported)))
                         throw Error("VISIBILITY", $"{ImportRefusal(target, exported, import.Kind)}: import does not select a public {import.Kind} {exported}");
                 }
             }
+            CheckConstants();
             foreach (var (name, template) in templates)
                 if (template.Kind != TemplateKind.Function && (classes.ContainsKey(name) || enums.ContainsKey(name)))
                     throw Error("DUPLICATE", "type name " + PlainName(name));
@@ -2857,6 +2890,7 @@ public static partial class OresStructuredParser
         private string Assignment(bool set)
         {
             borrowObserver?.Unavailable("assignment ownership graph requires explicit reinitialization");
+            RefuseConstantTarget();
             int placeStart = index;
             Value place;
             parsingAssignmentTarget = true;
@@ -3555,6 +3589,8 @@ public static partial class OresStructuredParser
                     method.MutableReceiver);
             }
             if (AtPairFactory) return PairFactory();
+            if (ConstantAhead(out int length) is { } constant) return UseConstant(constant, length);
+            if (AtReadEnvironment()) return ReadEnvironmentCall();
             string identifier = QualifierOrName();
             if (Current.Text == "{" && !scopes.Any(scope => scope.ContainsKey(identifier)) && classes.ContainsKey(currentScope.Canonical(identifier)))
                 return StructLiteral(currentScope.Canonical(identifier));
@@ -3673,7 +3709,7 @@ public static partial class OresStructuredParser
                 }
                 return new Value(Void, Access.Value, OutputAwait($"SourceHttpEnvironment.PrintAsync({formatted}, {mail})", mail));
             }
-            if (currentScope.Imports.TryGetValue(identifier, out ResolvedSourceImport? imported) &&
+            if (currentScope.Imports.TryGetValue(identifier, out ResolvedSourceImport? imported) && imported.Import.Kind != "const" &&
                 !(currentScope.SiblingModules.Contains(identifier) && scopes.Any(names => names.ContainsKey(identifier))))
             {
                 if (IsStreamModule(imported.TargetIdentity))

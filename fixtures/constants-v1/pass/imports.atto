@@ -1,0 +1,12 @@
+// Constants of another file, by name and through the file's name.
+import const most, title as heading from "./parts/limits.atto";
+import namespace limits from "./parts/limits.atto";
+define const int next = limits.most + 1;
+define const int next_but_one = next + most - 19;
+fnc half<T>(T value): double { return most / 40; }
+pub fnc main(): int {
+  if most != 20 || limits.most != 20 || next != 21 || next_but_one != 22 do return 1; fi
+  if heading != "limits" || limits.title.length != 6 || limits.size() != 5 do return 2; fi
+  if half<bool>(true) != 0.5 do return 3; fi
+  return next * 2;
+}

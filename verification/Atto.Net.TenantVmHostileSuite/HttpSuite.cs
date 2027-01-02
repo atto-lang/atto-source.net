@@ -115,7 +115,7 @@ internal sealed class HttpSuite : IDisposable
         public string Relay(string from)
         {
             string to = Suite._server.At("/seen/" + Name);
-            byte[] message = Suite._types.Message(HttpSuite.Relayer, $$"""{"from": "{{from}}", "to": "{{to}}"}""");
+            byte[] message = Suite._types.Message(HttpSuite.Relayer, $$"""{"source": "{{from}}", "to": "{{to}}"}""");
             Same(Relayer.Call(message, [], out _), TenantVMStatus.Ok);
             Same(Vm.WaitIdle(TimeSpan.FromSeconds(20)), true, "idle");
             return Suite._server.Seen.TryRemove(Name, out string? got) ? got : "-";

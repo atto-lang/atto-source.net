@@ -37,6 +37,14 @@ public static class SourceProcessLaunch
         { throw GuestResults.Throw(new GuestError("ValueError", "invalid environment variable name")); }
     }
 
+    /// <summary>std.env.read_env, which never fails: the text is empty when the variable is not
+    /// set or was not granted, and when no variable can have the name.</summary>
+    public static string ReadConstant(string name)
+    {
+        try { return EnvironmentValues.Value.Get(name).Value ?? ""; }
+        catch (Exception refused) when (refused is UnauthorizedAccessException or ArgumentException) { return ""; }
+    }
+
     public static bool HasEnvironment(string name) => ReadEnvironment(name) is not null;
 
     public static long ArgumentCount => Policy.Value.Arguments.LongLength;
