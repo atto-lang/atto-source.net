@@ -3343,7 +3343,7 @@ public static partial class OresStructuredParser
                 if (operand.MoveCode is { } move)
                 {
                     if (binding is not null && StateArrayPlace(binding, operand))
-                        throw Error("OWNERSHIP", "an array cannot be moved out of actor state; change it in place, or put another one there");
+                        throw Error("OWNERSHIP", "an array or object cannot be moved out of actor state; change it in place, or put another one there");
                     borrowObserver?.Unavailable("partial move requires the projected ownership graph");
                     if (binding is null || !(binding.Owns || binding == selfBinding || inStateGuard && binding.Writable || (InMailActor || InStageActor && !inStateGuard) && binding.Type.Name == "ActorMail" && operand.Path == ".value"))
                         throw Error("OWNERSHIP", "projection move requires its live owner or exclusive state place");
@@ -3399,8 +3399,10 @@ public static partial class OresStructuredParser
             if (Current.Text is "copy!" or "copy!!")
             {
                 borrowObserver?.Unavailable("explicit copy requires a typed copy result event");
+                bool deep = Current.Text == "copy!!";
                 index++;
                 Value operand = Prefix();
+                if (CopiedStateObject(operand, deep) is { } copied) return copied;
                 if (!operand.Type.Copy)
                     throw Error("COPY", "copy requires a verified Copy trait; Shared uses share!");
                 EnsureReadable(operand);
@@ -4008,7 +4010,7 @@ public static partial class OresStructuredParser
                 if (method!.Constructor && receiver.Binding == selfBinding && receiver.Path.Length == 0 &&
                     !initializingField && !initializedFields.Contains(member))
                     throw Error("INIT", "field read before initialization: " + member);
-                if (owner.NativeState && field.Type.Option && !parsingAssignmentTarget)
+                if ((owner.NativeState && field.Type.Option || owner.StoredState && ClassName(field.Type)) && !parsingAssignmentTarget)
                 {
                     EnsureReadable(receiver);
                     receiver = new Value(field.Type, Access.Owned, code + FieldIdentifier(member), Writable: true);
