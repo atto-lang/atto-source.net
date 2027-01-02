@@ -187,6 +187,16 @@ internal static partial class AttoDurableKeyedActorsChecks
         var local = writer.Activate(key);
         Require(local.Snapshot.State is [2] && local.Inbox.Count == 0 && local.Outbox.Count == 0, "settled once");
 
+        // A process that renews too late keeps its shard when nobody took it, so its work goes on.
+        var kept = new AttoDurableAddressV1("tenant", "domain", "late", "k");
+        var held = writer.Share("tenant", "domain", "late", "E", 1, TimeSpan.FromMilliseconds(1), []).Claims.Single();
+        Require(writer.Bootstrap(kept, "counter", [0]), "provision before a late renewal");
+        var running = writer.Activate(kept, held);
+        Require(writer.Enqueue(kept, new("one", [1])), "input before a late renewal");
+        Thread.Sleep(20);
+        Equal(held, writer.Share("tenant", "domain", "late", "E", 1, lease, []).Claims.Single(), "a late renewal");
+        writer.Commit(kept, running.Epoch, "one", new("counter", 1, [1]), []);
+
         var high = new AttoDurableAddressV1("tenant", "domain", "shrink", "high");
         var orphan = writer.Share("tenant", "domain", "shrink", "C", 2, TimeSpan.FromMilliseconds(1), [])
             .Claims.Single(c => c.Shard == 1);

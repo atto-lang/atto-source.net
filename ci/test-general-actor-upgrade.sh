@@ -3,6 +3,7 @@
 # verification/fixtures/general-actor-upgrade-v1 and switch live actors between them.
 # Uses the real atto-deploy if ATTO_DEPLOY names it. If ATTO_DEPLOY_CRASH names atto-deploy-crash, every
 # moment at which the process or the power can fail while the store is written is tested as well.
+# If ATTO_COMMON_SOURCE names a checkout of atto-common-source, its list of edits is tested too.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 work="${1:-$(mktemp -d)}"
@@ -12,6 +13,10 @@ dotnet build compiler/Ores.Net.Compiler -c Release -o "$work/compiler" --nologo 
 dotnet build verification/Ores.Net.ActorUpgradeProbe -c Release -o "$work/probe" --nologo -v q
 dotnet build verification/Ores.Net.ActorCodeProbe -c Release -o "$work/code" --nologo -v q
 dotnet "$work/code/Ores.Net.ActorCodeProbe.dll" $fixtures/web.atto
+# The edits that every compiler must answer in the same way.
+if [[ -n "${ATTO_COMMON_SOURCE:-}" ]]; then
+  ATTO_ACTOR_CODE="dotnet $work/compiler/oresnet.dll print-actor-code-v1" node --test "$ATTO_COMMON_SOURCE/tests/actor-code-vectors.test.mjs"
+fi
 
 build() { # NAME FIXTURE [SED...]
   local name=$1 source=$fixtures/$2.atto expression

@@ -82,6 +82,27 @@ var reply = await account.SubmitAsync("operation-1", new Command.Deposit { amoun
   service before the runtime. If the runtime ends first, every command still gets an answer,
   but it can be `OutcomeUnknown`.
 
+### Several actors together
+
+A transfer changes two accounts. `CommitAsync` stores both changes or none, also if the
+program crashes:
+
+```csharp
+var reply = await service.CommitAsync("transfer-17",
+    ada.Command(new Command.Withdraw { amount = 5 }),
+    bob.Command(new Command.Deposit { amount = 5 }));
+```
+
+- If one actor says no, none changes. The reply is `Refused`, `reply.Part` is the number of the
+  first command that was refused, and `reply.Detail` is the reason. `reply.Replies` has the
+  reason of each actor. A refusal is stored and final.
+- To retry, use the same operation ID with the same actors and commands, in any order.
+- The transaction waits in the queue of each actor. Until the reply, these actors take no other
+  command. If one of the queues is full, the transaction gets `Unavailable` and waits in none.
+- After `OutcomeUnknown`, all of the actors are stopped. Open them again and retry.
+- The actors can have different types. There are at most 64, and all of them belong to this
+  service. The actors of `Open`, without a service, have no transactions.
+
 ## On several computers
 
 The actors can also live on the nodes of
@@ -130,7 +151,7 @@ wrote. If another one wrote it, the owner computes the state again from the even
 ## Limits
 
 - Actors written in AttoLang cannot call these actors yet. Only C# can.
-- Transactions of several actors work only in C++ programs.
+- Actors in different files, or in different groups of computers, cannot change together.
 - Linux and macOS only. Build everything on the same system and processor type.
 
 ## Tests
@@ -147,7 +168,7 @@ actors from this compiler. `LLVM` is a checkout of the commit in
 |---|---|
 | `host` | stored bytes, kills, replaced owners and damaged files, in .NET programs |
 | `native` | the same, in .NET programs that were compiled ahead of time |
-| `async`, `async-native` | the service that does not block: order, full queues, owners, effects, shutdown, kills |
+| `async`, `async-native` | the service that does not block: order, full queues, owners, effects, transactions, shutdown, kills |
 | `nodes`, `nodes-native` | that service on five nodes: kills of owners and nodes, and frozen owners |
 | `async-power` | power cuts of a simulated disk under that service (Linux, root) |
 | `storage` | the same as `host`, in C++ programs |

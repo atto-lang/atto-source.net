@@ -4,11 +4,11 @@ pub fnc main(): int {
     loop {
         do switch n over
             case 0, 1, 7, 31, 63, 64, 95, 99:
-                total = total + 1;
+                set total <- total + 1;
             case n < 50:
-                total = total + 2;
+                set total <- total + 2;
             default:
-                total = total + 3;
+                set total <- total + 3;
         end;
         set n <- n + 1;
         if n eq 100 { break; } fi
