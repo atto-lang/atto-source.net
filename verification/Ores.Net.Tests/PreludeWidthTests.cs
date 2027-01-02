@@ -4,7 +4,7 @@ using System.Text.RegularExpressions;
 using Ores.Net.Compiler;
 
 /// <summary>int, i64 and int64 are one type with no import; i32 and int32 share checked local arithmetic.
-/// Other sized names and unverified ABIs remain reserved.</summary>
+/// Checked helper parameters and results use the existing i64 ABI carrier.</summary>
 internal static class PreludeWidthTests
 {
     private static readonly string[] Same = ["int", "i64", "int64"];
@@ -58,8 +58,21 @@ internal static class PreludeWidthTests
             }
             else
                 Deny($"{Keep}fnc main(): int {{ val {name} n = 42; return keep(42); }}", expected);
-            Deny($"fnc id({name} n): int {{ return 42; }} fnc main(): int {{ return 42; }}", expected);
-            Deny($"fnc id(): {name} {{ return 42; }} fnc main(): int {{ return 42; }}", expected);
+            if (canonical == "i32")
+            {
+                Check($"fnc step(i32 x): {name} {{ return x + 1; }} fnc main(): int {{ val {name} n = 41; return step(n); }}");
+                Check($"fnc step(x: {name}): i32 {{ return x * 2; }} fnc main(): int {{ return step(21); }}");
+                Deny($"fnc f(x: {name}): int {{return x;}} fnc main():int {{return f(2147483648);}}", "E_I32_RANGE");
+                Deny($"fnc f(): {name} {{return -2147483649;}} fnc main():int {{return f();}}", "E_I32_RANGE");
+                DenyAny($"fnc f(int x): {name} {{return x;}} fnc main():int {{return f(1);}}");
+                if (Execute($"fnc f({name} x): i32 {{return x;}} fnc main():int {{return f(2147483647) + 1;}}") is not OverflowException)
+                    throw new Exception("int32 result lost its width");
+            }
+            else
+            {
+                Deny($"fnc id({name} n): int {{ return 42; }} fnc main(): int {{ return 42; }}", expected);
+                Deny($"fnc id(): {name} {{ return 42; }} fnc main(): int {{ return 42; }}", expected);
+            }
             Deny($"{Keep}fnc main(): int {{ val int {name} = 42; return keep(42); }}", expected);
         }
 

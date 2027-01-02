@@ -59,10 +59,16 @@ public sealed record StructuredDotnetMathAbs(int At, StructuredExpr Argument)
     : StructuredExpr(At, IrValueType.I64);
 public sealed record StructuredDotnetMathBinary(int At, bool IsMin, StructuredExpr Left, StructuredExpr Right)
     : StructuredExpr(At, IrValueType.I64);
-public sealed record StructuredParameter(string Name, IrValueType Type);
+public sealed record StructuredParameter(string Name, IrValueType Type)
+{
+    internal bool I32 { get; init; }
+}
 public sealed record StructuredFunction(string Name,
     IReadOnlyList<StructuredParameter> Parameters, IrValueType ResultType,
-    StructuredExpr? ReturnValue, IReadOnlyList<StructuredStmt> Body);
+    StructuredExpr? ReturnValue, IReadOnlyList<StructuredStmt> Body)
+{
+    internal bool ReturnsI32 { get; init; }
+}
 public enum StructuredOperator { Add, Subtract, Multiply, EqualI64, LessThanI64, GreaterThanI64, NotEqualI64,
     LessThanOrEqualI64, GreaterThanOrEqualI64,
     EqualBool, NotEqualBool, LogicalAnd, LogicalOr, LogicalXor,
@@ -1663,6 +1669,7 @@ public static partial class OresStructuredParser
         private bool mayFillFile, declarationSeen;
         private string? dotnetAlias;
         private int index, statements, loopDepth;
+        private bool activeI32Result;
         private IrValueType activeReturnType = IrValueType.I64;
         // Only the scalar binding clause of an explicit -> Type :: body
         // admits comma as a statement boundary. Nested ordinary blocks do not.
@@ -2610,7 +2617,8 @@ public static partial class OresStructuredParser
                             nameFirst = Name();
                             Expect(":");
                         }
-                        IrValueType type = Type();
+                        bool parameterI32 = Take("i32");
+                        IrValueType type = parameterI32 ? IrValueType.I64 : Type();
                         if (type == IrValueType.FixedArrayI64)
                             throw Error("E_ARRAY_ABI_UNSUPPORTED: fixed array parameters need verified scalar layout ABI");
                         string parameter = nameFirst ?? Name();
@@ -2619,9 +2627,9 @@ public static partial class OresStructuredParser
                         if (rebind && type is not (IrValueType.I64 or IrValueType.Bool))
                             throw Error("PARAM_REBIND_UNSUPPORTED: only copied scalar formals are admitted");
                         if (!parameterTypes.TryAdd(parameter,
-                            new LocalBinding(type, rebind ? StructuredBindingKind.Let : StructuredBindingKind.Val, null)))
+                            new LocalBinding(type, rebind ? StructuredBindingKind.Let : StructuredBindingKind.Val, null, I32: parameterI32)))
                             throw Error("Duplicate typed helper parameter");
-                        parameters.Add(new StructuredParameter(parameter, type));
+                        parameters.Add(new StructuredParameter(parameter, type) { I32 = parameterI32 });
                     }
                     while (Take(","));
                 }
@@ -2630,6 +2638,7 @@ public static partial class OresStructuredParser
                     > OresCfgVerifier.MaxMethodParameters)
                     throw Error("E_OPTION_ABI_BUDGET: flattened parameters exceed the verified method slot limit");
                 bool arrowReturn = false;
+                bool resultI32 = false;
                 IrValueType resultType;
                 if (prefixResult is IrValueType prefix)
                 {
@@ -2643,15 +2652,20 @@ public static partial class OresStructuredParser
                     if (!arrowReturn) Expect(":");
                     if (Current.Text == "(")
                         throw Error("Tuple-v2 shorthand return requires typed tuple ownership/ABI lowering");
-                    resultType = Take("void") ? IrValueType.Void : Type();
+                    resultI32 = Take("i32");
+                    resultType = resultI32 ? IrValueType.I64 : Take("void") ? IrValueType.Void : Type();
                 }
+                if ((resultI32 || parameters.Any(p => p.I32)) &&
+                    (receiver is not null || trapped || linking is not null))
+                    throw Error("E_I32_ABI: unsupported receiver, trap or linked helper");
+                activeI32Result = resultI32;
                 if (resultType == IrValueType.FixedArrayI64)
                     throw Error("E_ARRAY_ABI_UNSUPPORTED: fixed array method results need verified scalar layout ABI");
                 if (name == "main" && receiver is null && entry && (outsideModule is null || mayFillFile && BodyEndsModuleAndFile()))
                 {
                     if (visible.ContainsKey(name)) throw Error("Entry main conflicts with an imported callable");
                     activeReturnType = IrValueType.I64;
-                    if (trapped || parameters.Count != 0 || resultType != IrValueType.I64)
+                    if (trapped || resultI32 || parameters.Count != 0 || resultType != IrValueType.I64)
                         throw new FormatException($"main must have signature ():int at offset {at}");
                     var (body, returns) = arrowReturn && Current.Text == "::"
                         ? CommaBody(0) : CallableBlock(prefixResult.HasValue);
@@ -2708,7 +2722,7 @@ public static partial class OresStructuredParser
                 string methodName = linking?.CanonicalName(emitted) ?? (frozenMethodPrefix + path);
                 var declaration = new StructuredFunction(methodName,
                     Array.AsReadOnly(parameters.ToArray()), resultType,
-                    inlineReturn, helperBody);
+                    inlineReturn, helperBody) { ReturnsI32 = resultI32 };
                 if (trapped) declaration = WrapTrappedCallable(declaration, at);
                 functions.Add(methodName, declaration);
                 visible[name] = declaration;
@@ -2773,7 +2787,7 @@ public static partial class OresStructuredParser
                     Require(returned, activeReturnType,
                         "Comma body explicit return does not match callable result type");
                     if (Current.Text != "end") Expect(";");
-                    body.Add(new StructuredReturn(returnAt, returned));
+                    body.Add(new StructuredReturn(returnAt, activeI32Result ? I32Operand(returned) : returned));
                     terminated = true;
                     if (Current.Text != "end") throw Error("Return must terminate comma body");
                     continue;
@@ -2797,7 +2811,7 @@ public static partial class OresStructuredParser
                 }
                 Require(expression, activeReturnType,
                     "Comma body result does not match callable result type");
-                body.Add(new StructuredReturn(at, expression));
+                body.Add(new StructuredReturn(at, activeI32Result ? I32Operand(expression) : expression));
                 terminated = true;
             }
             Expect("end");
@@ -3658,7 +3672,7 @@ public static partial class OresStructuredParser
                 Require(value, activeReturnType,
                     "Return value does not match function result type");
                 Expect(";");
-                return (new StructuredReturn(at, value), true);
+                return (new StructuredReturn(at, activeI32Result ? I32Operand(value) : value), true);
             }
             // An unqualified 'mut' is neither a declaration kind nor an
             // implicit 'const mut'. Keep this error distinct from syntax
@@ -3736,7 +3750,7 @@ public static partial class OresStructuredParser
             {
                 if (localReturn is not null)
                     throw Error("E_LOCAL_TRY_RETURN_UNSUPPORTED: try/catch return requires a lexical continuation");
-                if (activeReturnType != IrValueType.I64)
+                if (activeI32Result || activeReturnType != IrValueType.I64)
                     throw Error("Native Error catch v1 supports only int-returning functions");
                 Expect("{");
                 Expect("return");
@@ -4670,6 +4684,7 @@ public static partial class OresStructuredParser
             if (target.Parameters.Count != 1)
                 throw new FormatException(
                     $"E_VALUE_PIPE_ARITY: '{name}' must have exactly one typed parameter at offset {at}");
+            if (target.Parameters[0].I32) input = I32Operand(input);
             Require(input, target.Parameters[0].Type, "Value-pipeline stage input type mismatch");
             int height = Height(input) + 1;
             if (height > MaxDepth)
@@ -4677,7 +4692,7 @@ public static partial class OresStructuredParser
             var call = new StructuredCall(at, target.Name,
                 Array.AsReadOnly(new StructuredExpr[] { input }), target.ResultType);
             expressionHeights.Add(call, height);
-            return RequireValue(call);
+            return target.ReturnsI32 ? I32Result(call) : RequireValue(call);
         }
         private StructuredExpr Conditional(int depth)
         {
@@ -5529,8 +5544,9 @@ public static partial class OresStructuredParser
                 if (target is null&&!visible.TryGetValue(name, out target))
                     throw new FormatException(
                         $"Undefined, recursive or forward typed helper call at offset {offset}");
-                return TaggedPostfix(RequireValue(ReadArguments(target, offset, depth,
-                    scalarGeneric ? target.Parameters[0].Name : null)), depth);
+                var invocation = RequireValue(ReadArguments(target, offset, depth,
+                    scalarGeneric ? target.Parameters[0].Name : null));
+                return TaggedPostfix(target.ReturnsI32 ? I32Result(invocation) : invocation, depth);
             }
             var binding = Lookup(name, offset);
             if (binding.Kind == StructuredBindingKind.Const && binding.ConstantValue.HasValue)
@@ -5570,7 +5586,10 @@ public static partial class OresStructuredParser
             if (args.Count != target.Parameters.Count)
                 throw new FormatException($"Typed helper call arity mismatch at offset {offset}");
             for (int i = 0; i < args.Count; i++)
+            {
                 Require(args[i], target.Parameters[i].Type, "Typed helper argument type mismatch");
+                if (target.Parameters[i].I32) args[i] = I32Operand(args[i]);
+            }
             int height = 1;
             foreach (var arg in args) height = Math.Max(height, Height(arg) + 1);
             if (height > MaxDepth)
@@ -5586,6 +5605,7 @@ public static partial class OresStructuredParser
         // Do not admit local task/match exits or cleanup-bearing scopes here.
         private (StructuredStmt Statement, bool Returns) ConditionalScalarReturn(int depth, int at)
         {
+            if (activeI32Result) throw Error("E_I32_ABI: conditional return needs an explicit int32 value");
             if (localReturn is not null || inlineTaskDepth != 0 || guardFailureDepth != 0 ||
                 trapOperandDepth != 0 || lexicalDeferScope is not null)
                 throw Error("E_CONDITIONAL_RETURN_SCOPE_UNSUPPORTED");
