@@ -96,7 +96,8 @@ public static partial class OresStructuredParser
 
         private bool ReadMatchArms(Value outcome, int indentation)
         {
-            if (Matchable(outcome.Type)) return ReadEnumMatch(outcome, indentation);
+            if (Matchable(outcome.Type) || (outcome.Type.Option || outcome.Type.Result) && EnumOwns(outcome.Type) && HasInnerPattern())
+                return ReadEnumMatch(outcome, indentation);
             if (outcome.Type.Option || outcome.Type.Result) return ReadResultMatch(outcome, indentation);
             if (outcome.Type.Name != "TryWriteResult")
                 throw Error("MATCH", "channel probe match requires TryWriteResult");
