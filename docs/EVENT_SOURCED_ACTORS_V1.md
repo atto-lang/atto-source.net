@@ -195,6 +195,22 @@ README of atto-eventlog.rs explains both. Everything else stays the same, except
 - The service keeps its actors by itself. Without the service, call `store.Renew()` several
   times in each lease. An owner that is late loses its actors and gets `Stale`.
 
+The accounts can also be spread over several groups of nodes, as over [several files](#in-several-files):
+
+```csharp
+using var store = EventSourcedStoreV1.OpenSeveralNodes(["/etc/bank/1", "/etc/bank/2"]);
+```
+
+- The rules for files hold here too. All groups must have the same tenant, or the code is
+  `DIFFERENT_TENANTS`.
+- **Start the program once while all nodes of all groups are up.** Otherwise the code is
+  `JOURNAL_OUTDATED`. After that, most of the nodes in each group are enough.
+- A node cannot tell that its group is one of several. So never open one of the groups alone, or
+  an account can exist twice.
+- While one group does not answer, a command that needs it can take half a minute. Everything
+  else in this store waits for it, and the leases of the other groups can end. Then another
+  program can take their accounts.
+
 ## As an object file
 
 ```bash
@@ -233,7 +249,7 @@ actors from this compiler. `LLVM` is a checkout of the commit in
 | `host` | stored bytes, kills, replaced owners and damaged files, in .NET programs |
 | `native` | the same, in .NET programs that were compiled ahead of time |
 | `async`, `async-native` | the service that does not block: order, full queues, owners, effects, transactions, shutdown, kills |
-| `nodes`, `nodes-native` | that service on five nodes: kills of owners and nodes, and frozen owners |
+| `nodes`, `nodes-native` | that service on five nodes: kills of owners and nodes, and frozen owners. Also transfers between two groups of five nodes, while programs and nodes are killed |
 | `async-power` | power cuts of a simulated disk under that service (Linux, root) |
 | `storage` | the same as `host`, in C++ programs |
 | `syntax` | the same programs are accepted, and each one compiles, also its C# types |

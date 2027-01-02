@@ -66,7 +66,7 @@ public sealed class EventSourcedExceptionV1(string code) : Exception("event-sour
 }
 
 /// <summary>
-/// A journal in one or several SQLite files on a local disk, or on several computers. Its actors can work on
+/// A journal in one or several SQLite files on a local disk, or on one or several groups of computers. Its actors can work on
 /// different threads, but they wait for each other.
 /// </summary>
 public sealed class EventSourcedStoreV1 : IDisposable
@@ -87,7 +87,7 @@ public sealed class EventSourcedStoreV1 : IDisposable
         if (Handle.IsInvalid) throw new EventSourcedExceptionV1(Marshal.PtrToStringUTF8((nint)error)!);
     }
 
-    private EventSourcedStoreV1(EventSourcedNativeV1.Store handle, bool onNodes) => (Handle, OnNodes, Several) = (handle, onNodes, !onNodes);
+    private EventSourcedStoreV1(EventSourcedNativeV1.Store handle, bool onNodes, bool several) => (Handle, OnNodes, Several) = (handle, onNodes, several);
 
     /// <summary>
     /// Several files that are one store, for example on different disks. The name of an actor
@@ -101,14 +101,34 @@ public sealed class EventSourcedStoreV1 : IDisposable
     /// <param name="paths">At least two absolute paths. Files that do not exist are created.</param>
     /// <param name="tenant">Only actors of this tenant can be opened here.</param>
     /// <exception cref="EventSourcedExceptionV1">The files cannot be used. <c>JOURNAL_ORDER</c> means that they were in another order before, or that one of them was used alone.</exception>
-    public static unsafe EventSourcedStoreV1 OpenSeveral(IReadOnlyList<string> paths, string tenant)
+    public static EventSourcedStoreV1 OpenSeveral(IReadOnlyList<string> paths, string tenant)
     {
-        ArgumentNullException.ThrowIfNull(paths);
-        foreach (var path in paths) ArgumentNullException.ThrowIfNull(path, nameof(paths));
         ArgumentNullException.ThrowIfNull(tenant);
+        return Open(paths, tenant);
+    }
+
+    /// <summary>
+    /// Several groups of nodes that are one store. Each group is as in <see cref="OpenNodes"/>, and
+    /// the rules of <see cref="OpenSeveral"/> hold for them too. All groups have the same tenant.
+    ///
+    /// <para>Each group needs all of its nodes when it is opened as one of several for the first
+    /// time. After that, most of them are enough.</para>
+    ///
+    /// <para>While a group does not answer, a transaction or an opening that needs it can take
+    /// half a minute, and everything else in this store waits for it. The leases of the other groups
+    /// can end in that time, and then another program can take their actors.</para>
+    /// </summary>
+    /// <param name="directories">At least two, each with its own <c>journal.conf</c>.</param>
+    /// <exception cref="EventSourcedExceptionV1">As in <see cref="OpenNodes"/> and <see cref="OpenSeveral"/>. <c>DIFFERENT_TENANTS</c> means that the groups do not belong together, and <c>JOURNAL_OUTDATED</c> that a node is missing the first time.</exception>
+    public static EventSourcedStoreV1 OpenSeveralNodes(IReadOnlyList<string> directories) => Open(directories, null);
+
+    private static unsafe EventSourcedStoreV1 Open(IReadOnlyList<string> journals, string? tenant)
+    {
+        ArgumentNullException.ThrowIfNull(journals);
+        foreach (var journal in journals) ArgumentNullException.ThrowIfNull(journal, nameof(journals));
         var error = stackalloc byte[512];
-        var handle = EventSourcedNativeV1.OpenSeveral(paths, tenant, error);
-        return handle.IsInvalid ? throw new EventSourcedExceptionV1(Marshal.PtrToStringUTF8((nint)error)!) : new(handle, onNodes: false);
+        var handle = EventSourcedNativeV1.OpenSeveral(journals, tenant, error);
+        return handle.IsInvalid ? throw new EventSourcedExceptionV1(Marshal.PtrToStringUTF8((nint)error)!) : new(handle, onNodes: tenant is null, several: true);
     }
 
     /// <summary>
@@ -124,7 +144,7 @@ public sealed class EventSourcedStoreV1 : IDisposable
         var path = EventSourcedNativeV1.Name(directory);
         EventSourcedNativeV1.Store handle;
         fixed (byte* start = path) handle = EventSourcedNativeV1.OpenNodes(new(start, path.Length), error);
-        return handle.IsInvalid ? throw new EventSourcedExceptionV1(Marshal.PtrToStringUTF8((nint)error)!) : new(handle, onNodes: true);
+        return handle.IsInvalid ? throw new EventSourcedExceptionV1(Marshal.PtrToStringUTF8((nint)error)!) : new(handle, onNodes: true, several: false);
     }
 
     /// <summary>Whether owners have a lease here.</summary>
@@ -136,13 +156,13 @@ public sealed class EventSourcedStoreV1 : IDisposable
     /// </summary>
     public void Renew() => EventSourcedNativeV1.Renew(Handle);
 
-    /// <summary>Whether this is more than one file.</summary>
+    /// <summary>Whether this is more than one file or group.</summary>
     internal bool Several { get; }
 
     /// <summary>
-    /// Ends transactions between files that a program has left open, for example because it crashed.
+    /// Ends transactions between files or groups that a program has left open, for example because it crashed.
     /// Until then their actors wait, unless somebody opens them. One is ended when a second call
-    /// still finds it, so call it every few seconds. Blocks. One file needs no call.
+    /// still finds it, so call it every few seconds. Blocks. One file or group needs no call.
     /// </summary>
     /// <returns>For how many actors it did that.</returns>
     public long FinishOpen() => EventSourcedNativeV1.FinishOpen(Handle);
