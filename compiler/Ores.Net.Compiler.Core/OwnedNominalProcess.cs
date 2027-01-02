@@ -245,12 +245,15 @@ public static partial class OresStructuredParser
             var cases = new List<string>();
             var arms = new List<string>();
             var bodies = new List<(int Start, int Next, NominalType Payload)>();
+            var endpoints = new List<(int From, int To)>();
+            int selected = index;
             // Every endpoint is evaluated before any arm runs. Check them in
             // order against one state, then start each arm after all of them.
             while (Take("when"))
             {
                 if (cases.Count == 32) throw Error("LIMIT", "selection cases");
                 (string Code, NominalType Payload) endpoint;
+                int source = index + 1;
                 if (Take("readch")) endpoint = ReadSelectEndpoint();
                 else
                 {
@@ -262,6 +265,7 @@ public static partial class OresStructuredParser
                     endpoint = ($"SourceSelectCase.AwaitTask({ready.Code})", ready.Type.Argument!);
                 }
                 cases.Add(endpoint.Code);
+                endpoints.Add((source, index));
                 Expect(":");
                 int body = index;
                 SkipSelectArm(close);
@@ -281,14 +285,16 @@ public static partial class OresStructuredParser
                 if (!Take("val") && ReadType() != payload) throw Error("SELECT", "selection binder type differs from endpoint payload");
                 string binder = Name(); Expect("->");
                 scopes.Add(new Dictionary<string, Binding>(StringComparer.Ordinal));
+                int named = index - 2;
                 Binding line = Bind(binder, payload, owner: payload.Owned, mutable: false, writable: payload.Owned);
+                indexObserver?.Initialize(line, named, endpoints[arm].From, endpoints[arm].To, lends: false, part: true, written: false);
                 Value value = Expression(expected: result);
                 value = CheckArgument(value, result, result.Copy ? ParameterMode.Value : ParameterMode.ImplicitTake);
-                string selected = "__selection" + line.Code;
+                string chosen = "__selection" + line.Code;
                 string convert = payload == LineResultType
-                    ? $"GuestProcessIo.WrapLine((SourceLineOutcome){selected})"
-                    : $"({TypeCode(payload)}){selected}";
-                arms.Add($"{selected} => {{ {TypeCode(payload)} {line.Code} = {convert}; return {value.Code}; }}");
+                    ? $"GuestProcessIo.WrapLine((SourceLineOutcome){chosen})"
+                    : $"({TypeCode(payload)}){chosen}";
+                arms.Add($"{chosen} => {{ {TypeCode(payload)} {line.Code} = {convert}; return {value.Code}; }}");
                 LeaveScope();
                 var after = LiveBindings();
                 if (merged is null) merged = after;
@@ -300,6 +306,8 @@ public static partial class OresStructuredParser
                     throw Error("SYNTAX", "selection arm must be one expression");
             }
             index = afterSelection;
+            indexObserver?.Gap(IndexObserver.Selected);
+            indexObserver?.Commas(selected, index);
             if (merged is null) throw Error("SELECT", "selection requires at least one arm");
             Restore(merged);
             long site = ++nextSelectSite;

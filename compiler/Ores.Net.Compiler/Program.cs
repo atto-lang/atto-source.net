@@ -181,6 +181,36 @@ if (args.Length > 0 && args[0] == "--index-cfg-v1")
     }
 }
 
+// What the ordinary checker resolved in one source, for atto-index. Exit codes: 0 facts,
+// 1 a refused source whose facts say why, 2 a wrong command or no file.
+if (args.Length > 0 && args[0] == "--check")
+{
+    try
+    {
+        var options = new Dictionary<string, string>(StringComparer.Ordinal);
+        for (int at = 2; at + 1 < args.Length; at += 2)
+            if (args[at] is not ("--index" or "--index-unit" or "--compiler-git-sha") || !options.TryAdd(args[at], args[at + 1]))
+                throw new ArgumentException("unknown or repeated option " + args[at]);
+        if (args.Length < 2 || args.Length % 2 != 0 || Path.GetExtension(args[1]) != ".atto" ||
+            !options.TryGetValue("--index", out string? facts) || !options.TryGetValue("--index-unit", out string? logical))
+            throw new ArgumentException("usage: oresnet --check SOURCE.atto --index NEW_FILE --index-unit UNIT [--compiler-git-sha SHA]");
+        string? revision = options.GetValueOrDefault("--compiler-git-sha");
+        if (revision is not null && (revision.Length != 40 || !revision.All(char.IsAsciiHexDigitLower)))
+            throw new ArgumentException("--compiler-git-sha takes a full lowercase Git SHA");
+        string text = OresStructuredParser.NominalIndexFacts(args[1], logical, revision, out string? refusal);
+        using (var file = new FileStream(facts, FileMode.CreateNew, FileAccess.Write))
+            file.Write(System.Text.Encoding.UTF8.GetBytes(text));
+        if (refusal is null) return 0;
+        Console.Error.WriteLine("oresnet: " + refusal);
+        return 1;
+    }
+    catch (Exception ex) when (ex is FormatException or IOException or UnauthorizedAccessException or ArgumentException)
+    {
+        Console.Error.WriteLine("oresnet: " + ex.Message);
+        return 2;
+    }
+}
+
 if (args.Length > 0 && (args[0] == "--index-facts-v1" || args[0] == "--ssa-evidence-v1"))
 {
     try
