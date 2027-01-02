@@ -310,7 +310,7 @@ public static partial class OresStructuredParser
         }
 
         private string? supervisorName;
-        private readonly Dictionary<string, (int Arguments, int Limit, string Local)> supervisedChildren = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, (int Arguments, int Limit, bool Permanent, string Local)> supervisedChildren = new(StringComparer.Ordinal);
         private long supervisorWindow;
         private int supervisorStrategy;
 
@@ -375,11 +375,12 @@ public static partial class OresStructuredParser
                     Expect(")");
                 }
                 Expect(","); Expect("restart"); Expect(":"); Expect("#");
-                int allowed = Take("temporary") ? -1 : Take("transient") ? limit :
+                bool permanent = Take("permanent");
+                int allowed = permanent ? limit : Take("temporary") ? -1 : Take("transient") ? limit :
                     throw Error("ACTOR", "E_SUPERVISOR_CHILD: unsupported restart mode");
                 Expect(")"); Expect(";");
                 if (name == supervisorName || supervisedChildren.Count >= 256 ||
-                    !supervisedChildren.TryAdd(name, (start, allowed, $"__supervised_{supervisedChildren.Count}")))
+                    !supervisedChildren.TryAdd(name, (start, allowed, permanent, $"__supervised_{supervisedChildren.Count}")))
                     throw Error("ACTOR", "E_SUPERVISOR_CHILD: invalid or duplicate child");
             }
             Expect("end");
@@ -406,7 +407,7 @@ public static partial class OresStructuredParser
                 if (args.Length != 0) args += ", ";
                 int capacity = declaredMailboxes.GetValueOrDefault(actor.Key);
                 Line(2, $"var {spec.Local} = await SourceHttpEnvironment.ReadyAsync(NominalProgram.{SpawnIdentifier(actor.Key)}({args}supervised: true, mailboxCapacity: {capacity}));");
-                Line(2, $"{spec.Local}.ConfigureSupervision(__restartBudget, {spec.Limit}, {supervisorWindow}L);");
+                Line(2, $"{spec.Local}.ConfigureSupervision(__restartBudget, {spec.Limit}, {supervisorWindow}L, {(spec.Permanent ? "true" : "false")});");
             }
             index = restore;
         }

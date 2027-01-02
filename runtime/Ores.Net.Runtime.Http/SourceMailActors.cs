@@ -126,7 +126,7 @@ public sealed partial class SourceMailActorRef
     internal const int DataCapacity = 512, MaximumLiveReceives = 64, MaximumRestarts = 3, MaximumTasks = 128;
     private long _restartWindow = 10 * System.Diagnostics.Stopwatch.Frequency;
     private int _restartLimit = MaximumRestarts;
-    private bool _configured;
+    private bool _configured, _permanent, _restartOnExit;
 
     public sealed class RestartBudget(int strategy = 0)
     {
@@ -184,14 +184,15 @@ public sealed partial class SourceMailActorRef
         }
     }
 
-    public void ConfigureSupervision(RestartBudget budget, int limit, long windowMs)
+    public void ConfigureSupervision(RestartBudget budget, int limit, long windowMs, bool permanent = false)
     {
-        if (_configured || limit is < -1 or > 4096 || windowMs is < 1 or > 9223372036854L)
+        if (_configured || (permanent && limit < 0) || limit is < -1 or > 4096 || windowMs is < 1 or > 9223372036854L)
             throw new InvalidOperationException("invalid supervisor configuration");
         _restartWindow = checked((long)((decimal)windowMs * System.Diagnostics.Stopwatch.Frequency / 1000));
         _restartLimit = limit;
         budget.Register(this);
         _budget = budget;
+        _permanent = permanent;
         _configured = true;
     }
     private enum Token : byte { Start, Int, Bool, Object, Resume, Pump, Stop, Upgrade, Snapshot, Limit, SiblingRestart }
@@ -774,11 +775,16 @@ public sealed partial class SourceMailActorRef
 
     /// <summary>Graceful: closes admission, lets accepted messages finish, then
     /// runs tear_down on the actor's own turn.</summary>
-    public void Stop()
+    public void Stop() => RequestStop(false);
+    public void StopFromGuest() => RequestStop(true);
+
+    private void RequestStop(bool fromGuest)
     {
         lock (_gate)
         {
+            if (!fromGuest) _restartOnExit = false;
             if (_stopping || _ended) return;
+            _restartOnExit = fromGuest && _permanent;
             _stopping = true;
             RetireAlarms();
             if (_outstanding == 0) PostStopLocked();
@@ -1240,7 +1246,7 @@ public sealed partial class SourceMailActorRef
     private void BeginTearDown(ActorContext context)
     {
         if (_ended) return;
-        if (_behavior?.TearDown is not { } hook) { End(context); return; }
+        if (_behavior?.TearDown is not { } hook) { FinishExit(context); return; }
         lock (_gate)
         {
             _tearDownWaits = _interrupted && !_tearDownDue;
@@ -1250,7 +1256,27 @@ public sealed partial class SourceMailActorRef
         if (_tearDownWaits) return;
         if (_tearDownSkipped) { End(context); return; }
         var teardown = new SourceLocalActorContext(context);
-        BeginExclusive(context, teardown, () => hook(teardown), End);
+        BeginExclusive(context, teardown, () => hook(teardown), FinishExit);
+    }
+
+    private void FinishExit(ActorContext context)
+    {
+        bool retry;
+        lock (_gate) retry = _restartOnExit && !_interrupted && !_ended;
+        if (retry && _budget.Admit(this, _restartLimit, _restartWindow))
+        {
+            lock (_gate)
+            {
+                retry = _restartOnExit && !_interrupted && !_budget.IsFailed;
+                if (retry)
+                {
+                    _stopPosted = _stopRequested = _stopping = _restartOnExit = false;
+                    _tearDownDue = _tearDownSkipped = _tearDownWaits = false;
+                }
+            }
+            if (retry) { RestartBehavior(context); return; }
+        }
+        End(context);
     }
 
     private void BeginExclusive(ActorContext context, SourceLocalActorContext frameContext, Func<Task> body,
@@ -1473,6 +1499,11 @@ public sealed partial class SourceMailActorRef
         // The program ends meanwhile: tear_down runs on the state as it is.
         if (_interrupted) { Settle(abandoned); SchedulePump(); return; }
         _report("actor " + _name + " restarted after a failure: " + failure.Message);
+        RestartBehavior(context, abandoned);
+    }
+
+    private void RestartBehavior(ActorContext context, int abandoned = 0)
+    {
         SourceActorState? state = _behavior!.State;
         ReleaseFrames(context);
         _stored = state?.ExportCommitted(context);
@@ -1481,7 +1512,7 @@ public sealed partial class SourceMailActorRef
         lock (_gate) _incarnation = checked(_incarnation + 1);
         _behaviorTag = null;
         _restarted = true;
-        Settle(abandoned);
+        if (abandoned != 0) Settle(abandoned);
         Start(context);
     }
 

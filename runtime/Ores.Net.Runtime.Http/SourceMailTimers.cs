@@ -20,7 +20,7 @@ public sealed partial class SourceMailActorRef
     private static SourceMailActorRef TimerOwner() =>
         Current ?? throw new InvalidOperationException("Actor timer outside a receive");
 
-    public static void EndSelf() => TimerOwner().Stop();
+    public static void EndSelf() => TimerOwner().StopFromGuest();
 
     public static long ScheduleMail(string? name, long delay, object payload, bool periodic, bool idle)
     {

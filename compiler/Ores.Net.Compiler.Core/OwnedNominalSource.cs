@@ -2549,7 +2549,8 @@ public static partial class OresStructuredParser
                     Value actor = Expression();
                     if (!actor.Type.ActorReference) throw Error("ACTOR", "stop! requires a typed actor reference");
                     Expect(";");
-                    Line(indentation, actor.Code + ".Stop();");
+                    Line(indentation, actor.Code + (mailActorKeys.Contains(actor.Type.Name["ActorRef:".Length..])
+                        ? ".StopFromGuest();" : ".Stop();"));
                 }
                 else if (Take("try"))
                 {
