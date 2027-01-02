@@ -1,4 +1,5 @@
 using System.Runtime.CompilerServices;
+using System.Runtime.ExceptionServices;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
@@ -78,8 +79,8 @@ public interface IAttoDurableActorStoreV1
 /// <summary>
 /// <see cref="IAttoDurableActorStoreV1"/> in one SQLite file, with the tables
 /// and bytes of Java's SqliteDurableActorStore: either can continue an actor the
-/// other saved. Each operation is a <c>BEGIN IMMEDIATE</c> transaction, so
-/// owners in different processes that share the file are fenced from each other
+/// other saved. Each operation runs in a <c>BEGIN IMMEDIATE</c>
+/// transaction, which several that wait at once share, so owners in different processes that share the file are fenced from each other
 /// by the stored epoch.
 ///
 /// <para>A payload is dropped once its message is consumed or its output is
@@ -325,20 +326,78 @@ public sealed unsafe partial class AttoSqliteActorStoreV1 : IAttoDurableActorSto
 
     private static string Digest(byte[] bytes) => System.Convert.ToHexStringLower(SHA256.HashData(bytes));
 
+    private sealed class Work(Action run)
+    {
+        public readonly Action Run = run;
+        public Exception? Failure;
+        public bool Done;
+        public readonly SemaphoreSlim Turn = new(0); // it is done, or it has to run the next group
+    }
+
+    private const int MostWorksAtOnce = 64;
+    private readonly Queue<Work> _works = new();
+    private bool _working;
+
+    /// <summary>
+    /// Runs the operation in a transaction and returns when the drive has it. Callers that wait for each
+    /// other share one transaction, since each commit takes as long as the drive needs, whatever is in
+    /// it: while one thread commits, others queue here, and then the first of them runs all. An operation
+    /// that fails is undone without the others. If the commit fails, all of them fail.
+    /// </summary>
     private T Transaction<T>(Func<T> operation)
     {
-        lock (_gate) {
+        T value = default!;
+        var mine = new Work(() => value = operation());
+        bool first;
+        lock (_works) {
+            _works.Enqueue(mine);
+            first = !_working;
+            _working = true;
+        }
+        if (!first) mine.Turn.Wait();
+        if (!mine.Done) RunWaiting();
+        if (mine.Failure is { } failure) ExceptionDispatchInfo.Throw(failure);
+        return value;
+    }
+
+    private void RunWaiting()
+    {
+        var group = new List<Work>();
+        lock (_works) while (group.Count < MostWorksAtOnce && _works.TryDequeue(out var work)) group.Add(work);
+        try { lock (_gate) Run(group); }
+        finally {
+            foreach (var work in group) {
+                work.Done = true;
+                work.Turn.Release();
+            }
+            lock (_works) {
+                if (_works.TryPeek(out var next)) next.Turn.Release();
+                else _working = false;
+            }
+        }
+    }
+
+    private void Run(List<Work> group)
+    {
+        var alone = group.Count == 1;
+        try {
             Execute("BEGIN IMMEDIATE");
-            try {
-                var value = operation();
-                Execute("COMMIT");
-                return value;
+            foreach (var work in group) {
+                if (!alone) Execute("SAVEPOINT one");
+                try { work.Run(); }
+                catch (Exception failure) {
+                    work.Failure = failure;
+                    if (alone || Native.Autocommit(_db) != 0) throw; // a full disk, for example, ends the whole transaction
+                    Execute("ROLLBACK TO one");
+                }
+                if (!alone) Execute("RELEASE one");
             }
-            catch {
-                // Some failures end the transaction themselves; then there is nothing to roll back.
-                if (_db != IntPtr.Zero && Native.Autocommit(_db) == 0) Execute("ROLLBACK");
-                throw;
-            }
+            Execute("COMMIT");
+        }
+        catch (Exception failure) {
+            foreach (var work in group) work.Failure ??= alone ? failure : new InvalidOperationException(failure.Message, failure);
+            try { if (_db != IntPtr.Zero && Native.Autocommit(_db) == 0) Execute("ROLLBACK"); }
+            catch (InvalidOperationException) { } // the next transaction cannot begin, and says so
         }
     }
 
