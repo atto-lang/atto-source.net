@@ -48,16 +48,30 @@ internal static class AttoHotDeployContractV1Tests
 
     private static void CheckProvenance(string dir)
     {
-        int checkedFiles = 0;
+        // Check the identity of every required input. A duplicate hash entry
+        // must not stand in for a missing set of upgrade rules.
+        var missing = new HashSet<string>(StringComparer.Ordinal)
+        {
+            "bucket-vectors-v1.txt",
+            "lease-vectors-v1.json",
+            "canary-vectors-v1.txt",
+            "receipt-vectors-v1.txt",
+            "key-vectors-v1.txt",
+            "upgrade-wait-vectors-v1.txt",
+            "upgrade-cleanup-vectors-v1.txt",
+            "deploy_upgrade.atto",
+            "image-signature-vectors-v1.txt"
+        };
         foreach (string line in File.ReadAllLines(Path.Combine(dir, "PROVENANCE.txt")))
         {
             Match m = Regex.Match(line, "^([0-9a-f]{64})  (\\S+)$");
             if (!m.Success) continue;
-            string actual = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(Path.Combine(dir, m.Groups[2].Value)))).ToLowerInvariant();
-            Require(actual == m.Groups[1].Value, m.Groups[2].Value + " was edited; re-vendor from atto-common-source");
-            checkedFiles++;
+            string name = m.Groups[2].Value;
+            Require(missing.Remove(name), "unexpected or duplicate provenance entry: " + name);
+            string actual = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(Path.Combine(dir, name)))).ToLowerInvariant();
+            Require(actual == m.Groups[1].Value, name + " was edited; re-vendor from atto-common-source");
         }
-        Eq(8, checkedFiles, "provenance entries");
+        Require(missing.Count == 0, "missing provenance entries: " + string.Join(", ", missing));
     }
 
     private static int CheckBuckets(string dir)
