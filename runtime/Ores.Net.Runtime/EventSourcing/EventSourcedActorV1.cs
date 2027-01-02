@@ -66,7 +66,7 @@ public sealed class EventSourcedExceptionV1(string code) : Exception("event-sour
 }
 
 /// <summary>
-/// A journal in one SQLite file on a local disk, or on several computers. Its actors can work on
+/// A journal in one or several SQLite files on a local disk, or on several computers. Its actors can work on
 /// different threads, but they wait for each other.
 /// </summary>
 public sealed class EventSourcedStoreV1 : IDisposable
@@ -87,7 +87,29 @@ public sealed class EventSourcedStoreV1 : IDisposable
         if (Handle.IsInvalid) throw new EventSourcedExceptionV1(Marshal.PtrToStringUTF8((nint)error)!);
     }
 
-    private EventSourcedStoreV1(EventSourcedNativeV1.Store handle) => (Handle, OnNodes) = (handle, true);
+    private EventSourcedStoreV1(EventSourcedNativeV1.Store handle, bool onNodes) => (Handle, OnNodes, Several) = (handle, onNodes, !onNodes);
+
+    /// <summary>
+    /// Several files that are one store, for example on different disks. The name of an actor
+    /// decides in which one it lives, so always give the same files in the same order. A file that
+    /// already has actors cannot become one of several, and none of these opens alone.
+    ///
+    /// <para>A transaction can have actors in different files. Then they change one after the other.
+    /// If a program stops in between, the others still follow: <see cref="EventSourcedServiceV1"/>
+    /// takes care of that. Without a service, call <see cref="FinishOpen"/>.</para>
+    /// </summary>
+    /// <param name="paths">At least two absolute paths. Files that do not exist are created.</param>
+    /// <param name="tenant">Only actors of this tenant can be opened here.</param>
+    /// <exception cref="EventSourcedExceptionV1">The files cannot be used. <c>JOURNAL_ORDER</c> means that they were in another order before, or that one of them was used alone.</exception>
+    public static unsafe EventSourcedStoreV1 OpenSeveral(IReadOnlyList<string> paths, string tenant)
+    {
+        ArgumentNullException.ThrowIfNull(paths);
+        foreach (var path in paths) ArgumentNullException.ThrowIfNull(path, nameof(paths));
+        ArgumentNullException.ThrowIfNull(tenant);
+        var error = stackalloc byte[512];
+        var handle = EventSourcedNativeV1.OpenSeveral(paths, tenant, error);
+        return handle.IsInvalid ? throw new EventSourcedExceptionV1(Marshal.PtrToStringUTF8((nint)error)!) : new(handle, onNodes: false);
+    }
 
     /// <summary>
     /// A journal on the nodes of atto-eventlog.rs. A command is stored once most of them have it.
@@ -102,7 +124,7 @@ public sealed class EventSourcedStoreV1 : IDisposable
         var path = EventSourcedNativeV1.Name(directory);
         EventSourcedNativeV1.Store handle;
         fixed (byte* start = path) handle = EventSourcedNativeV1.OpenNodes(new(start, path.Length), error);
-        return handle.IsInvalid ? throw new EventSourcedExceptionV1(Marshal.PtrToStringUTF8((nint)error)!) : new(handle);
+        return handle.IsInvalid ? throw new EventSourcedExceptionV1(Marshal.PtrToStringUTF8((nint)error)!) : new(handle, onNodes: true);
     }
 
     /// <summary>Whether owners have a lease here.</summary>
@@ -113,6 +135,17 @@ public sealed class EventSourcedStoreV1 : IDisposable
     /// while nothing else happens. Blocks, but most calls do nothing. A file needs no renewal.
     /// </summary>
     public void Renew() => EventSourcedNativeV1.Renew(Handle);
+
+    /// <summary>Whether this is more than one file.</summary>
+    internal bool Several { get; }
+
+    /// <summary>
+    /// Ends transactions between files that a program has left open, for example because it crashed.
+    /// Until then their actors wait, unless somebody opens them. One is ended when a second call
+    /// still finds it, so call it every few seconds. Blocks. One file needs no call.
+    /// </summary>
+    /// <returns>For how many actors it did that.</returns>
+    public long FinishOpen() => EventSourcedNativeV1.FinishOpen(Handle);
 
     /// <summary>The journal closes when the last actor of this store is closed too.</summary>
     public void Dispose() => Handle.Dispose();
