@@ -39,11 +39,14 @@ public static partial class OresStructuredParser
         ResolvedSourceGraph graph = OresSourceModuleCompiler.LoadGraph(entrypoint, sourceRoots, ownedNominal: true);
         return ReadWithLoopLoans(loans =>
         {
-            var reader = new NominalSourceReader(graph.Units) { KnownLoopLoans = loans };
+            var reader = new NominalSourceReader(graph.Units) { KnownLoopLoans = loans, EventSourcedActors = graph.EventSourcedActors };
             return new OwnedNominalModuleCompilation(reader.Emit(allowLibrary), graph.Witnesses, graph.GraphSha256)
                 { Actors = reader.ActorContracts, ActorCode = reader.ActorCode, Warnings = graph.Warnings };
         });
     }
+
+    /// <summary>The words and marks of a file, without comments.</summary>
+    internal static IEnumerable<string> NominalWords(string source) => LexOwnedNominal(source).Select(token => token.Text);
 
     private static List<Token> LexOwnedNominal(string source)
     {
@@ -98,6 +101,7 @@ public static partial class OresStructuredParser
         private readonly Dictionary<string, SourceScope> sourceByIdentity;
         private readonly SourceScope entryScope;
         private readonly bool requireExplicitSupervisor;
+        internal IReadOnlyList<EventSourcedActor> EventSourcedActors { get; init; } = [];
         private SourceScope currentScope;
         private List<Token> tokens;
 
@@ -1548,7 +1552,7 @@ public static partial class OresStructuredParser
             ReadDeclarations(allowLibrary);
             usesNetwork |= sourceScopes.Any(scope => scope.Tokens.Any(token => token.Text is "network" or "NioListener" or "NioConnection" or "NioReader" or "NioWriter"));
             usesBytes |= sourceScopes.Any(scope => scope.Tokens.Any(token => token.Text == "Bytes"));
-            usesProcessIo |= usesNetwork;
+            usesProcessIo |= usesNetwork || EventSourcedActors.Count != 0 || sourceScopes.Any(scope => scope.Unit.Identity == TransactionModule);
             usesOutboundHttp |= sourceScopes.Any(scope => scope.Imports.Values.Any(imported => imported.TargetIdentity == HttpClientModule));
             usesProcessIo |= usesOutboundHttp;
             usesTasks |= functions.GetValueOrDefault(entryScope.Canonical("main")) is { Suspend: true };
@@ -1582,7 +1586,14 @@ public static partial class OresStructuredParser
                 Line(0, "using Ores.Net.Runtime;");
                 Line(0, "using Ores.Net.Runtime.Http;");
             }
+            if (EventSourcedActors.Count != 0)
+            {
+                Line(0, "using System.Runtime.InteropServices;");
+                Line(0, "using Ores.Net.Runtime.EventSourcing;");
+            }
             Line(0, "namespace Oreslang.Generated;");
+            for (int at = 0; at < EventSourcedActors.Count; at++)
+                output.Append(EventSourcedActorEmitter.EmitProgramPart(EventSourcedActors[at], EventSourcedClass(at)));
             EmitCoreTypes();
             if (usesProcessIo) EmitChannelCoreTypes();
             if (usesOutboundHttp) EmitHttpClientCoreTypes();
@@ -1633,7 +1644,7 @@ public static partial class OresStructuredParser
                     {
                         string processEntry = entry.Result.Void
                             ? $"async () => {{ await {invocation}; return 0L; }}" : $"() => {invocation}";
-                        Line(1, $"public static async Task<long> RunAsync() => await SourceHttpEnvironment.RunProcessAsync({processEntry}{(usesOutboundHttp ? ", outboundHttp: true" : "")}{(usesNetwork ? ", tcpNetwork: true" : "")});");
+                        Line(1, $"public static async Task<long> RunAsync() => await SourceHttpEnvironment.RunProcessAsync({processEntry}{ProcessOptions});");
                     }
                     else if (usesLocalActors)
                     {
@@ -1652,7 +1663,7 @@ public static partial class OresStructuredParser
                     // suspending root. It still needs root-owned capabilities.
                     string processEntry = entry.Result.Void
                         ? $"() => {{ {entryCall}; return Task.FromResult(0L); }}" : $"() => Task.FromResult({entryCall})";
-                    Line(1, $"public static async Task<long> RunAsync() => await SourceHttpEnvironment.RunProcessAsync({processEntry}{(usesOutboundHttp ? ", outboundHttp: true" : "")}{(usesNetwork ? ", tcpNetwork: true" : "")});");
+                    Line(1, $"public static async Task<long> RunAsync() => await SourceHttpEnvironment.RunProcessAsync({processEntry}{ProcessOptions});");
                 }
                 else if (mailActorKeys.Count != 0)
                     Line(1, $"public static async Task<long> RunAsync() => await SourceHttpEnvironment.RunActorProgramAsync(() => {(entry.Result.Void ? $"{{ {entryCall}; return Task.FromResult(0L); }}" : $"Task.FromResult({entryCall})")});");
@@ -3637,7 +3648,7 @@ public static partial class OresStructuredParser
                         element = CheckArgument(element, elementType,
                             elementType.Copy ? ParameterMode.Value : ParameterMode.ImplicitTake);
                         elements.Add(element.Code);
-                    } while (Take(","));
+                    } while (Take(",") && Current.Text != closing);
                     Expect(closing);
                 }
                 if (elementType is null) throw Error("TYPE", "an empty array needs an element type");

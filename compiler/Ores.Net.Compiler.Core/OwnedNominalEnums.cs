@@ -383,7 +383,7 @@ public static partial class OresStructuredParser
                 nested += Current.Text == "{" ? 1 : Current.Text == "}" ? -1 : 0;
         }
 
-        // `Msg.Stop`, `Msg.Stop()`, `Msg.Count(7)` or `Msg.Run { id: 7 }`, after the enum name.
+        // `Msg.Stop`, `Msg.Stop()`, `Msg.Count(7)`, `Msg.Run { id: 7 }` or `Msg.Run({ id: 7 })`, after the enum name.
         // A constant is a state initializer: its fields are literals.
         // A variant takes a field that has an owner, as `Some(...)` does.
         private Value EnumLiteral(EnumDeclaration declared, bool constant = false, bool returned = false)
@@ -408,6 +408,7 @@ public static partial class OresStructuredParser
             else if (fields.Count == 0) { if (Take("(")) Expect(")"); }
             else
             {
+                bool enclosed = Take("(");
                 Expect("{");
                 while (!Take("}"))
                 {
@@ -421,6 +422,7 @@ public static partial class OresStructuredParser
                     values.Add(EnumField(variant, at) + " = " + Field(at));
                     if (!Take(",") && Current.Text != "}") throw Error("SYNTAX", "enum fields are separated by commas");
                 }
+                if (enclosed) Expect(")");
             }
             if (supplied.Count != fields.Count) throw Error("TYPE", $"enum variant {name} field count");
             if (Current.Text == "with" && clauses.TryGetValue((currentScope, index), out int afterClause)) index = afterClause;

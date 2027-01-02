@@ -40,7 +40,9 @@ internal sealed record ResolvedSourceImport(SourceImport Import, string TargetId
 internal sealed record ResolvedSourceUnit(string Identity, string Source, bool Entry,
     string? ExpectedNamespace, IReadOnlyList<ResolvedSourceImport> Imports);
 internal sealed record ResolvedSourceGraph(IReadOnlyList<ResolvedSourceUnit> Units,
-    IReadOnlyList<SourceUnitIdentity> Witnesses, string GraphSha256, IReadOnlyList<string> Warnings);
+    IReadOnlyList<SourceUnitIdentity> Witnesses, string GraphSha256, IReadOnlyList<string> Warnings,
+    /// <summary>Those that the program can send commands to. Their units hold only the callers' side.</summary>
+    IReadOnlyList<EventSourcedActor> EventSourcedActors);
 
 /// <summary>Verified static CIL module and identities of the exact admitted bytes.</summary>
 public sealed class SourceModuleCompilation
@@ -224,6 +226,7 @@ public static class OresSourceModuleCompiler
         var units = new Dictionary<string, Unit>(comparer);
         var states = new Dictionary<string, int>(comparer);
         var ordered = new List<Unit>();
+        var eventSourced = new List<EventSourcedActor>();
         int totalBytes = 0;
         string entry = AdmitPath(entryPath);
         Visit(entry, 0);
@@ -239,7 +242,7 @@ public static class OresSourceModuleCompiler
             .ToArray();
         return new ResolvedSourceGraph(Array.AsReadOnly(resolvedUnits),
             Array.AsReadOnly(witnesses), Convert.ToHexStringLower(SHA256.HashData(Utf8.GetBytes(graphText))),
-            packageGraph?.Warnings ?? []);
+            packageGraph?.Warnings ?? [], eventSourced);
 
         void Visit(string path, int depth)
         {
@@ -263,6 +266,20 @@ public static class OresSourceModuleCompiler
             string identity = IsBundled(path)
                 ? path
                 : Identity(path);
+            if (ownedNominal && !IsBundled(path) && !comparer.Equals(path, entry))
+            {
+                try
+                {
+                    if (EventSourcedCallers.Of(source) is var (actor, callers))
+                    {
+                        if (eventSourced.Any(other => (other.Namespace, other.Name) == (actor.Namespace, actor.Name)))
+                            throw new FormatException($"E_DUPLICATE_NAME: {actor.Name} is declared in two files of one namespace");
+                        eventSourced.Add(actor);
+                        source = callers;
+                    }
+                }
+                catch (FormatException failure) { throw new FormatException($"{identity}: {failure.Message}", failure); }
+            }
             IReadOnlyList<SourceImport> imports;
             try
             {

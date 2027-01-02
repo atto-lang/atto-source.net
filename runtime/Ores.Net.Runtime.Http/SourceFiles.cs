@@ -2,6 +2,7 @@ using Microsoft.Win32.SafeHandles;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
+using Ores.Net.Runtime.EventSourcing;
 
 namespace Ores.Net.Runtime.Http;
 
@@ -348,76 +349,187 @@ internal sealed unsafe partial class SourceFileBroker : IDisposable
 }
 
 /// <summary>
-/// One thread at a time reads and writes the files of a program, in the order of the
-/// requests, so that no carrier waits for a disk. It starts with a request and ends when
-/// there is no other, so nothing blocks to wait for work.
+/// The files and the event-sourced actors of one program. One thread at a time does all the
+/// work, one piece after the other, so that no carrier waits for a disk. It starts with a
+/// request and ends when there is nothing to do, so nothing blocks to wait for work.
 /// </summary>
 internal sealed class SourceFiles : IAsyncDisposable
 {
-    private sealed class Work(Func<SourceFileBroker, string> run)
+    /// <summary>Commands for actors that are stored together at most.</summary>
+    private const int MostTogether = 256;
+    /// <summary>How often a program looks for transfers between journals that another one has left open.</summary>
+    private const int LookMilliseconds = 5_000;
+
+    private sealed class Work
     {
-        internal Func<SourceFileBroker, string> Run { get; } = run;
+        /// <summary>Something to do with files, or else a command for actors.</summary>
+        internal Func<SourceFileBroker, string>? Run { get; init; }
+        internal byte[] Request { get; init; } = [];
+        /// <summary>When to stop trying, if another program has an actor.</summary>
+        internal long? GiveUp { get; set; }
         internal TaskCompletionSource<string> Done { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal void Fail(string why) => Done.TrySetException(GuestResults.Throw(new GuestError("IoError", why)));
     }
 
-    private readonly Queue<Work> _queue = new();
+    private readonly Queue<Work> _queue = new(); // also the lock for everything here
+    private readonly PriorityQueue<Work, long> _later = new(); // commands for actors that another program has
+    private EventSourcedCallsV1? _actors;
+    private Timer? _timer; // for what has to be done later
+    private long _look = long.MaxValue; // when to look for open transfers
     private SourceFileBroker? _broker;
     private TaskCompletionSource? _running; // completes when the present thread has no more to do
     private bool _opened, _closing;
 
+    /// <summary>Call this before the program starts. The caller disposes <paramref name="actors"/> after this.</summary>
+    internal void Use(EventSourcedCallsV1 actors)
+    {
+        lock (_queue)
+        {
+            _actors = actors;
+            _timer = new(_ => { lock (_queue) if (!_closing) Start(); });
+            if (!actors.Several) return;
+            // Transfers that an earlier program left open also end if this one sends no command.
+            _look = 0;
+            Start();
+        }
+    }
+
     /// <summary>Waits without holding a thread. Once the caller is cancelled, work that has not
     /// begun is never done, and work that has begun is finished.</summary>
-    internal async Task<string> RunAsync(Func<SourceFileBroker, string> run, CancellationToken cancellation)
+    internal Task<string> RunAsync(Func<SourceFileBroker, string> run, CancellationToken cancellation) =>
+        RunAsync(new Work { Run = run }, cancellation);
+
+    /// <summary>Sends the text of a request to the actors. The same rules as for files.</summary>
+    internal async Task<string> CallAsync(string request, CancellationToken cancellation)
+    {
+        if (_actors is null)
+            throw GuestResults.Throw(new GuestError("IoError", "start the program with --journal PATH, which keeps its actors"));
+        return await RunAsync(new Work { Request = EventSourcedNativeV1.Utf8.GetBytes(request) }, cancellation);
+    }
+
+    private async Task<string> RunAsync(Work work, CancellationToken cancellation)
     {
         cancellation.ThrowIfCancellationRequested();
-        var work = new Work(run);
         lock (_queue)
         {
             if (_closing) throw new OperationCanceledException("The program has ended");
-            if (!_opened)
+            if (!_opened && work.Run is not null)
             {
                 SourceFileGrants grants = SourceProcessLaunch.Files;
                 // A program that was granted nothing may be started from a folder it cannot open.
                 if (grants.AllowRead.Count + grants.AllowWrite.Count != 0) _broker = new(grants);
                 _opened = true;
             }
-            if (_running is null)
-            {
-                var ended = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-                new Thread(() => Serve(ended)) { IsBackground = true, Name = "files" }.UnsafeStart();
-                _running = ended;
-            }
             _queue.Enqueue(work);
+            Start();
         }
         using var registration = cancellation.Register(() => work.Done.TrySetCanceled(cancellation));
         return await work.Done.Task;
     }
 
+    private void Start()
+    {
+        if (_running is not null) return;
+        var ended = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        new Thread(() => Serve(ended)) { IsBackground = true, Name = "files" }.UnsafeStart();
+        _running = ended;
+    }
+
     private void Serve(TaskCompletionSource ended)
     {
-        while (true)
+        while (Next() is { } works)
         {
-            Work? work;
-            lock (_queue)
-                if (!_queue.TryDequeue(out work)) { _running = null; break; }
-            if (work.Done.Task.IsCompleted) continue; // nobody waits any more, and a write must not happen later
-            try { work.Done.TrySetResult(work.Run(_broker ?? throw new SourceFileException("permission_denied"))); }
-            catch (SourceFileException failure) { work.Done.TrySetException(GuestResults.Throw(new GuestError("IoError", failure.Message))); }
-            catch (OutOfMemoryException) { work.Done.TrySetException(GuestResults.Throw(new GuestError("IoError", "resource_limit"))); }
-            catch (Exception failure) { work.Done.TrySetException(failure); }
+            if (works is [{ Run: not null } file]) Do(file);
+            else if (works.Count != 0) Call(works);
+            else
+            {
+                _actors!.FinishOpen();
+                _look = Environment.TickCount64 + LookMilliseconds + Pause(); // not in step with others
+            }
         }
         ended.SetResult();
     }
 
-    /// <summary>Ends when a write that has begun is finished.</summary>
+    /// <summary>One piece of work on files, or commands that came together, or an empty list when it
+    /// is time to look for open transfers. Null means that the thread ends.</summary>
+    private List<Work>? Next()
+    {
+        lock (_queue)
+        {
+            while (true)
+            {
+                long now = Environment.TickCount64;
+                if (!_closing && now >= _look) return [];
+                while (_later.TryPeek(out _, out long due) && (_closing || due <= now)) _queue.Enqueue(_later.Dequeue());
+                if (_queue.TryDequeue(out Work? first))
+                {
+                    if (first.Done.Task.IsCompleted) continue; // nobody waits any more, and a write must not happen later
+                    List<Work> works = [first];
+                    // Work on files keeps its place in the queue.
+                    if (first.Run is null)
+                        for (int left = _queue.Count; left > 0; left--)
+                        {
+                            Work work = _queue.Dequeue();
+                            if (work.Run is not null || works.Count == MostTogether) _queue.Enqueue(work);
+                            else if (!work.Done.Task.IsCompleted) works.Add(work);
+                        }
+                    return works;
+                }
+                long next = Math.Min(_look, _later.TryPeek(out _, out long soonest) ? soonest : long.MaxValue);
+                if (!_closing && next != long.MaxValue) _timer!.Change(Math.Max(1, next - now), Timeout.Infinite);
+                _running = null;
+                return null;
+            }
+        }
+    }
+
+    private void Do(Work work)
+    {
+        try { work.Done.TrySetResult(work.Run!(_broker ?? throw new SourceFileException("permission_denied"))); }
+        catch (SourceFileException failure) { work.Fail(failure.Message); }
+        catch (OutOfMemoryException) { work.Fail("resource_limit"); }
+        catch (Exception failure) { work.Done.TrySetException(failure); }
+    }
+
+    private void Call(List<Work> works)
+    {
+        (string Text, bool Again)[]? answers = null;
+        try { answers = _actors!.Run([.. works.Select(work => work.Request)]); }
+        catch (OutOfMemoryException) { }
+        catch (Exception failure)
+        {
+            foreach (Work work in works) work.Done.TrySetException(failure);
+            return;
+        }
+        for (int at = 0; at < works.Count; at++)
+        {
+            Work work = works[at];
+            if (answers is null) { work.Fail("resource_limit"); continue; }
+            if (answers[at].Again)
+            {
+                long now = Environment.TickCount64;
+                work.GiveUp ??= now + EventSourcedCallsV1.PatienceMilliseconds;
+                lock (_queue)
+                    if (!_closing && now < work.GiveUp) { _later.Enqueue(work, now + Pause()); continue; }
+            }
+            work.Done.TrySetResult(answers[at].Text);
+        }
+    }
+
+    /// <summary>Two programs that want the same actors must not try in step.</summary>
+    private static int Pause() => Random.Shared.Next(5, 61);
+
+    /// <summary>Ends when work that has begun is finished.</summary>
     public async ValueTask DisposeAsync()
     {
         Task running;
         lock (_queue)
         {
             _closing = true;
+            if (_later.Count != 0) Start(); // one last try
             running = _running?.Task ?? Task.CompletedTask;
         }
+        if (_timer is not null) await _timer.DisposeAsync().ConfigureAwait(false);
         await running.ConfigureAwait(false);
         _broker?.Dispose();
     }

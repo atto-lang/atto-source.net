@@ -1,3 +1,5 @@
+using System.Globalization;
+
 namespace Ores.Net.Compiler;
 
 public static partial class OresStructuredParser
@@ -58,12 +60,20 @@ public static partial class OresStructuredParser
             "host_fs.read_text" => new("std/fs", "SourceHttpEnvironment.ReadTextAsync", Text, true, new Parameter("path", Text, ParameterMode.Value)),
             "host_fs.write_text" => new("std/fs", "SourceHttpEnvironment.WriteTextAsync", Void, true,
                 new Parameter("path", Text, ParameterMode.Value), new Parameter("text", Text, ParameterMode.Value)),
+            "host_actors.call" => new("std/distributed/transaction", "SourceHttpEnvironment.CallActorsAsync", Text, true, new Parameter("request", Text, ParameterMode.Value)),
             "env.get" => new("std/env", "GuestEnvironment.Get", new NominalType("Option", Text), false, new Parameter("name", Text, ParameterMode.Value)),
             "env.has" => new("std/env", "Ores.Net.Runtime.Http.SourceProcessLaunch.HasEnvironment", Bool, false, new Parameter("name", Text, ParameterMode.Value)),
             _ => null,
         };
 
-        private bool AtHostOperation(string identifier) => identifier is "host_fs" or "env" && Current.Text == "." &&
+        private const string TransactionModule = "@atto.std/distributed/transaction.atto";
+        private static string EventSourcedClass(int actor) => "EventSourcedActor" + actor.ToString(CultureInfo.InvariantCulture);
+
+        /// <summary>What the program needs of its process, as further arguments of <c>RunProcessAsync</c>.</summary>
+        private string ProcessOptions => (usesOutboundHttp ? ", outboundHttp: true" : "") + (usesNetwork ? ", tcpNetwork: true" : "") +
+            (EventSourcedActors.Count == 0 ? "" : $", actors: [{string.Join(", ", EventSourcedActors.Select((_, at) => EventSourcedClass(at) + ".Program"))}]");
+
+        private bool AtHostOperation(string identifier) => identifier is "host_fs" or "host_actors" or "env" && Current.Text == "." &&
             !currentScope.Imports.ContainsKey(identifier) && !scopes.Any(names => names.ContainsKey(identifier));
 
         private Value HostOperationCall(string module)

@@ -9,10 +9,19 @@ namespace Ores.Net.Runtime.Http;
 /// symbolic links in any component.</summary>
 public static class SourceProcessLaunch
 {
-    private sealed record LaunchPolicy(string Root, string[] Arguments, HashSet<string> Allowed, HashSet<string> Denied, HashSet<string> Listen, HashSet<string> Connect, SourceFileGrants Files, EnvironmentGrants Environment);
+    private sealed record LaunchPolicy(string Root, string[] Arguments, HashSet<string> Allowed, HashSet<string> Denied, HashSet<string> Listen, HashSet<string> Connect, IReadOnlyList<string> Journals, SourceFileGrants Files, EnvironmentGrants Environment);
     private sealed record EnvironmentGrants(List<string> Allow, List<string> Deny);
     private static readonly Lazy<LaunchPolicy> Policy = new(ParseLaunch);
     internal static SourceFileGrants Files => Policy.Value.Files;
+    private static bool _hasActors;
+
+    /// <summary>The journals of a program with event-sourced actors, in the order of its command
+    /// line. For any other program, <c>--journal</c> is an argument like all others.</summary>
+    internal static IReadOnlyList<string> ReadJournals()
+    {
+        _hasActors = true;
+        return Policy.Value.Journals;
+    }
 
     // Taken once, when the program first asks, so a name keeps its value.
     private static readonly Lazy<StdEnvHostSnapshotV1> EnvironmentValues = new(() =>
@@ -60,11 +69,12 @@ public static class SourceProcessLaunch
         var denied = new HashSet<string>(StringComparer.Ordinal);
         var listen = new HashSet<string>(StringComparer.Ordinal);
         var connect = new HashSet<string>(StringComparer.Ordinal);
+        var journals = new List<string>();
         List<string> allowRead = [], allowWrite = [], denyRead = [], denyWrite = [];
         var files = new SourceFileGrants(root, allowRead, allowWrite, denyRead, denyWrite);
         var environment = new EnvironmentGrants([], []);
-        bool optionsOnly = separator < 0 && arguments.Length > 0 && arguments.All(IsPermission);
-        if (separator < 0 && !optionsOnly) return new(root, arguments, allowed, denied, listen, connect, files, environment);
+        bool optionsOnly = separator < 0 && arguments.Length > 0 && OnlyOptions(arguments);
+        if (separator < 0 && !optionsOnly) return new(root, arguments, allowed, denied, listen, connect, journals, files, environment);
         if (optionsOnly) separator = arguments.Length;
         for (int at = 0; at < separator; at++)
         {
@@ -93,6 +103,11 @@ public static class SourceProcessLaunch
                 }
                 if (++at >= separator) throw new ArgumentException("A read grant requires an exact path");
                 scope = arguments[at];
+            }
+            if (flag == "--journal" && _hasActors)
+            {
+                journals.Add(Normalize(scope, root));
+                continue;
             }
             // Names of variables. NAME* is every name that starts with NAME.
             if (flag is "--allow-env" or "--deny-env")
@@ -128,10 +143,19 @@ public static class SourceProcessLaunch
                 else if (full.StartsWith(folder, StringComparison.Ordinal)) beneath.Add(full[folder.Length..]);
             }
         }
-        return new(root, optionsOnly ? [] : arguments[(separator + 1)..], allowed, denied, listen, connect, files, environment);
+        return new(root, optionsOnly ? [] : arguments[(separator + 1)..], allowed, denied, listen, connect, journals, files, environment);
     }
 
     private const string Everything = "*";
+    private static bool OnlyOptions(string[] arguments)
+    {
+        for (int at = 0; at < arguments.Length; at++)
+        {
+            if (_hasActors && arguments[at] == "--journal" && ++at < arguments.Length) continue;
+            if (at == arguments.Length || !IsPermission(arguments[at])) return false;
+        }
+        return true;
+    }
     private static bool IsPermission(string argument) => argument.StartsWith("--allow-net", StringComparison.Ordinal) ||
         argument.Split('=', 2)[0] is "--allow-write" or "--deny-read" or "--deny-write" or "--allow-env" or "--deny-env" || argument.StartsWith("--allow-read=", StringComparison.Ordinal);
 
