@@ -306,7 +306,8 @@ internal static class TrialScenarios
             long lists = (await app.Actor("Lists")).Id;
             Same(await app.Publish(lists, next, 0), "Committed 1", "upgrade");
             app.Send("add"); await app.Line("two 1 2 3 -111 +20 -30");
-            Same(await app.Kept("Lists"), "1 1", "kept");
+            // The text is out before the turn has ended.
+            await app.Until("the change of an array does not count", async () => await app.Kept("Lists") == "1 1");
             Same(await app.Ask($"restore {lists} 1 1"), "Committed 2", "restore");
             app.Send("add"); await app.Line("one 1 2 3 -12 +20 -30");
             await app.Finish();

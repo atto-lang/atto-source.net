@@ -12,7 +12,8 @@ namespace Ores.Net.Runtime.Deploy;
 /// on a saved state or a waiting message, or from which the actors could not
 /// come back. <b>Traffic</b> moves shards once their running message is saved,
 /// and takes them back without waiting: what the new version was running runs
-/// again on the old one. <b>Promote</b> needs every shard on the new version.</para>
+/// again on the old one. <b>Promote</b> needs every shard on the new version.
+/// Then the keys that had stopped on the old one are tried again.</para>
 ///
 /// <para><b>Afterwards</b> the nodes of the version that lost leave the table
 /// and are closed. If actors saved by it can only go on through its <c>downgrade
@@ -213,6 +214,8 @@ public sealed class AttoDurableDeployTargetV1(AttoDurableKeyedActorsV1 table, IR
             return new(AttoDeployRouteV1.Busy, Reason: "some shards are still busy with a message of the old version");
         var status = _routing.Promote(_routing.RoutingEpoch);
         if (status != AttoDeployRouteV1.Ok) return new(status);
+        // Not earlier: a message that no version can run would end a canary that is not at fault.
+        foreach (var node in Stable.Nodes) table.RetryStopped(node.Name);
         Leave(Stable.Nodes);
         (_promoted, _candidate) = (_candidate, null);
         return new(status);

@@ -194,6 +194,8 @@ public sealed partial class SourceMailActorRef
     private long _generation;
     private PendingUpgrade? _upgrade;
     private bool _upgradePosted;
+    // Only in tests. Told what happens under _gate.
+    private AttoActorBoundaryCheckV1? _boundary;
 
     // Set for an actor whose state a host saves. It handles one message at a
     // time, and a failure ends it: the host starts it again from storage.
@@ -342,6 +344,8 @@ public sealed partial class SourceMailActorRef
     {
         var actor = new SourceMailActorRef(runtime, name, serial ? 1 : MaximumLiveReceives,
             mailboxCapacity == 0 ? DataCapacity : Math.Min(1024, mailboxCapacity), quiescence, report, enter, factory, version) { Id = id, Workers = workers, Type = type, _key = key, TrialLimits = trial ?? SourceActorTrialLimits.Default };
+        if (AttoActorBoundaryCheckV1.On) actor._boundary = new(name + " " + id);
+        if (factory is not null) actor._boundary?.Spawn(false);
         // The DATA bound is enforced here. The runtime mailbox stays wider so
         // full DATA can never refuse a resumption or a stop.
         string? own = kind == ActorKind.Private ? name : null;
@@ -385,6 +389,7 @@ public sealed partial class SourceMailActorRef
             bool now = chosen is not null && CountOldMailLocked(chosen.Version) == 0;
             (_factory, _version) = now ? (chosen!.Factory, chosen.Version) : (factory, version);
             if (_ended) return;
+            if (!_interrupted) _boundary?.Spawn(_stopping);
             _runtime.PostHostMessage(_actor, [(byte)Token.Start]);
             if (now) return;
         }
@@ -584,6 +589,13 @@ public sealed partial class SourceMailActorRef
         _quiescence.Release();
     }
 
+    // An upgrade is due once the mail that only the present code can read is handled or given
+    // up. Said on the actor's own turn: one that has taken a message begins its receive first.
+    private void ObserveRouteLocked()
+    {
+        if (_upgrade is { Running: false, OldMail: >= 0 } pending) _boundary?.Route(pending.OldMail == 0 || pending.Late);
+    }
+
     private void LeaveQueueLocked(Token token, object? message)
     {
         --_queued;
@@ -626,6 +638,7 @@ public sealed partial class SourceMailActorRef
         {
             if (_stopping || _ended) return;
             _stopping = true;
+            _boundary?.Stop();
             if (_outstanding == 0) PostStopLocked();
         }
     }
@@ -640,6 +653,7 @@ public sealed partial class SourceMailActorRef
             if (_interrupted || _ended) return;
             ending = _ending;
             _interrupted = _stopping = true;
+            _boundary?.Shut();
             if (_outstanding == 0) PostStopLocked();
             else
             {
@@ -697,6 +711,7 @@ public sealed partial class SourceMailActorRef
     private void Leave(ActorContext context, Frame frame)
     {
         _live.Remove(frame);
+        _boundary?.Ended();
         Settle(1);
         if (_recovering is not null && _live.Count == 0) Recovered(context);
     }
@@ -890,6 +905,8 @@ public sealed partial class SourceMailActorRef
             losses = counted;
             foreach (Frame frame in _live)
                 if (frame.CanBeCut) { frame.Cut = true; ++cancelled; }
+            ObserveRouteLocked();
+            if (cancelled != 0) _boundary?.Late(cancel: true);
             if (cancelled != 0) (ending, _ending) = (_ending, new());
         }
         if (cancelled == 0) return;
@@ -919,6 +936,8 @@ public sealed partial class SourceMailActorRef
     private void AbandonUpgradeLocked(PendingUpgrade pending, SourceActorUpgradeOutcome outcome)
     {
         _upgrade = null;
+        if (outcome == SourceActorUpgradeOutcome.DrainTimeout) _boundary?.Late(cancel: false);
+        _boundary?.Route(false); // if it waited for something else than a receive
         pending.Done.TrySetResult(new(outcome, _generation, []));
         // Messages that waited for the switch continue on the old code.
         try { _runtime.PostHostMessage(_actor, [(byte)Token.Upgrade]); }
@@ -938,7 +957,8 @@ public sealed partial class SourceMailActorRef
             if (_ended || _dropped || _stopping || _version is null) return;
             if (_upgrade is { } pending)
             {
-                if (ReferenceEquals(pending.Version, version) && pending.Back == back) return;
+                // One that says nothing about the kept state leaves that as it was asked for.
+                if (ReferenceEquals(pending.Version, version) && (pending.Back == back || back == default)) return;
                 if (pending.Running) { _next = (version, drain, back); return; }
                 AbandonUpgradeLocked(pending, SourceActorUpgradeOutcome.Superseded);
             }
@@ -978,6 +998,7 @@ public sealed partial class SourceMailActorRef
         {
             pending = _ended ? null : _upgrade;
             if (pending is { OldMail: < 0 }) pending.OldMail = CountOldMailLocked(pending.Version);
+            ObserveRouteLocked();
             if (pending is not null && !CanSwitch(pending)) pending = null;
             if (pending is not null) pending.Running = true;
         }
@@ -1040,6 +1061,7 @@ public sealed partial class SourceMailActorRef
         {
             if (pending.Late && outcome == SourceActorUpgradeOutcome.Committed) discarded = DropOldMailLocked(pending);
             _upgrade = null;
+            _boundary?.Switched(outcome == SourceActorUpgradeOutcome.Committed);
             (next, _next) = (_next, null);
             if (outcome == SourceActorUpgradeOutcome.Committed)
             {
@@ -1102,6 +1124,8 @@ public sealed partial class SourceMailActorRef
             state.TurnScoped = true;
             state.Commit();
         }
+        if (_boundary is not null)
+            lock (_gate) { _boundary.Started(); ObserveRouteLocked(); }
         context.StageHostReply(() => _ready.TrySetResult(),
             () => _ready.TrySetException(new InvalidOperationException("Actor " + _name + " start was discarded")));
         if (_stopRequested) BeginTearDown(context);
@@ -1133,7 +1157,12 @@ public sealed partial class SourceMailActorRef
 
     private void Begin(ActorContext context, long sequence, object payload)
     {
-        lock (_gate) LeaveQueueLocked(TokenOf(payload), payload);
+        lock (_gate)
+        {
+            LeaveQueueLocked(TokenOf(payload), payload);
+            _boundary?.Mail(_maximumLive);
+            ObserveRouteLocked();
+        }
         var mail = new SourceMail(context, sequence, payload, this);
         var frame = new Frame(this, mail, null);
         _live.Add(frame);
@@ -1157,6 +1186,8 @@ public sealed partial class SourceMailActorRef
     private void Run(ActorContext context, Frame frame, Task segment)
     {
         if (_ended || frame.Retired) return;
+        // Output that the source did not wait for is part of the turn.
+        if (frame.Completed is null && segment != frame.Entry && _holder != frame) _boundary?.Resume();
         if (_holder == frame) _holder = null;
         frame.RunTurn(context, segment);
         if (frame.Panic is { } panic)
@@ -1200,7 +1231,11 @@ public sealed partial class SourceMailActorRef
             try { frame.InTurn(context, static mail => mail.Save()); }
             catch (InvalidOperationException full) { Fail(context, frame, full); return; }
             // An explicit suspension is a commit point; held output is not.
-            if (_holder != frame) CommitTurn();
+            if (_holder != frame)
+            {
+                CommitTurn();
+                if (frame.Completed is null) _boundary?.Suspend();
+            }
         }
         SchedulePump();
     }
@@ -1267,6 +1302,7 @@ public sealed partial class SourceMailActorRef
             return;
         }
         _version?.Tally?.Fail();
+        _boundary?.Failed();
         if (_durable)
         {
             lock (_gate)
@@ -1348,6 +1384,8 @@ public sealed partial class SourceMailActorRef
         state?.Release(context);
         _behavior = null;
         _restarted = true;
+        if (_boundary is not null)
+            lock (_gate) if (!_interrupted) _boundary.Restarted(_stopping);
         Settle(abandoned);
         Start(context);
     }
@@ -1370,6 +1408,7 @@ public sealed partial class SourceMailActorRef
             if (_ended) return;
             _ended = _stopping = true;
             if (_interrupted) _unhandled += _queued;
+            _boundary?.Over(_failure is not null);
             abandoned = _outstanding;
             _outstanding = _queued = _queuedInts = _queuedBools = 0;
             FreeObjectsLocked();
@@ -1405,6 +1444,12 @@ public sealed partial class SourceMailActorRef
             if (_interrupted) _unhandled += _queued;
             abandoned = _outstanding;
             _outstanding = _queued = _queuedInts = _queuedBools = 0;
+            if (!_ended)
+            {
+                // Ended by the runtime below: with its workers, at the end of the program, or for a fault.
+                if (fault is null) _boundary?.Shut();
+                _boundary?.Over(fault is not null);
+            }
             _ended = _stopping = true;
             FreeObjectsLocked();
             EndUpgradeLocked();

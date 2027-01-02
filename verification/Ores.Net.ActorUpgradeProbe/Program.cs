@@ -249,7 +249,9 @@ internal sealed class App : IAsyncDisposable
         var answer = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
         int number;
         lock (_lines) { number = ++_next; _answers.Add(number, answer); _control.Write($"{number} {request}\n"); }
-        return await answer.Task.WaitAsync(TimeSpan.FromSeconds(60));
+        await Task.WhenAny(answer.Task, _process.WaitForExitAsync(), Task.Delay(TimeSpan.FromSeconds(60)));
+        if (!answer.Task.IsCompleted) throw new Failed($"no answer to '{request}': {(_process.HasExited ? "the program ended" : "timed out")}\n{Text()}");
+        return await answer.Task;
     }
 
     internal async Task<(long Id, long Generation, bool Upgrading)> Actor(string name) => (await Actors(name)).Single();
@@ -343,9 +345,9 @@ internal static class Scenarios
             app.Send("add"); await app.Line("v1 none 14 open added1");
             Same(await app.Publish(store, next, 0), "Committed 1", "second upgrade");
             app.Send("show"); await app.Line("v2 none+ 140 open loud1 added1 new 40");
-            // The way back fails for a total of 77. Nobody gets there from 140, so it works.
+            // It has not changed since the upgrade, so it gets exactly the state from before.
             Same(await app.Publish(store, "1", 1), "Committed 2", "downgrade");
-            app.Send("add"); await app.Line("v1 none+ 15 shut added1");
+            app.Send("add"); await app.Line("v1 none 15 shut added1");
             await app.Finish();
             if (!app.Errors.Any(line => line.StartsWith("actor Store kept its code after a failed upgrade: ", StringComparison.Ordinal)))
                 throw new Failed("no report: " + string.Join('|', app.Errors));
