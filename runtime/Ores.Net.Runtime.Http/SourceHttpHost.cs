@@ -406,7 +406,7 @@ public sealed class SourceHttpEnvironment
             finally
             {
                 if (environment._cleanupLimit is { } limit) reactor.Cancel(limit);
-                environment._files.Dispose();
+                await environment._files.DisposeAsync().ConfigureAwait(false);
                 ExceptionDispatchInfo? failure = null;
                 IDisposable[] resources;
                 lock (environment._processResources)

@@ -339,10 +339,11 @@ internal sealed unsafe partial class SourceFileBroker : IDisposable
 }
 
 /// <summary>
-/// One thread reads and writes the files of a program, so that no carrier waits for a
-/// disk. It starts with the first request and ends with the program.
+/// One thread at a time reads and writes the files of a program, in the order of the
+/// requests, so that no carrier waits for a disk. It starts with a request and ends when
+/// there is no other, so nothing blocks to wait for work.
 /// </summary>
-internal sealed class SourceFiles : IDisposable
+internal sealed class SourceFiles : IAsyncDisposable
 {
     private sealed class Work(Func<SourceFileBroker, string> run)
     {
@@ -352,8 +353,8 @@ internal sealed class SourceFiles : IDisposable
 
     private readonly Queue<Work> _queue = new();
     private SourceFileBroker? _broker;
-    private Thread? _thread;
-    private bool _closing;
+    private TaskCompletionSource? _running; // completes when the present thread has no more to do
+    private bool _opened, _closing;
 
     /// <summary>Waits without holding a thread. Once the caller is cancelled, work that has not
     /// begun is never done, and work that has begun is finished.</summary>
@@ -364,52 +365,51 @@ internal sealed class SourceFiles : IDisposable
         lock (_queue)
         {
             if (_closing) throw new OperationCanceledException("The program has ended");
-            if (_thread is null)
+            if (!_opened)
             {
                 SourceFileGrants grants = SourceProcessLaunch.Files;
                 // A program that was granted nothing may be started from a folder it cannot open.
                 if (grants.AllowRead.Count + grants.AllowWrite.Count != 0) _broker = new(grants);
-                _thread = new Thread(Serve) { IsBackground = true, Name = "files" };
-                _thread.UnsafeStart();
+                _opened = true;
+            }
+            if (_running is null)
+            {
+                var ended = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                new Thread(() => Serve(ended)) { IsBackground = true, Name = "files" }.UnsafeStart();
+                _running = ended;
             }
             _queue.Enqueue(work);
-            Monitor.Pulse(_queue);
         }
         using var registration = cancellation.Register(() => work.Done.TrySetCanceled(cancellation));
         return await work.Done.Task;
     }
 
-    private void Serve()
+    private void Serve(TaskCompletionSource ended)
     {
         while (true)
         {
-            Work work;
+            Work? work;
             lock (_queue)
-            {
-                while (_queue.Count == 0)
-                {
-                    if (_closing) return;
-                    Monitor.Wait(_queue);
-                }
-                work = _queue.Dequeue();
-            }
+                if (!_queue.TryDequeue(out work)) { _running = null; break; }
             if (work.Done.Task.IsCompleted) continue; // nobody waits any more, and a write must not happen later
             try { work.Done.TrySetResult(work.Run(_broker ?? throw new SourceFileException("permission_denied"))); }
             catch (SourceFileException failure) { work.Done.TrySetException(GuestResults.Throw(new GuestError("IoError", failure.Message))); }
             catch (OutOfMemoryException) { work.Done.TrySetException(GuestResults.Throw(new GuestError("IoError", "resource_limit"))); }
             catch (Exception failure) { work.Done.TrySetException(failure); }
         }
+        ended.SetResult();
     }
 
-    /// <summary>Returns when a write that has begun is finished.</summary>
-    public void Dispose()
+    /// <summary>Ends when a write that has begun is finished.</summary>
+    public async ValueTask DisposeAsync()
     {
+        Task running;
         lock (_queue)
         {
             _closing = true;
-            Monitor.PulseAll(_queue);
+            running = _running?.Task ?? Task.CompletedTask;
         }
-        _thread?.Join();
+        await running.ConfigureAwait(false);
         _broker?.Dispose();
     }
 }

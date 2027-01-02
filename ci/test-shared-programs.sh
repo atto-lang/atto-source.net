@@ -135,7 +135,7 @@ one() { # one SUITE KIND NAME
     at="$at/$3"
     if [[ "$2" == reject ]]; then
         expected="$(said expect "$file")"
-        if "${DOTNET:-dotnet}" "$compiler/oresnet.dll" emit-owned-nominal-csharp "$file" --out "$at.cs" > "$at.log" 2>&1; then
+        if "${DOTNET:-dotnet}" "$compiler/oresnet.dll" emit-owned-nominal-modules-csharp "$file" --root "$(dirname "$file")" --out "$at.cs" > "$at.log" 2>&1; then
             fail "$name" 'the compiler accepted it'
         elif [[ -z "$expected" ]] || ! grep -qF "$expected" "$at.log"; then
             fail "$name" "it was refused without: $expected" "$at.log"
