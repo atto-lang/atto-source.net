@@ -1,0 +1,12 @@
+// `Some(x)` says its own type, also in a lambda.
+define class Box as
+  pub val int size;
+  constructor(int size) { self.size = size; }
+end
+pub fnc main(): int {
+  val held = Some(new Box(41));
+  val first = held.and_then(|Box box| -> Some(box.size));
+  val moved = Some(new Box(1));
+  val same = Some(take! moved);
+  return first.unwrap() + same.unwrap().unwrap().size;
+}

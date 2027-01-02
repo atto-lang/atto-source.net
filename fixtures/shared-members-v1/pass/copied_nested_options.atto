@@ -1,0 +1,8 @@
+// Each level of a nested Option is copied.
+pub fnc main(): int {
+  val Option<Option<int>> a = Some(Some(7));
+  val Option<Option<int>> b = a;
+  val Option<int> inner = b.unwrap();
+  val Option<int> other = a.unwrap();
+  return inner.unwrap() * other.unwrap() - 7 + (a.is_some() ? 0 : 1);
+}
