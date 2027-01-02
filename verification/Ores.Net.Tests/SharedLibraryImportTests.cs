@@ -61,6 +61,11 @@ internal static class SharedLibraryImportTests
             // Names with dots, with and without quotes, also of a file in a folder.
             "import module deque from alloc.deque; import module tcp_policy from \"core.net.tcp_policy\"; pub fnc main(): int { let mut items = deque.new_deque(4); items.push_back(42); return items.pop_back().unwrap(); }",
             "import fnc severity_name from std.log; pub fnc main(): int { return severity_name(30) == \"INFO\" ? 42 : 1; }",
+            // A file with the name of a type.
+            "import module alloc_string from alloc.string; pub fnc main(): int { let mut Array<int> bytes = [65]; return alloc_string.valid_utf8(borrow! bytes) ? 42 : 1; }",
+            // The functions of the shared file and the operation that this compiler adds to it.
+            "import module stream from std.stream; import module stream_io from std.stream_io; " +
+                "pub susp fnc main(): int { await stream.write_lines(stdio.in.stream() |> stream.filter(|line| -> line.length > 2), stdio.out); return stream.yielded<int>(42).item.unwrap_or(1); }",
             // A name from before the file was shared.
             "import module sync from \"atto.std/sync\"; pub fnc main(): int { return 42; }",
         })

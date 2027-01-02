@@ -1958,7 +1958,13 @@ public static partial class OresStructuredParser
         {
             string library = Current.Text;
             index++;
-            while (Take(".")) library += "." + Name();
+            while (Take("."))
+            {
+                // Not Name(): a unit may have the name of a type, as in alloc.string.
+                if (!PortableUnicodeIdentifier.IsName(Current.Text)) throw Error("a library name has words between its dots, as in std.fs");
+                library += "." + Current.Text;
+                index++;
+            }
             if (!library.Contains('.')) throw Error("a library name has a layer and a unit, as in std.fs");
             UnsafeStdlibImportAdmission.RequireGuestSafe(library);
             return library;

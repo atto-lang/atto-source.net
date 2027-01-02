@@ -3835,7 +3835,7 @@ public static partial class OresStructuredParser
             if (currentScope.Imports.TryGetValue(identifier, out ResolvedSourceImport? imported) && imported.Import.Kind != "const" &&
                 !(currentScope.SiblingModules.Contains(identifier) && scopes.Any(names => names.ContainsKey(identifier))))
             {
-                if (IsStreamModule(imported.TargetIdentity))
+                if (AtStreamOperation(imported.TargetIdentity))
                 {
                     Expect(".");
                     return StreamModuleCall(imported.TargetIdentity, Name());

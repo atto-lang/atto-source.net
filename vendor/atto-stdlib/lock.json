@@ -1159,6 +1159,12 @@
       "output_sha256": "0775233259ad6f1c65fab2f2d0cb036ddb07982cf141fb7cb929dc8a4e8b00c7"
     },
     {
+      "source": "stdlib/std/stream_io.atto",
+      "output": "stdlib/std/stream_io.atto",
+      "source_sha256": "abb608be1753fa517be35a253475bb72fa5f90661d481c3ea2591461674b6c16",
+      "output_sha256": "abb608be1753fa517be35a253475bb72fa5f90661d481c3ea2591461674b6c16"
+    },
+    {
       "source": "stdlib/std/string_builder.atto",
       "output": "stdlib/std/string_builder.atto",
       "source_sha256": "70873c90ed9b5da5b5b8b385fc65fa806e22845d8ece011ebdca82c33737ee37",
