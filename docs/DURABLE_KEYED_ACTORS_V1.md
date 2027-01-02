@@ -270,7 +270,9 @@ share a file should use the same time: the shortest one counts for all.
 - The state of one key is at most 1 MiB, which is about 131,000 `int` elements. A message
   that makes it larger stops the key and changes nothing.
 - A message needs one save to arrive and one to finish, and each waits for the drive.
-- Needs the system's `sqlite3` library.
+- Needs the system's `sqlite3` library. On Windows that is `winsqlite3.dll`, unless
+  the application ships its own `sqlite3.dll` beside it. If that file does not load,
+  the store fails to open. PATH is not searched.
 
 ## Evidence
 
