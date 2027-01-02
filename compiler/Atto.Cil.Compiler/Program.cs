@@ -3619,6 +3619,8 @@ internal static class Program
 {
     private static int Main(string[] args)
     {
+        try { args = Ores.Net.Compiler.PthreadsOption.Take(args).Others; }
+        catch (FormatException error) { Console.Error.WriteLine(error.Message); return 2; }
         if (args.Length > 0 && args[0] == "--diagnostic-format=jsonl")
             return PortableDiagnosticCheck.Run(args);
         if (args.Contains("--venv-compiler-facts-v1", StringComparer.Ordinal))

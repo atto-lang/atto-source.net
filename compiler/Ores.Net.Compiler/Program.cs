@@ -7,6 +7,16 @@ using System.Security.Cryptography;
 using Ores.Net.Runtime;
 using Ores.Net.Runtime.Http;
 
+try
+{
+    args = PthreadsOption.Take(args).Others;
+}
+catch (FormatException error)
+{
+    Console.Error.WriteLine(error.Message);
+    return 2;
+}
+
 // Exact default-runtime check transport. This only selects the existing
 // checked compiler lane, never a runtime capability or output mode.
 bool launcherCheck = args.Length > 0 && args[0] == "--permission-check=runtime";
