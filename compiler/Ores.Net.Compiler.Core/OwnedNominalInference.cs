@@ -53,6 +53,8 @@ public static partial class OresStructuredParser
             // A lambda can leave out the parameter types that the other arguments give.
             foreach (var (formal, from) in functions)
             {
+                // With nothing left to find, its body can say `Some(7)`: the formal gives the type.
+                if (template.Parameters.All(found.ContainsKey)) break;
                 if (FunctionFormal(formal) is not { } signature) continue;
                 lambdaParameters = [.. signature.Parameters.Select(at => TypeInTemplate(at))];
                 index = from;
@@ -129,13 +131,13 @@ public static partial class OresStructuredParser
             void Unify(int at, NominalType actual)
             {
                 List<Token> types = template.Scope.Tokens;
+                while (types[at].Text is "take!" or "borrow!" or "share!" or "copy!" or "mut" or "rebind") at++;
                 if (actual.Callable && FunctionFormal(at) is { } signature)
                 {
                     foreach (var (parameter, type) in signature.Parameters.Zip(ParameterTypes(actual))) Unify(parameter, type);
                     Unify(signature.Result, actual.Argument!);
                     return;
                 }
-                while (types[at].Text is "take!" or "borrow!" or "share!" or "copy!" or "mut" or "rebind") at++;
                 string word = types[at].Text;
                 if (template.Parameters.Contains(word) && types[at + 1].Text != "<")
                 {
