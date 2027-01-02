@@ -2287,6 +2287,13 @@ public static partial class OresStructuredParser
                 if (++emittedStatements > 32768) throw Error("LIMIT", "statement budget");
                 EndUnusedReturnedReadLoans();
                 conditionalDepth = 0; hoistedEffects = evaluatedEffects; statementIndentation = indentation; statementStart = index;
+                if (tryValue is { } given && given.Depth == scopes.Count && AtTryResult(terminators))
+                {
+                    GiveTryValue(given, indentation);
+                    continue;
+                }
+                // `do readch ch;` waits and drops the message, and `do writech ch, v;` waits.
+                if (Current.Text == "do" && tokens[index + 1].Text is "readch" or "writech") index++;
                 if (method!.ActorKey is not null && actorTerminalAwait && Current.Text is not ("return" or "self"))
                     throw Error("ACTOR", "instructions after a response suspension require a separate logical frame");
                 if (method.ActorKey is not null && lambdas.Count == 0 && Current.Text == "self" &&
@@ -2323,6 +2330,8 @@ public static partial class OresStructuredParser
                         returns = true;
                         continue;
                     }
+                    if (tryValue is not null && !inFinally)
+                        throw TryError("'return' may only stand at the end of a try value; write 'do try … end' to leave the function");
                     if (inFinally) throw Error("FINALLY", "E_CLEANUP_CONTROL: a cleanup cannot return: the function may already be returning a value or failing");
                     if (method!.Constructor) RequireCompleteConstructor();
                     RequireLocalActorInitialization();
@@ -2379,6 +2388,13 @@ public static partial class OresStructuredParser
                         localActorInitConditionalDepth++;
                         try { returns = IfStatement(indentation, negated, prefixDo: true); }
                         finally { localActorInitConditionalDepth--; }
+                        continue;
+                    }
+                    if (Take("try"))
+                    {
+                        RequireTryBody();
+                        returns = TryStatementAsPart(indentation);
+                        Take(";");
                         continue;
                     }
                     Expect("match");
@@ -2515,7 +2531,9 @@ public static partial class OresStructuredParser
                 }
                 else if (Take("break"))
                 {
-                    if (loops.Count <= loopBreakFloor) throw Error("FLOW", "break requires a local loop");
+                    if (loops.Count <= loopBreakFloor)
+                        throw tryValue is null ? Error("FLOW", "break requires a local loop")
+                            : TryError("break and continue cannot leave a try value; write 'do try … end'");
                     RequireUsedInLoop(loops[^1]);
                     RecordLoopBreak(loops[^1]);
                     borrowObserver?.LoopExit(scopes, Current.Offset, breaks: true);
@@ -2525,7 +2543,9 @@ public static partial class OresStructuredParser
                 }
                 else if (Take("continue"))
                 {
-                    if (loops.Count <= loopBreakFloor) throw Error("FLOW", "continue requires a local loop");
+                    if (loops.Count <= loopBreakFloor)
+                        throw tryValue is null ? Error("FLOW", "continue requires a local loop")
+                            : TryError("break and continue cannot leave a try value; write 'do try … end'");
                     RequireUsedInLoop(loops[^1]);
                     RequireLoopOwnersPreserved(loops[^1]);
                     borrowObserver?.LoopExit(scopes, Current.Offset, breaks: false);
@@ -2561,14 +2581,13 @@ public static partial class OresStructuredParser
                     Expect(";");
                     Line(indentation, actor.Code + ".Stop();");
                 }
-                else if (Take("try"))
+                else if (AtTryBlock)
                 {
-                    localActorInitConditionalDepth++;
-                    nonRetiringFlowDepth++;
-                    var initialized = new HashSet<string>(localActorInitialized, StringComparer.Ordinal);
-                    try { returns = TryStatement(indentation); }
-                    finally { localActorInitConditionalDepth--; nonRetiringFlowDepth--; }
-                    if (InMailActor) SetInitialized(initialized);
+                    // Without `do` or braces this is the older spelling of the statement.
+                    Expect("try");
+                    bool keywords = Current.Text != "{";
+                    returns = TryStatementAsPart(indentation);
+                    if (keywords) Take(";");
                 }
                 else if (Take("panic") || Take("panic!"))
                 {
@@ -2637,6 +2656,8 @@ public static partial class OresStructuredParser
                     Value call = Expression();
                     Expect(";");
                     if (call.Type == DeliveryReportType) throw Error("UNUSED", "a DeliveryReport must be read");
+                    if (call.Type.Name == "TryWriteResult")
+                        throw Error("UNUSED", "E_UNUSED: an attempt gives what came of it; use it, as in 'do match try writech ch, v over'");
                     if (MustUse(call.Type) is { } unused) throw Unused(unused);
                     // An error that nobody looks at is a bug (atto-spec pipeline-effect-proof-v1,
                     // "Static must-handle policy"). The answer to a send or a reply may go unused.
@@ -2654,6 +2675,18 @@ public static partial class OresStructuredParser
         {
             initializedFields.Clear();
             initializedFields.UnionWith(fields);
+        }
+
+        private bool TryStatementAsPart(int indentation, TryValue? value = null)
+        {
+            localActorInitConditionalDepth++;
+            nonRetiringFlowDepth++;
+            var initialized = new HashSet<string>(localActorInitialized, StringComparer.Ordinal);
+            bool returns;
+            try { returns = TryStatement(indentation, value); }
+            finally { localActorInitConditionalDepth--; nonRetiringFlowDepth--; }
+            if (InMailActor) SetInitialized(initialized);
+            return returns;
         }
 
         private bool AtNegatedIf() => Current.Text is "ifnot" or "unless" &&
@@ -2704,7 +2737,7 @@ public static partial class OresStructuredParser
                 if (braced) Expect("{");
                 // `else do if` starts a nested statement; any other `else do` is one marker.
                 else if (suffixDo && Current.Text == "do" && tokens[index + 1].Text is
-                    not ("if" or "ifnot" or "unless" or "match" or "task")) index++;
+                    not ("if" or "ifnot" or "unless" or "match" or "task" or "try" or "readch" or "writech")) index++;
                 Line(indentation, "else");
                 Line(indentation, "{");
                 scopes.Add(new Dictionary<string, Binding>(StringComparer.Ordinal));
@@ -3159,8 +3192,9 @@ public static partial class OresStructuredParser
                 borrowObserver?.Unavailable("trapped result requires checked success and exception edges");
                 return ReadTrapExpression(keepOption: Take("?"));
             }
-            if (Take("try"))
+            if (Current.Text == "try" && !AtTryBlock)
             {
+                Expect("try");
                 if (Take("writech")) return ReadImmediateChannelWrite();
                 Expect("readch");
                 if (Current.Text != "stdio") return ReadImmediateChannelRead();
@@ -3379,6 +3413,7 @@ public static partial class OresStructuredParser
                 return TaggedConstructor(returned);
             if (Take("spawn")) return ReadLocalSpawn(awaitOperand);
             if (Take("match")) return ReadMatchExpression(returned);
+            if (Take("try")) return ReadTryValue(index - 1, returned);
             if (AtLambda(tokens, index)) return ReadLambda();
             if (Take("if")) return ReadConditionalValue(returned: returned);
             if (Current.Text is "ifnot" or "unless" && tokens[index + 1].Text is not ("." or "," or ")" or ";"))
