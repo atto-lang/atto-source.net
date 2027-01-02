@@ -43,4 +43,4 @@ ATTO_CALLS_UNIT=src/p.atto scripts/compile-shared-program.sh COMPILER_DIR RUNTIM
 ATTO_CALL_COUNTS=/abs/new-file ATTO_CALL_FUNCTIONS=$(jq '.sites | length' p.map.json) ./p
 ```
 
-`ci/test-nominal-calls.sh` runs three programs and compares their counts.
+`ci/test-nominal-calls.sh` runs four programs, one of three files, and compares their counts.

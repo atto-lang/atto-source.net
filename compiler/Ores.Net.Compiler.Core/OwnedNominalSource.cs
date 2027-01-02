@@ -77,9 +77,10 @@ public static partial class OresStructuredParser
         {
             internal ResolvedSourceUnit Unit { get; } = unit;
             internal List<Token> Tokens { get; } = tokens;
+            internal int Ordinal { get; } = ordinal;
             /// <summary>Modules declared in the same file. A local variable may reuse such a name.</summary>
             internal HashSet<string> SiblingModules { get; } = new(StringComparer.Ordinal);
-            internal string Canonical(string local) => "u" + ordinal.ToString(CultureInfo.InvariantCulture) + "_" + local;
+            internal string Canonical(string local) => "u" + Ordinal.ToString(CultureInfo.InvariantCulture) + "_" + local;
             internal Dictionary<string, ResolvedSourceImport> Imports { get; } =
                 BuildImports(unit.Imports);
             internal string? ModuleName { get; set; }

@@ -73,16 +73,24 @@ kinds and positions are those of atto-source.cranelift, whose docs/coverage-obje
 - A `catch` counts as `error` and the block of a `finally` or `defer` as `cleanup`, each with the
   key `…/coverage/EVENT`.
 - The instances of a generic declaration share its counters.
+- A function of a module is `module.name/arity`.
 
-`E_COVERAGE_UNSUPPORTED` refuses imports and modules, a generic declaration that is never used, and
-a function that returns one of its borrowed parameters. Each build also compiles the program without
+A program may have several files. The site of a function that an imported file declares names that
+file, `src/lib/util.atto::clamp/1`, so `LOGICAL_UNIT` must be where the source is below the folder of
+the project. Otherwise the imported files have no names, and the build stops with
+`E_COVERAGE_DEPENDENCY_UNVERIFIED`. Sites are sorted by the whole key. Files of the shared library
+have no sites. `source_tree` is the digest of the source, and with several files the digest of what
+`sha256sum` prints for them, sorted by unit.
+
+`E_COVERAGE_UNSUPPORTED` refuses an imported file with an event-sourced actor, a generic declaration
+that is never used, and a function that returns one of its borrowed parameters. Each build also compiles the program without
 counters, and stops with `E_COVERAGE_INVENTORY` unless removing the counters gives exactly that
 program, every site has a counter and every counter a site.
 
 `scripts/compile-shared-program.sh` with `ATTO_COVERAGE_UNIT=UNIT` builds such a program. It writes
 the receipt described above when the process ends, also after `process.exit`. The C# needs no JIT
-and works under NativeAOT. `ci/test-nominal-coverage.sh` compares the sites and hits of one program
-with those that atto-source.cranelift counted.
+and works under NativeAOT. `ci/test-nominal-coverage.sh` compares the sites and hits of two programs,
+one of three files, with those that atto-source.cranelift counted.
 
 ## Level
 
