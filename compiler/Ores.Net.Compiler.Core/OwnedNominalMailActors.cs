@@ -143,10 +143,11 @@ public static partial class OresStructuredParser
             name = cursor + 1;
             if (cursor + 2 >= tokens.Count || tokens[cursor].Text != "actor") return false;
             int body = cursor + 2;
+            bool answers = false;
             if (tokens[body].Text == "receives")
-                while (body + 1 < tokens.Count && tokens[body].Text is not ("as" or "sends" or "emits" or "{" or ";")) body++;
+                while (body + 1 < tokens.Count && tokens[body].Text is not ("as" or "emits" or "{" or ";")) answers |= tokens[body++].Text == "sends";
             if (tokens[body].Text != "as") return false;
-            bool http = false, mail = false, text = false;
+            bool http = false, mail = false, text = false, waits = false;
             int nested = 0;
             for (int at = body + 1; at + 5 < tokens.Count; at++)
             {
@@ -154,6 +155,7 @@ public static partial class OresStructuredParser
                 if (word == "{") nested++;
                 else if (word == "}") nested--;
                 else if (nested == 0 && word is "end" or "define") break;
+                else if (nested == 0) waits |= word is "susp" or "suspends" or "async" or "upgrade" or "downgrade";
                 if (word == "http" && tokens[at + 1].Text == ".") http = true;
                 // `receive(ActorMail<T> mail)` or `receive(mail: ActorMail<T>)`.
                 int type = at + (NameFirst(tokens, at + 2) ? 4 : 2);
@@ -164,6 +166,8 @@ public static partial class OresStructuredParser
                     text = tokens[type + 2].Text is "String" or "string" && tokens[type + 3].Text == ">";
                 }
             }
+            // An actor that answers in the turn that takes the request has a profile of its own.
+            if (answers && !waits) return false;
             // ActorMail<String> is also the older HTTP claim ticket.
             return mail && !(text && (http || sourceScopes.Any(scope => scope.Tokens.Any(token => token.Text == "HttpHandler") ||
                 Enumerable.Range(0, Math.Max(0, scope.Tokens.Count - 2)).Any(at => scope.Tokens[at].Text == "http" && scope.Tokens[at + 1].Text == "."))));
@@ -353,6 +357,9 @@ public static partial class OresStructuredParser
             Expect("actor");
             string name = Name(), key = currentScope.Canonical(name);
             NominalType? receives = Take("receives") ? ReadType() : null;
+            NominalType? sends = receives is not null && Take("sends") ? ReadType() : null;
+            if (sends is not null && durable)
+                throw Error("ACTOR", "E_ACTOR_PERSISTENCE_MODIFIER: a saved actor cannot take requests yet");
             Expect("as");
             Class? state = null;
             Method? init = null, start = null, receive = null, tearDown = null;
@@ -402,9 +409,9 @@ public static partial class OresStructuredParser
                 throw Error("ACTOR", "receive requires one ActorMail<T> parameter and a void result");
             NominalType message = receive.Parameters[0].Type.Argument!;
             if (receives is not null && receives != message) throw Error("TYPE", "receive does not match the declared receives type");
-            var messages = Alternatives(message).ToDictionary(type => type, _ => Void);
+            var messages = sends is not null ? ReadAnswers(key, message, sends) : Alternatives(message).ToDictionary(type => type, _ => Void);
             if (!localActors.TryAdd(key, new LocalActor(key, currentScope.Unit.Identity, isPublic, isolated, false,
-                messages, state, init, receive, tearDown, MailHelpers(key), Mail: message, Serial: serial, Start: start, Durable: durable)))
+                messages, state, init, receive, tearDown, MailHelpers(key), Mail: message, Serial: serial, Start: start, Durable: durable) { Answers = sends is not null }))
                 throw Error("DUPLICATE", "actor " + name);
             usesLocalActors = true;
         }
@@ -450,6 +457,7 @@ public static partial class OresStructuredParser
                     RefuseKeptHandles(new NominalType("ActorMail", message));
                     ValidateType(message);
                     ValidateActorTransfer(message);
+                    if (actor.Answers) ValidateActorTransfer(actor.Contracts[message]);
                 }
                 foreach (Method member in actor.Helpers.Values.Append(actor.Init).Append(actor.Start).Append(actor.TearDown).OfType<Method>())
                     ValidateSignature(member);
@@ -491,6 +499,15 @@ public static partial class OresStructuredParser
                 Expect("("); Expect(")");
                 return new Value(new NominalType("Future", Void), Access.Owned,
                     receiver.Code + (member == "get_ready" ? ".GetReady()" : ".GetDone()"));
+            }
+            if (actor.Answers && member is "send" or "try_send" or "try_send_result")
+                throw Error("ACTOR", "this actor answers every message, so use request or ask");
+            if (actor.Answers && member is "request" or "ask")
+            {
+                if (inStateGuard) throw Error("EFFECT", "a request cannot run under a state guard");
+                if (InMailActorInit) throw Error("STATE", "init cannot send");
+                evaluatedEffects++;
+                return ActorRequest(receiver, actor, member);
             }
             if (member is not ("send" or "try_send" or "try_send_result"))
                 throw Error(actor.State?.Fields.Any(field => field.Name == member) == true ? "PRIVATE" : "ACTOR",
@@ -745,7 +762,7 @@ public static partial class OresStructuredParser
             string kind = $"ActorKind.{(actor.Isolated ? "Private" : "Shared")}";
             string identity = $"{kind}, \"{actor.Receive.Name["actor_".Length..^"_receive".Length]}\", {(actor.Serial ? "true" : "false")}";
             Line(1, $"internal static SourceMailActorRef {SpawnIdentifier(actor.Key)}({signature}bool supervised = false, int mailboxCapacity = 0) =>");
-            Line(2, $"SourceHttpEnvironment.SpawnMailActor({identity}, {FactoryIdentifier(actor.Key)}({arguments.TrimEnd(',', ' ')}), supervised, mailboxCapacity, {VersionIdentifier(actor.Key)}{InitialCode(actor, [.. formals.Select(formal => BindingIdentifier(formal.Name))])});");
+            Line(2, $"SourceHttpEnvironment.SpawnMailActor({identity}, {FactoryIdentifier(actor.Key)}({arguments.TrimEnd(',', ' ')}), supervised, mailboxCapacity, {VersionIdentifier(actor.Key)}{InitialCode(actor, [.. formals.Select(formal => BindingIdentifier(formal.Name))])}{(protocolActors.ContainsKey(actor.Key) ? ", conversation: true" : "")});");
             if (usesTargets)
             {
                 Line(1, $"internal static void {StartIdentifier(actor.Key)}(SourceMailActorSlot slot{string.Concat(formals.Select(formal => $", {TypeCode(formal.Type)} {BindingIdentifier(formal.Name)}"))}) =>");

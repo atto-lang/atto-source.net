@@ -244,18 +244,18 @@ public sealed partial class SourceMailActorRef
         for (int left = _deferred.Count; left > 0; --left)
         {
             var waiting = _deferred.Dequeue();
-            if (!DropUnreadable(waiting.Payload)) _deferred.Enqueue(waiting);
+            if (!DropUnreadable(waiting.Sequence, waiting.Payload)) _deferred.Enqueue(waiting);
         }
         if (lost != 0) _report($"actor {_name} lost {lost} {(lost == 1 ? "message" : "messages")} that its {which} code cannot read");
         answered?.Done.TrySetResult(new(SourceActorUpgradeOutcome.Committed, generation, []));
         if (next is { } chosen) MoveTo(chosen.Version, chosen.Drain, chosen.Back);
     }
 
-    private bool DropUnreadable(object payload)
+    private bool DropUnreadable(long sequence, object payload)
     {
         if (_unreadable == 0 || _version is not { } version || Reads(version, payload)) return false;
         --_unreadable;
-        Drop(payload);
+        Drop(sequence, payload);
         return true;
     }
 
