@@ -377,6 +377,9 @@ Deploy = new SourceActorDeploy("/run/shop/ctl", ProgramActors.Versions, SourceAc
   `before_restart 1`, and the same `promote` sent again runs nothing. All other
   old IDs are `OUTCOME_UNKNOWN`. A runtime built before this existed reports such
   a record as damaged and runs the version that it was built with.
+- **Saved actors** keep their state, so `stage` also records the version that is being
+  tried, as `COHORT+SHA256.record`, until it has left or its promotion is recorded.
+  See [DURABLE_KEYED_ACTORS_V1](DURABLE_KEYED_ACTORS_V1.md).
 - **At start** the copy is loaded only if it still has the recorded SHA-256. A
   version that cannot be used is reported on standard error, and the type starts
   as it was built.

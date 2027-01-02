@@ -173,6 +173,12 @@ endpoint.Start();
   deploys lie between it and the built-in version. The built-in nodes then leave.
 - If the table was used before, or the stored version would stop more actors than
   the built-in one, the built-in one runs, and the endpoint reports it.
+- If the process ends while a version is being tried, the next one starts on the version
+  before, as after an abort. It also loads the tried version, which gets no traffic: the
+  keys that it saved go on through its `downgrade to` block, and it is unloaded once all
+  are converted. A crash between a promote and its record ends the same way. If that
+  version cannot be loaded, the endpoint reports it, and keys that only it can read stop
+  until it is staged again.
 - Files, counted starts and damaged records: see
   [After a restart](GENERAL_ACTOR_UPGRADE_V1.md#after-a-restart).
 
