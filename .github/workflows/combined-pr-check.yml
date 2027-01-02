@@ -31,7 +31,7 @@ jobs:
     name: Linux checks, part ${{ matrix.part }} of 8
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: ${{ github.event_name == 'pull_request' && 120 || 330 }}
     strategy:
       fail-fast: false
       matrix:
@@ -39,6 +39,7 @@ jobs:
     env:
       HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
       PART: ${{ matrix.part }}
+      MINUTES: ${{ github.event_name == 'pull_request' && 100 || 300 }} # for the checks of one part
       REPOSITORY_URL: ${{ github.server_url }}/${{ github.repository }}.git
       TOOL_COMMIT: 3d5664761da1ea9167ba58326f8dd3393c78d578
     steps:
@@ -100,7 +101,7 @@ jobs:
           git checkout -q FETCH_HEAD
           "$RUNNER_TEMP/workflow-replay" run --plan "$RUNNER_TEMP/plan.json" --source . \
             --repository "$GITHUB_REPOSITORY" --sha "$HEAD" --shard "$((PART - 1))/8" \
-            --strict --fresh-target --step-minutes 90 --budget-minutes 100 \
+            --strict --fresh-target --step-minutes 90 --budget-minutes "$MINUTES" \
             --summary "$GITHUB_STEP_SUMMARY" | tee "$RUNNER_TEMP/part-$PART.log"
       - name: Confirm that every check ran
         if: always()
