@@ -166,7 +166,9 @@ internal static class ContextualIntSource
                 string target = Name();
                 if (target == owner || aliases.ContainsKey(target) || (!declaration && !locals.ContainsKey(target)))
                     throw Denied("set requires existing scalar let; contextual aliases immutable");
-                Need("="); var rhs = Plain(); Need(";");
+                if (!declaration && Peek() == "=") throw CompilerError.AssignNeedsArrow(target);
+                if (declaration) Need("="); else if (!Eat("<-")) { Need("<"); Need("-"); }
+                var rhs = Plain(); Need(";");
                 if (slots >= MaxStoredSlots) throw Denied("direct CIL local slot limit");
                 string local = Prefix + "slot_" + slots++;
                 output.AddRange(["val", local, "=", .. rhs, ";"]);

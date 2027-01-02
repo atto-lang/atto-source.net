@@ -1,6 +1,7 @@
 name: Actual .NET checked i32 interval differential
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'compiler/Atto.Cil.Compiler/**'
       - 'verification/CheckedI32IntervalDifferential/**'

@@ -251,13 +251,13 @@ if(process.argv.length>2){
     ['arithmetic','fnc main(): int { return 2 + 3 * 4; }\n','14'],
     ['branch_yes','fnc main():int{if true{return 42;}else{return 7;}}','42'],
     ['branch_no','fnc main():int{if false{return 42;}else{return 7;}}','7'],
-    ['loop','fnc main(): int { let int i = 0; while i != 10 { i = i + 1; } return i; }','10'],
+    ['loop','fnc main(): int { let int i = 0; while i != 10 { set i <- i + 1; } return i; }','10'],
     ["signed-less","pub fnc main(): int { if -9223372036854775808 < 0 { return 42; } else { return 1; } }","42"],
     ["signed-greater","pub fnc main(): int { if 9223372036854775807 > -1 { return 42; } else { return 1; } }","42"],
     ["signed-less-equal","pub fnc main(): int { if -1 <= -1 { return 42; } else { return 1; } }","42"],
     ["signed-greater-equal","pub fnc main(): int { if 0 >= 1 { return 1; } else { return 42; } }","42"],
-    ["keyword-loop","pub fnc main(): int { let int i = 0; while i < 6 do set i = i + 7; done return i; }","7"],
-    ["branch-join","pub fnc main(): int { let int x = 1; if x < 2 { set x = 42; } else { set x = 3; } return x; }","42"]
+    ["keyword-loop","pub fnc main(): int { let int i = 0; while i < 6 do set i <- i + 7; done return i; }","7"],
+    ["branch-join","pub fnc main(): int { let int x = 1; if x < 2 { set x <- 42; } else { set x <- 3; } return x; }","42"]
   ];
   let passed=0;
   try{

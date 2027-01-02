@@ -1,6 +1,7 @@
 name: Worker drain ranking
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['formal/WorkerDrainRankV1.smt2', '.github/workflows/worker-drain-rank.yml']
   push:
     branches: [main, 'ci/worker-drain-rank-*']

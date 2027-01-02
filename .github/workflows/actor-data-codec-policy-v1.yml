@@ -3,6 +3,7 @@ on:
   push:
     branches: [draft/actor-data-codec-policy-v1-20261124]
   pull_request:
+    branches: [combined-check]
     paths:
       - '**/*ActorDataCodecPolicyV1*'
       - '**/*actor-data-codec-policy-v1*'

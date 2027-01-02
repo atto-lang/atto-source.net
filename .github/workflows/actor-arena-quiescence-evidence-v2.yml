@@ -1,6 +1,7 @@
 name: Actor arena quiescence evidence v2 (source-free)
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'contracts/v1/actor_arena_quiescence_matrix_v2.json'
       - 'contracts/v1/ACTOR_ARENA_QUIESCENCE_EVIDENCE_V2.md'

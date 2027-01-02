@@ -1,6 +1,7 @@
 name: Nested cleanup context inductive reference
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'formal/NestedCleanupContext.smt2'
       - '.github/workflows/nested-cleanup-context-reference.yml'

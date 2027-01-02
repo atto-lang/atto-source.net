@@ -1,6 +1,7 @@
 name: HPC finance .NET source and risk host-contract verification
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'verification/Ores.Net.Tests/HpcFinanceRiskHostParityTests.cs'
       - 'verification/Ores.Net.Tests/Program.cs'

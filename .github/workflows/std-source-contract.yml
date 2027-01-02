@@ -1,6 +1,7 @@
 name: Atto native std protocol source contract (not guest execution)
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'stdlib/std/websocket.atto'
       - 'stdlib/std/quic.atto'

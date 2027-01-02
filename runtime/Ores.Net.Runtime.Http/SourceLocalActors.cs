@@ -94,6 +94,31 @@ public sealed class SourceLocalActorRef
         internal Type ReplyType { get; } = replyType;
         internal CancellationToken Cancellation { get; } = cancellation;
         internal bool Delivered;
+        private Timer? _timer;
+        private long _start, _budget;
+        internal void Arm(long milliseconds)
+        {
+            _start = System.Diagnostics.Stopwatch.GetTimestamp();
+            _budget = milliseconds;
+            _timer = new Timer(static state => ((Invocation)state!).Expire(), this, Timeout.Infinite, Timeout.Infinite);
+            _timer.Change(milliseconds, Timeout.Infinite);
+        }
+        private void Expire()
+        {
+            // Timer resolution can round down. Recheck against a monotonic clock.
+            double remaining = _budget - System.Diagnostics.Stopwatch.GetElapsedTime(_start).TotalMilliseconds;
+            if (remaining <= 0) Fail(new SourceRequestError(6, "Request timed out"));
+            else
+            {
+                try { _timer?.Change((long)Math.Ceiling(remaining), Timeout.Infinite); }
+                catch (ObjectDisposedException) { /* completion already won */ }
+            }
+        }
+        protected bool CloseDeadline()
+        {
+            _timer?.Dispose();
+            return _budget != 0 && System.Diagnostics.Stopwatch.GetElapsedTime(_start).TotalMilliseconds >= _budget;
+        }
         internal void Complete(object reply) => owner.Settle(token, this, reply, null);
         internal void Fail(SourceRequestError error) => owner.Settle(token, this, null, error);
         internal abstract void Finish(object? reply, SourceRequestError? error);
@@ -106,11 +131,16 @@ public sealed class SourceLocalActorRef
             new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal override void Finish(object? reply, SourceRequestError? error)
         {
+            if (CloseDeadline()) error = new SourceRequestError(6, "Request timed out");
             if (Cancellation.IsCancellationRequested) Completion.TrySetCanceled(Cancellation);
             else if (error is not null) Completion.TrySetResult(SourceOperation<TReply, SourceRequestError>.Failure(error));
             else Completion.TrySetResult(SourceOperation<TReply, SourceRequestError>.Success((TReply)reply!));
         }
     }
+
+    // The one client of a protocol gets a failure as the result of its step, so the
+    // end of the program does not report it again.
+    private bool _conversation, _clientKnows;
 
     private SourceLocalActorRef(ActorRuntime runtime, SourceActorRequestContract[] contracts,
         Func<SourceLocalActorContext, SourceLocalActorBehavior> factory, int maximumRequests)
@@ -118,14 +148,14 @@ public sealed class SourceLocalActorRef
 
     internal static async Task<SourceLocalActorRef> SpawnAsync(ActorRuntime runtime, HostContinuationScheduler scheduler,
         ActorKind kind, SourceActorRequestContract[] contracts, Func<SourceLocalActorContext, SourceLocalActorBehavior> factory,
-        ActorRuntime.ActorWorkersSupervisor? workers = null, int mailboxCapacity = 0)
+        ActorRuntime.ActorWorkersSupervisor? workers = null, int mailboxCapacity = 0, bool conversation = false)
     {
         if (contracts.Length is < 1 or > 32 || contracts.Select(contract => contract.Request).Distinct().Count() != contracts.Length)
             throw new ArgumentException("Invalid nominal actor request contract");
         if (mailboxCapacity is < 0 or > MaximumRequests)
             throw new InvalidOperationException("E_SPAWN_POLICY: source request mailbox capacity exceeds its bounded profile");
         var actor = new SourceLocalActorRef(runtime, contracts, factory,
-            mailboxCapacity == 0 ? MaximumRequests : Math.Min(MaximumRequests, mailboxCapacity + 1));
+            mailboxCapacity == 0 ? MaximumRequests : Math.Min(MaximumRequests, mailboxCapacity + 1)) { _conversation = conversation };
         actor._actor = workers is not null ? runtime.SpawnUnderWorkers(workers, kind, actor.Receive, mailboxCapacity)
             : mailboxCapacity != 0 ? runtime.SpawnWithMailboxLimit(kind, actor.Receive, mailboxCapacity)
             : runtime.Spawn(kind, actor.Receive);
@@ -146,8 +176,14 @@ public sealed class SourceLocalActorRef
     }
 
     public Task<SourceOperation<TReply, SourceRequestError>> Request<TRequest, TReply>(TRequest request,
-        CancellationToken cancellation)
+        CancellationToken cancellation) => Request<TRequest, TReply>(request, cancellation, null);
+
+    public Task<SourceOperation<TReply, SourceRequestError>> Request<TRequest, TReply>(TRequest request,
+        CancellationToken cancellation, long? timeoutMs)
     {
+        if (timeoutMs is < 0 or > int.MaxValue) return FailedRequest<TReply>("Invalid request timeout_ms");
+        if (timeoutMs == 0) return Task.FromResult(SourceOperation<TReply, SourceRequestError>.Failure(
+            new SourceRequestError(6, "Request timed out")));
         if (cancellation.IsCancellationRequested) return Task.FromCanceled<SourceOperation<TReply, SourceRequestError>>(cancellation);
         if (request is null || !_contracts.Any(contract => contract.Request == typeof(TRequest) && contract.Reply == typeof(TReply)))
             return FailedRequest<TReply>("Request does not match the actor's nominal protocol");
@@ -156,6 +192,7 @@ public sealed class SourceLocalActorRef
             if (_stopping || _requests.Count >= _maximumRequests) return FailedRequest<TReply>("Actor admission is closed or full");
             Guid token = Guid.NewGuid();
             var invocation = new Invocation<TReply>(this, token, request, typeof(TRequest), cancellation);
+            if (timeoutMs is long delay) invocation.Arm(delay);
             _requests.Add(token, invocation);
             try { _runtime.PostHostMessage(_actor, token.ToByteArray()); }
             catch (InvalidOperationException)
@@ -230,6 +267,7 @@ public sealed class SourceLocalActorRef
         {
             if (!_requests.TryGetValue(token, out Invocation? invocation) || !ReferenceEquals(invocation, expected)) return;
             _requests.Remove(token);
+            _clientKnows |= error is not null;
             if (_stopping && _requests.Count == 0) PostStopLocked();
         }
         expected.Finish(reply, error);
@@ -268,12 +306,13 @@ public sealed class SourceLocalActorRef
         {
             _stopping = true;
             pending = _requests.Values.ToArray();
+            _clientKnows |= pending.Length != 0;
             _requests.Clear();
         }
         foreach (Invocation request in pending)
             request.Finish(null, new SourceRequestError(5, "Actor retired before request completion"));
         _ready.TrySetException(failure ?? new InvalidOperationException("Actor retired before initialization"));
-        if (failure is null) _done.TrySetResult();
+        if (failure is null || _conversation && _clientKnows) _done.TrySetResult();
         else _done.TrySetException(failure);
         _behavior = null;
     }

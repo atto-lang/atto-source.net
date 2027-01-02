@@ -1,6 +1,7 @@
 name: Core borrow range signed-i64 arithmetic proof
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'stdlib/core/borrow_ranges.atto'
       - 'verification/formal/borrow-range-signed-i64-v1.smt2'

@@ -1,23 +1,6 @@
 name: Source module Native AOT execution
 on:
-  push:
-    branches: ['feat/spin-source-*', 'ci/spin-source-*', 'feat/atto-net-real-local-modules-nativeaot-*']
-  pull_request:
-    paths:
-      - 'compiler/**'
-      - 'examples/modules/**'
-      - 'contracts/atto-core-v1/**'
-      - 'library/atto.core/**'
-      - 'library/core/cmp.atto'
-      - 'vendor/atto-stdlib/**'
-      - 'tests/atto_libraries/**'
-      - '.gitattributes'
-      - 'stdlib/math.ores'
-      - 'stdlib/std/stream_watermarks.atto'
-      - 'verification/Ores.Net.Tests/**'
-      - 'verification/assert-linked-relational-native.ps1'
-      - 'verification/Ores.Net.ModuleProbe/**'
-      - '.github/workflows/source-modules-native-aot.yml'
+  workflow_call: # from other-systems-nightly.yml
   workflow_dispatch:
 permissions:
   contents: read
@@ -28,9 +11,9 @@ concurrency:
 
 jobs:
   shared-source:
-    uses: atto-lang/atto-common-source/.github/workflows/shared-stdlib-admission.yml@c31395cfe91cda86377dc25465ecd7ca7f06914a
+    uses: atto-lang/atto-common-source/.github/workflows/shared-stdlib-admission.yml@879c6b45309a144a115f7e81b001749b5c51248e
     with:
-      tool_revision: 'c31395cfe91cda86377dc25465ecd7ca7f06914a'
+      tool_revision: '879c6b45309a144a115f7e81b001749b5c51248e'
       require_lock: true
       compare_base: true
   native-source-modules:
@@ -371,7 +354,7 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "Canonical numeric.atto compilation failed for $($case.label)" }
             $graph = $witness | ConvertFrom-Json -ErrorAction Stop
             $units = @($graph.sources)
-            $expectedPaths = @('0/' + [System.IO.Path]::GetFileName($case.source), '@atto.core/numeric.atto')
+            $expectedPaths = @(('0/' + [System.IO.Path]::GetFileName($case.source)), '@atto.core/numeric.atto')
             $paths = @($units | ForEach-Object { [string]$_.path })
             if ($units.Count -ne 2 -or
                 [string]::Join('|', $paths) -cne [string]::Join('|', $expectedPaths) -or

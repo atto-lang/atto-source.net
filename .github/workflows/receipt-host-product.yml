@@ -1,9 +1,10 @@
 name: Receipt host product differential
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['verification/receipt-host-product/**', 'runtime/Ores.Net.Runtime/MultiPoolReservationLedgerV1.cs', '.github/workflows/receipt-host-product.yml']
   push:
-    branches: [main]
+    branches: [combined-check]
     paths: ['verification/receipt-host-product/**', 'runtime/Ores.Net.Runtime/MultiPoolReservationLedgerV1.cs', '.github/workflows/receipt-host-product.yml']
   workflow_dispatch:
 permissions:

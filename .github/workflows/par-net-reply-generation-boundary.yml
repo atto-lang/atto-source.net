@@ -1,13 +1,14 @@
 name: Par NET packed reply generation boundary (host only)
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'runtime/Ores.Net.Runtime/ActorTypedReplySlots.cs'
       - 'verification/ActorReplyGenerationBoundary/**'
       - 'verification/Ores.Net.Tests/ActorTypedReplySlotsSelfTest.cs'
       - '.github/workflows/par-net-reply-generation-boundary.yml'
   push:
-    branches: [main]
+    branches: [combined-check]
     paths:
       - 'runtime/Ores.Net.Runtime/ActorTypedReplySlots.cs'
       - 'verification/ActorReplyGenerationBoundary/**'

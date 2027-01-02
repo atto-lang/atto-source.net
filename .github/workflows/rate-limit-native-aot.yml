@@ -1,11 +1,12 @@
 name: Rate-limit .NET Native AOT signed scalar guest
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'contracts/rate-limit/**'
       - '.github/workflows/rate-limit-native-aot.yml'
   push:
-    branches: [main]
+    branches: [combined-check]
     paths:
       - 'contracts/rate-limit/**'
       - '.github/workflows/rate-limit-native-aot.yml'
@@ -33,7 +34,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          test "$(git hash-object contracts/rate-limit/backpressure.ores)" = 33dd3b59153d9d0e354d20eb5dc381d64fab4269
+          test "$(git hash-object contracts/rate-limit/backpressure.ores)" = bedd0c1d2c12a990e2f38acc903d756cf0030667
           test -z "$(git ls-files --others --exclude-standard)"
           echo "RATE_LIMIT_SOURCE_TREE=$(git rev-parse 'HEAD^{tree}')"
       - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4

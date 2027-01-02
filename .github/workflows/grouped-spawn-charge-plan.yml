@@ -1,6 +1,7 @@
 name: NET grouped spawn charge plan (host only)
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'runtime/Atto.Net.ActorRuntime/ActorSpawnChargePlan.cs'
       - 'verification/ActorSpawnChargePlanSmoke/**'

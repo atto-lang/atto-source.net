@@ -1,6 +1,7 @@
 name: NET10 actor ADT DATA wire v1 (host-only)
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'runtime/Ores.Net.Runtime/ActorAdtDataWireV1.cs'
       - 'verification/ActorAdtDataWireV1Smoke/**'

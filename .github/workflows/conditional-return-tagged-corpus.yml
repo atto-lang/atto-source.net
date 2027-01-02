@@ -1,6 +1,7 @@
 name: Conditional return full-width tagged CIL and NativeAOT
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'compiler/**'
       - 'runtime/**'

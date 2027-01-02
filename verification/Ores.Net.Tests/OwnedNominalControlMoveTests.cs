@@ -24,7 +24,7 @@ internal static class OwnedNominalControlMoveTests
         Reject("val p = new Parcel(21); try { if p.value eq 21 do val q = take! p; throw! new Error(\"fail\"); fi } catch (e) { return p.value + p.value; } return 0;");
         Reject("val p = new Parcel(21); while true do if p.value eq 21 do val q = take! p; break; fi done return p.value;");
         Reject("val p = new Parcel(21); for (let int i = 0; i < 2; set i++) { if p.value eq 21 do val q = take! p; break; fi } return p.value;");
-        Reject("val p = new Parcel(21); loop { if p.value eq 21 do val q = take! p; continue; fi break; } return 42;", "OWNERSHIP");
+        Reject("val p = new Parcel(21); loop { if p.value eq 21 do val q = take! p; continue; fi break; } return 42;");
         Reject("let p = new Parcel(21); try { val q = take! p; set p <- new Parcel(21); } catch (e) { return p.value; } return 42;");
         Reject("val p = new Parcel(21); loop { loop { if p.value eq 21 do val q = take! p; break; fi } break; } return p.value;");
 

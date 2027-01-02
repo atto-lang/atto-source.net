@@ -54,7 +54,7 @@ internal static class OwnedNominalPairTests
             // A pair is not its value.
             ("const x := 5; return x;", "TYPE"), ("const x := 5; const int n = x; return n;", "TYPE"),
             ("const x := 5; return x + 1;", "TYPE"), ("const Pair<bool> x = x := 5; return 0;", "TYPE"),
-            ("let x := 5; x = 6; return 0;", "TYPE"),
+            ("let x := 5; set x <- 6; return 0;", "TYPE"),
             // The key is a name or a text, and the value cannot use the new name.
             ("val x = 1 := 2; return 0;", "NAME"), ("val x = 1 + a := 2; return 0;", "NAME"), ("const x := x; return 0;", "NAME"),
             ("const x : = 5; return 0;", "NAME"), ("val x = Pair.of(1, 2); return 0;", "TYPE"),

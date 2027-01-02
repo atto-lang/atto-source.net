@@ -34,6 +34,10 @@ EXPECTED = {
     "array-state-limit": (0, ["5", "11", "12"]),
     "array-state-private": (0, {"4103", "7101", "4202"}),
     "array-state-restart": (0, ["1 40 2", "12 80 4", "125 120 9"]),
+    "double-kept": (0, {"kept 2.5 5.208333333333333 0.625 5.0", "kept -0.0 0.0 -0.0 -0.0",
+                        "kept Infinity Infinity Infinity Infinity", "kept 0.2 0.4166666666666667 0.05 -0.0",
+                        "-0.0 0.125 0.525", "0.3333333333333333 0.5 1.125"}),
+    "double-values": (0, ["at -0.8", "1.6", "Infinity", "NaN", "2.0", "1.0e17", "1.0e-5"]),
     "receive-frames": (0, ["all kept their locals"]),
     "recursion-limit": (0, {"1 depth 300", "2 depth 300", "other 1"}),
     "await-steps": (0, {"1: 99", "2: 99", "3: 99", "4: 99", "5: 99", "6: 100", "7: 100", "printing is not an await"}),
@@ -94,6 +98,21 @@ EXPECTED = {
     "spawn-inside-actor": (0, ["true"]),
     "supervised-children": (0, ["360"] + ["leaf stops"] * 8 + ["root stops", "tally stops"]),
     "text-state": (0, ["ab", "abcdefghijklmnopqrstuvwxyz0123456789-é", "abcdefghijklmnopqrstuvwxyz0123456789-é"]),
+    "text-array-state": (0, ["first was renamed by 牛乳を買う, twice",
+                             "[ ] renamed by b, twice; [ ] b!; 牛乳を買う,,b,,",
+                             "first was renamed by b, twice",
+                             "[x] renamed by c, twice; [ ] b!; [ ] c!; 牛乳を買う,,b,,c,,",
+                             "first was renamed by c, twice",
+                             "[ ] renamed by d, twice; [ ] d!; [ ] c!; gone,,b,,c,,d,,",
+                             "first was renamed by d, twice",
+                             "[x] renamed by e, twice; [ ] e!; [ ] c!; gone,,b,,c,,d,,e,,",
+                             "one e,b,",
+                             "first was 牛乳を買う!",
+                             "[x] renamed by e, twice; [ ] e!; [ ] c!; one e,b,",
+                             "left one e,b,"]),
+    "text-array-state-restart": (0, ["turn 1, 40 row 0 of 1+1 / row 39 of 1", "turn 1,turn 2, 80 row 0 of 1+1+2 / row 39 of 2",
+                                     "turn 1,turn 2,turn 5, 120 row 0 of 1+1+2+5 / row 39 of 5"]),
+    "text-array-state-reuse": (0, ["173231622 " + "0123456789abcdef" * 16, "0123456789abcdef" * 16 + "2190005"]),
 }
 # While they wait, these programs may keep at most 6 MiB on the .NET heap. The
 # Strings that wait in them are 8 MB (saved) and 24 MB (queued).
@@ -117,8 +136,8 @@ return 71;
 STDIN = {"stage-failed-turn-send": "a\nthrow\n"}
 REJECTED = {
     "array-state-escape": "STATE", "array-state-grown-in-loop": "BORROW", "array-state-migration": "STATE",
-    "array-state-moved-out": "OWNERSHIP", "array-state-replaced-in-loop": "BORROW", "array-state-text": "STATE",
-    "array-state-text-rows": "STATE", "array-state-write-in-read": "BORROW",
+    "array-state-moved-out": "OWNERSHIP", "array-state-replaced-in-loop": "BORROW", "array-state-objects": "STATE",
+    "array-state-write-in-read": "BORROW",
     "class-mail-changed": "BORROW", "class-mail-assigned": "OWNERSHIP",
     "actor-message-mismatch": "TYPE", "actor-ref-state-access": "PRIVATE", "bare-receive-type": "",
     "critical-read-mutation": "OWNERSHIP", "critical-state-escape": "STATE", "critical-suspension": "STATE",
@@ -131,7 +150,7 @@ REJECTED = {
     "receives-mismatch": "TYPE", "slot-spawned-twice": "MOVED", "targets-field-unset": "INIT",
     "targets-in-critical": "STATE", "targets-owned-payload": "TYPE", "targets-read-field": "SEALED",
     "targets-replaced": "OWNERSHIP", "targets-state-read": "SEALED", "targets-unmarked-slot": "OWNERSHIP",
-    "targets-unmarked-spawn": "OWNERSHIP", "targets-taken-in-loop": "OWNERSHIP", "targets-unused-report": "UNUSED", "targets-used-after-take": "MOVED",
+    "targets-unmarked-spawn": "OWNERSHIP", "targets-taken-in-loop": "MOVED", "targets-unused-report": "UNUSED", "targets-used-after-take": "MOVED",
     "targets-without-effect": "STATE", "targets-wrong-actor": "TYPE", "targets-wrong-payload": "TYPE",
 }
 

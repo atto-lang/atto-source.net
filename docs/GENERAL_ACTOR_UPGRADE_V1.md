@@ -102,12 +102,11 @@ these is used:
 1. an `upgrade from (...)` block of the new version that lists the old fields;
 2. a `downgrade to (...)` block of the old version that lists the new fields;
 3. nothing, if every old field still exists and every new one has an `int`,
-   `bool` or `String` literal that no start hook replaces.
+   `double`, `bool` or `String` literal that no start hook replaces.
 
 ```atto
 define actor Store as
-  let String label = "";
-  let int total = 0;
+  state { let String label = ""; let int total = 0; }
 
   upgrade from (String title, int count) as |old, s| -> {
     s.label = old.title;
@@ -158,14 +157,15 @@ Cancel does this:
 
 - **Receives** are cancelled. Each runs its `defer` and `finally` blocks on the old
   code, and its tasks end with it. What a cleanup writes to the state moves along.
-- **Old mail** that only the old code can read is lost, although its `send` returned
-  `Ok`. Mail that the new code can read stays, in order.
-- The program writes one line to standard error:
+- **Old mail** that only the old code can read is lost when the actor switches, although
+  its `send` returned `Ok`. Mail that the new code can read stays, in order.
+- The program writes a line to standard error when it cancels receives, and one when it
+  switches without some messages:
   `actor Store changes its code late: receives cancelled=1 messages lost=0`.
 
 The cleanup gets the same time once more. If it takes longer, the actor keeps its old
-code after all, with `DrainTimeout`. What was cancelled or lost by then does not come
-back. A start hook that still runs is not cancelled. A cancelled receive is no failure,
+code after all, with `DrainTimeout`. It then also keeps all of its mail, and so it does
+if the migration fails. Cancelled receives do not come back. A start hook that still runs is not cancelled. A cancelled receive is no failure,
 but a panic in its cleanup restarts the actor on its old code, which then switches.
 
 - For one actor: `UpgradeAsync(..., drain, cancel: true)`.
@@ -220,6 +220,24 @@ atto-deploy promote --cohort Store
 # or let the process do it
 atto-deploy canary  --cohort Store --steps 1,10,100 --samples 50 --step-timeout 60
 ```
+
+`atto-deploy` can also build the new version itself and change only what differs:
+
+```sh
+export ATTO_NET=/opt/atto/oresnet   # from `dotnet build compiler/Ores.Net.Compiler`
+atto-deploy changed --source shop.atto --compiler atto-net
+atto-deploy release --from running/shop.atto --source shop.atto --compiler atto-net
+```
+
+- `oresnet print-actor-code-v1 shop.atto` prints a SHA-256 for the code of each actor
+  type and for `main`, and who sends and starts what. `inspect` shows the same
+  digests for what the process runs: `main_code`, `stable_code` and `candidate_code`.
+- A digest covers all code that the type can reach. Names of functions, comments, and
+  changes elsewhere in the program do not count. Two compilers, and two versions of
+  one, have different digests.
+- `oresnet build-actor-image-v1 shop.atto v2.dll` builds the image alone and prints its
+  SHA-256. The same source, compiler and SDK give the same bytes. The process
+  must have the same version of the Atto runtime as the compiler.
 
 Every actor type of the program is a cohort with its name. The protocol is
 `atto-deploy-control/1`, from atto-source.llvm,
@@ -371,11 +389,16 @@ HTTP actor have `HttpVersions`.
 - **State:** the rules are those of other actors, but there are no blocks. So a new
   field needs a literal that `on_start` does not replace, and a version with a new
   field has no way back: it takes all requests or none, and cannot be a canary.
+- **After a failure** the state from before the upgrade is not available. Going back,
+  also after a failed canary, converts the worker's present state. A worker that
+  crashed is replaced by one with the state of a new actor.
 - **After a restart** the workers start on the promoted version if there is a store.
 - `--key-argument` is refused, because a request has no start arguments, and
   `--drain-policy`, because a deploy never cancels a request.
 
 `check-actor-upgrade` compares the HTTP actors too.
+
+`ci/test-proxy-hot-upgrade.sh` replaces the worker of a reverse proxy while 64 clients load it.
 
 ### Time and access
 
@@ -391,11 +414,12 @@ the socket must be closed to other users, or the program does not start.
 
 - Loading an image needs the JIT. A NativeAOT host gets `E_UPGRADE_IMAGE`; for
   serial `int` actors it can use [native actor images](ACTOR_IMAGES_V1.md).
-- `atto-deploy` cannot compile the source (`--source`) for a .NET program yet.
+- `build-actor-image-v1` needs a normal build of the compiler and the .NET SDK. The
+  natively compiled `oresnet` cannot make images.
 - There is no control socket on Windows.
 - The endpoint shares the carriers of `Shared` actors. Up to 6 processors there
   is one, so while such an actor computes without a pause, commands wait.
-- State fields are `int`, `bool`, `String`, enums and `ActorRef`. An enum may hold
+- State fields are `int`, `double`, `bool`, `String`, enums and `ActorRef`. An enum may hold
   the `ActorRef` of a general actor.
 - An enum stores at most 1,024 values, counting every case and the enums inside it.
   The written-out definition of a message or state type has at most 65,536 characters.

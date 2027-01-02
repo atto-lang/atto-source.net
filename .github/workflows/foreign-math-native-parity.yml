@@ -1,6 +1,7 @@
 name: Foreign Math NativeAOT parity
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - '.github/workflows/foreign-math-native-parity.yml'
       - 'compiler/**'

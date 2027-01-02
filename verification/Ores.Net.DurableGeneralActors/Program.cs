@@ -7,6 +7,7 @@
 // `crash FILE` is for tests/saved_actor_host_v1.mjs of atto-source.llvm, whose own host uses the same file in turn.
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using Ores.Net.Runtime.Deploy;
 using Ores.Net.Runtime.Http;
 using Durable = Ores.Net.Runtime.Deploy.AttoDurableStatusV1;
@@ -27,7 +28,7 @@ else if (args is [var only] && !int.TryParse(only, out _))
 else
     await Checks.RunAsync(args.Length > 0 ? int.Parse(args[0]) : 20, args.Length > 1 ? int.Parse(args[1]) : Environment.TickCount);
 
-internal static class Checks
+internal static partial class Checks
 {
     private static readonly SourceActorVersion V1 = LedgerV1.ProgramActors.Versions.Single(), V2 = LedgerV2.ProgramActors.Versions.Single(),
         OneWay = LedgerOneWay.ProgramActors.Versions.Single(), Fails = LedgerFails.ProgramActors.Versions.Single(),
@@ -75,20 +76,20 @@ internal static class Checks
         public readonly ConcurrentQueue<(string Key, string Output)> Out = new();
         public Action<string, string>? OnOutput;
 
-        private Host(string file, AttoDurableActorRuntimeV1 actors, int shards, SourceActorVersion[] nodes, SourceActorVersion? newer, TimeSpan? remember, AttoDurableShareV1? share)
+        private Host(string file, AttoDurableActorRuntimeV1 actors, int shards, SourceActorVersion[] nodes, SourceActorVersion? newer, TimeSpan? remember, AttoDurableShareV1? share, int idleKeys)
         {
             (_store, _actors) = (new(file), actors);
             Table = new(_store, "tenant", "test", nodes[0].Name, shards, nodes.Select((code, i) => actors.Node("ab"[i].ToString(), code)).ToArray(),
                 (key, id, value) => {
                     Out.Enqueue((key, $"{id}={value}"));
                     OnOutput?.Invoke(key, $"{id}={value}");
-                }, TimeSpan.FromSeconds(10), newer, remember, share);
+                }, TimeSpan.FromSeconds(10), newer, remember, share, idleKeys);
         }
 
-        public static async Task<Host> OpenAsync(string file, SourceActorVersion a, SourceActorVersion? b = null, SourceActorVersion? newer = null, int shards = 4, TimeSpan? remember = null, AttoDurableShareV1? share = null)
+        public static async Task<Host> OpenAsync(string file, SourceActorVersion a, SourceActorVersion? b = null, SourceActorVersion? newer = null, int shards = 4, TimeSpan? remember = null, AttoDurableShareV1? share = null, int idleKeys = 256)
         {
             var actors = await AttoDurableActorRuntimeV1.StartAsync();
-            try { return new(file, actors, shards, b is null ? [a] : [a, b], newer, remember, share); }
+            try { return new(file, actors, shards, b is null ? [a] : [a, b], newer, remember, share, idleKeys); }
             catch { await actors.DisposeAsync(); throw; }
         }
 
@@ -151,6 +152,86 @@ internal static class Checks
             Same(Outputs(texts)[6..], h.Of("x"), "after"); // on_start did not run again
             Equal(new AttoDurableNodeStatsV1(2, 0, 0), h.Table.Stats("a"), "stats");
         }
+    }
+
+    private static partial class Sqlite
+    {
+        [LibraryImport("sqlite3", EntryPoint = "sqlite3_open", StringMarshalling = StringMarshalling.Utf8)]
+        internal static partial int Open(string path, out IntPtr database);
+        [LibraryImport("sqlite3", EntryPoint = "sqlite3_exec", StringMarshalling = StringMarshalling.Utf8)]
+        internal static partial int Run(IntPtr database, string sql, IntPtr row, IntPtr context, IntPtr error);
+        [LibraryImport("sqlite3", EntryPoint = "sqlite3_close")]
+        internal static partial int Close(IntPtr database);
+    }
+
+    private static async Task SavesThatWaitShareATransactionAsync()
+    {
+        var file = NewFile();
+        using var store = new AttoSqliteActorStoreV1(file);
+        string[] keys = [.. Enumerable.Range(0, 20).Select(i => "k" + i)];
+        bool Tell(string key, string id, string text) => store.Enqueue(new("t", "d", "a", key), new(id, System.Text.Encoding.UTF8.GetBytes(text)));
+        foreach (var key in keys) store.Bootstrap(new("t", "d", "a", key), "s", []);
+        Require(Tell("k7", "m0", "a"), "new");
+        Equal(0, Sqlite.Open(file, out var other), "open");
+        void Sql(string sql) => Equal(0, Sqlite.Run(other, sql, 0, 0, 0), sql);
+
+        // While another process writes, the first save waits for it and the rest wait for the first.
+        async Task<Task<bool>[]> TogetherAsync(Func<string, string> id)
+        {
+            Sql("BEGIN IMMEDIATE");
+            var (told, threads) = (new List<Task<bool>>(), new List<Thread>());
+            foreach (var key in keys) {
+                var one = new TaskCompletionSource<bool>();
+                var thread = new Thread(() => { try { one.SetResult(Tell(key, id(key), "b")); } catch (Exception failure) { one.SetException(failure); } });
+                thread.Start();
+                told.Add(one.Task);
+                threads.Add(thread);
+                if (told.Count == 1) await Task.Delay(200);
+            }
+            foreach (var thread in threads.Skip(1)) while ((thread.ThreadState & System.Threading.ThreadState.WaitSleepJoin) == 0) await Task.Delay(1);
+            Sql("COMMIT");
+            return [.. told];
+        }
+        try {
+            var told = await TogetherAsync(key => key == "k7" ? "m0" : "m1");
+            await RefusedAsync<ArgumentException>(() => told[7], "the same ID with other contents");
+            for (var i = 0; i < 20; i++) if (i != 7) Require(await told[i], "k" + i);
+            for (var i = 0; i < 20; i++) Require(!(i == 7 ? Tell("k7", "m0", "a") : Tell("k" + i, "m1", "b")), "saved: k" + i);
+
+            // A failure that ends the transaction fails all that are in it, and none of them is saved.
+            Sql("CREATE TRIGGER ends BEFORE INSERT ON durable_inbox WHEN NEW.node='k9' BEGIN SELECT RAISE(ROLLBACK,'disk full'); END");
+            var lost = await TogetherAsync(_ => "m2");
+            Require(await lost[0], "it was alone");
+            foreach (var one in lost[1..]) {
+                var failure = await RefusedAsync<InvalidOperationException>(() => one, "it was not saved");
+                Require(failure.Message.Contains("disk full"), failure.Message);
+            }
+            Sql("DROP TRIGGER ends");
+            Require(!Tell("k0", "m2", "b"), "the first is saved");
+            foreach (var key in keys[1..]) Require(Tell(key, "m2", "b"), "the others are not: " + key);
+        }
+        finally { Sqlite.Close(other); }
+    }
+
+    private static async Task KeysThatWereIdleForLongestAreDroppedAsync()
+    {
+        await using var h = await Host.OpenAsync(NewFile(), V1, shards: 1, idleKeys: 2);
+        string[] keys = ["a", "b", "c", "d", "e", "f"], texts = ["one", "two", "three"];
+        string[] InMemory() => [.. keys.Where(key => h.Table.KeyStatus(key).State == Key.Active)];
+        for (var round = 0; round < 3; round++)
+            foreach (var key in keys) {
+                await h.TellAsync(key, round, texts[round]);
+                Require(await h.RunAllAsync() is null, "nothing stops");
+            }
+        Same(["e", "f"], InMemory(), "the last two");
+        foreach (var key in keys) Same(Outputs(texts), h.Of(key), key);
+        foreach (var key in (string[])["e", "a"]) {
+            await h.TellAsync(key, 3, "four");
+            Require(await h.RunAllAsync() is null, "nothing stops");
+        }
+        Same(["a", "e"], InMemory(), "f was idle for longest");
+        Same(Outputs([.. texts, "four"]), h.Of("a"), "a goes on");
+        Same(Outputs([.. texts, "four"]), h.Of("e"), "and e");
     }
 
     private static async Task OldReceiptsAreRemovedAsync()
@@ -312,14 +393,19 @@ internal static class Checks
     /// <summary>One of several processes. It tells messages and runs those of its shards until it is killed.</summary>
     internal static async Task ShareShardsAsync(string name, string file)
     {
-        using var says = new StreamWriter(Console.OpenStandardOutput()) { AutoFlush = true };
+        using var says = TextWriter.Synchronized(new StreamWriter(Console.OpenStandardOutput()) { AutoFlush = true });
         await using var h = await Host.OpenAsync(file, V1, shards: 8, share: new(name, TimeSpan.FromMilliseconds(500)));
-        for (var n = 0;; n++) {
+        for (var n = 0;; n += 5) {
+            await Task.WhenAll(Enumerable.Range(n, 5).Select(one => Task.Run(() => TellAsync(one)))); // they may share a save
+            await h.ShareAsync();
+        }
+
+        async Task TellAsync(int n)
+        {
             var (key, text) = ($"k{n % 5}", $"{name}.{n}");
             says.Write($"?{key} {text}\n");
             Require(await h.Table.TellAsync(key, text, text) is Durable.Ok, "accepted");
             says.Write($"!{key} {text}\n");
-            await h.ShareAsync();
         }
     }
 
@@ -447,6 +533,45 @@ internal static class Checks
         h.Table.AddNode(h.Node("c", V2));
         Require(Refused<ArgumentException>(() => h.Table.AddNode(h.Node("d", OneWay)), "no way back").Message.Contains("E_UPGRADE_MIGRATE_MISSING"), "the reason");
         Require(Refused<ArgumentException>(() => h.Table.AddNode(h.Node("d", Numbers)), "other messages").Message.Contains("receives other messages"), "the reason");
+    }
+
+    /// <summary>The next process starts with the stable version, and has the candidate only later.</summary>
+    private static async Task ATrialThatWasCutShortStopsOnlyWhatItSavedAsync()
+    {
+        var file = NewFile();
+        string[] keys = [.. Enumerable.Range(0, 12).Select(i => "k" + i)], saved;
+        await using (var h = await Host.OpenAsync(file, V1, V2)) {
+            foreach (var key in keys) await h.TellAsync(key, 0, "a");
+            Require(await h.RunAllAsync() is null, "nothing stops");
+            for (var shard = 0; shard < 2; shard++) Equal(Durable.Ok, (await h.Table.MoveAsync(shard, "b", 1)).Status, "the candidate gets it");
+            foreach (var key in keys) await h.TellAsync(key, 1, "b");
+            Require(await h.RunAllAsync() is null, "nothing stops");
+            saved = [.. keys.Where(key => h.Table.ShardOf(key) < 2).Order(StringComparer.Ordinal)];
+            Require(saved.Length > 0 && saved.Length < keys.Length, "keys on both");
+        }
+        await using (var h = await Host.OpenAsync(file, V1)) {
+            foreach (var key in keys) await h.TellAsync(key, 2, "c");
+            await h.RunAllAsync();
+            var report = h.Table.Report(99);
+            Same(saved, report.StoppedKeys.Select(one => one.Key).Order(StringComparer.Ordinal), "only these stop");
+            Equal((long)saved.Length, report.WaitingMessages, "their messages wait");
+            foreach (var key in keys.Except(saved)) Same(Outputs("a", "b", "c").Skip(6), h.Of(key), key);
+        }
+        await using (var h = await Host.OpenAsync(file, V1, newer: V2)) {
+            foreach (var key in saved) h.Table.Resume(key, Resume.Retry);
+            Require(await h.RunAllAsync() is null, "with that version they go on");
+            foreach (var key in saved) Same(Outputs("a", "b", "c").Skip(6), h.Of(key), key);
+        }
+    }
+
+    /// <summary>The text is the same as Java's.</summary>
+    private static async Task TheReportIsOpenMetricsAsync()
+    {
+        using var expected = new StreamReader(typeof(Checks).Assembly.GetManifestResourceStream("report.txt")!);
+        var report = new AttoDurableReportV1("Order", 8, 3, 2, [new("private", 1, "v1", "why")],
+            new Dictionary<string, AttoDurableNodeStatsV1> { ["v2"] = new(7, 1, 5), ["v\"1\\"] = new(40, 1, 0) }, 6, 1,
+            new(1, 1_500_000_002, [0, 2, 3, 3, 3, 4, 4, 4]), "disk full");
+        Equal(await expected.ReadToEndAsync(), report.OpenMetrics(), "the text");
     }
 
     private static async Task OneKeyReceivesEveryTypeAsync()
@@ -712,22 +837,29 @@ internal static class Checks
         Same(Outputs("a", "a"), h.Of("k" + (keys - 1)), "the last key");
     }
 
+    /// <summary>The sender goes on until the shards have moved often enough, so a slow mover has time for it.</summary>
     private static async Task NothingIsLostRepeatedOrReorderedWhileShardsMoveAsync()
     {
         await using var h = await Host.OpenAsync(NewFile(), V1, V2);
         var keys = Enumerable.Range(0, 8).Select(i => "key-" + i).ToArray();
-        var texts = Enumerable.Range(1, 12).Select(n => n % 4 == 0 ? "wait" : "t" + n).ToArray();
-        var (moves, clock) = (0, Stopwatch.StartNew());
-        bool Late() => clock.Elapsed > TimeSpan.FromSeconds(100);
-        var sent = 0; // to each key
-        // It goes on until shards have moved often enough, however slow the machine is.
+        const int each = 12, enoughMoves = 11;
+        var (sent, moves) = (0, 0);
+        static string TextOf(int n) => n % 4 == 0 ? "wait" : "t" + n;
+        var clock = Stopwatch.StartNew();
+        int Unanswered() => Volatile.Read(ref sent) - h.Out.Count / 3;
+        bool MoreMoves() => Volatile.Read(ref moves) < enoughMoves && clock.Elapsed < TimeSpan.FromSeconds(60);
         var sender = Task.Run(async () => {
-            for (var n = 0; n < texts.Length || Volatile.Read(ref moves) <= 10 && !Late(); n++) {
-                foreach (var key in keys) await h.TellAsync(key, n, texts[n % texts.Length]);
-                Volatile.Write(ref sent, n + 1);
+            for (var n = 1; n <= each || MoreMoves(); n++) {
+                // Enough to keep the actors busy, and not more than they can answer.
+                while (n > each && Unanswered() > 2 * keys.Length && MoreMoves()) await Task.Delay(1);
+                foreach (var key in keys) {
+                    await h.TellAsync(key, n - 1, TextOf(n));
+                    Interlocked.Increment(ref sent);
+                }
             }
         });
-        bool Done() => sender.IsCompleted && h.Out.Count >= keys.Length * sent * 3 || Late();
+        bool Done() => sender.IsCompleted && h.Out.Count >= sent * 3
+            || clock.Elapsed > TimeSpan.FromSeconds(100) || sender.IsFaulted;
         var carriers = Enumerable.Range(0, 2).Select(_ => Task.Run(async () => { while (!Done()) for (var s = 0; s < 4; s++) await h.Table.DispatchNextAsync(s); })).ToArray();
         for (var i = 0; !Done(); i++) {
             var (_, owner, epoch, _) = h.Table.Placement(i % 4);
@@ -736,9 +868,10 @@ internal static class Checks
             await Task.Delay(3);
         }
         await Task.WhenAll([sender, .. carriers]).WaitAsync(TimeSpan.FromSeconds(60));
-        var all = Enumerable.Range(0, sent).Select(n => texts[n % texts.Length]).ToArray();
-        foreach (var key in keys) Same(Outputs(all), h.Of(key), key);
-        Require(moves > 10, "shards moved while busy: " + moves);
+        var texts = Enumerable.Range(1, sent / keys.Length).Select(TextOf).ToArray();
+        Require(texts.Length >= each, "messages for each key: " + texts.Length);
+        foreach (var key in keys) Same(Outputs(texts), h.Of(key), key);
+        Require(moves >= enoughMoves, "shards moved while busy: " + moves);
     }
 
     /// <summary>
@@ -818,9 +951,9 @@ internal static class Checks
     {
         _folder = Directory.CreateTempSubdirectory("atto-durable-").FullName;
         try {
-            foreach (var check in new Func<Task>[] { StateAndUnreadMessagesSurviveARestartAsync, OldReceiptsAreRemovedAsync, ProcessesShareTheShardsAsync, AFailureStopsOnlyItsKeyAndNothingOfItLeavesAsync,
+            foreach (var check in new Func<Task>[] { StateAndUnreadMessagesSurviveARestartAsync, OldReceiptsAreRemovedAsync, KeysThatWereIdleForLongestAreDroppedAsync, SavesThatWaitShareATransactionAsync, ProcessesShareTheShardsAsync, AFailureStopsOnlyItsKeyAndNothingOfItLeavesAsync,
                 ATakeoverDoesNotWaitForAReceiveThatWaitsAsync, AWaitingReceiveHoldsNoThreadAsync, OnStartRunsOnceForSeveralFirstMessagesAsync, ABlockConvertsSavedStateAndAnotherGoesBackAsync, AFailedBlockStopsTheKeyAndChangesNothingAsync,
-                TwoVersionsRunSideBySideAsync, OneKeyReceivesEveryTypeAsync, AVersionIsCheckedBeforeItRunsAsync, CodeThatCannotBeSavedIsRefusedAsync, SavedStateIsTheSameAsJavasAsync, EnumsAreTheSameAsJavasAsync, EnumsAreConvertedAsync, ArraysAreSavedAndCarriedAsync, ADurableActorRunsOnlyWhereItIsStoredAsync, StateWithoutADescriptionIsConvertedIfItsBytesSayEnoughAsync,
+                TwoVersionsRunSideBySideAsync, ATrialThatWasCutShortStopsOnlyWhatItSavedAsync, TheReportIsOpenMetricsAsync, OneKeyReceivesEveryTypeAsync, AVersionIsCheckedBeforeItRunsAsync, CodeThatCannotBeSavedIsRefusedAsync, SavedStateIsTheSameAsJavasAsync, EnumsAreTheSameAsJavasAsync, EnumsAreConvertedAsync, ArraysAreSavedAndCarriedAsync, ADurableActorRunsOnlyWhereItIsStoredAsync, StateWithoutADescriptionIsConvertedIfItsBytesSayEnoughAsync,
                 ManyKeysRunAsync, NothingIsLostRepeatedOrReorderedWhileShardsMoveAsync }) {
                 if (!check.Method.Name.Contains(only)) continue;
                 var clock = Stopwatch.StartNew();

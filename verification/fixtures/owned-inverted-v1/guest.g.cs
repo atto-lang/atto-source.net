@@ -50,7 +50,7 @@ internal sealed partial class GuestOption<T>
     internal static GuestOption<T> None() => new(false, default!);
     internal bool IsNone() => !present;
     internal bool IsSome() => present;
-    internal bool SomeIs(T other) => present && System.Collections.Generic.EqualityComparer<T>.Default.Equals(value, other);
+    internal bool SomeIs(T other) => present && Ores.Net.Runtime.AttoDouble.Same(value, other);
     /// <summary>The value, left in place; only copyable values are read this way.</summary>
     internal GuestOption<T> Copy() => new(present, value);
     internal T Peek() => present ? value : throw new InvalidOperationException("None");
@@ -82,7 +82,7 @@ internal sealed partial class GuestResult<T, E>
     internal static GuestResult<T, E> Err(E error) => new(2, default!, error);
     internal bool IsErr() => tag == 2;
     internal bool IsOk() => tag == 1;
-    internal bool OkIs(T other) => tag == 1 && System.Collections.Generic.EqualityComparer<T>.Default.Equals(value, other);
+    internal bool OkIs(T other) => tag == 1 && Ores.Net.Runtime.AttoDouble.Same(value, other);
     internal bool ErrIs(Func<E, bool> test) => tag == 2 && test(error);
     internal GuestResult<T, E> Copy() => new(tag, value, error);
     internal T Peek() => tag == 1 ? value : throw new InvalidOperationException("Err or consumed Result");
@@ -581,12 +581,12 @@ internal sealed partial class Class_u0_StructsJob
 {
     internal Enum_u0_StructsKind Field_kind;
     internal readonly string Field_name;
-    internal bool Field_done;
-    internal Class_u0_StructsJob(Enum_u0_StructsKind Local_kind, string Local_name, bool Local_done)
+    internal bool Field_ended;
+    internal Class_u0_StructsJob(Enum_u0_StructsKind Local_kind, string Local_name, bool Local_ended)
     {
         this.Field_kind = Local_kind;
         this.Field_name = Local_name;
-        this.Field_done = Local_done;
+        this.Field_ended = Local_ended;
     }
 }
 internal sealed partial class Class_u0_ReceiversBall
@@ -1378,17 +1378,12 @@ internal static partial class NominalProgram
     internal static long Call_u0_struct_columns()
     {
         Columns_u0_StructsJob Local_js_0 = new Columns_u0_StructsJob();
-        Local_js_0.Add(new Class_u0_StructsJob(Local_kind: new Enum_u0_StructsKind(1L), Local_name: "ab", Local_done: false));
+        Local_js_0.Add(new Class_u0_StructsJob(Local_kind: new Enum_u0_StructsKind(1L), Local_name: "ab", Local_ended: false));
         Local_js_0.Add(new Enum_u0_StructsKind(0L), "c", true);
-        Local_js_0.At(1L).Set_done(false);
-        Local_js_0.At(0L).Set_done(true);
+        Local_js_0.At(1L).Set_ended(false);
+        Local_js_0.At(0L).Set_ended(true);
         Class_u0_StructsJob Local_k_1 = Local_js_0.At(0L).Snapshot();
-        return checked(checked(checked((((Local_k_1.Field_kind == new Enum_u0_StructsKind(1L)) ? 1000L : 0L)) + ((Local_k_1.Field_done ? 100L : 0L))) + ((Local_js_0.At(1L).Field_done ? 50L : 0L))) + (((Local_k_1.Field_name == "ab") ? 3L : 0L)));
-    }
-    internal static long Call_u0_name_impl()
-    {
-        long Local_impl_0 = 3L;
-        return Local_impl_0;
+        return checked(checked(checked((((Local_k_1.Field_kind == new Enum_u0_StructsKind(1L)) ? 1000L : 0L)) + ((Local_k_1.Field_ended ? 100L : 0L))) + ((Local_js_0.At(1L).Field_ended ? 50L : 0L))) + (((Local_k_1.Field_name == "ab") ? 3L : 0L)));
     }
 }
 internal sealed partial class Class_u0_OrdinaryColumnsCell
@@ -1969,14 +1964,14 @@ internal sealed partial class Class_u0_StructsJob
     {
         this.Field_kind = store.Column_kind[at];
         this.Field_name = store.Column_name[at];
-        this.Field_done = store.Column_done[at];
+        this.Field_ended = store.Column_ended[at];
     }
-    internal void AddTo(Columns_u0_StructsJob store) => store.Add(this.Field_kind, this.Field_name, this.Field_done);
+    internal void AddTo(Columns_u0_StructsJob store) => store.Add(this.Field_kind, this.Field_name, this.Field_ended);
     internal void PutInto(Columns_u0_StructsJob store, int at)
     {
         store.Column_kind[at] = this.Field_kind;
         store.Column_name[at] = this.Field_name;
-        store.Column_done[at] = this.Field_done;
+        store.Column_ended[at] = this.Field_ended;
     }
 }
 internal readonly partial struct Class_row_of_u0_StructsJob(Columns_u0_StructsJob store, int at)
@@ -1986,8 +1981,8 @@ internal readonly partial struct Class_row_of_u0_StructsJob(Columns_u0_StructsJo
     internal Enum_u0_StructsKind Field_kind => store.Column_kind[at];
     internal void Set_kind(Enum_u0_StructsKind value) => store.Column_kind[at] = value;
     internal string Field_name => store.Column_name[at];
-    internal bool Field_done => store.Column_done[at];
-    internal void Set_done(bool value) => store.Column_done[at] = value;
+    internal bool Field_ended => store.Column_ended[at];
+    internal void Set_ended(bool value) => store.Column_ended[at] = value;
     internal Class_u0_StructsJob Snapshot() => new(store, at, 0);
 }
 internal sealed class Columns_u0_StructsJob
@@ -1995,7 +1990,7 @@ internal sealed class Columns_u0_StructsJob
     private int count;
     internal Enum_u0_StructsKind[] Column_kind = [];
     internal string[] Column_name = [];
-    internal bool[] Column_done = [];
+    internal bool[] Column_ended = [];
     internal Columns_u0_StructsJob() { }
     internal Columns_u0_StructsJob(long capacity)
     {
@@ -2009,16 +2004,16 @@ internal sealed class Columns_u0_StructsJob
         int length = count == 0 ? 4 : checked(count * 2);
         Array.Resize(ref Column_kind, length);
         Array.Resize(ref Column_name, length);
-        Array.Resize(ref Column_done, length);
+        Array.Resize(ref Column_ended, length);
     }
     internal void Add(Class_u0_StructsJob row) => row.AddTo(this);
-    internal void Add(Enum_u0_StructsKind Local_kind, string Local_name, bool Local_done)
+    internal void Add(Enum_u0_StructsKind Local_kind, string Local_name, bool Local_ended)
     {
         int at = count;
         if (at == Column_kind.Length) Grow();
         Column_kind[at] = Local_kind;
         Column_name[at] = Local_name;
-        Column_done[at] = Local_done;
+        Column_ended[at] = Local_ended;
         count = at + 1;
     }
     internal void Put(long index, Class_u0_StructsJob row) => row.PutInto(this, Checked(index));
@@ -2027,7 +2022,7 @@ internal sealed class Columns_u0_StructsJob
         int at = Checked(index), last = count - 1;
         Column_kind[at] = Column_kind[last];
         Column_name[at] = Column_name[last];
-        Column_done[at] = Column_done[last];
+        Column_ended[at] = Column_ended[last];
         Column_name[last] = null!;
         count = last;
     }

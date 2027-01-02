@@ -10,7 +10,7 @@ public sealed class SourceActorMessage
     internal SourceMessageCodec? Codec { get; }
     private SourceActorMessage(string definition, SourceMessageCodec? codec) { Definition = definition; Codec = codec; }
 
-    public static SourceActorMessage Scalar(string name) => new(name, name == "String" ? SourceTextCodec.Instance : null);
+    public static SourceActorMessage Scalar(string name) => new(name, name switch { "String" => SourceTextCodec.Instance, "double" => SourceDoubleCodec.Instance, _ => null });
     public static SourceActorMessage Tag<T>() where T : ISourceFrameTag<T> => new(T.Definition, SourceTagCodec<T>.Instance);
     public static SourceActorMessage Cells<T>() where T : ISourceFrameCells<T> => new(T.Definition, SourceCellsCodec<T>.Instance);
 }
@@ -53,6 +53,10 @@ public sealed record SourceActorVersion(string Name, ActorKind Kind, bool Serial
         string.Join(',', InitialNames.Zip(Initial, (name, type) => $"{name}:{(type is "int" or "String" ? type : "other")}"));
     /// <summary>Declared <c>durable</c>: it runs only where a host stores it, in an <see cref="AttoDurableKeyedActorsV1"/>.</summary>
     public bool Durable { get; init; }
+    /// <summary>The SHA-256 of the code of this actor type, as <c>oresnet print-actor-code-v1</c> prints it.</summary>
+    public string? Code { get; init; }
+    /// <summary>The same for the code of its program that is outside the actors.</summary>
+    public string? ProgramCode { get; init; }
     /// <summary>Null unless a canary watches this version, so that other receives count nothing.</summary>
     internal volatile SourceActorTally? Tally;
 

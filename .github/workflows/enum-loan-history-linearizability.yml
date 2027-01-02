@@ -1,11 +1,12 @@
 name: Bounded enum loan history linearizability
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'formal/EnumLoanHistoryLinearizability.mjs'
       - '.github/workflows/enum-loan-history-linearizability.yml'
   push:
-    branches: [main]
+    branches: [combined-check]
     paths:
       - 'formal/EnumLoanHistoryLinearizability.mjs'
       - '.github/workflows/enum-loan-history-linearizability.yml'

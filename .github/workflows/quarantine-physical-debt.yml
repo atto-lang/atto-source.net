@@ -1,6 +1,7 @@
 name: Quarantine physical debt reference
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['formal/QuarantinePhysicalDebt.mjs', '.github/workflows/quarantine-physical-debt.yml']
   workflow_dispatch:
 permissions:

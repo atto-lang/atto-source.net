@@ -1,6 +1,7 @@
 name: CBC tree accounting host reference (.NET)
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['verification/cbc-tree-parity/**', '.github/workflows/cbc-tree-parity-v1.yml']
 permissions:
   contents: read
