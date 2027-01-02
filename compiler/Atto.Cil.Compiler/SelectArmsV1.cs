@@ -358,20 +358,41 @@ internal sealed class SelectArmsV1
         ExpectType(from, TypeOf(e), Ty.Bool);
         return e;
     }
+    // A `do if` on one line, which opens its body with `then`.
+    private bool Prefixed() => Is("do") && NextIs(1, "if") && Now.Line == tokens[at + 1].Line;
+    // Opens the body of an `if`. True for `do`, false for the older `then`.
+    private bool Opener(bool prefixed)
+    {
+        if (prefixed) Need("then");
+        else if (Eat("do")) return true;
+        else if (!Eat("then")) throw Fail("SYNTAX", "expected do or then");
+        return false;
+    }
+    // The optional `do` of `else do`, which belongs to `if ... do` only.
+    private void ElseDo(bool marked)
+    {
+        if (!Is("do") || Prefixed()) return;
+        if (!marked) throw Fail("SYNTAX", "else do needs if ... do");
+        if (Now.Line != tokens[at - 1].Line) throw Fail("SYNTAX", "do after else belongs on the same line");
+        at++;
+    }
     private Expr Block()
     {
         Enter();
         Expr e;
         if (Eat("return") || Eat("^")) { e = ParseExpr(); Need(";"); }
-        else if (Eat("if"))
+        else if (Is("if") || Prefixed())
         {
+            bool prefixed = Eat("do");
+            at++;
             var c = Condition();
-            Need("then");
+            bool marked = Opener(prefixed);
             var saved = Assume(c, true);
             var a = Block();
             Restore(saved);
             bool hasElse = Eat("else");
-            if (!hasElse) Need("fi");
+            if (hasElse) ElseDo(marked);
+            else Need("fi");
             saved = Assume(c, false);
             int from = at;
             var b = Block();
@@ -917,11 +938,11 @@ internal sealed class SelectArmsV1
         if (Any("break", "continue")) return Leave(true);
         if (Is("if") || (Is("do") && NextIs(1, "if")))
         {
-            Eat("do");
+            bool prefixed = Eat("do");
             int from = ++at;
             var c = Condition();
             string close = Eat("{") ? "}" : "fi";
-            if (close == "fi") Need("then");
+            if (close == "fi") Opener(prefixed);
             if (!Any("break", "continue")) throw Fail("UNSUPPORTED", "a statement if can only break or continue in this profile");
             var exit = Leave(Decide(from, c) != 0);
             Need(close);
