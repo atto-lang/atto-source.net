@@ -260,7 +260,7 @@ public static partial class OresStructuredParser
             NominalType type = ReadType();
             bool array = StateArrayType(type);
             if (!array && (type.Array || type.Inverted))
-                throw Error("STATE", "an array in actor state holds int, double, bool or a plain enum, or is an InvertedArray of such fields");
+                throw Error("STATE", "an array in actor state holds int, double, bool, String or a plain enum, or is an InvertedArray of such fields");
             if (!array && !MailStateType(type))
                 throw Error("STATE", "actor state supports int, double, bool, String, enum, ActorRef, ActorTargets, Array and InvertedArray fields in this version");
             if (type.Targets && mutable) throw Error("STATE", "an ActorTargets field is val");
