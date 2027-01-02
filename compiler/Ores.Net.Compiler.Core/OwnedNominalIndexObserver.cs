@@ -29,6 +29,8 @@ public static partial class OresStructuredParser
             }
             internal sealed record Guard(string Form, int Arm, int At, int From, int To, int Body, int End, IReadOnlyList<int> Negates);
             internal sealed record Site(int At, int Order, int Shown);
+            /// <summary>What counts besides entries, statements and arms: a missing else, a catch or a cleanup.</summary>
+            internal sealed record Event(char Kind, int At, int Order);
 
             internal sealed class Body(object method, string key, int at, int start)
             {
@@ -53,6 +55,9 @@ public static partial class OresStructuredParser
                 internal SortedDictionary<int, (string Target, bool Library)> Values { get; } = [];
                 internal SortedDictionary<int, Guard> Guards { get; } = [];
                 internal SortedDictionary<int, Site> Sites { get; } = [];
+                internal Dictionary<int, int> Given { get; } = [];
+                /// <summary>By the token of the counter, which is in front of the block.</summary>
+                internal SortedDictionary<(int Token, char Kind), Event> Events { get; } = [];
                 /// <summary>Parts of a value that do not take part in it.</summary>
                 internal SortedDictionary<int, int> Inside { get; } = [];
                 /// <summary>The values that the arms of `return match` give, by the token of `match`.</summary>
@@ -83,6 +88,7 @@ public static partial class OresStructuredParser
             internal void Begin(object method, string unit, string key, int at, int start)
             {
                 answers.Clear(); matches.Clear(); arm = -1; statement = start;
+                (Declares, Matched) = (-1, -1);
                 // Another instance of the same generic declaration says the same about other types.
                 if (bodies.TryGetValue((unit, start), out Body? known) && !ReferenceEquals(known.Method, method))
                 {
@@ -104,6 +110,31 @@ public static partial class OresStructuredParser
                 if (Now is { } body) body.Sites[at] = new Site(at, order < 0 ? at : order, shown < 0 ? at : shown);
             }
             internal int StatementAt => statement;
+            /// <summary>The statement is an expression that gives the value of a `try`.</summary>
+            internal void Given(int at, int end) { if (Now is { } body) body.Given[at] = end; }
+            /// <summary>A block that may run has been read up to <paramref name="end"/>. It is listed at <paramref name="at"/>.</summary>
+            internal void Block(char kind, int token, int at, int end) { if (Now is { } body) body.Events[(token, kind)] = new Event(kind, at, end); }
+
+            /// <summary>The declaration whose value may be a match, and where that match ended.</summary>
+            internal int Declares { get; set; } = -1;
+            internal int Matched { get; set; } = -1;
+            /// <summary>
+            /// The match at <paramref name="at"/> is the whole value of a local. It is a statement after
+            /// the declaration, and giving its value to the local is another one, as in the other compilers.
+            /// </summary>
+            internal bool Binds(int at, string before)
+            {
+                if (before is "return" or "^") return false;
+                (int declares, Declares) = (Declares, -1);
+                if (declares < 0 || before != "=") return false;
+                if (Now is { } body) body.Sites[at] = new Site(at, at, declares);
+                return true;
+            }
+            internal void Bound(int end, int declares)
+            {
+                Matched = end;
+                if (Now is { } body) body.Sites[end] = new Site(end, end, declares);
+            }
 
             /// <summary>An arm of a match starts at this token, so what it binds is a part of the subject.</summary>
             internal void Arm(int at) => arm = at;

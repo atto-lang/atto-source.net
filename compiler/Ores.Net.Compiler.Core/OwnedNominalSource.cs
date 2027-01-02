@@ -1536,7 +1536,10 @@ public static partial class OresStructuredParser
             Prepare(allowLibrary);
             EmitProgram();
             // The same text on every host: AppendLine and raw strings follow Windows line endings.
-            return WithCodeDigests(output.Replace("\r\n", "\n").ToString());
+            string program = output.Replace("\r\n", "\n").ToString();
+            if (coverage is null) Ordinary = program;
+            else program = WithCounters(program);
+            return WithCodeDigests(program);
         }
 
         // Everything that has to be known before a body is read.
@@ -2060,22 +2063,27 @@ public static partial class OresStructuredParser
             Line(1, "{");
             if (MayRecurse(declaration))
                 Line(2, "System.Runtime.CompilerServices.RuntimeHelpers.EnsureSufficientExecutionStack();");
+            CountLine(2, 'f', index);
             int scopeOutput = output.Length;
             startsTasks = false;
             bool returns;
             if (declaration.NamedLifetime is { } selector)
             {
+                if (coverage is not null) throw CoveragePlanV1.Unsupported("a function that returns one of its borrowed parameters");
                 EmitLifetimeSelector(declaration, selector);
                 returns = true;
             }
             else if (declaration.FieldLoan is { } fieldLoan)
             {
+                indexObserver?.Statement(index);
+                CountLine(2, 's', index);
                 EmitReturnedFieldLoan(declaration, fieldLoan);
                 returns = true;
             }
             else if (declaration.ExpressionBody)
             {
                 indexObserver?.Statement(index);
+                CountLine(2, 's', index);
                 int expressionStart = index;
                 Value result = Expression(expected: declaration.Result);
                 indexObserver?.Return(expressionStart, expressionStart, index);
@@ -2346,6 +2354,7 @@ public static partial class OresStructuredParser
                 EndUnusedReturnedReadLoans();
                 conditionalDepth = 0; hoistedEffects = evaluatedEffects; statementIndentation = indentation; statementStart = index;
                 indexObserver?.Statement(index);
+                CountLine(indentation, 's', index);
                 KeepEarlierReads(indentation);
                 if (tryValue is { } given && given.Depth == scopes.Count && AtTryResult(terminators))
                 {
@@ -2787,6 +2796,7 @@ public static partial class OresStructuredParser
             borrowObserver?.IfStart();
             Line(indentation, negated ? $"if (!({condition.Code}))" : $"if ({condition.Code})");
             Line(indentation, "{");
+            CountLine(indentation + 1, 'a', index);
             var initializedBefore = new HashSet<string>(localActorInitialized, StringComparer.Ordinal);
             scopes.Add(new Dictionary<string, Binding>(StringComparer.Ordinal));
             int trueStart = index;
@@ -2825,11 +2835,17 @@ public static partial class OresStructuredParser
                 Line(indentation, "{");
                 scopes.Add(new Dictionary<string, Binding>(StringComparer.Ordinal));
                 int falseStart = index;
+                CountLine(indentation + 1, 'a', index);
                 falseReturns = Statements(indentation + 1, braced ? "}" : "fi");
                 indexObserver?.Branch("else", negates.Count, first, falseStart, falseStart, falseStart, index, negates);
                 LeaveScope();
                 Line(indentation, "}");
                 if (braced) Expect("}");
+            }
+            else if (indexObserver is not null)
+            {
+                indexObserver.Block('e', trueStart, first, braced ? index - 1 : index);
+                CountElse(indentation, trueStart);
             }
             if (!braced && !elif) Expect("fi");
             Dictionary<Binding, BindingLiveness> afterFalse = LiveBindings();
@@ -2848,7 +2864,15 @@ public static partial class OresStructuredParser
             return trueReturns && falseReturns;
         }
 
-        private void Local(int indentation) => Line(indentation, LocalDeclaration() + ";");
+        private void Local(int indentation)
+        {
+            var outer = (indexObserver?.Declares, indexObserver?.Matched);
+            if (indexObserver is not null) (indexObserver.Declares, indexObserver.Matched) = (index, -1);
+            Line(indentation, LocalDeclaration() + ";");
+            if (indexObserver is null) return;
+            if (indexObserver.Matched >= 0) CountLine(indentation, 's', indexObserver.Matched);
+            (indexObserver.Declares, indexObserver.Matched) = (outer.Declares!.Value, outer.Matched!.Value);
+        }
 
         private string LocalDeclaration()
         {
@@ -3122,6 +3146,7 @@ public static partial class OresStructuredParser
             {
                 conditionalDepth++;
                 indexObserver?.Statement(index);
+                CountLine(indentation, 's', index);
                 string initializer = LocalDeclaration();
                 loopName = StartLoop(index);
                 beforeLoop = LiveBindings();
@@ -3133,7 +3158,7 @@ public static partial class OresStructuredParser
                 Expect(")");
                 to = index;
                 close = LoopBody();
-                Line(indentation, $"for ({initializer}; {condition.Code}; {step})");
+                Line(indentation, $"for ({initializer}; {condition.Code}; {Inserted(Hit('s', update) + ", ")}{step})");
             }
             Line(indentation, "{");
             scopes.Add(new Dictionary<string, Binding>(StringComparer.Ordinal));

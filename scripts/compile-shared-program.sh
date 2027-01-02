@@ -9,6 +9,10 @@
 #
 # OUTPUT prints main's value and exits with it. It runs on CoreCLR, so it checks the
 # compiler's output, not a NativeAOT build.
+#
+# With ATTO_COVERAGE_UNIT=UNIT the program gets coverage counters and OUTPUT.map.json is their
+# map. OUTPUT then also needs ATTO_COVERAGE_RECEIPT and ATTO_COVERAGE_SITES; see
+# docs/coverage-cil-v1.md.
 set -eu
 [ $# -eq 4 ] || { echo "usage: $0 COMPILER_DIR RUNTIME_DIR SOURCE.atto OUTPUT" >&2; exit 2; }
 compiler=$1 runtime=$2 source=$3 output=$4
@@ -18,15 +22,23 @@ work=$output.net
 mkdir -p "$work"
 work=$(cd "$work" && pwd -P)
 
-"$dotnet" "$compiler/oresnet.dll" emit-owned-nominal-modules-csharp "$root/$(basename "$source")" \
-  --root "$root" --out "$work/Program.g.cs" > "$work/receipt.json"
+start= receipt=
+if [ -n "${ATTO_COVERAGE_UNIT:-}" ]; then
+  "$dotnet" "$compiler/oresnet.dll" emit-coverage-nominal-csharp-v1 "$root/$(basename "$source")" "$ATTO_COVERAGE_UNIT" \
+    --map "$output.map.json" --out "$work/Program.g.cs"
+  receipt=$(cd "$(dirname "$0")" && pwd -P)/coverage-receipt-at-exit.cs
+  start='CoverageReceiptAtExit.Enable();\n'
+else
+  "$dotnet" "$compiler/oresnet.dll" emit-owned-nominal-modules-csharp "$root/$(basename "$source")" \
+    --root "$root" --out "$work/Program.g.cs" > "$work/receipt.json"
+fi
 
 if grep -q 'public static async Task<long> RunAsync()' "$work/Program.g.cs"; then
   call='await Oreslang.Generated.NominalProgram.RunAsync()'
 else
   call='Oreslang.Generated.NominalProgram.Run()'
 fi
-printf 'long value = %s;\nSystem.Console.WriteLine(value);\nreturn (int)value;\n' "$call" > "$work/Main.cs"
+printf "$start"'long value = %s;\nSystem.Console.WriteLine(value);\nreturn (int)value;\n' "$call" > "$work/Main.cs"
 
 # Calling the C# compiler directly takes about a second; a project build takes several.
 sdk=$("$dotnet" --list-sdks | tail -1 | sed 's/^\([^ ]*\) \[\(.*\)\]$/\2\/\1/')
@@ -40,7 +52,7 @@ framework=$("$dotnet" --list-runtimes | sed -n "s/^Microsoft.NETCore.App $versio
   for library in "$runtime"/Ores.*.dll "$runtime"/Atto.*.dll; do
     [ -f "$library" ] && echo "-r:\"$library\""
   done
-  echo "-out:\"$work/Program.dll\" \"$work/Main.cs\" \"$work/Program.g.cs\" \"$work/Usings.cs\""
+  echo "-out:\"$work/Program.dll\" \"$work/Main.cs\" \"$work/Program.g.cs\" \"$work/Usings.cs\"${receipt:+ \"$receipt\"}"
 } > "$work/build.rsp"
 # The namespaces an SDK project imports by default.
 for space in System System.IO System.Linq System.Collections.Generic System.Net.Http System.Threading System.Threading.Tasks; do
