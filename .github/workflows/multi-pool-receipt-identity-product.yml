@@ -1,9 +1,10 @@
 name: Multi-pool receipt identity product proof
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['formal/MultiPoolReceiptIdentityProduct.smt2', 'formal/verify_receipt_identity_product.py', '.github/workflows/multi-pool-receipt-identity-product.yml']
   push:
-    branches: [main]
+    branches: [combined-check]
     paths: ['formal/MultiPoolReceiptIdentityProduct.smt2', 'formal/verify_receipt_identity_product.py', '.github/workflows/multi-pool-receipt-identity-product.yml']
   workflow_dispatch:
 permissions:

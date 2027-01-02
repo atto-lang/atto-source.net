@@ -265,8 +265,9 @@ share a file should use the same time: the shortest one counts for all.
   meaning, nothing notices. A value for a version whose messages carry none stops
   the key.
 - The sink runs under the shard's lock, so it must be short.
-- A key's actor stays in memory once started. One `AttoDurableActorRuntimeV1` holds at
-  most 65,536.
+- Each shard keeps the actors of up to 256 idle keys in memory (`idleKeys`). Of more, it drops
+  the one that was idle for longest. Its next message loads it again, which costs a write.
+  One `AttoDurableActorRuntimeV1` holds at most 65,536 actors.
 - The state of one key is at most 1 MiB, which is about 131,000 `int` elements. A message
   that makes it larger stops the key and changes nothing.
 - A message needs one save to arrive and one to finish, and each waits for the drive.

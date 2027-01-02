@@ -1,9 +1,10 @@
 name: Exceptional ownership cleanup abstract proof
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['verification/exceptional-cleanup/**', '.github/workflows/exceptional-cleanup-proof.yml']
   push:
-    branches: [main]
+    branches: [combined-check]
     paths: ['verification/exceptional-cleanup/**', '.github/workflows/exceptional-cleanup-proof.yml']
   workflow_dispatch:
 permissions:

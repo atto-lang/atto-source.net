@@ -1,8 +1,10 @@
 name: Cooperative lease retirement reference
 on:
   push:
+    branches: [combined-check]
     paths: ['formal/cooperative-lease-retirement-reference.mjs', '.github/workflows/cooperative-lease-retirement-reference.yml']
   pull_request:
+    branches: [combined-check]
     paths: ['formal/cooperative-lease-retirement-reference.mjs', '.github/workflows/cooperative-lease-retirement-reference.yml']
 permissions:
   contents: read

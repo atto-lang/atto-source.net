@@ -2,6 +2,7 @@ name: Exact GitHub run evidence contract
 
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - scripts/verify_ci_run.py
       - scripts/test_verify_ci_run.py

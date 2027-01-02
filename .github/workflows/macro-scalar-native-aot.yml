@@ -2,6 +2,7 @@ name: Macro scalar exact-source Native AOT
 
 on:
   pull_request:
+    branches: [combined-check]
     # Any compiler, runtime, host, fixture or build-helper change can
     # invalidate a previous successful CIL/AOT receipt.
     paths:

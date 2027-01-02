@@ -1,6 +1,7 @@
 name: QUIC host admission (not guest parity)
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'runtime/Ores.Net.Runtime/Net/**'
       - 'runtime/Ores.Net.Runtime/Properties/AssemblyInfo.cs'

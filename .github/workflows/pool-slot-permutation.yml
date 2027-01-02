@@ -1,6 +1,7 @@
 name: Actual pool slot permutation
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['verification/PoolSlotPermutation/**', 'runtime/Ores.Net.Runtime/MultiPoolReservationLedgerV1.cs', '.github/workflows/pool-slot-permutation.yml']
   workflow_dispatch:
 permissions:

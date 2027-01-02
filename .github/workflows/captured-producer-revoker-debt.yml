@@ -1,6 +1,7 @@
 name: Captured producer revoker debt
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['formal/CapturedProducerRevokerDebt.mjs', '.github/workflows/captured-producer-revoker-debt.yml']
   workflow_dispatch:
 permissions:

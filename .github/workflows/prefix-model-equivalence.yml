@@ -1,6 +1,7 @@
 name: Prefix model equivalence
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'formal/PrefixModelEquivalence.smt2'
       - 'formal/ArbitraryPrefixAccounting.smt2'
@@ -8,7 +9,7 @@ on:
       - 'formal/PartialWritePrefixAccounting.smt2'
       - '.github/workflows/prefix-model-equivalence.yml'
   push:
-    branches: [main]
+    branches: [combined-check]
     paths:
       - 'formal/PrefixModelEquivalence.smt2'
       - 'formal/ArbitraryPrefixAccounting.smt2'

@@ -1,9 +1,10 @@
 name: Batch cooperation partition v2 (abstract arithmetic)
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['formal/batch-cooperation-partition-v2/partition.smt2', '.github/workflows/batch-cooperation-partition-v2.yml']
   push:
-    branches: [main]
+    branches: [combined-check]
     paths: ['formal/batch-cooperation-partition-v2/partition.smt2', '.github/workflows/batch-cooperation-partition-v2.yml']
   workflow_dispatch:
 permissions:

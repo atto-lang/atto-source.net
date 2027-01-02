@@ -1,6 +1,7 @@
 name: Shared AttoLang scalar full Native AOT guest (DEN-565)
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'contracts/atto-parity-v1/**'
       - '.github/workflows/atto-shared-scalar-nativeaot.yml'

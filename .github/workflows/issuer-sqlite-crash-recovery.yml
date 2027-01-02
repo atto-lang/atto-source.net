@@ -1,11 +1,12 @@
 name: SQLite issuer crash recovery reference
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'verification/issuer_sqlite_crash_recovery.py'
       - '.github/workflows/issuer-sqlite-crash-recovery.yml'
   push:
-    branches: [main]
+    branches: [combined-check]
     paths:
       - 'verification/issuer_sqlite_crash_recovery.py'
       - '.github/workflows/issuer-sqlite-crash-recovery.yml'

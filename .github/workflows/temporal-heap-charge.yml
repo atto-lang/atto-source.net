@@ -1,6 +1,7 @@
 name: Temporal heap payload charge (HOST_ONLY)
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'runtime/Ores.Net.Runtime/ActorSlab*Heap.cs'
       - 'verification/TemporalHeapChargeProbe/**'

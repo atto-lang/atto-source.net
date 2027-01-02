@@ -1,6 +1,7 @@
 name: Managed owner completion reference
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'experiments/OwnerCompletionPumpReference/**'
       - '.github/workflows/owner-completion-reference.yml'

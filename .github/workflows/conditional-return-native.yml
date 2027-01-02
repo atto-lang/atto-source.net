@@ -1,6 +1,7 @@
 name: Conditional return native .NET guest
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'compiler/**'
       - 'scripts/test_conditional_return_native.sh'

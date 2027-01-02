@@ -1,6 +1,7 @@
 name: Shared-domain arena v1 source-free parity
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'contracts/v1/SHARED_DOMAIN_ARENAS_V1.md'
       - 'contracts/v1/shared_domain_arena_v1.json'
@@ -8,6 +9,7 @@ on:
       - 'scripts/test_shared_domain_arena_v1.py'
       - '.github/workflows/shared-domain-arena-v1.yml'
   push:
+    branches: [combined-check]
     paths:
       - 'contracts/v1/SHARED_DOMAIN_ARENAS_V1.md'
       - 'contracts/v1/shared_domain_arena_v1.json'

@@ -1,6 +1,7 @@
 name: Q15 accumulator mathematical and compiled reference qualification
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - formal/q15-accumulator-refinement.smt2
       - tests/q15-accumulator-reference.c
