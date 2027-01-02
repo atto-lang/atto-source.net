@@ -1449,7 +1449,8 @@ public static partial class OresStructuredParser
             InferKeptParameters(allowLibrary);
             Prepare(allowLibrary);
             EmitProgram();
-            return output.ToString();
+            // The same text on every host: AppendLine and raw strings follow Windows line endings.
+            return output.Replace("\r\n", "\n").ToString();
         }
 
         // Everything that has to be known before a body is read.
