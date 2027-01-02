@@ -46,6 +46,9 @@ public sealed record SourceActorVersion(string Name, ActorKind Kind, bool Serial
 {
     AttoDurableCodeV1 IAttoDurableCodeV1.DurableCode(string actorType) => new AttoDurableActorRuntimeV1.DurableCode(this, actorType);
 
+    /// <summary>What each of the <see cref="Messages"/> is answered with, in an actor that takes requests.</summary>
+    public IReadOnlyList<SourceActorMessage> Answers { get; init; } = [];
+
     /// <summary>The names of the <c>init</c> parameters, for an operator.</summary>
     public IReadOnlyList<string>? InitialNames { get; init; }
     /// <summary><c>customer:String,count:int</c>, or <c>none</c>. A rollout can use an <c>int</c> or a <c>String</c>.</summary>
@@ -125,7 +128,8 @@ public sealed record SourceActorVersion(string Name, ActorKind Kind, bool Serial
     private SourceActorContract? _contract;
     internal SourceActorContract Contract => _contract ??= new(Name, Kind, Serial, Initial,
         Messages?.Select(message => message.Definition).ToArray(), Fields,
-        UpgradesFrom.Select(block => block.Fields).ToArray(), DowngradesTo.Select(block => block.Fields).ToArray());
+        UpgradesFrom.Select(block => block.Fields).ToArray(), DowngradesTo.Select(block => block.Fields).ToArray())
+        { Answers = [.. Answers.Select(answer => answer.Definition)] };
 
     /// <summary>Every reason why a live actor of this version cannot become
     /// <paramref name="next"/>. Empty means that it can.</summary>
