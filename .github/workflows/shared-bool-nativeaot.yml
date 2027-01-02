@@ -44,7 +44,7 @@ jobs:
           test "$(git rev-parse HEAD:tests/fixtures/core-types-v1/bool-call-composition-positive.atto)" = 823fd7cf37b8303880057df2b3b436daf5cd08a8
           git show HEAD:tests/fixtures/core-types-v1/bool-call-composition-positive.atto > "$RUNNER_TEMP/shared-bool.atto"
           test "$(git hash-object --no-filters "$RUNNER_TEMP/shared-bool.atto")" = 823fd7cf37b8303880057df2b3b436daf5cd08a8
-          test "$(git rev-parse HEAD:contracts/logical-word-operators-v1/module-methoddef.atto)" = e55a0c9a1c004f4b64d318c7cdd25cc4b5873d64
+          test "$(git rev-parse HEAD:contracts/logical-word-operators-v1/module-methoddef.atto)" = 0ff19601dd490213f71dc8e103ad376c049750f5
           echo "EXACT_SOURCE_SHA=$EXPECTED_HEAD EXACT_SOURCE_TREE=$(git rev-parse 'HEAD^{tree}')"
       - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
         with:

@@ -10,7 +10,7 @@ pub fnc main(): int {
             default:
                 total = total + 3;
         end;
-        n = n + 1;
+        set n <- n + 1;
         if n eq 100 { break; } fi
     }
     return total;

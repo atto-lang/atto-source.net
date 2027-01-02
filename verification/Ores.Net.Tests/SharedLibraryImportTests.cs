@@ -92,10 +92,10 @@ internal static class SharedLibraryImportTests
         foreach (string source in new[]
         {
             "import class Square from \"./shapes.atto\";" + main + "val Square s = new Square(6); return s.area(); }",
-            "import class Square as Tile from \"./shapes.atto\"; fnc of(Tile b): int { return b.side; }" + main + "return of(new Tile(42)); }",
+            "import class Square as Tile from \"./shapes.atto\"; fnc side(Tile b): int { return b.side; }" + main + "return side(new Tile(42)); }",
             "import class Holder from \"./shapes.atto\";" + main + "val Holder<int> p = new Holder<int>(42); return p.left; }",
             "import enum Color from \"./shapes.atto\";" + main + "val Color c = Color.Green(42); match c over on Color.Green(n) -> { return n; } on Color.Red -> { return 1; } end }",
-            "import class Square from \"./shapes.atto\"; import interface Area from \"./shapes.atto\"; fnc of(Area a): int { return a.area(); }" + main + "return of(new Square(6)); }",
+            "import class Square from \"./shapes.atto\"; import interface Area from \"./shapes.atto\"; fnc side(Area a): int { return a.area(); }" + main + "return side(new Square(6)); }",
             "import class Deque from \"atto.alloc/deque\";" + main + "let mut Deque items = new Deque(4); items.push_back(42); return items.pop_back().unwrap(); }",
         })
             if (Refusal(source) is { } error) throw new Exception($"FAILED: {error}\n{source}");

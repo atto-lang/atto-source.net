@@ -106,8 +106,7 @@ these is used:
 
 ```atto
 define actor Store as
-  let String label = "";
-  let int total = 0;
+  state { let String label = ""; let int total = 0; }
 
   upgrade from (String title, int count) as |old, s| -> {
     s.label = old.title;
@@ -158,14 +157,15 @@ Cancel does this:
 
 - **Receives** are cancelled. Each runs its `defer` and `finally` blocks on the old
   code, and its tasks end with it. What a cleanup writes to the state moves along.
-- **Old mail** that only the old code can read is lost, although its `send` returned
-  `Ok`. Mail that the new code can read stays, in order.
-- The program writes one line to standard error:
+- **Old mail** that only the old code can read is lost when the actor switches, although
+  its `send` returned `Ok`. Mail that the new code can read stays, in order.
+- The program writes a line to standard error when it cancels receives, and one when it
+  switches without some messages:
   `actor Store changes its code late: receives cancelled=1 messages lost=0`.
 
 The cleanup gets the same time once more. If it takes longer, the actor keeps its old
-code after all, with `DrainTimeout`. What was cancelled or lost by then does not come
-back. A start hook that still runs is not cancelled. A cancelled receive is no failure,
+code after all, with `DrainTimeout`. It then also keeps all of its mail, and so it does
+if the migration fails. Cancelled receives do not come back. A start hook that still runs is not cancelled. A cancelled receive is no failure,
 but a panic in its cleanup restarts the actor on its old code, which then switches.
 
 - For one actor: `UpgradeAsync(..., drain, cancel: true)`.

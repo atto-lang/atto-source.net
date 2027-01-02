@@ -10,8 +10,8 @@ fnc unpack(rebind Pair<Box> p): int { return p.value.n; }
 fnc keyed<T>(rebind T value): Pair<T> { return item := take! value; }
 fnc longest(Array<Pair<int>> items): int {
   let best = 0;
-  for (let int i = 0; i < items.size; i = i + 1) {
-    if items[i].value > best do best = items[i].value; fi
+  for (let int i = 0; i < items.size; set i <- i + 1) {
+    if items[i].value > best do set best <- items[i].value; fi
   }
   return best;
 }
@@ -39,9 +39,9 @@ pub fnc main(): int {
 
   // A pair owns its value.
   let sum = 0;
-  for (let int i = 0; i < 20; i = i + 1) {
+  for (let int i = 0; i < 20; set i <- i + 1) {
     val box := new Box(i);
-    sum = sum + unpack(take! box);
+    set sum <- sum + unpack(take! box);
   }
   stdio.println(sum);
   let Array<int> items = [1, 2, 3];
@@ -49,7 +49,7 @@ pub fnc main(): int {
   stdio.println(list.value.size);
 
   let word := "first";
-  word = word := "second";
+  set word <- word := "second";
   stdio.println(word.value);
   stdio.println(keyed("abc").value);
   stdio.println(named("k", 30).key);

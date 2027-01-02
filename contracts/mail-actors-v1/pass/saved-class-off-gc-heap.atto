@@ -28,7 +28,7 @@ define actor Reader receives Page as
 end
 pub fnc main(): int {
   let String text = "0123456789";
-  for (let i = 0; i < 4; i++) { text = text + text + text + text + text + text + text + text + text + text; }
+  for (let i = 0; i < 4; i++) { set text <- text + text + text + text + text + text + text + text + text + text; }
   for (let w = 0; w < 5; w++) {
     val worker = spawn Worker();
     val reader = spawn Reader();

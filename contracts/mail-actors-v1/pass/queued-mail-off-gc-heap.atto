@@ -13,7 +13,7 @@ end
 pub fnc main(): int {
   val worker = spawn Worker();
   let String text = "é23";
-  for (let i = 0; i < 4; i++) { text = text + text + text + text + text + text + text + text + text + text; }
+  for (let i = 0; i < 4; i++) { set text <- text + text + text + text + text + text + text + text + text + text; }
   for (let i = 0; i < 400; i++) { worker.send(text); }
   return 0;
 }

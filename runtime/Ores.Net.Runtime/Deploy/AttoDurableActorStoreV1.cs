@@ -1,4 +1,5 @@
 using System.Runtime.CompilerServices;
+using System.Runtime.ExceptionServices;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
@@ -28,6 +29,9 @@ public sealed record AttoDurableSavedStatesV1(string Schema, long Actors, byte[]
 /// greatest of their payloads, compared as unsigned bytes.
 /// </summary>
 public sealed record AttoDurableWaitingMessagesV1(long Messages, byte[] Greatest);
+
+/// <summary>What waits for all actors of one type: messages to run, and outputs to deliver.</summary>
+public sealed record AttoDurableBacklogV1(long Messages, long Outputs);
 
 /// <summary>A pass over old messages: it goes on after one message number, up to the last one.</summary>
 public readonly record struct AttoDurableReceiptPassV1(long After, long Last);
@@ -59,6 +63,8 @@ public interface IAttoDurableActorStoreV1
     IReadOnlyList<AttoDurableSavedStatesV1> SavedStates(string tenant, string domain, string actorType);
     /// <summary>The unconsumed messages of one actor type, by first payload byte. Only reads.</summary>
     IReadOnlyList<AttoDurableWaitingMessagesV1> WaitingMessages(string tenant, string domain, string actorType);
+    /// <summary>Only reads.</summary>
+    AttoDurableBacklogV1 Backlog(string tenant, string domain, string actorType);
     /// <summary>Up to <paramref name="limit"/> keys after <paramref name="after"/>, in order, saved with another schema. Only reads.</summary>
     IReadOnlyList<string> SavedByOthers(string tenant, string domain, string actorType, string schema, string after, int limit);
     /// <summary>Replace the state by the same state in another schema, without consuming a message. Otherwise like Commit.</summary>
@@ -78,9 +84,9 @@ public interface IAttoDurableActorStoreV1
 /// <summary>
 /// <see cref="IAttoDurableActorStoreV1"/> in one SQLite file, with the tables
 /// and bytes of Java's SqliteDurableActorStore: either can continue an actor the
-/// other saved. Each operation is a <c>BEGIN IMMEDIATE</c> transaction, so
-/// owners in different processes that share the file are fenced from each other
-/// by the stored epoch.
+/// other saved. Each operation runs in a <c>BEGIN IMMEDIATE</c> transaction,
+/// which several that wait at once share, so owners in different processes that
+/// share the file are fenced from each other by the stored epoch.
 ///
 /// <para>A payload is dropped once its message is consumed or its output is
 /// acknowledged. The id and digest stay, as they are what recognizes a repeat,
@@ -252,6 +258,14 @@ public sealed unsafe partial class AttoSqliteActorStoreV1 : IAttoDurableActorSto
                 [tenant, domain, actorType], row => new AttoDurableSavedStatesV1(row.Text(0), row.Int(1), row.Blob(2)));
     }
 
+    public AttoDurableBacklogV1 Backlog(string tenant, string domain, string actorType)
+    {
+        const string of = " WHERE tenant=?1 AND workflow=?2 AND run=?3 AND ";
+        lock (_gate)
+            return Query($"SELECT (SELECT count(*) FROM durable_inbox{of}consumed=0), (SELECT count(*) FROM durable_outbox{of}receipt_id IS NULL)",
+                [tenant, domain, actorType], row => new AttoDurableBacklogV1(row.Int(0), row.Int(1))).Single();
+    }
+
     public IReadOnlyList<AttoDurableWaitingMessagesV1> WaitingMessages(string tenant, string domain, string actorType)
     {
         lock (_gate)
@@ -325,20 +339,69 @@ public sealed unsafe partial class AttoSqliteActorStoreV1 : IAttoDurableActorSto
 
     private static string Digest(byte[] bytes) => System.Convert.ToHexStringLower(SHA256.HashData(bytes));
 
+    private sealed class Work(Action run)
+    {
+        public readonly Action Run = run;
+        public Exception? Failure;
+    }
+
+    private const int MostWorksAtOnce = 64;
+    private readonly object _joining = new();
+    private List<Work>? _open; // others may still join it
+
+    /// <summary>
+    /// Runs the operation in a transaction and returns when the drive has it. Callers that wait for each
+    /// other share one transaction, since each commit takes as long as the drive needs, whatever is in
+    /// it: while one thread commits, others gather here, and then the first of them runs all. An operation
+    /// that fails is undone without the others. If the commit fails, all of them fail.
+    /// </summary>
     private T Transaction<T>(Func<T> operation)
     {
-        lock (_gate) {
-            Execute("BEGIN IMMEDIATE");
+        T value = default!;
+        var mine = new Work(() => value = operation());
+        List<Work> group;
+        bool first;
+        lock (_joining) {
+            first = _open is not { Count: < MostWorksAtOnce };
+            if (first) Monitor.Enter(_open = []); // the first has its lock until all are saved
+            group = _open!;
+            group.Add(mine);
+        }
+        if (first) {
             try {
-                var value = operation();
-                Execute("COMMIT");
-                return value;
+                lock (_gate) {
+                    lock (_joining) if (_open == group) _open = null;
+                    Run(group);
+                }
             }
-            catch {
-                // Some failures end the transaction themselves; then there is nothing to roll back.
-                if (_db != IntPtr.Zero && Native.Autocommit(_db) == 0) Execute("ROLLBACK");
-                throw;
+            finally { Monitor.Exit(group); }
+        }
+        else lock (group) { }
+        if (mine.Failure is { } failure) ExceptionDispatchInfo.Throw(failure);
+        return value;
+    }
+
+    private void Run(List<Work> group)
+    {
+        var alone = group.Count == 1;
+        try {
+            Execute("BEGIN IMMEDIATE");
+            foreach (var work in group) {
+                if (!alone) Execute("SAVEPOINT one");
+                try { work.Run(); }
+                catch (Exception failure) {
+                    work.Failure = failure;
+                    if (alone || Native.Autocommit(_db) != 0) throw; // a full disk, for example, ends the whole transaction
+                    Execute("ROLLBACK TO one");
+                }
+                if (!alone) Execute("RELEASE one");
             }
+            Execute("COMMIT");
+        }
+        catch (Exception failure) {
+            foreach (var work in group) work.Failure ??= alone ? failure : new InvalidOperationException(failure.Message, failure);
+            try { if (_db != IntPtr.Zero && Native.Autocommit(_db) == 0) Execute("ROLLBACK"); }
+            catch (InvalidOperationException) { } // the next transaction cannot begin, and says so
         }
     }
 

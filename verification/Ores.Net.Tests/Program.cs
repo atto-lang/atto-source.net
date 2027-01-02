@@ -112,6 +112,12 @@ if (args is ["--owned-nominal-arrows"])
     Console.WriteLine("NET_OWNED_NOMINAL_ARROWS_PASS");
     return;
 }
+if (args is ["--owned-nominal-received-mail"])
+{
+    OwnedNominalReceivedMailTests.Run();
+    Console.WriteLine("NET_OWNED_NOMINAL_RECEIVED_MAIL_PASS");
+    return;
+}
 if (args is ["--owned-nominal-call-site-ownership"])
 {
     OwnedNominalCallSiteOwnershipTests.Run();
@@ -141,6 +147,12 @@ if (args.Length == 2 && args[0] == "--frozen-cil-cache-guests")
 {
     FrozenDependencyGraphSelfTest.EmitCilCacheGuests(args[1]);
     Console.WriteLine("NET_FROZEN_CIL_CACHE_EQUIVALENCE_PASS");
+    return;
+}
+
+if (args is ["--reserved-names"])
+{
+    OwnedNominalReservedNameTests.Run();
     return;
 }
 
@@ -1152,9 +1164,9 @@ foreach (var source in new[] {
     "fnc main():int { const int x = 7; return x; }",
     "fnc main():int { const x: int = 7; return x; }",
     "fnc main():int { int x = 7; int y = x * 3; return y; }",
-    "fnc main():int { int x = 7; x = 8; return x; }",
+    "fnc main():int { int x = 7; set x <- 8; return x; }",
     "fnc main():int { int x = 7; x += 1; return x; }",
-    "fnc main():int { const x = 7; x = 8; return x; }",
+    "fnc main():int { const x = 7; set x <- 8; return x; }",
     "fnc main():int { int x = x + 1; return x; }",
     "fnc main():int { int x = y; int y = 7; return x; }",
     "fnc main():int { int x = 7; int x = 8; return x; }",
@@ -1899,6 +1911,7 @@ SuiteLedger.Run("OwnedNominalControlMoveTests.Run", () => OwnedNominalControlMov
 SuiteLedger.Run("OwnedNominalLocalAuthorityTests.Run", () => OwnedNominalLocalAuthorityTests.Run());
 SuiteLedger.Run("OwnedNominalInterfaceTests.Run", () => OwnedNominalInterfaceTests.Run());
 SuiteLedger.Run("OwnedNominalParameterOrderTests.Run", () => OwnedNominalParameterOrderTests.Run());
+SuiteLedger.Run("OwnedNominalReservedNameTests.Run", () => OwnedNominalReservedNameTests.Run());
 SuiteLedger.Run("OwnedNominalGenericTests.Run", () => OwnedNominalGenericTests.Run());
 SuiteLedger.Run("OwnedNominalPairTests.Run", () => OwnedNominalPairTests.Run());
 SuiteLedger.Run("OwnedNominalInvertedTests.Run", () => OwnedNominalInvertedTests.Run());
@@ -1906,6 +1919,7 @@ SuiteLedger.Run("OwnedNominalDoubleTests.Run", () => OwnedNominalDoubleTests.Run
 SuiteLedger.Run("OwnedNominalErrorClassTests.Run", () => OwnedNominalErrorClassTests.Run());
 SuiteLedger.Run("OwnedNominalArrowTests.Run", () => OwnedNominalArrowTests.Run());
 SuiteLedger.Run("OwnedNominalCallSiteOwnershipTests.Run", () => OwnedNominalCallSiteOwnershipTests.Run());
+SuiteLedger.Run("OwnedNominalReceivedMailTests.Run", () => OwnedNominalReceivedMailTests.Run());
 SuiteLedger.Run("OwnedNominalNamespaceImportTests.Run", () => OwnedNominalNamespaceImportTests.Run());
 SuiteLedger.Run("SharedLibraryImportTests.Run", () => SharedLibraryImportTests.Run());
 SuiteLedger.Run("OwnedNominalLifetimeTests.Run", () => OwnedNominalLifetimeTests.Run());

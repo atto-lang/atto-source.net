@@ -251,6 +251,11 @@ internal static unsafe partial class SourceReadFile
 
     [LibraryImport("libc", EntryPoint = "openat", SetLastError = true, StringMarshalling = StringMarshalling.Utf8)]
     private static partial int OpenAt(int directory, string path, int flags);
+    // Intel Macs keep the record of an older system under the plain name.
+    private static int Fstat(int file, byte* data) => OperatingSystem.IsMacOS() && RuntimeInformation.ProcessArchitecture == Architecture.X64
+        ? FstatOnIntelMac(file, data) : FstatPlain(file, data);
     [LibraryImport("libc", EntryPoint = "fstat", SetLastError = true)]
-    private static partial int Fstat(int file, byte* data);
+    private static partial int FstatPlain(int file, byte* data);
+    [LibraryImport("libc", EntryPoint = "fstat$INODE64", SetLastError = true)]
+    private static partial int FstatOnIntelMac(int file, byte* data);
 }

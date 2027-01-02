@@ -67,7 +67,7 @@ public static partial class OresActorDeclarationParser
             Need(";");
         }
         if (schema.Count == 0) throw Error("E_INIT_SCHEMA");
-        Sequence("let int");
+        Sequence("state { let int");
         var field = Name();
         // Every actor reaches its state through handle_state, on_start included.
         for (int k = i; k + 2 < tokens.Count; k++)
@@ -85,7 +85,7 @@ public static partial class OresActorDeclarationParser
             return loan;
         }
         void GuardedField(string loan) { Need(loan); Need("."); Need(field); }
-        Sequence("; on_start ( ) : void {");
+        Sequence("; } on_start ( ) : void {");
         if (!Take("const") && !Take("val")) throw Error("E_INIT_TAKE");
         var data = Name();
         Sequence("= self . take_init ( ) ;");
@@ -134,6 +134,12 @@ public static partial class OresActorDeclarationParser
                 var local = "v"+locals.Count;
                 body.AppendLine($"long {local}={Expr(Scalar)};");
                 locals.Add(name,local);
+            }
+            else if (Take("set"))
+            {
+                if (!locals.TryGetValue(Next(),out var local)) throw Error("E_INIT_IDENTIFIER");
+                i++; Sequence("< -");
+                body.AppendLine($"{local}={Expr(Scalar)};");
             }
             else if (locals.TryGetValue(Next(),out var local))
             {
