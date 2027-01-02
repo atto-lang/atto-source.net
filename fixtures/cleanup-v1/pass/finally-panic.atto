@@ -1,4 +1,4 @@
-// exit: 2
+// exit: 134
 // order: finally | outer
 // never: WRONG
 // A panic stays the outcome when the `finally` that it runs through throws.

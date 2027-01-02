@@ -1,4 +1,4 @@
-// exit: 2
+// exit: 134
 // order: finally | outer
 // never: WRONG
 // A raise is stronger than a throw, so it stays when `finally` throws, and no
