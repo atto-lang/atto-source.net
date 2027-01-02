@@ -11,6 +11,7 @@ namespace Ores.Net.Runtime.Deploy;
 /// writes them (AttoDeployStoreV1.h):
 ///
 /// <para><c>COHORT.record</c> says which image the cohort was promoted to.
+/// <c>COHORT+SHA256.record</c> names one that is being tried and may have saved state.
 /// <c>SHA256.image</c> is a copy of each image that is staged, current or
 /// recorded. <c>+image</c> and <c>+record</c> are being written, and a crash may
 /// leave them; no cohort has a name with a plus sign. <c>+lock</c> is held for as
@@ -158,6 +159,20 @@ internal sealed partial class AttoDeployStoreV1 : IDisposable
             try { if (await ReadAsync(cohort).ConfigureAwait(false) is { } record) recorded.Add(record.Sha256); }
             catch (InvalidDataException) { return; } // it might name any of them
         foreach (string name in unused) if (!recorded.Contains(name)) File.Delete(ImagePath(name));
+    }
+
+    /// <summary>The name to read and write the record of a version that is being tried.</summary>
+    internal static string TriedName(string cohort, string sha256) => cohort + "+" + sha256;
+
+    /// <summary>The images that the cohort was trying, by their records.</summary>
+    internal string[] Tried(string cohort) =>
+        [.. Names(Record).Where(name => name.StartsWith(cohort + "+", StringComparison.Ordinal)).Select(name => name[(cohort.Length + 1)..]).Where(AttoDeployEndpointV1.Digest).Order(StringComparer.Ordinal)];
+
+    /// <summary>Removes a record. It is gone for good before its image may go.</summary>
+    internal void Forget(string name)
+    {
+        File.Delete(Path.Combine(_directory, name + Record));
+        Flush();
     }
 
     private string[] Names(string extension) => [.. Directory.GetFiles(_directory, "*" + extension).Select(path => Path.GetFileName(path)[..^extension.Length])];

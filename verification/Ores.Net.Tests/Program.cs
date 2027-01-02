@@ -35,6 +35,11 @@ if (args is ["--event-sourced-actors"])
     EventSourcedActorTests.Run();
     return;
 }
+if (args is ["--actor-boundary-check"])
+{
+    ActorBoundaryCheckTests.Run();
+    return;
+}
 if (args is ["--durable-keyed-actors"])
 {
     AttoDurableKeyedActorsChecks.Run();
@@ -1906,6 +1911,7 @@ SuiteLedger.Run("OwnedNominalTaskValueTests.Run", () => OwnedNominalTaskValueTes
 SuiteLedger.Run("OwnedNominalThreadTests.Run", () => OwnedNominalThreadTests.Run());
 SuiteLedger.Run("OwnedNominalProtocolTests.Run", () => OwnedNominalProtocolTests.Run());
 SuiteLedger.Run("OwnedNominalLambdaTests.Run", () => OwnedNominalLambdaTests.Run());
+SuiteLedger.Run("ActorBoundaryCheckTests.Run", () => ActorBoundaryCheckTests.Run());
 SuiteLedger.Run("GeneralActorMigrationBlockTests.Run", () => GeneralActorMigrationBlockTests.Run());
 SuiteLedger.Run("OwnedNominalSuspendingLoanTests.Run", () => OwnedNominalSuspendingLoanTests.Run());
 SuiteLedger.Run("OwnedNominalControlMoveTests.Run", () => OwnedNominalControlMoveTests.Run());
