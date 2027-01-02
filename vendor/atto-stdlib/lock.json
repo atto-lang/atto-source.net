@@ -283,6 +283,12 @@
       "output_sha256": "b50a5d0e597ff911eab525dfd6e9e1953fbfacf690e499e1feea1aa2d2040485"
     },
     {
+      "source": "stdlib/alloc/string_methods.atto",
+      "output": "stdlib/alloc/string_methods.atto",
+      "source_sha256": "f937210a2775ffc42c7c831390c84dcfdb16fb23bdb752c6e1dc391a166f0d47",
+      "output_sha256": "f937210a2775ffc42c7c831390c84dcfdb16fb23bdb752c6e1dc391a166f0d47"
+    },
+    {
       "source": "stdlib/alloc/task.atto",
       "output": "stdlib/task.atto",
       "source_sha256": "14c016ec6226abb0f12a0a9de809ba9164591c1a992e697387d297d88025baf6",
@@ -526,6 +532,12 @@
       "output": "stdlib/core/index_bounds.atto",
       "source_sha256": "1d77143ee666a536c3110c464762a00097954ad1ae22c14365739f7e06b5f0be",
       "output_sha256": "1d77143ee666a536c3110c464762a00097954ad1ae22c14365739f7e06b5f0be"
+    },
+    {
+      "source": "stdlib/core/int_methods.atto",
+      "output": "stdlib/core/int_methods.atto",
+      "source_sha256": "3edeffbfc10823287da6bd1efe524fc8669ab4c8862270af2842cb8f662db66a",
+      "output_sha256": "3edeffbfc10823287da6bd1efe524fc8669ab4c8862270af2842cb8f662db66a"
     },
     {
       "source": "stdlib/core/integer.atto",
