@@ -692,7 +692,7 @@ public static partial class OresStructuredParser
                 scopes.Count != 1 || httpActors[method!.ActorKey!].Unary)
                 throw Error("ACTOR", "timer suspension requires a straight-line owning HTTP receive frame");
             if (HasActiveLocalLoans || HasCallLoans)
-                throw Error("BORROW", "actor receive cannot suspend with active loans");
+                throw Error("BORROW", "E_BORROW_ACROSS_SUSPENSION: actor receive cannot suspend with active loans");
             Expect("await");
             Expect("sleep");
             Expect("(");
@@ -788,7 +788,7 @@ public static partial class OresStructuredParser
             if (InStageActor)
             {
                 if (HasActiveLocalLoans || HasCallLoans)
-                    throw Error("BORROW", "streaming actor await cannot preserve a scoped active loan");
+                    throw Error("BORROW", "E_BORROW_ACROSS_SUSPENSION: streaming actor await cannot preserve a scoped active loan");
                 future = ConsumeIntrinsicReceiver(future);
                 string task = result.Void ? future.Code : future.Code + ".TakeAsync()";
                 string expression = $"await {CurrentActorMail().Code}.Await({task})";
@@ -800,7 +800,7 @@ public static partial class OresStructuredParser
                 if (httpActors[method.ActorKey].GeneralAsync)
                 {
                     if (HasActiveLocalLoans || HasCallLoans)
-                        throw Error("BORROW", "actor await cannot preserve a scoped active loan");
+                        throw Error("BORROW", "E_BORROW_ACROSS_SUSPENSION: actor await cannot preserve a scoped active loan");
                     future = ConsumeIntrinsicReceiver(future);
                     string task = result.Void ? future.Code : future.Code + ".TakeAsync()";
                     string expression = $"await {CurrentActorMail().Code}.Await({task})";
@@ -821,7 +821,7 @@ public static partial class OresStructuredParser
             if (HasActiveLocalLoans || HasCallLoans)
             {
                 borrowObserver?.Suspend(Current.Offset);
-                throw Error("BORROW", "await cannot preserve a scoped active loan");
+                throw Error("BORROW", "E_BORROW_ACROSS_SUSPENSION: await cannot preserve a scoped active loan");
             }
             future = ConsumeIntrinsicReceiver(future);
             borrowObserver?.DropTemporary(future.ReportOwner, Current.Offset);

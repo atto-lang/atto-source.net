@@ -25,11 +25,11 @@ public static partial class OresParser
                 i++;
             }
         }
-        Expect("define","durable","actor","Counter","as","state");
+        Expect("define","durable","actor","Counter","as","state","{","let","int");
         string field = Peek();
         if (field is not ("count" or "balance"))
             throw new FormatException("E_DURABLE_COUNTER_ACTOR_ABI: unsupported field");
-        Expect(field,":","int","=","0",";","receive","(","ActorMail","<","int",">");
+        Expect(field,"=","0",";","}","receive","(","ActorMail","<","int",">");
         string mail = Peek();
         if (mail is not ("mail" or "event"))
             throw new FormatException("E_DURABLE_COUNTER_ACTOR_ABI: unsupported mail parameter");
