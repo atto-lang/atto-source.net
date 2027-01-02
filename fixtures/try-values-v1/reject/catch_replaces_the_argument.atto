@@ -1,4 +1,4 @@
-// expect: bind the value of this try to a local first
+// expect: cannot be set here, because the expression around this try still uses it
 define class Box as
   pub let int n;
   constructor(int n) { self.n = n; }

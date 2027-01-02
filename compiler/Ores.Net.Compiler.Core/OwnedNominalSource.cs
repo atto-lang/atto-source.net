@@ -2331,6 +2331,7 @@ public static partial class OresStructuredParser
                 if (++emittedStatements > 32768) throw Error("LIMIT", "statement budget");
                 EndUnusedReturnedReadLoans();
                 conditionalDepth = 0; hoistedEffects = evaluatedEffects; statementIndentation = indentation; statementStart = index;
+                KeepEarlierReads(indentation);
                 if (tryValue is { } given && given.Depth == scopes.Count && AtTryResult(terminators))
                 {
                     GiveTryValue(given, indentation);
@@ -3223,6 +3224,11 @@ public static partial class OresStructuredParser
 
         private Value Prefix(ParameterMode? argumentMode = null, bool awaitOperand = false)
         {
+            if (keptReads.TryGetValue(index, out var earlier))
+            {
+                index = earlier.End;
+                return new Value(earlier.Type, Access.Value, earlier.Local);
+            }
             if (Current.Text == "mut")
                 throw Error("BORROW", "E_CALLSITE_MUT_REQUIRES_BORROW: mut is a declaration qualifier; use borrow! at the callsite");
             if (Current.Text == "Integer" && index + 2 < tokens.Count &&

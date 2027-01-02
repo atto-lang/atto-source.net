@@ -122,12 +122,9 @@ public static partial class OresStructuredParser
         private bool ReadsBefore(int start)
         {
             HashSet<string>? changed = null;
-            int from = statementStart;
-            if (tokens[from].Text == "set" && tokens[from + 2].Text == "<-") from += 3;
-            else if (tokens[from].Text is "let" or "val" or "const")
-                while (from < start && tokens[from].Text is not ("=" or "<-")) from++;
-            for (int at = from; at < start; at++)
+            for (int at = AfterTarget(statementStart, start); at < start; at++)
             {
+                if (keptReads.TryGetValue(at, out var kept)) { at = kept.End - 1; continue; }
                 string word = tokens[at].Text;
                 if (word == "[" || word.StartsWith('"') && word.Contains("${", StringComparison.Ordinal)) return true;
                 if (tokens[at - 1].Text == ".") continue;
@@ -137,9 +134,69 @@ public static partial class OresStructuredParser
                 if (!self && binding is null) continue;
                 bool method = tokens[at + 1].Text == "." && tokens[at + 3].Text == "(";
                 if (tokens[at + 1].Text == "." && !method) return true;
-                if (binding is { Mutable: true } && !((binding.Type.Scalar || binding.Type.Owned) && !(changed ??= ChangedInTry()).Contains(word))) return true;
+                if (binding is { Mutable: true } && !((binding.Type.Scalar || binding.Type.Owned) && !(changed ??= ChangedInTry()).Contains(word)))
+                    return !binding.Type.Owned ? true : throw Error("BORROW", word +
+                        " cannot be set here, because the expression around this try still uses it; bind the value of the try to a local first");
             }
             return false;
+        }
+
+        /// <summary>
+        /// The numbers, bools and texts that the statement reads before its first
+        /// <c>try</c> value, by the first token of the read. They keep what they were then.
+        /// </summary>
+        private readonly Dictionary<int, (int End, NominalType Type, string Local)> keptReads = [];
+
+        /// <summary>
+        /// In <c>set k &lt;- k + f(try set k &lt;- 5; k end)</c> the bodies run before the
+        /// statement, so what it reads first goes into a local. Only plain names and fields.
+        /// </summary>
+        private void KeepEarlierReads(int indentation)
+        {
+            int start = index, first = start;
+            for (; !(tokens[first].Text == "try" && !ChannelWord(tokens[first + 1].Text)); first++)
+                if (tokens[first].Text is "" or ";" or "{" or "}" or "=>" or "->" or "fnc" or "do" or "then" or "over" or "if" or "match" or
+                    "while" or "for" or "loop" or "end" or "catch" or "finally") return;
+            if (first == start) return;
+            HashSet<string>? changed = null;
+            for (int at = AfterTarget(start, first); at < first; at++)
+            {
+                string word = tokens[at].Text;
+                if (tokens[at - 1].Text is "." or "mut" or "++" or "--") continue;
+                bool field = tokens[at + 1].Text == ".";
+                string next = tokens[at + (field ? 3 : 1)].Text;
+                // A call, a longer path, or a change such as `n += 1`.
+                if (next is "." or "(" or "[" or "<" or "++" or "--" or "=" or "<-" || tokens[at + (field ? 4 : 2)].Text == "=" ) continue;
+                Binding? binding = null;
+                for (int scope = scopes.Count - 1; scope >= 0 && binding is null; scope--) scopes[scope].TryGetValue(word, out binding);
+                if (field ? word != "self" && binding is null
+                    : binding is not { Mutable: true, Type.Scalar: true } || !(changed ??= ChangedInTry(first, EndOfCode(start, statement: true))).Contains(word)) continue;
+                index = at;
+                Value read = Prefix();
+                (int end, index) = (index, start);
+                if (!read.Type.Scalar || end != at + (field ? 3 : 1)) continue;
+                string local = "__before_" + nextBinding++;
+                Line(indentation, $"{TypeCode(read.Type)} {local} = {read.Code};");
+                keptReads[at] = (end, read.Type, local);
+                at = end - 1;
+            }
+        }
+
+        /// <summary>Where the value starts in <c>set a &lt;-</c>, <c>set a.b &lt;-</c> or a declaration.</summary>
+        private int AfterTarget(int from, int start)
+        {
+            if (tokens[from].Text == "set" && tokens[from + 2].Text == "<-") return from + 3;
+            if (tokens[from].Text == "set" && tokens[from + 2].Text == "." && tokens[from + 4].Text == "<-")
+            {
+                // The try may change what is in the object, but not which object it is.
+                string owner = tokens[from + 1].Text;
+                for (int at = start, end = EndOfCode(from, statement: true); at < end; at++)
+                    if (tokens[at].Text == owner && tokens[at - 1].Text is not "." && (tokens[at - 1].Text == "take!" || tokens[at + 1].Text is "<-" or "=")) return from;
+                return from + 5;
+            }
+            if (tokens[from].Text is "let" or "val" or "const")
+                while (from < start && tokens[from].Text is not ("=" or "<-")) from++;
+            return from;
         }
 
         /// <summary>The names that the <c>try</c> whose first body starts here may change.</summary>
@@ -147,8 +204,13 @@ public static partial class OresStructuredParser
         {
             int end = EndOfCode(index, statement: false);
             while (tokens[end].Text is "catch" or "finally") end = EndOfCode(end + 1, statement: false);
+            return ChangedInTry(index, end);
+        }
+
+        private HashSet<string> ChangedInTry(int start, int end)
+        {
             var names = new HashSet<string>(StringComparer.Ordinal);
-            for (int at = index; at < end; at++)
+            for (int at = start; at < end; at++)
                 // `n += 1` is `n`, `+` and `=`.
                 if (tokens[at - 1].Text is "set" or "mut" or "++" or "--" || tokens[at + 1].Text is "<-" or "=" or "++" or "--" ||
                     tokens[at + 2].Text == "=") names.Add(tokens[at].Text);
