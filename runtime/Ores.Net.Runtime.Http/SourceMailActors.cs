@@ -132,25 +132,51 @@ public sealed partial class SourceMailActorRef
     {
         private readonly Queue<long> _history = [];
 
-        internal bool Admit(int limit, long window)
+        private readonly List<SourceMailActorRef> _children = [];
+        private volatile bool _failed;
+        public bool IsFailed => _failed;
+
+        internal void Register(SourceMailActorRef child)
         {
             lock (_history)
             {
+                if (_failed) throw new InvalidOperationException("supervisor already failed");
+                _children.Add(child);
+            }
+        }
+
+        internal bool Admit(SourceMailActorRef child, int limit, long window)
+        {
+            if (limit < 0) return false; // Temporary children have no restart decision.
+            SourceMailActorRef[] stop;
+            lock (_history)
+            {
+                if (_failed) return false;
                 long now = System.Diagnostics.Stopwatch.GetTimestamp();
                 while (_history.TryPeek(out long oldest) && now - oldest >= window) _history.Dequeue();
-                if (_history.Count >= limit) return false;
-                _history.Enqueue(now);
-                return true;
+                if (_history.Count < limit)
+                {
+                    _history.Enqueue(now);
+                    return true;
+                }
+                if (_children.Count == 0) return false;
+                _failed = true;
+                stop = _children.ToArray();
             }
+            // Stop can take a sibling's gate. Never hold the budget lock here.
+            for (int i = stop.Length - 1; i >= 0; i--)
+                if (stop[i] != child) stop[i].Stop();
+            return false;
         }
     }
 
     public void ConfigureSupervision(RestartBudget budget, int limit, long windowMs)
     {
-        if (_configured || limit is < 0 or > 4096 || windowMs is < 1 or > 9223372036854L)
+        if (_configured || limit is < -1 or > 4096 || windowMs is < 1 or > 9223372036854L)
             throw new InvalidOperationException("invalid supervisor configuration");
         _restartWindow = checked((long)((decimal)windowMs * System.Diagnostics.Stopwatch.Frequency / 1000));
         _restartLimit = limit;
+        budget.Register(this);
         _budget = budget;
         _configured = true;
     }
@@ -1341,7 +1367,7 @@ public sealed partial class SourceMailActorRef
             return;
         }
         Interlocked.Increment(ref _faults);
-        if (_interrupted || !_budget.Admit(_restartLimit, _restartWindow)) _failure = failure;
+        if (_interrupted || !_budget.Admit(this, _restartLimit, _restartWindow)) _failure = failure;
         lock (_gate) RetireAlarms();
         _recovering = failure;
         ++_recoveries;
