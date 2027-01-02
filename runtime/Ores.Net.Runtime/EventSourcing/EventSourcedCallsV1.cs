@@ -24,7 +24,7 @@ internal sealed unsafe partial class EventSourcedCallsV1 : IDisposable
     /// <summary>Whether <see cref="FinishOpen"/> has anything to do.</summary>
     public bool Several => _store.Several;
 
-    /// <param name="paths">Files, or one folder that describes a journal on several computers.</param>
+    /// <param name="paths">Files, or folders that each describe a journal on several computers.</param>
     /// <exception cref="EventSourcedExceptionV1">Its code is a sentence for the user.</exception>
     public EventSourcedCallsV1(IReadOnlyList<string> paths, IReadOnlyList<EventSourcedProgramV1> programs)
     {
@@ -37,6 +37,9 @@ internal sealed unsafe partial class EventSourcedCallsV1 : IDisposable
         throw new EventSourcedExceptionV1("cannot use the actors: " + Marshal.PtrToStringUTF8((nint)error));
     }
 
+    private static EventSourcedExceptionV1 NotBuiltIn(string path) =>
+        new($"cannot open the journal {path}: it is a folder, and this program was built without ATTO_EVENTLOG, which a journal on several computers needs");
+
     private static EventSourcedStoreV1 Open(IReadOnlyList<string> paths)
     {
         if (paths.Count == 1)
@@ -45,18 +48,20 @@ internal sealed unsafe partial class EventSourcedCallsV1 : IDisposable
             try { return folder ? EventSourcedStoreV1.OpenNodes(path) : new(path, "default"); }
             catch (EventSourcedExceptionV1 failure)
             {
-                throw new EventSourcedExceptionV1(failure.Code switch
+                throw failure.Code switch
                 {
-                    "ONE_OF_SEVERAL_JOURNALS" => "cannot use the journals: JOURNAL_ORDER: this is not journal 1 of 1",
-                    "NOT_BUILT_IN" => $"cannot open the journal {path}: it is a folder, and this program was built without ATTO_EVENTLOG, which a journal on several computers needs",
-                    _ => $"cannot open the journal {path}: {failure.Code}",
-                });
+                    "NOT_BUILT_IN" => NotBuiltIn(path),
+                    "ONE_OF_SEVERAL_JOURNALS" => new("cannot use the journals: JOURNAL_ORDER: this is not journal 1 of 1"),
+                    _ => new EventSourcedExceptionV1($"cannot open the journal {path}: {failure.Code}"),
+                };
             }
         }
-        if (paths.FirstOrDefault(Directory.Exists) is { } group)
-            throw new EventSourcedExceptionV1($"cannot use the journals: {group} is a folder, and only files can be several journals so far");
+        var folders = paths.Count(Directory.Exists);
+        if (folders != 0 && folders != paths.Count)
+            throw new EventSourcedExceptionV1("cannot use the journals: they must be all files, or all folders");
         // If another program does the same now, this waits for it.
-        try { return EventSourcedStoreV1.OpenSeveral(paths, "default"); }
+        try { return folders == 0 ? EventSourcedStoreV1.OpenSeveral(paths, "default") : EventSourcedStoreV1.OpenSeveralNodes(paths); }
+        catch (EventSourcedExceptionV1 failure) when (failure.Code == "NOT_BUILT_IN") { throw NotBuiltIn(paths[0]); }
         catch (EventSourcedExceptionV1 failure) { throw new EventSourcedExceptionV1("cannot use the journals: " + failure.Code); }
     }
 

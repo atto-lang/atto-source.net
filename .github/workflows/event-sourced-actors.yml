@@ -34,6 +34,7 @@ jobs:
           - {part: programs-native, sanitize: "", os: ubuntu-24.04-arm}
           - {part: nodes, sanitize: "", os: ubuntu-24.04}
           - {part: nodes-native, sanitize: "", os: ubuntu-24.04}
+          - {part: nodes-programs, sanitize: "", os: ubuntu-24.04}
           - {part: async-power, sanitize: "", os: ubuntu-24.04}
           - {part: compare, sanitize: "", os: ubuntu-24.04}
           - {part: power, sanitize: "", os: ubuntu-24.04}

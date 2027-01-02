@@ -43,7 +43,8 @@ path/to/program/bank --journal /var/lib/bank/bank.db
 - Without `--journal`, the program does not start.
 - `--journal` more than once spreads the actors over several files. Always give the same
   files in the same order.
-- A folder is a journal on several computers, as for `OpenNodes` below. Only one is possible.
+- A folder is a journal [on several computers](#on-several-computers), and several folders are
+  several groups of them. Files and folders cannot be mixed.
 - Several programs can use the same journal at once, also programs from the other compilers.
 - One thread at a time does all the disk work. Commands that come together are stored together.
 - An actor that `Publishes` cannot get commands from an Atto program yet.
