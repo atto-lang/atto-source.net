@@ -138,13 +138,19 @@ public static partial class OresStructuredParser
             Line(1, "internal static ActorHttpEndpoint BindHttpActor(string name) => name switch");
             Line(1, "{");
             foreach (HttpActor actor in httpActors.Values)
+                Line(2, $"\"{JsonEncodedText.Encode(actor.Key)}\" => {BindIdentifier(actor)}(),");
+            Line(2, "_ => throw new ArgumentException(\"Unknown compiled HTTP actor\", nameof(name))");
+            Line(1, "};");
+            // One member for each, so that each has its own code digest.
+            foreach (HttpActor actor in httpActors.Values)
             {
                 string key = "\"" + JsonEncodedText.Encode(actor.Key) + "\"";
                 string kind = actor.Isolated ? "Private" : "Shared";
+                Line(1, $"private static ActorHttpEndpoint {BindIdentifier(actor)}() =>");
                 if (actor.Unary)
                 {
-                    Line(2, $"{key} => ActorHttpEndpoint.Unary(ActorKind.{kind}, static (context, request) =>");
-                    Line(3, $"{CallableCode(actor.Receive)}(new SourceUnaryHttpMail(context, request))) with {{ SourceName = {key} }},");
+                    Line(2, $"ActorHttpEndpoint.Unary(ActorKind.{kind}, static (context, request) =>");
+                    Line(3, $"{CallableCode(actor.Receive)}(new SourceUnaryHttpMail(context, request))) with {{ SourceName = {key} }};");
                     continue;
                 }
                 string settings = $"SourceEndsAfterResponse = {actor.EndAfterResponse.ToString().ToLowerInvariant()}, " +
@@ -157,7 +163,7 @@ public static partial class OresStructuredParser
                     : receiveCall + ";";
                 if (actor.State is not null || actor.OnStart is not null)
                 {
-                    Line(2, $"{key} => new ActorHttpEndpoint(ActorKind.{kind}, static (_, _) => throw new InvalidOperationException())");
+                    Line(2, $"new ActorHttpEndpoint(ActorKind.{kind}, static (_, _) => throw new InvalidOperationException())");
                     Line(2, "{");
                     Line(3, "AfterResponse = static (context, runtime) => runtime.Stop(context.Self),");
                     Line(3, settings + ",");
@@ -189,21 +195,21 @@ public static partial class OresStructuredParser
                     Line(4, "}) { AfterResponse = static (context, runtime) => runtime.Stop(context.Self), " + settings +
                         $", SourceState = {(fields.Count == 0 ? "static " : "")}() => [{string.Join(", ", fields.Select(field => "actorState." + FieldIdentifier(field.Name)))}] }};");
                     Line(3, "}");
-                    Line(2, "},");
+                    Line(2, "};");
                 }
                 else
                 {
-                    Line(2, $"{key} => new ActorHttpEndpoint(ActorKind.{kind}, static (context, exchange) =>");
+                    Line(2, $"new ActorHttpEndpoint(ActorKind.{kind}, static (context, exchange) =>");
                     Line(2, "{");
                     Line(3, "var mail = new SourceHttpMail(context, exchange);");
                     Line(3, receiveCode);
                     if (!actor.GeneralAsync) Line(3, "mail.ValidateTerminalAwait();");
-                    Line(2, "}) { AfterResponse = static (context, runtime) => runtime.Stop(context.Self), " + settings + " },");
+                    Line(2, "}) { AfterResponse = static (context, runtime) => runtime.Stop(context.Self), " + settings + " };");
                 }
             }
-            Line(2, "_ => throw new ArgumentException(\"Unknown compiled HTTP actor\", nameof(name))");
-            Line(1, "};");
         }
+
+        private string BindIdentifier(HttpActor actor) => "Bind_" + CallableCode(actor.Receive);
 
         private Value HttpIntrinsic()
         {

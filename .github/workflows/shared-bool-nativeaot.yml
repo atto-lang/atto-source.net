@@ -1,18 +1,6 @@
 name: Shared Boolean composition NativeAOT
 on:
-  pull_request:
-    paths:
-      - 'compiler/**'
-      - 'host/**'
-      - 'runtime/**'
-      - 'scripts/publish-linux.sh'
-      - 'scripts/publish-windows.ps1'
-      - 'verification/assert*'
-      - 'tests/fixtures/core-types-v1/bool-call-composition-positive.atto'
-      - 'contracts/logical-word-operators-v1/module-methoddef.atto'
-      - 'Directory.Build.props'
-      - 'global.json'
-      - '.github/workflows/shared-bool-nativeaot.yml'
+  workflow_call: # from other-systems-nightly.yml
   workflow_dispatch:
 permissions:
   contents: read

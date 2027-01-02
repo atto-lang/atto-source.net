@@ -1,21 +1,6 @@
 name: Actor native state and execution frames
 on:
-  push:
-    paths:
-      - 'compiler/**'
-      - 'runtime/**'
-      - 'examples/actor*counter.atto'
-      - 'verification/**'
-      - '.github/workflows/actor-native-state-frames-exact-head.yml'
-  pull_request:
-    paths:
-      - 'compiler/**'
-      - 'runtime/**'
-      - 'examples/actor*counter.atto'
-      - 'verification/ActorGeneratedRuntimeCounterChecks.cs'
-      - 'verification/Ores.Net.ActorCounterProbe/**'
-      - 'verification/Ores.Net.Tests/**'
-      - '.github/workflows/actor-native-state-frames-exact-head.yml'
+  workflow_call: # from other-systems-nightly.yml
   workflow_dispatch:
 permissions:
   contents: read

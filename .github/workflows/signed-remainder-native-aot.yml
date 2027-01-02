@@ -1,8 +1,6 @@
 name: Canonical scalar operators and reserved-operator source Native AOT
 on:
-  pull_request:
-  push:
-    branches: [main]
+  workflow_call: # from other-systems-nightly.yml
   workflow_dispatch:
 permissions:
   contents: read
