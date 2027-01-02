@@ -144,6 +144,18 @@ public static partial class OresStructuredParser
             }
             if (Current.Text != "(") throw Error("INVERTED", "unsupported InvertedArray operation " + member);
             int arity = CallArity();
+            // One whole row, or its fields. `before` is where the token in front of the first one is.
+            Parameter[] NewRow(int before)
+            {
+                int given = before == 0 ? arity : arity - 1;
+                bool whole = given == 1 && (owner.Fields.Count != 1 || owner.Constructors.Count != 0 || tokens[index + before + 1].Text is "new" or "take!" || tokens[index + before + 2].Text == "{");
+                if (!whole && (owner.Constructors.Count != 0 || given != owner.Fields.Count))
+                    throw Error("INVERTED", $"{member} expects one {PlainName(owner.Name)} or its {owner.Fields.Count} field values");
+                if (!whole && owner.Fields.Find(field => !field.Public && !SameOwner(method!.Owner, owner.Name) && !SeesPrivateFields(owner)) is { } hidden)
+                    throw Error("VISIBILITY", "unknown or private field " + hidden.Name);
+                return whole ? [new Parameter("value", element, ParameterMode.ImplicitTake)]
+                    : [.. owner.Fields.Select(field => new Parameter(field.Name, field.Type, ParameterMode.Value))];
+            }
             string At()
             {
                 Expect("(");
@@ -156,15 +168,18 @@ public static partial class OresStructuredParser
                 case ("push" or "add", _):
                 {
                     EnsureWritable(store);
-                    bool whole = arity == 1 && (owner.Fields.Count != 1 || owner.Constructors.Count != 0 || tokens[index + 1].Text is "new" or "take!" || tokens[index + 2].Text == "{");
-                    if (!whole && (owner.Constructors.Count != 0 || arity != owner.Fields.Count))
-                        throw Error("INVERTED", $"{member} expects one {PlainName(owner.Name)} or its {owner.Fields.Count} field values");
-                    if (!whole && owner.Fields.Find(field => !field.Public && !SameOwner(method!.Owner, owner.Name) && !SeesPrivateFields(owner)) is { } hidden)
-                        throw Error("VISIBILITY", "unknown or private field " + hidden.Name);
                     // The values are read before the store changes, so they may come from it.
-                    string added = Arguments(whole ? [new Parameter("value", element, ParameterMode.ImplicitTake)]
-                        : [.. owner.Fields.Select(field => new Parameter(field.Name, field.Type, ParameterMode.Value))], store);
+                    string added = Arguments(NewRow(0), store);
                     return new Value(Void, Access.Value, $"{store.Code}.Add({added})");
+                }
+                case ("insert", > 1):
+                {
+                    EnsureWritable(store);
+                    int first = index + 1;
+                    for (int nested = 0; nested != 0 || tokens[first].Text != ","; first++)
+                        nested += tokens[first].Text is "(" or "[" or "{" ? 1 : tokens[first].Text is ")" or "]" or "}" ? -1 : 0;
+                    string added = Arguments([new Parameter("index", Int, ParameterMode.Value), .. NewRow(first - index)], store);
+                    return new Value(Void, Access.Value, $"{store.Code}.Insert({added})");
                 }
                 case ("get", 1):
                 {
@@ -205,12 +220,12 @@ public static partial class OresStructuredParser
                     Expect(")");
                     return Snapshot(RowAt(store, at, projection: false));
                 }
-                case ("erase_swap", 1):
+                case ("erase_swap" or "remove_at", 1):
                 {
                     EnsureWritable(store);
                     string at = At();
                     Expect(")");
-                    return new Value(Void, Access.Value, $"{store.Code}.EraseSwap({at})");
+                    return new Value(Void, Access.Value, $"{store.Code}.{(member == "erase_swap" ? "EraseSwap" : "RemoveAt")}({at})");
                 }
                 default:
                     throw Error("INVERTED", $"unsupported InvertedArray operation {member} with {arity} arguments");
@@ -354,6 +369,34 @@ public static partial class OresStructuredParser
             foreach (Field field in fields) Line(2, $"{Column(field)}[at] = {Column(field)}[last];");
             foreach (Field field in fields.Where(field => field.Type == Text)) Line(2, $"{Column(field)}[last] = null!;");
             Line(2, "count = last;");
+            Line(1, "}");
+            // These two keep the order of the other rows. A wrong index fails first.
+            Line(1, "internal void RemoveAt(long index)");
+            Line(1, "{");
+            Line(2, "int at = Checked(index), last = count - 1;");
+            if (kept) Line(2, "Writing();");
+            foreach (Field field in fields) Line(2, $"Array.Copy({Column(field)}, at + 1, {Column(field)}, at, last - at);");
+            foreach (Field field in fields.Where(field => field.Type == Text)) Line(2, $"{Column(field)}[last] = null!;");
+            Line(2, "count = last;");
+            Line(1, "}");
+            Line(1, $"internal void Insert(long index, {item} row)");
+            Line(1, "{");
+            Line(2, "int at = Opened(index);");
+            Line(2, "row.PutInto(this, at);");
+            Line(1, "}");
+            Line(1, $"internal void Insert(long index, {Each(", ", field => $"{TypeCode(field.Type)} {BindingIdentifier(field.Name)}")})");
+            Line(1, "{");
+            Line(2, "int at = Opened(index);");
+            foreach (Field field in fields) Line(2, $"{Column(field)}[at] = {BindingIdentifier(field.Name)};");
+            Line(1, "}");
+            Line(1, "private int Opened(long index)");
+            Line(1, "{");
+            Line(2, "int at = index == count ? count : Checked(index), last = count;");
+            if (kept) Line(2, "Growing(last);");
+            Line(2, $"if (last == {Column(fields[0])}.Length) Grow();");
+            foreach (Field field in fields) Line(2, $"Array.Copy({Column(field)}, at, {Column(field)}, at + 1, last - at);");
+            Line(2, "count = last + 1;");
+            Line(2, "return at;");
             Line(1, "}");
             Line(1, "internal Rows Entries => new(this);");
             // A loop has borrowed the store, so its length does not change.
