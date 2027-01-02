@@ -94,6 +94,9 @@ internal static class WebScenarios
         }
     }
 
+    /// <summary>The scenario whose requests come from many clients, on several carriers.</summary>
+    internal const string Concurrent = "a canary loses no request and no count";
+
     internal static readonly (string Name, string Program, int Drain, Func<Operator, Task> Run)[] Each =
     [
         ("web workers change their code and keep their state", "web", 30000, async app =>
@@ -129,7 +132,7 @@ internal static class WebScenarios
             await Settled(app, "Counter", "4 2 0 0");
             await Finish(app);
         }),
-        ("a canary loses no request and no count", "web", 30000, async app =>
+        (Concurrent, "web", 30000, async app =>
         {
             await app.Stage(0, "web-v2", "Counter");
             await app.Stage(0, "web-v2", "Solo");

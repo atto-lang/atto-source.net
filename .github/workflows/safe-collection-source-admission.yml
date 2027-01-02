@@ -1,7 +1,7 @@
 name: .NET safe-collection source admission (not guest parity)
 
 on:
-  pull_request:
+  workflow_call: # from other-systems-nightly.yml
   workflow_dispatch:
 
 permissions:

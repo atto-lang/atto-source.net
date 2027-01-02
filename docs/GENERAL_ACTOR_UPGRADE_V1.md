@@ -221,6 +221,24 @@ atto-deploy promote --cohort Store
 atto-deploy canary  --cohort Store --steps 1,10,100 --samples 50 --step-timeout 60
 ```
 
+`atto-deploy` can also build the new version itself and change only what differs:
+
+```sh
+export ATTO_NET=/opt/atto/oresnet   # from `dotnet build compiler/Ores.Net.Compiler`
+atto-deploy changed --source shop.atto --compiler atto-net
+atto-deploy release --from running/shop.atto --source shop.atto --compiler atto-net
+```
+
+- `oresnet print-actor-code-v1 shop.atto` prints a SHA-256 for the code of each actor
+  type and for `main`, and who sends and starts what. `inspect` shows the same
+  digests for what the process runs: `main_code`, `stable_code` and `candidate_code`.
+- A digest covers all code that the type can reach. Names of functions, comments, and
+  changes elsewhere in the program do not count. Two compilers, and two versions of
+  one, have different digests.
+- `oresnet build-actor-image-v1 shop.atto v2.dll` builds the image alone and prints its
+  SHA-256. The same source, compiler and SDK give the same bytes. The process
+  must have the same version of the Atto runtime as the compiler.
+
 Every actor type of the program is a cohort with its name. The protocol is
 `atto-deploy-control/1`, from atto-source.llvm,
 `docs/ATTO_DEPLOY_CONTROL_V1.md`. The rules are:
@@ -396,7 +414,8 @@ the socket must be closed to other users, or the program does not start.
 
 - Loading an image needs the JIT. A NativeAOT host gets `E_UPGRADE_IMAGE`; for
   serial `int` actors it can use [native actor images](ACTOR_IMAGES_V1.md).
-- `atto-deploy` cannot compile the source (`--source`) for a .NET program yet.
+- `build-actor-image-v1` needs a normal build of the compiler and the .NET SDK. The
+  natively compiled `oresnet` cannot make images.
 - There is no control socket on Windows.
 - The endpoint shares the carriers of `Shared` actors. Up to 6 processors there
   is one, so while such an actor computes without a pause, commands wait.
