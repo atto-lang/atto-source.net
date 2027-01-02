@@ -713,7 +713,8 @@ public static partial class OresStructuredParser
         private string MatchPattern(Value matched, string subject, MatchCoverage coverage)
         {
             NominalType type = matched.Type;
-            if (!Take("on")) Expect("is");
+            bool rest = Take("default"); // means the same as `on _`
+            if (!rest && !Take("on")) Expect("is");
             if (coverage.Default) throw Error("MATCH", "the arm `on _` must come last");
             var tests = new List<string>();
             string? covered = null;
@@ -727,7 +728,7 @@ public static partial class OresStructuredParser
                 Binding bound = Bind(name, captured, owner: taken, mutable: false, loan: loan);
                 return $"{code} is var {bound.Code}";
             }
-            if (Take("_"))
+            if (rest || Take("_"))
             {
                 if (type.Enum || type.OwningEnum ? coverage.Seen.Count == EnumOf(type).Variants.Count : type != Int && coverage.Seen.Count == 2)
                     throw Error("MATCH", "the arm `on _` can never run");
@@ -848,7 +849,7 @@ public static partial class OresStructuredParser
             var initialized = new HashSet<string>(localActorInitialized, StringComparer.Ordinal);
             HashSet<string>? joined = null;
             bool allReturn = true, first = true;
-            while (Current.Text is "on" or "is")
+            while (Current.Text is "on" or "is" or "default")
             {
                 Restore(before);
                 SetInitialized(initialized);
@@ -894,7 +895,7 @@ public static partial class OresStructuredParser
             var arms = new StringBuilder();
             Value? shape = null;
             conditionalDepth++;
-            while (Current.Text is "on" or "is")
+            while (Current.Text is "on" or "is" or "default")
             {
                 Restore(before);
                 scopes.Add(new Dictionary<string, Binding>(StringComparer.Ordinal));

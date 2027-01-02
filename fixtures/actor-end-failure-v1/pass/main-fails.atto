@@ -1,6 +1,6 @@
 // flags: --carriers 1
 // flags: --carriers 4
-// exit: 1
+// exit: 2
 // says: actor Worker failed: in tear_down
 // never: fine
 // Without a `trap!` the failure is one of `main`, like any other error that is thrown.

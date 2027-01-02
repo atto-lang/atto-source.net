@@ -1,6 +1,6 @@
 // flags: --carriers 1
 // flags: --carriers 4
-// exit: 1
+// exit: 2
 // order: old cleanup | young gone 1 | old down | old gone
 // When main fails the newest actor tears down first, each to its end.
 define actor Old as
