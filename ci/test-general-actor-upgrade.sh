@@ -62,7 +62,7 @@ start free desk "$free"
 start free-variants desk "${variants[@]}" "$free"
 start free-variants-state desk "${variants[@]}" "$free" "$more"
 # A migration from the desk with one more field that fails.
-start desk-variants-fails desk "${variants[@]}" 's/^  val ActorRef<Till> till;/&\n  let int other = 1;\n  upgrade from (ActorRef<Till> till, int extra) as |old, s| -> { s.till = old.till; s.other = Integer.div_trunc(old.extra, old.extra - old.extra); }/'
+start desk-variants-fails desk "${variants[@]}" 's/^  state { val ActorRef<Till> till; }/  state { val ActorRef<Till> till; let int other = 1; }\n  upgrade from (ActorRef<Till> till, int extra) as |old, s| -> { s.till = old.till; s.other = Integer.div_trunc(old.extra, old.extra - old.extra); }/'
 # A desk whose slow receive has a cleanup. It waits if the receive was to take very long.
 start desk-careful desk "$more" 's/^        stdio\.println("desk1 waits");/        susp defer {\n          stdio.println("desk1 closing");\n          if ms > 5000 do await process.sleep_async(2500); fi\n          stdio.println("desk1 closed");\n        };\n&/' \
   's/^    elif text eq "add"/    elif text eq "longer" do desk.send(Step.Wait { ms: 9000 });\n&/'
@@ -119,15 +119,15 @@ start slow1 crew "${slow[@]}"
 start slow2 crew "${slow[@]}" 's/"v1 /"v2 /'
 start slow3 crew "${slow[@]}" 's/"v1 /"v3 /'
 start slow-mail crew 's/"v1 /"v2 /' 's/receive(ActorMail<int> mail): void using/receive(ActorMail<String> mail): void using/; s/worker " + to_string(mail\.value)/worker " + mail.value/; s/\.send(\([0-9]\))/.send("\1")/; s/worker\.send(made)/worker.send(to_string(made))/'
-jobs=('s/"v1 worker/"v2 worker/' 's/s\.jobs/s.done/g')
-up='upgrade from (int jobs) as |old, s| -> { s.done = old.jobs; }'
-down='downgrade to (int jobs) as |cur, s| -> { s.jobs = cur.done; }'
-start crew-state crew "${jobs[@]}" "s/let int jobs = 0; }/let int done = 0; } $up $down/"
-start crew-state4 crew "${jobs[@]}" 's/"v2 worker/"v4 worker/' "s/let int jobs = 0;/let int done = 0;/"
-start crew-one-way crew "${jobs[@]}" "s/let int jobs = 0; }/let int done = 0; } $up/"
-start crew-fails crew "${jobs[@]}" "s/let int jobs = 0; }/let int done = 0; } ${up/old.jobs;/Integer.div_trunc(old.jobs, old.jobs - old.jobs);} $down/"
+jobs=('s/"v1 worker/"v2 worker/' 's/s\.jobs/s.handled/g')
+up='upgrade from (int jobs) as |old, s| -> { s.handled = old.jobs; }'
+down='downgrade to (int jobs) as |cur, s| -> { s.jobs = cur.handled; }'
+start crew-state crew "${jobs[@]}" "s/let int jobs = 0; }/let int handled = 0; } $up $down/"
+start crew-state4 crew "${jobs[@]}" 's/"v2 worker/"v4 worker/' "s/let int jobs = 0;/let int handled = 0;/"
+start crew-one-way crew "${jobs[@]}" "s/let int jobs = 0; }/let int handled = 0; } $up/"
+start crew-fails crew "${jobs[@]}" "s/let int jobs = 0; }/let int handled = 0; } ${up/old.jobs;/Integer.div_trunc(old.jobs, old.jobs - old.jobs);} $down/"
 # Takes over from crew-fails, but not from crew.
-start crew-after crew "${jobs[@]}" "s/let int jobs = 0;/let int done = 0;/"
+start crew-after crew "${jobs[@]}" "s/let int jobs = 0;/let int handled = 0;/"
 start crew-panics crew 's/stdio\.println("v1 worker.*/if jobs > 0 do panic! new Error("asked to fail"); fi/'
 start crew-other crew 's/let int jobs = 0;/let String jobs = "";/' 's/{ set s\.jobs <- s\.jobs + 1; return s\.jobs; }/{ set s.jobs <- "x"; return 1; }/'
 start crew-no-late crew 's/actor Late/actor Later/; s/spawn Late/spawn Later/'
