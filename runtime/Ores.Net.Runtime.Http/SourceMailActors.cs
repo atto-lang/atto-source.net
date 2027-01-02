@@ -124,7 +124,18 @@ internal sealed class SourceMailQuiescence
 public sealed partial class SourceMailActorRef
 {
     internal const int DataCapacity = 512, MaximumLiveReceives = 64, MaximumRestarts = 3, MaximumTasks = 128;
-    private static readonly long RestartWindow = 10 * System.Diagnostics.Stopwatch.Frequency;
+    private long _restartWindow = 10 * System.Diagnostics.Stopwatch.Frequency;
+    private int _restartLimit = MaximumRestarts;
+    private bool _configured;
+
+    public void ConfigureSupervision(int limit, long windowMs)
+    {
+        if (_configured || limit is < 0 or > 4096 || windowMs is < 1 or > 9223372036854L)
+            throw new InvalidOperationException("invalid supervisor configuration");
+        _restartWindow = checked((long)((decimal)windowMs * System.Diagnostics.Stopwatch.Frequency / 1000));
+        _restartLimit = limit;
+        _configured = true;
+    }
     private enum Token : byte { Start, Int, Bool, Object, Resume, Pump, Stop, Upgrade, Snapshot, Limit }
 
     private readonly object _gate = new();
@@ -297,8 +308,15 @@ public sealed partial class SourceMailActorRef
             lock (_target._gate)
             {
                 if (_detached) throw new InvalidOperationException("Detached actor watch");
-                return _target.GetDone();
+                return ObserveTermination(_target.GetDone());
             }
+        }
+
+        private static async Task ObserveTermination(Task done)
+        {
+            // Failure is a watch result. Cancellation of this wait still propagates.
+            try { await done.ConfigureAwait(false); }
+            catch (SourceActorFailureException) { }
         }
     }
 
@@ -1300,9 +1318,9 @@ public sealed partial class SourceMailActorRef
         }
         Interlocked.Increment(ref _faults);
         long now = System.Diagnostics.Stopwatch.GetTimestamp();
-        while (_failures.TryPeek(out long oldest) && now - oldest > RestartWindow) _failures.Dequeue();
+        while (_failures.TryPeek(out long oldest) && now - oldest > _restartWindow) _failures.Dequeue();
         _failures.Enqueue(now);
-        if (_failures.Count > MaximumRestarts || _interrupted) _failure = failure;
+        if (_failures.Count > _restartLimit || _interrupted) _failure = failure;
         lock (_gate) RetireAlarms();
         _recovering = failure;
         ++_recoveries;

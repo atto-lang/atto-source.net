@@ -309,6 +309,113 @@ public static partial class OresStructuredParser
             if (actor.Durable) throw Error("ACTOR", "E_PERSISTENCE_IO: spawn has no storage for the durable actor " + QualifiedName(actor.Key, actor.Unit) + "; the host runs it, one actor per key");
         }
 
+        private string? supervisorName;
+        private readonly Dictionary<string, (int Arguments, int Limit, string Local)> supervisedChildren = new(StringComparer.Ordinal);
+        private long supervisorWindow;
+
+        private long PolicyBound(long min, long max)
+        {
+            if (!long.TryParse(Current.Text, NumberStyles.None, CultureInfo.InvariantCulture, out long n) || n < min || n > max)
+                throw Error("ACTOR", "E_SUPERVISOR: invalid policy bound");
+            index++;
+            return n;
+        }
+
+        private void ReadSupervisor()
+        {
+            if (supervisorName != null || currentScope.Unit.Identity != entryScope.Unit.Identity)
+                throw Error("ACTOR", "E_SUPERVISOR: one entry supervisor required");
+            supervisorName = Name();
+            Expect("as"); Expect("policy");
+            if (!Take("{")) throw Error("ACTOR", "E_SUPERVISOR: expected policy braces");
+            bool strategy = false;
+            int limit = -1;
+            while (!Take("}"))
+            {
+                if (!strategy && Take("strategy"))
+                {
+                    Expect(":"); Expect("#"); Expect("one_for_one");
+                    strategy = true;
+                }
+                else if (limit < 0 && Take("max_restarts")) { Expect(":"); limit = (int)PolicyBound(0, 4096); }
+                else if (supervisorWindow == 0 && Take("within_ms")) { Expect(":"); supervisorWindow = PolicyBound(1, 9223372036854L); }
+                else throw Error("ACTOR", "E_SUPERVISOR: duplicate or unknown field");
+                if (!Take(",")) { Expect("}"); break; }
+            }
+            if (!strategy || limit < 0 || supervisorWindow == 0) throw Error("ACTOR", "E_SUPERVISOR: incomplete policy");
+            Expect("async"); Expect("on_start"); Expect("("); Expect(")");
+            if (!Take("->")) Expect(":");
+            Expect("void"); Expect("{");
+            while (!Take("}"))
+            {
+                Expect("await"); Expect("self"); Expect("."); Expect("spawn_actor"); Expect("(");
+                string name = Name();
+                int start = index, count = 0;
+                Expect("(");
+                if (!Take(")"))
+                {
+                    do
+                    {
+                        if (++count > 64) throw Error("ACTOR", "E_SUPERVISOR_CHILD: too many arguments");
+                        if (Current.Text.StartsWith('"')) ReadTextLiteral();
+                        else if (!Take("true") && !Take("false"))
+                        {
+                            Take("-");
+                            if (!Current.Text.All(char.IsAsciiDigit) || Current.Text.Length == 0)
+                                throw Error("ACTOR", "E_SUPERVISOR_CHILD: expected scalar literal");
+                            index++;
+                        }
+                    } while (Take(","));
+                    Expect(")");
+                }
+                Expect(","); Expect("restart"); Expect(":"); Expect("#");
+                int allowed = Take("temporary") ? 0 : Take("transient") ? limit :
+                    throw Error("ACTOR", "E_SUPERVISOR_CHILD: unsupported restart mode");
+                Expect(")"); Expect(";");
+                if (name == supervisorName || supervisedChildren.Count >= 256 ||
+                    !supervisedChildren.TryAdd(name, (start, allowed, $"__supervised_{supervisedChildren.Count}")))
+                    throw Error("ACTOR", "E_SUPERVISOR_CHILD: invalid or duplicate child");
+            }
+            Expect("end");
+            if (supervisedChildren.Count == 0) throw Error("ACTOR", "E_SUPERVISOR_CHILD: empty supervisor");
+        }
+
+        private bool IsSupervisorMain(Method declaration) =>
+            declaration is { Name: "main", Owner: null, ActorKey: null } && declaration.Unit == entryScope.Unit.Identity;
+
+        private void EmitChildren(Method declaration)
+        {
+            if (!declaration.Suspend) throw Error("ACTOR", "E_SUPERVISOR: expected suspending main");
+            int restore = index;
+            foreach (var (name, spec) in supervisedChildren)
+            {
+                index = spec.Arguments;
+                if (!localActors.TryGetValue(currentScope.Canonical(name), out var actor) || actor.Mail == null || actor.Isolated)
+                    throw Error("ACTOR", "E_SUPERVISOR_CHILD: expected shared mail actor");
+                RequireNotDurable(actor);
+                RequireNoOutput(actor);
+                spawnArguments = true;
+                string args = Arguments(actor.Init?.Parameters ?? []);
+                if (args.Length != 0) args += ", ";
+                int capacity = declaredMailboxes.GetValueOrDefault(actor.Key);
+                Line(2, $"var {spec.Local} = await SourceHttpEnvironment.ReadyAsync(NominalProgram.{SpawnIdentifier(actor.Key)}({args}supervised: true, mailboxCapacity: {capacity}));");
+                Line(2, $"{spec.Local}.ConfigureSupervision({spec.Limit}, {supervisorWindow}L);");
+            }
+            index = restore;
+        }
+
+        private Value SupervisorChild()
+        {
+            Expect("."); Expect("child"); Expect("(");
+            if (method is null || !IsSupervisorMain(method) || !Current.Text.StartsWith('"'))
+                throw Error("ACTOR", "E_SUPERVISOR_CHILD: expected direct child literal in main");
+            string name = ReadTextLiteral()[1..^1];
+            Expect(")");
+            if (!supervisedChildren.TryGetValue(name, out var child))
+                throw Error("ACTOR", "E_SUPERVISOR_CHILD: unknown child");
+            return new Value(LocalActorReference(currentScope.Canonical(name)), Access.Value, child.Local);
+        }
+
         private readonly Dictionary<string, int> declaredMailboxes = new(StringComparer.Ordinal);
 
         private void ReadMailbox(string key)
