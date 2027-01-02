@@ -479,6 +479,14 @@ internal static class Scenarios
             app.Send("x"); await app.Line("two peak6/0 7");
             await app.Finish();
         }),
+        ("a double in the state is carried and converted", "double1", async (app, image) =>
+        {
+            app.Send("x", "x"); await app.Line("one 0.35 6"); await app.Line("one 0.6 7");
+            long counter = (await app.Actor("Counter")).Id;
+            Same(await app.Publish(counter, await app.Load(image("double2")), 0), "Committed 1", "upgrade");
+            app.Send("x"); await app.Line("two 0.06 8");
+            await app.Finish();
+        }),
         // The enum stores the number of the actor, which no program changes.
         ("an enum in the state holds an ActorRef", "mesh1", async (app, image) =>
         {
