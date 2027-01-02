@@ -360,4 +360,3 @@ fnc struct_columns(): int { const mut js = new InvertedArray<StructsJob>();
  js.push(StructsJob{kind: StructsKind.Fast, name: "ab", ended: false}); js.push(StructsKind.Slow, "c", true);
  js[1].ended = false; js[0].ended = true; val k = js.snapshot(0);
  return (k.kind == StructsKind.Fast ? 1000 : 0) + (k.ended ? 100 : 0) + (js[1].ended ? 50 : 0) + (k.name == "ab" ? 3 : 0); }
-fnc name_impl(): int { val impl = 3; return impl; }

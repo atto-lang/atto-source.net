@@ -340,13 +340,13 @@ internal sealed partial class Class_u0_Row_of_int
 }
 internal static partial class NominalProgram
 {
-    internal static long Call_u0_fold_of_int_int(GuestArray<long> Local_from_0, long Local_start_1, Func<long, long, long> Local_step_2)
+    internal static long Call_u0_fold_of_int_int(GuestArray<long> Local_items_0, long Local_start_1, Func<long, long, long> Local_step_2)
     {
         System.Runtime.CompilerServices.RuntimeHelpers.EnsureSufficientExecutionStack();
         long Local_sum_3 = Local_start_1;
-        for (long Local_i_4 = 0L; (Local_i_4 < Local_from_0.Size); Local_i_4 = checked(Local_i_4 + 1L))
+        for (long Local_i_4 = 0L; (Local_i_4 < Local_items_0.Size); Local_i_4 = checked(Local_i_4 + 1L))
         {
-            Local_sum_3 = Local_step_2(Local_sum_3, Local_from_0.Get(Local_i_4));
+            Local_sum_3 = Local_step_2(Local_sum_3, Local_items_0.Get(Local_i_4));
         }
         return Local_sum_3;
     }
