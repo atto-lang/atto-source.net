@@ -1,0 +1,14 @@
+// expect: bind the value of this try to a local first
+define class C as
+  pub let int x;
+  constructor(int x) { self.x = x; }
+  pub sum(): int { return self.x + 1; }
+end
+fnc beside(C b, int k): int { return b.x + k; }
+fnc risky(int n): int { if n > 2 do throw! new Error("big"); fi return n; }
+pub susp fnc main(): int {
+  let mut C c0 = new C(10);
+  let int k = 1;
+  set c0.x <- try set c0 <- new C(3); 5 catch (Error e0) 1 end; set k <- c0.x;
+  return k;
+}

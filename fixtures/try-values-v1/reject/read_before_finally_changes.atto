@@ -1,7 +1,0 @@
-// expect: bind the value of this try to a local first
-fnc risky(int n): int { if n > 2 do throw! new Error("big"); fi return n * 10; }
-pub fnc main(): int {
-  let String s = "a";
-  let String t = s + try to_string(risky(1)) catch (e) "b" finally set s <- "c"; end;
-  return t.size;
-}
