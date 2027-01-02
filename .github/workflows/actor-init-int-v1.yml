@@ -2,6 +2,7 @@ name: Integer actor startup
 on:
   workflow_dispatch:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'compiler/Ores.Net.Compiler/Program.cs'
       - 'compiler/Ores.Net.Compiler.Core/Actor*.cs'

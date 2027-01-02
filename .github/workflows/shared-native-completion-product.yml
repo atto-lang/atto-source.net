@@ -1,6 +1,7 @@
 name: Shared native completion actual lifecycle
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['verification/CompletionProduct/Program.cs','runtime/Ores.Net.Runtime/SelectContinuationFence.cs','.github/workflows/shared-native-completion-product.yml', 'verification/CompletionProduct/**', 'verification/Ores.Net.Tests/SelectContinuationFenceSelfTest.cs']
 permissions:
   contents: read

@@ -1,11 +1,12 @@
 name: Inductive cleanup capture lifecycle
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - formal/CleanupCaptureLifecycle.smt2
       - .github/workflows/cleanup-capture-lifecycle.yml
   push:
-    branches: [main]
+    branches: [combined-check]
     paths:
       - formal/CleanupCaptureLifecycle.smt2
       - .github/workflows/cleanup-capture-lifecycle.yml

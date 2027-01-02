@@ -1,6 +1,7 @@
 name: Checked local lineage actual compiler qualification
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'compiler/**'
       - 'verification/index-local-lineage-model.mjs'

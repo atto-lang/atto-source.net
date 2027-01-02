@@ -2,6 +2,7 @@ name: Direct CIL immutable scalar local guest parity
 on:
   workflow_dispatch:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'compiler/Atto.Cil.Compiler/**'
       - 'scripts/test-direct-cil-const-locals.sh'

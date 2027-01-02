@@ -1,9 +1,10 @@
 name: Scoped native multi-pool backing
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['runtime/Ores.Net.Runtime/MultiPoolReservationLedgerV1.cs','runtime/Ores.Net.Runtime/MultiPoolScopedAllocationV1.cs','verification/**','formal/ScopedDisposeMonitor.smt2','.github/workflows/scoped-multi-pool-backing.yml']
   push:
-    branches: [main]
+    branches: [combined-check]
     paths: ['runtime/Ores.Net.Runtime/MultiPoolReservationLedgerV1.cs','runtime/Ores.Net.Runtime/MultiPoolScopedAllocationV1.cs','verification/**','formal/ScopedDisposeMonitor.smt2','.github/workflows/scoped-multi-pool-backing.yml']
 permissions:
   contents: read

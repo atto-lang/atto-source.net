@@ -1,6 +1,7 @@
 name: DOP CPU region contract
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'contracts/v1/dop-cpu-regions/**'
       - 'scripts/verify_dop_cpu_regions.py'

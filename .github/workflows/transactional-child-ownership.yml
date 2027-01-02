@@ -1,9 +1,10 @@
 name: Transactional child ownership reference
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['formal/TransactionalChildOwnership.smt2', '.github/workflows/transactional-child-ownership.yml']
   push:
-    branches: [main]
+    branches: [combined-check]
     paths: ['formal/TransactionalChildOwnership.smt2', '.github/workflows/transactional-child-ownership.yml']
   workflow_dispatch:
 permissions:

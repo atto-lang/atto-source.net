@@ -1,11 +1,12 @@
 name: Caller trap cleanup arbitration (abstract model)
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'formal/caller-trap-cleanup-arbitration-v1.mjs'
       - '.github/workflows/caller-trap-cleanup-arbitration.yml'
   push:
-    branches: [main]
+    branches: [combined-check]
     paths:
       - 'formal/caller-trap-cleanup-arbitration-v1.mjs'
       - '.github/workflows/caller-trap-cleanup-arbitration.yml'

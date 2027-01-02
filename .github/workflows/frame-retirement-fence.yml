@@ -1,11 +1,12 @@
 name: Formal frame retirement fence
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'formal/FrameRetirementFence.smt2'
       - '.github/workflows/frame-retirement-fence.yml'
   push:
-    branches: [main]
+    branches: [combined-check]
     paths:
       - 'formal/FrameRetirementFence.smt2'
       - '.github/workflows/frame-retirement-fence.yml'

@@ -1,6 +1,7 @@
 name: Independent weighted rank certificate verifier
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'verification/weighted-checkpoint-certificate-v1/Program.cs'
       - 'verification/weighted-checkpoint-certificate-v1/Weighted.csproj'

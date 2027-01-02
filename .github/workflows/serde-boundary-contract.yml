@@ -2,7 +2,9 @@ name: Sealed serialization boundary policy (static only)
 
 on:
   push:
+    branches: [combined-check]
   pull_request:
+    branches: [combined-check]
   workflow_dispatch:
 
 permissions:

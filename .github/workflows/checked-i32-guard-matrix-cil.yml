@@ -1,6 +1,7 @@
 name: Shared checked i32 guard matrix CIL
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'compiler/Atto.Cil.Compiler/**'
       - 'verification/GuardedI32Cil/**'

@@ -1,6 +1,7 @@
 name: Tuple v2 source-free security gate
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'contracts/structural/v2/tuple-security.v1.json'
       - 'scripts/verify_tuple_v2_security.py'

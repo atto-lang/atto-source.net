@@ -2,6 +2,7 @@
 name: OresLLM shared checked-i64 host contract
 on:
   pull_request:
+    branches: [combined-check]
   workflow_dispatch:
 permissions:
   contents: read

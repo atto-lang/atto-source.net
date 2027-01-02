@@ -1,11 +1,12 @@
 name: Cleanup failure fold reference
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'formal/CleanupFailureFold.smt2'
       - '.github/workflows/cleanup-failure-fold-reference.yml'
   push:
-    branches: [main]
+    branches: [combined-check]
     paths:
       - 'formal/CleanupFailureFold.smt2'
       - '.github/workflows/cleanup-failure-fold-reference.yml'

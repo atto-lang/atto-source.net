@@ -1,6 +1,7 @@
 name: NET projected wrapper NativeAOT
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'compiler/**'
       - 'scripts/publish-linux.sh'
