@@ -1758,6 +1758,17 @@ public static partial class OresStructuredParser
                     throw Error("E_PACKAGE_NAMESPACE: exported file declares a different namespace");
                 currentNamespace = actual;
             }
+            else if (allowNominalNamedNamespace && Current.Text == "use" &&
+                index + 1 < tokens.Count && tokens[index + 1].Text == "file")
+            {
+                // NominalSourceReader keys a SourceScope by the resolved unit identity.
+                // A file namespace keeps that scope, with no name for contextual
+                // lookups. A manifest requiring a named export is checked above.
+                Expect("use");
+                Expect("file");
+                Expect("namespace");
+                Expect(";");
+            }
             else if (allowNominalNamedNamespace && Take("use"))
             {
                 Expect("namespace");
