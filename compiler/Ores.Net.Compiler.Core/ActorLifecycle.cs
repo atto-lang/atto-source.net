@@ -49,10 +49,7 @@ public static partial class OresParser
         var tokens = Tokenize(source, allowSupervisorClause: true);
         bool serial = tokens.Count > 1 && tokens[1].Text == "serial";
         int i = serial ? 2 : 1;
-        // handle_state guards a plain field as it guards one in state { ... }.
-        // Ordinary actors with plain fields belong to the general frontend.
-        bool plain = serial && tokens.Count > i + 3 && tokens[i + 3].Text == "let";
-        bool counter = tokens.Count > i + 3 && (plain || tokens[i + 3].Text == "state") &&
+        bool counter = tokens.Count > i + 3 && tokens[i + 3].Text == "state" &&
             tokens.Any(token => token.Text == "ActorMail");
         if (tokens.Count < i + 7 || tokens[0].Text != "define" ||
             tokens[i].Text != "actor" || tokens[i + 2].Text != "as" ||
@@ -90,14 +87,14 @@ public static partial class OresParser
         if (counter)
         {
             if (!serial) throw new FormatException("E_SERIAL_REQUIRED");
-            if (!plain) Expect("state", "{");
+            Expect("state", "{");
             Expect("let", "int");
             string field = Binding();
             RefuseDirectState(tokens, actor, field);
-            Expect(plain ? "=" : ":");
+            if (!r.TakeLifecycle("=")) Expect(":");
             initial = Nonnegative();
             Expect(";");
-            if (!plain) Expect("}");
+            Expect("}");
             Expect("receive", "(", "ActorMail", "<", "int", ">");
             string mail = Binding();
             Expect(")", ":", "void", "{", "val");
