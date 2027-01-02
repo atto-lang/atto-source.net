@@ -157,6 +157,8 @@ internal sealed class App : IAsyncDisposable
         return await errors;
     }
 
+    /// <summary>Whether the programs of this scenario run on one carrier.</summary>
+    internal static readonly AsyncLocal<bool> OneCarrier = new();
     internal int Id => _process.Id;
     internal async Task Kill() { _process.Kill(); await _process.WaitForExitAsync(); }
 
@@ -171,6 +173,7 @@ internal sealed class App : IAsyncDisposable
         ProcessStartInfo start = Command([.. under ?? [], .. Self(["child", program, path, .. deploy])]);
         if (trust is not null) start.Environment["PROBE_TRUSTED_KEYS"] = trust;
         if (policy is not null) start.Environment["PROBE_DRAIN_POLICY"] = policy;
+        if (OneCarrier.Value) start.Environment["ATTO_ROOT_CARRIERS"] = "1";
         var app = new App(Process.Start(start)!, listener, path);
         app._process.OutputDataReceived += (_, line) => app.Add(app._lines, line.Data);
         app._process.ErrorDataReceived += (_, line) => app.Add(app._errors, line.Data);
@@ -716,6 +719,9 @@ internal static class Scenarios
             await scenario.Run(app, Image, images);
         })))).Concat(DeployScenarios.Each.Concat(WebScenarios.Each).Select(scenario => (scenario.Name, (Func<Task>)(async () =>
         {
+            // With several carriers a worker stays with the one that used it last. Then four
+            // requests can reach one worker, and a scenario cannot expect an answer from each.
+            App.OneCarrier.Value = WebScenarios.Each.Any(web => web.Name == scenario.Name) && scenario.Name != WebScenarios.Concurrent;
             await using Operator app = await Operator.StartAsync(scenario.Program, Image, scenario.Drain);
             await scenario.Run(app);
         })))).Concat(DrainScenarios.Deploys.Select(scenario => (scenario.Name, (Func<Task>)(async () =>

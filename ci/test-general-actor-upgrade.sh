@@ -10,6 +10,8 @@ mkdir -p "$work"
 fixtures=verification/fixtures/general-actor-upgrade-v1
 dotnet build compiler/Ores.Net.Compiler -c Release -o "$work/compiler" --nologo -v q
 dotnet build verification/Ores.Net.ActorUpgradeProbe -c Release -o "$work/probe" --nologo -v q
+dotnet build verification/Ores.Net.ActorCodeProbe -c Release -o "$work/code" --nologo -v q
+dotnet "$work/code/Ores.Net.ActorCodeProbe.dll" $fixtures/web.atto
 
 build() { # NAME FIXTURE [SED...]
   local name=$1 source=$fixtures/$2.atto expression
@@ -150,6 +152,22 @@ define unary http actor Fresh receives HttpRequest sends HttpResponse as\
 end'
 start web-serial web 's/define isolated actor Solo/define serial actor Solo/'
 for pid in "${pids[@]}"; do wait "$pid"; done
+# The image that an operator's compiler builds, from a source somewhere else. It has the same bytes each time.
+mkdir -p "$work/source/crew-built" "$work/crew-built.net"
+cp "$work/source/crew-v2/program.atto" "$work/source/crew-built/program.atto"
+image() { dotnet "$work/compiler/oresnet.dll" build-actor-image-v1 "$work/source/$1/program.atto" "$work/crew-built.net/$2"; }
+pids=()
+image crew-v2 Again.dll > "$work/again.sha256" & pids+=($!)
+image crew-built Program.dll > "$work/built.sha256" & pids+=($!)
+for pid in "${pids[@]}"; do wait "$pid"; done
+cmp "$work/again.sha256" "$work/built.sha256"
+cmp "$work/crew-built.net/Again.dll" "$work/crew-built.net/Program.dll"
+# What each version of the code is called. The probe compares it with a live process.
+pids=()
+for name in crew crew-built web web-v2; do
+  dotnet "$work/compiler/oresnet.dll" print-actor-code-v1 "$work/source/$name/program.atto" > "$work/$name.code" & pids+=($!)
+done
+for pid in "${pids[@]}"; do wait "$pid"; done
 # What the compiler says before an upgrade. The probe compares it with the live answer.
 check() { # OLDER NEWER EXPECTED_STATUS
   local status=0
@@ -194,4 +212,6 @@ sh scripts/compile-shared-program.sh "$work/compiler" "$work/probe" "$work/sourc
 "$work/rules" > "$work/rules.answers"
 { grep -hv "^#" "${vectors[@]}"; echo 0; } | diff - "$work/rules.answers" > /dev/null ||
   { echo "the compiled upgrade rules differ from ${vectors[*]}" >&2; exit 1; }
+# An atto-deploy that can run this compiler also releases a source.
+if [[ -n "${ATTO_DEPLOY:-}" ]] && "$ATTO_DEPLOY" --help 2>&1 | grep -q atto-net; then export ATTO_NET="$work/compiler/oresnet"; fi
 dotnet "$work/probe/Ores.Net.ActorUpgradeProbe.dll" "$work"
