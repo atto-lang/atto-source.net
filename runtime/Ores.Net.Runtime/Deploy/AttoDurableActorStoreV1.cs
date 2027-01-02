@@ -79,9 +79,9 @@ public interface IAttoDurableActorStoreV1
 /// <summary>
 /// <see cref="IAttoDurableActorStoreV1"/> in one SQLite file, with the tables
 /// and bytes of Java's SqliteDurableActorStore: either can continue an actor the
-/// other saved. Each operation runs in a <c>BEGIN IMMEDIATE</c>
-/// transaction, which several that wait at once share, so owners in different processes that share the file are fenced from each other
-/// by the stored epoch.
+/// other saved. Each operation runs in a <c>BEGIN IMMEDIATE</c> transaction,
+/// which several that wait at once share, so owners in different processes that
+/// share the file are fenced from each other by the stored epoch.
 ///
 /// <para>A payload is dropped once its message is consumed or its output is
 /// acknowledged. The id and digest stay, as they are what recognizes a repeat,
