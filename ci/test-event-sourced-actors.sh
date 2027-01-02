@@ -6,9 +6,11 @@
 # verification/fixtures/event-sourced-actor-v1/SOURCE. Needs Linux or macOS, clang, SQLite and
 # Node 24. ORESNET may name a built oresnet.dll; otherwise it is built here.
 #
-# compare needs ATTO_LLVM, a built atto-llvm. power and async-power need root.
+# compare needs ATTO_LLVM, a built atto-llvm. power and async-power need root. nodes and
+# nodes-native run the service on five nodes, and need cargo, protoc and EVENTLOG, a checkout
+# of atto-eventlog.rs at the commit in EVENTLOG_SOURCE next to SOURCE.
 set -euo pipefail
-usage='usage: bash ci/test-event-sourced-actors.sh LLVM storage|syntax|service|compare|power|host|native|async|async-native|async-power'
+usage='usage: bash ci/test-event-sourced-actors.sh LLVM storage|syntax|service|compare|power|host|native|async|async-native|async-power|nodes|nodes-native'
 [[ $# -eq 2 ]] || { echo "$usage" >&2; exit 2; }
 llvm="$(cd "$1" && pwd -P)" part=$2
 root="$(cd "$(dirname "$0")/.." && pwd -P)"
@@ -32,7 +34,13 @@ exec bash "$root/scripts/build-event-sourced-actor.sh" "\$2" "\$4"
 SH
 chmod +x "$work/compiler.sh"
 
-if [[ $part == host || $part == native || $part == async* ]]; then
+if [[ $part == nodes* ]]; then
+  EVENTLOG="$(cd "${EVENTLOG:?a checkout of atto-eventlog.rs}" && pwd -P)"
+  export EVENTLOG
+else
+  unset EVENTLOG
+fi
+if [[ $part == host || $part == native || $part == async* || $part == nodes* ]]; then
   # The runtime with the faults that the tests order.
   mkdir "$work/library"
   TEST_LIBRARY=1 bash "$root/scripts/build-event-sourced-runtime.sh" "$llvm" "$work/library"
@@ -44,7 +52,7 @@ if [[ $part == host || $part == native || $part == async* ]]; then
     build=(publish "${options[@]}" -r "$rid")
   fi
   source=Program.cs
-  [[ $part != async* ]] || source=Service.cs
+  [[ $part != async* && $part != nodes* ]] || source=Service.cs
   # Once for the parts that all programs share.
   dotnet build "$root/runtime/Ores.Net.Runtime" "${options[@]}" -o "$work/runtime" >&2
   dotnet "${build[@]}" "$probe" -o "$work/shared" >&2
@@ -67,6 +75,12 @@ fi
 
 cd "$llvm"
 case $part in
+  nodes | nodes-native)
+    bash "$work/host.sh" tests/fixtures/event-sourced-actor-v1/publishing_account.atto "$work/host"
+    cd "$EVENTLOG/capi"
+    # Three checks are only for a file.
+    ATTO_ACTOR_HOST="$work/host" ATTO_ACTOR_CHECKS=7 cargo test --locked --test actors -- --nocapture
+    ;;
   host | native) ATTO_LLVM="$work/compiler.sh" node --test tests/event_sourced_actor_v1.test.mjs ;;
   storage) ATTO_LLVM="$work/compiler.sh" node --test tests/event_sourced_actor_v1.test.mjs ;;
   syntax)
