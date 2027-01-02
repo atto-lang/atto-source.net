@@ -93,6 +93,10 @@ public abstract record AttoDeployChangeV1
     public sealed record SetTraffic(int Bps) : AttoDeployChangeV1;
     public sealed record Promote : AttoDeployChangeV1;
     public sealed record Abort : AttoDeployChangeV1;
+    /// <summary>All actors go back to the stable version, and each to its state from before the upgrade if it still
+    /// has that. If one of them has changed its state more often than <paramref name="Changes"/> since, or can
+    /// neither get its earlier state nor carry its present one back, none goes back.</summary>
+    public sealed record Restore(long Changes) : AttoDeployChangeV1;
     public sealed record StartCanary(AttoDeployCanaryPolicyV1 Policy) : AttoDeployChangeV1;
     /// <summary>Lets a held canary go on after its step.</summary>
     public sealed record ContinueCanary : AttoDeployChangeV1;
@@ -102,7 +106,10 @@ public abstract record AttoDeployChangeV1
 
 /// <param name="Status">One of <see cref="AttoDeployRouteV1"/>.</param>
 /// <param name="Reason">Why it was refused, in one line for the operator.</param>
-public readonly record struct AttoDeployOutcomeV1(int Status, int MovedToCandidate = 0, int MovedToStable = 0, string? Reason = null);
+/// <param name="Restored">Actors that get their state from before the upgrade, for <see cref="AttoDeployChangeV1.Restore"/>.</param>
+/// <param name="Carried">Actors that had no such state and go back with their present one.</param>
+public readonly record struct AttoDeployOutcomeV1(int Status, int MovedToCandidate = 0, int MovedToStable = 0, string? Reason = null,
+    int Restored = 0, int Carried = 0);
 
 /// <param name="StepsBps">The candidate's share in each step: rising, and 10,000 at the end.</param>
 /// <param name="Samples">Good messages that the candidate must handle in each step.</param>

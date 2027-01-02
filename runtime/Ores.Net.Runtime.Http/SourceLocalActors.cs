@@ -13,6 +13,10 @@ public class SourceLocalActorContext
     /// <summary>Committed state of the failed or upgraded incarnation this one replaces.</summary>
     internal object?[]? Stored { get; init; }
     public bool Restarted { get; internal init; }
+    /// <summary>What the actor changes from now on is counted.</summary>
+    internal bool OnTrial { get; init; }
+    /// <summary>The state that was made for this start, also if the start fails.</summary>
+    internal SourceActorState? Built { get; set; }
     internal SourceLocalActorContext(ActorContext actor) => Actor = actor;
 
     public TResult HandleState<TState, TResult>(TState state, bool writable, Func<TState, TResult> callback)

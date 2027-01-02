@@ -700,6 +700,7 @@ public sealed class ActorRuntime : IDisposable, IAsyncDisposable
 
     public long NativeReservedBytes => _nativeBudget.ReservedBytes;
     internal ActorArenaBudget.Reservation ReserveNative(int bytes) => _nativeBudget.ReservePair(bytes);
+    internal ActorArenaBudget.Spare ReserveSpare(object value, int bytes, Action taken) => _nativeBudget.ReserveSpare(value, bytes, taken);
     public int IoQueuedBytes => _ioBudget.QueuedBytes;
     public int IoQueuedRecords => _ioBudget.QueuedRecords;
     public long CompletedMessages => Interlocked.Read(ref _completedMessages);
