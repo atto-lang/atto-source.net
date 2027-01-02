@@ -1,0 +1,9 @@
+/* é */ pub fnc clamp(int n): int {
+  if n > 5 { return 5; } else { return n; }
+}
+fnc never(): int { return 7; }
+pub define class Bin as
+  pub let int v = 0;
+  pub constructor(int v) { self.v = v; }
+  pub mtd get(): int { return self.v; }
+end

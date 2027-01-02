@@ -3,7 +3,11 @@ using System.Runtime.CompilerServices;
 
 namespace Ores.Net.Compiler;
 
-public sealed record CoverageSiteV1(string Key, string Kind, string Symbol, int Line, int Column);
+public sealed record CoverageSiteV1(string Key, string Kind, string Symbol, int Line, int Column)
+{
+    /// <summary>The file that has the site, or null in a program of one file.</summary>
+    public string? Unit { get; init; }
+}
 
 public static partial class OresStructuredParser
 {

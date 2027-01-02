@@ -41,8 +41,18 @@ public static class CoverageCilV1
     private static string Digest(ReadOnlySpan<byte> bytes) =>
         Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
 
-    internal static string Map(string source, string unit, string compiler, byte[] assembly,
-        IReadOnlyList<CoverageSiteV1> sites, string target = "cil-net10.0")
+    private static string Map(string source, string unit, string compiler, byte[] assembly, IReadOnlyList<CoverageSiteV1> sites) =>
+        Map(SourceTree([(unit, Digest(Encoding.UTF8.GetBytes(source)))]), unit, compiler, assembly, sites, "cil-net10.0");
+
+    /// <summary>
+    /// The digest of the text of a program. For one file it is that of the file. For more it is the
+    /// digest of what <c>sha256sum</c> prints for them, sorted by unit.
+    /// </summary>
+    internal static string SourceTree(IReadOnlyCollection<(string Unit, string Sha256)> files) => "sha256:" + (files.Count == 1 ? files.Single().Sha256
+        : Digest(Encoding.UTF8.GetBytes(string.Concat(files.OrderBy(file => file.Unit, StringComparer.Ordinal).Select(file => $"{file.Sha256}  {file.Unit}\n")))));
+
+    internal static string Map(string sourceTree, string unit, string compiler, byte[] assembly,
+        IReadOnlyList<CoverageSiteV1> sites, string target)
     {
         using var stream = new MemoryStream();
         using (var json = new Utf8JsonWriter(stream))
@@ -50,7 +60,7 @@ public static class CoverageCilV1
             json.WriteStartObject();
             json.WriteNumber("version", 1);
             json.WriteStartObject("build");
-            json.WriteString("source_tree", "sha256:" + Digest(Encoding.UTF8.GetBytes(source)));
+            json.WriteString("source_tree", sourceTree);
             json.WriteString("artifact_sha256", Digest(assembly));
             json.WriteString("compiler_sha256", compiler);
             json.WriteString("config_sha256", Digest(Encoding.UTF8.GetBytes(
@@ -63,10 +73,10 @@ public static class CoverageCilV1
             foreach (var site in sites)
             {
                 json.WriteStartObject();
-                json.WriteString("semantic_id", unit + "::" + site.Key);
+                json.WriteString("semantic_id", (site.Unit ?? unit) + "::" + site.Key);
                 json.WriteString("kind", site.Kind);
                 json.WriteString("symbol", site.Symbol);
-                json.WriteString("file", unit);
+                json.WriteString("file", site.Unit ?? unit);
                 json.WriteNumber("line", site.Line);
                 json.WriteNumber("column", site.Column);
                 json.WriteEndObject();

@@ -1,0 +1,3 @@
+import fnc clamp from "../lib/util.atto";
+fnc helper(int n): int { return n * 2; }
+pub fnc twice(int n): int { return helper(clamp(n)); }

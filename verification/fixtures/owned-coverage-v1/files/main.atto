@@ -1,0 +1,8 @@
+import fnc clamp from "./lib/util.atto";
+import class Bin from "./lib/util.atto";
+import fnc twice from "./other/more.atto";
+fnc helper(int n): int { return n + 1; }
+pub fnc main(): int {
+  val b = new Bin(3);
+  return helper(1) + twice(4) + clamp(9) + clamp(2) + b.get();
+}
