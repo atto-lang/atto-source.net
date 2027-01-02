@@ -123,6 +123,20 @@ internal static class OwnedNominalInterfaceTests
         // Small sums are copied out of a borrow; others still have to be moved.
         Has("fnc same(Option<int> o): Option<int> { return o; }" + Entry("return same(Some(1)).unwrap_or(0);"), ".Copy()");
         Reject(chunk + "fnc same(Option<Chunk> o): Option<Chunk> { return o; }" + Entry("return 0;"), "OWNERSHIP");
+        // A field of a field can be taken once, from an owner.
+        const string nested = chunk + "define class Step as pub let Option<Chunk> item = Some(new Chunk()); pub let int n = 1; end\n" +
+            "define class Outer as pub let Step step = new Step(); pub let Step other = new Step(); end\n";
+        Has(nested + Entry("let Outer o = new Outer(); do match take! o.step.item over on Some(c) -> { return c.size + o.other.n; } on None -> { return 0; } end"), "OwnedMove.Take(ref ");
+        foreach ((string body, string code) in new[]
+        {
+            ("val a = take! o.step.item; val b = take! o.step.item; return 0;", "MOVED"),
+            ("val a = take! o.step; val b = take! o.step.item; return 0;", "MOVED"),
+            ("val a = take! o.step.item; val b = take! o.step; return 0;", "MOVED"),
+            ("val a = take! o.step.item; val b = take! o; return 0;", "MOVED"),
+            ("const view = borrow! o; val a = take! o.step.item; return view.step.n;", "BORROW")
+        })
+            Reject(nested + Entry("let Outer o = new Outer(); " + body), code);
+        Reject(nested + "fnc lent(Outer o): int { val a = take! o.step.item; return 0; }" + Entry("return lent(new Outer());"), "OWNERSHIP");
         // unwrap_or only reads, so a borrowed option works, more than once.
         Has("fnc both(Option<int> o): int { return o.unwrap_or(1) + o.unwrap_or(2); }" + Entry("val Option<int> o = Some(3); return both(o) + o.unwrap_or(4);"), ".UnwrapOr(1L)", ".UnwrapOr(2L)");
         Reject("fnc eat(take! Option<int> o): int { return 1; }" + Entry("let Option<int> o = Some(3); return o.unwrap_or(eat(take! o));"), "MOVED");
