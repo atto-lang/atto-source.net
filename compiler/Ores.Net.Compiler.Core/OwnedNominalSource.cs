@@ -3370,7 +3370,8 @@ public static partial class OresStructuredParser
                 string args = Arguments([new Parameter("payload", outputType, outputType.Copy ? ParameterMode.Value : ParameterMode.ImplicitTake)]);
                 return new Value(new NominalType("Future", Void), Access.Owned, $"{CurrentActorMail().Code}.Emit<{TypeCode(outputType)}>({args})");
             }
-            if (Take("task")) return ReadSourceTask();
+            // `task.can_admit(...)` names the library that `import task from std.task;` binds.
+            if (tokens[index + 1].Text != "." && Take("task")) return ReadSourceTask();
             if (Current.Text == "Future" && tokens[index + 1].Text == "." && !currentScope.Imports.ContainsKey("Future")) return FutureFunction();
             if (Take("Channel"))
             {
