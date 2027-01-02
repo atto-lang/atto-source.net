@@ -1,6 +1,7 @@
 name: Direct CIL supplementary and static pipe literal qualification
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['compiler/Atto.Cil.Compiler/**','tests/direct-cil-unicode-literal.mjs','tests/direct-cil-pipe-template-static.mjs','verification/formal/utf16-surrogate-pair.smt2','.github/workflows/direct-cil-unicode-literal.yml']
 permissions:
   contents: read

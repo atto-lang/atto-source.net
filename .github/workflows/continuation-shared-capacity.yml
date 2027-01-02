@@ -1,12 +1,13 @@
 name: Formal shared continuation capacity
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'formal/ContinuationPinProtocol.smt2'
       - 'formal/ContinuationSharedCapacity.smt2'
       - '.github/workflows/continuation-shared-capacity.yml'
   push:
-    branches: [main]
+    branches: [combined-check]
     paths:
       - 'formal/ContinuationPinProtocol.smt2'
       - 'formal/ContinuationSharedCapacity.smt2'

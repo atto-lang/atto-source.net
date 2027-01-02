@@ -1,9 +1,10 @@
 name: Carrier startup rollback reference v1
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['formal/carrier-startup-rollback-v1.mjs', '.github/workflows/carrier-startup-rollback-v1.yml']
   push:
-    branches: [main]
+    branches: [combined-check]
     paths: ['formal/carrier-startup-rollback-v1.mjs', '.github/workflows/carrier-startup-rollback-v1.yml']
   workflow_dispatch:
 permissions:

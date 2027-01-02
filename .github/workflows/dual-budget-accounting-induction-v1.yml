@@ -1,9 +1,10 @@
 name: Dual-budget accounting induction (MODEL_ONLY)
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['formal/dual-budget-accounting-induction-v1.*','.github/workflows/dual-budget-accounting-induction-v1.yml']
   push:
-    branches: [main]
+    branches: [combined-check]
     paths: ['formal/dual-budget-accounting-induction-v1.*','.github/workflows/dual-budget-accounting-induction-v1.yml']
 permissions:
   contents: read

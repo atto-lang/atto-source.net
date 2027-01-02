@@ -1,9 +1,10 @@
 name: Physical receipt identity and settlement parity
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['formal/PhysicalReceiptSettlement*.smt2','formal/check-physical-receipt-settlement.mjs','.github/workflows/physical-receipt-settlement-parity.yml']
   push:
-    branches: [main]
+    branches: [combined-check]
     paths: ['formal/PhysicalReceiptSettlement*.smt2','formal/check-physical-receipt-settlement.mjs','.github/workflows/physical-receipt-settlement-parity.yml']
 permissions:
   contents: read

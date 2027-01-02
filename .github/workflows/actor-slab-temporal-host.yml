@@ -1,6 +1,7 @@
 name: Actual temporal slab host qualification
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'runtime/Ores.Net.Runtime/ActorSlabHeap.cs'
       - 'runtime/Ores.Net.Runtime/ActorSlabTemporalHeap.cs'

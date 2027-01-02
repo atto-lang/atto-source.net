@@ -1,6 +1,7 @@
 name: Canonical strided storage guest
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['tests/fixtures/time-index-strided-storage-v1/**','tests/run-time-index-strided-storage-v1.sh','.github/workflows/time-index-strided-storage-v1.yml','compiler/**','host/**','scripts/publish-linux.sh']
   workflow_dispatch:
 permissions:

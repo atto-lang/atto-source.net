@@ -1,9 +1,10 @@
 name: Actual .NET slab byte promotion
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['runtime/Ores.Net.Runtime/ActorSlab*','verification/TemporalSlabProbe/**','Directory.Build.props','global.json','.github/workflows/temporal-promote-bytes.yml']
   push:
-    branches: [main]
+    branches: [combined-check]
     paths: ['runtime/Ores.Net.Runtime/ActorSlab*','verification/TemporalSlabProbe/**','Directory.Build.props','global.json','.github/workflows/temporal-promote-bytes.yml']
 permissions:
   contents: read

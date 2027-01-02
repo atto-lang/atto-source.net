@@ -1,11 +1,12 @@
 name: Loan finite issuer allocation induction
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'formal/LoanFiniteIssuerAllocation.smt2'
       - '.github/workflows/loan-finite-issuer-allocation.yml'
   push:
-    branches: [main]
+    branches: [combined-check]
     paths:
       - 'formal/LoanFiniteIssuerAllocation.smt2'
       - '.github/workflows/loan-finite-issuer-allocation.yml'

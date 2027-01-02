@@ -1358,6 +1358,7 @@ public static partial class OresStructuredParser
                         throw new FormatException($"Invalid i64 digit separator at offset {index}");
                     index++;
                 }
+                if (ownedNominal && previousToken != ".") index = EndOfFraction(source, index);
                 // Keep the structured i64-only parser aligned with the CIL
                 // expression parser: no float/decimal token splitting.
                 if (index < source.Length &&

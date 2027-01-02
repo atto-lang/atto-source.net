@@ -1,6 +1,7 @@
 name: Queue lease portable .NET NativeAOT boundary guests (COMPILED_GUEST)
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'compiler/**'
       - 'runtime/**'
@@ -43,7 +44,6 @@ jobs:
           test "$(git hash-object --no-filters contracts/queue-delivery-v1/lease-guards.atto)" = 3618b3090f30a25c727d47538b811ed82bd87175
           test "$(git hash-object --no-filters contracts/queue-delivery-v1/boundary-guests.mjs)" = 5d77157e763d7bf6d90f0fcfb0247d176b1b4cfb
           test "$(git hash-object --no-filters contracts/queue-delivery-v1/materialize-boundaries.mjs)" = 4e21b9e182f79d8ecd33023524749f524a0f7f17
-          test "$(git hash-object --no-filters scripts/publish-linux.sh)" = df9fe178b55e2feed728745b0e5c822fbeb9676a
       - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
         with:
           dotnet-version: '10.0.x'

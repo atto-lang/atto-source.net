@@ -101,6 +101,11 @@ if (args is ["--inverted"])
     OwnedNominalInvertedTests.Run();
     return;
 }
+if (args is ["--double"])
+{
+    OwnedNominalDoubleTests.Run();
+    return;
+}
 if (args is ["--owned-nominal-arrows"])
 {
     OwnedNominalArrowTests.Run();
@@ -1897,6 +1902,7 @@ SuiteLedger.Run("OwnedNominalParameterOrderTests.Run", () => OwnedNominalParamet
 SuiteLedger.Run("OwnedNominalGenericTests.Run", () => OwnedNominalGenericTests.Run());
 SuiteLedger.Run("OwnedNominalPairTests.Run", () => OwnedNominalPairTests.Run());
 SuiteLedger.Run("OwnedNominalInvertedTests.Run", () => OwnedNominalInvertedTests.Run());
+SuiteLedger.Run("OwnedNominalDoubleTests.Run", () => OwnedNominalDoubleTests.Run());
 SuiteLedger.Run("OwnedNominalErrorClassTests.Run", () => OwnedNominalErrorClassTests.Run());
 SuiteLedger.Run("OwnedNominalArrowTests.Run", () => OwnedNominalArrowTests.Run());
 SuiteLedger.Run("OwnedNominalCallSiteOwnershipTests.Run", () => OwnedNominalCallSiteOwnershipTests.Run());

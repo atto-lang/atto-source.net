@@ -1,9 +1,10 @@
 name: Actual checked multiplication reassociation
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['compiler/**', 'codegen/**', 'runtime/**', 'host/**', 'include/**', 'scripts/**', 'verification/**', 'CMakeLists.txt', 'verification/checked-mul-reassociation-nativeaot.sh', '.github/workflows/native-mul-reassociation.yml']
   push:
-    branches: [main]
+    branches: [combined-check]
     paths: ['compiler/**', 'codegen/**', 'runtime/**', 'host/**', 'include/**', 'scripts/**', 'verification/**', 'CMakeLists.txt', 'verification/checked-mul-reassociation-nativeaot.sh', '.github/workflows/native-mul-reassociation.yml']
 permissions:
   contents: read

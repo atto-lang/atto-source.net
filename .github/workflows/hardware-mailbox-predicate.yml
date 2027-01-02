@@ -3,6 +3,7 @@ on:
   push:
     branches: [parity/hardware-mailbox-cil-20261210]
   pull_request:
+    branches: [combined-check]
     paths:
       - 'compiler/Ores.Net.Compiler.Core/**'
       - 'verification/Ores.Net.HardwareMailboxProbe/**'

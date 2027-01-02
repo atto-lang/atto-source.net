@@ -1,6 +1,7 @@
 name: .NET stdin framing composition
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['runtime/Ores.Net.Runtime/Stdin*cs','verification/StdinFramingProbe/**','.github/workflows/stdin-framing-composition.yml']
   workflow_dispatch:
 permissions:

@@ -1,8 +1,10 @@
 name: Formal continuation snapshot version exhaustion
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['formal/ContinuationSnapshotVersionExhaustion.smt2', '.github/workflows/continuation-snapshot-version-exhaustion.yml']
   push:
+    branches: [combined-check]
     paths: ['formal/ContinuationSnapshotVersionExhaustion.smt2', '.github/workflows/continuation-snapshot-version-exhaustion.yml']
   workflow_dispatch:
 permissions:

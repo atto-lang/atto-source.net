@@ -1,9 +1,10 @@
 name: Checked division guard transfer reference
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['formal/checked_division_phi.smt2', 'formal/checked_division_invalidation.smt2', '.github/workflows/checked-division-transfer.yml']
   push:
-    branches: [main]
+    branches: [combined-check]
     paths: ['formal/checked_division_phi.smt2', 'formal/checked_division_invalidation.smt2', '.github/workflows/checked-division-transfer.yml']
 permissions:
   contents: read

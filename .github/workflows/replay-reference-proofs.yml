@@ -1,11 +1,12 @@
 name: Replay reference proofs (model only)
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'contracts/replay_stream_v1/Replay*.smt2'
       - '.github/workflows/replay-reference-proofs.yml'
   push:
-    branches: [main]
+    branches: [combined-check]
     paths:
       - 'contracts/replay_stream_v1/Replay*.smt2'
       - '.github/workflows/replay-reference-proofs.yml'

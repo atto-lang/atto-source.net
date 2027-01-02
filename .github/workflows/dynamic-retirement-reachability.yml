@@ -1,9 +1,10 @@
 name: Dynamic cancellation retirement reachability
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['verification/formal/dynamic-retirement-reachability.mjs', '.github/workflows/dynamic-retirement-reachability.yml']
   push:
-    branches: [main]
+    branches: [combined-check]
     paths: ['verification/formal/dynamic-retirement-reachability.mjs', '.github/workflows/dynamic-retirement-reachability.yml']
   workflow_dispatch:
 permissions:

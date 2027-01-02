@@ -1,6 +1,7 @@
 name: Dispatch identity parametric induction
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['formal/DispatchIdentityInduction.smt2', '.github/workflows/dispatch-identity-induction.yml']
   workflow_dispatch:
 permissions:

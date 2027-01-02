@@ -1,6 +1,7 @@
 name: Net shared line-ending NativeAOT guest parity
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'compiler/**'
       - 'host/**'

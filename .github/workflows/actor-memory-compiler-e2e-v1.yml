@@ -1,6 +1,7 @@
 name: Actor memory compiler E2E v1 — host-only evidence (net)
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'contracts/v1/ACTOR_MEMORY_COMPILER_E2E_V1.md'
       - 'contracts/v1/actor_memory_compiler_e2e_v1.json'

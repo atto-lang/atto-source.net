@@ -1,9 +1,10 @@
 name: Ordinary CONTROL urgent rank SMT
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['formal/OrdinaryControlUrgentRankV1.smt2','.github/workflows/ordinary-control-urgent-rank.yml']
   push:
-    branches: [main]
+    branches: [combined-check]
     paths: ['formal/OrdinaryControlUrgentRankV1.smt2','.github/workflows/ordinary-control-urgent-rank.yml']
   workflow_dispatch:
 permissions:

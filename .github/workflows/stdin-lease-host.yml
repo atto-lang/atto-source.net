@@ -1,6 +1,7 @@
 name: .NET stdin lease host
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'runtime/Ores.Net.Runtime/StdinLeaseHost.cs'
       - 'verification/StdinLeaseHostProbe/**'

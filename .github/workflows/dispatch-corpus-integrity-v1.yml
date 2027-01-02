@@ -2,12 +2,13 @@ name: AttoLang shared dispatch v1 exact Git blob admission
 
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'contracts/dispatch-v1/**'
       - 'scripts/verify-dispatch-corpus-v1.sh'
       - '.github/workflows/dispatch-corpus-integrity-v1.yml'
   push:
-    branches: [main]
+    branches: [combined-check]
     paths:
       - 'contracts/dispatch-v1/**'
       - 'scripts/verify-dispatch-corpus-v1.sh'

@@ -1,6 +1,7 @@
 name: AttoXP shared scalar delivery admission
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['contracts/attoxp-delivery-v1/**', '.github/workflows/attoxp-delivery-v1.yml', 'tests/attoxp-delivery-v1.test.mjs']
   workflow_dispatch:
 permissions:

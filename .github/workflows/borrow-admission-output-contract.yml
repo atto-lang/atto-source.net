@@ -1,6 +1,7 @@
 name: Borrow admission output contract
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'tests/borrow-admission-*.mjs'
       - '.github/workflows/borrow-admission-output-contract.yml'

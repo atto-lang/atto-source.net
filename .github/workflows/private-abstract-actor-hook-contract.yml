@@ -1,6 +1,7 @@
 name: Private abstract actor hook v1 contract
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'contracts/v1/PRIVATE_ABSTRACT_ACTOR_HOOK_V1.md'
       - 'contracts/v1/private-abstract-actor-hook-v1.json'

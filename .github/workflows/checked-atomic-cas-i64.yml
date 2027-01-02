@@ -1,6 +1,7 @@
 name: Checked atomic i64 CAS reference
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'formal/checked_atomic_cas_i64.smt2'
       - 'formal/replay_checked_atomic_cas_i64_mutations.sh'
