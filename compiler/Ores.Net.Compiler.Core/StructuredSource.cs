@@ -1824,6 +1824,12 @@ public static partial class OresStructuredParser
                     _ = ContextualImportPath.Normalize(logical, currentNamespace);
                     throw Error("E_UNSUPPORTED: contextual import requires authenticated package-export graph");
                 }
+                if (allowNominalNamedNamespace && AtSelections())
+                {
+                    imports.AddRange(ReadSelections(offset));
+                    if (imports.Count > 64) throw Error("Import declaration budget exceeded");
+                    continue;
+                }
                 if (allowNominalNamedNamespace && TryReadFileNamespace(offset) is { } view)
                 {
                     if (imports.Count >= 64) throw Error("Import declaration budget exceeded");
@@ -1906,7 +1912,7 @@ public static partial class OresStructuredParser
                 {
                     kind = Current.Text;
                     if (kind is not ("fnc" or "module") &&
-                        !(allowNominalNamedNamespace && kind is ("class" or "enum" or "interface")))
+                        !(allowNominalNamedNamespace && kind is ("class" or "struct" or "enum" or "interface" or "extension")))
                         throw Error("Linked source supports fnc, module and authenticated Core wildcard imports");
                     index++;
                     name = kind == "module" ? ModuleName() : Name();
@@ -1917,24 +1923,15 @@ public static partial class OresStructuredParser
                 bool packageImport = Take("pkg");
                 if (packageImport && kind != "module")
                     throw Error("E_PACKAGE_SELECTOR_UNSUPPORTED: declared package exports support module selectors");
-                if (kind is "module" or "fnc" && !packageImport && Current.Text is "core" or "alloc" or "std" or "actor")
+                if (kind is "module" or "fnc" or "extension" && !packageImport && Current.Text is "core" or "alloc" or "std" or "actor")
                 {
-                    // A library name can also stand without quotes: `from std.fs`.
-                    string library = Current.Text;
-                    index++;
-                    while (Take(".")) library += "." + Name();
-                    if (!library.Contains('.')) throw Error("a library name has a layer and a unit, as in std.fs");
-                    UnsafeStdlibImportAdmission.RequireGuestSafe(library);
+                    string library = ReadLibraryName();
                     Expect(";");
                     if (imports.Count >= 64) throw Error("Import declaration budget exceeded");
                     imports.Add(new SourceImport(kind, name, library, offset, exportedName));
                     continue;
                 }
-                string quoted = Current.Text;
-                if (quoted.Length < 3 ||
-                    (quoted[0] != '"' && quoted[0] != '\'') ||
-                    quoted[^1] != quoted[0] || quoted.Contains('\\'))
-                    throw Error("Import requires an unescaped single- or double-quoted local source string");
+                string quoted = QuotedSource();
                 // Reject before physical lookup and graph linking, independently
                 // of the standalone scalar parser's generic import denial.
                 UnsafeStdlibImportAdmission.RequireGuestSafe(quoted[1..^1]);
@@ -1949,6 +1946,75 @@ public static partial class OresStructuredParser
             }
             RejectUnlinkedAliases();
             return imports.AsReadOnly();
+        }
+
+        // A library name can also stand without quotes: `from std.fs`.
+        private string ReadLibraryName()
+        {
+            string library = Current.Text;
+            index++;
+            while (Take(".")) library += "." + Name();
+            if (!library.Contains('.')) throw Error("a library name has a layer and a unit, as in std.fs");
+            UnsafeStdlibImportAdmission.RequireGuestSafe(library);
+            return library;
+        }
+
+        private string QuotedSource()
+        {
+            string quoted = Current.Text;
+            return quoted.Length >= 3 && quoted[0] is '"' or '\'' && quoted[^1] == quoted[0] && !quoted.Contains('\\') ? quoted
+                : throw Error("Import requires an unescaped single- or double-quoted local source string");
+        }
+
+        // Several names of one file: `import fnc f, extension g as h from "./x.atto"`,
+        // also in parentheses, and `extension [g, h]` for names of one kind.
+        private bool AtSelections()
+        {
+            if (Current.Text == "(") return true;
+            for (int at = index; tokens[at].Text is not (";" or ""); at++)
+            {
+                if (tokens[at].Text == "from" && tokens[at - 1].Text != "import" && tokens[at + 1].Text != ",") return false;
+                if (tokens[at].Text is "," or "[") return true;
+            }
+            return false;
+        }
+
+        private List<SourceImport> ReadSelections(int offset)
+        {
+            var selected = new List<(string Kind, string Bound, string Declared)>();
+            bool group = Take("(");
+            string kind = "";
+            void Select()
+            {
+                string declared = kind == "module" ? ModuleName() : Name();
+                selected.Add((kind, Take("as") ? Name() : declared, declared));
+            }
+            do
+            {
+                // A kind word is a name when nothing follows that it could describe.
+                if (Current.Text is "fnc" or "module" or "class" or "struct" or "enum" or "interface" or "extension" or "namespace" or "ns" &&
+                    tokens[index + 1].Text is not ("," or "as" or "from" or ")" or "]"))
+                {
+                    kind = Current.Text == "ns" ? "namespace" : Current.Text;
+                    index++;
+                }
+                if (kind.Length == 0) throw Error("an import of several names says what they are, as in `import fnc f, g from`");
+                if (!Take("[")) { Select(); continue; }
+                do Select(); while (Take(","));
+                Expect("]");
+            } while (Take(","));
+            if (group) Expect(")");
+            Expect("from");
+            string source;
+            if (Current.Text is "core" or "alloc" or "std" or "actor") source = ReadLibraryName();
+            else
+            {
+                source = QuotedSource()[1..^1];
+                UnsafeStdlibImportAdmission.RequireGuestSafe(source);
+                index++;
+            }
+            Expect(";");
+            return [.. selected.Select(item => new SourceImport(item.Kind, item.Bound, source, offset, item.Declared))];
         }
 
         // `import namespace x [as y] from "./x.atto"`. `ns` and no keyword mean the same

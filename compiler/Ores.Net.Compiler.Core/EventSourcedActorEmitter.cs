@@ -131,7 +131,7 @@ public static class EventSourcedActorEmitter
             {{EventSourcedActorTypes.Emit(actor, name, program)}}}
             #nullable disable
             internal static unsafe class {{functions}}
-            """;
+            """.Replace("\r\n", "\n", StringComparison.Ordinal);
     }
 
     /// <summary>The constant in C that tells the runtime about the actor and its functions.</summary>

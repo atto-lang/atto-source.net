@@ -52,7 +52,7 @@ public static partial class OresStructuredParser
                 }
                 if (Current.Text == "=") throw Error("STRUCT", "a struct field has no initial value; the literal gives every field");
                 Expect(";");
-                if (owner.Fields.Any(other => other.Name == field)) throw Error("DUPLICATE", "field " + field);
+                if (owner.Fields.Any(other => other.Name == field)) throw Error("DUPLICATE", "E_DUPLICATE: field " + field);
                 owner.Fields.Add(new Field(field, type, publicField, rebind, false, null));
             }
             if (braces) Take("end");
@@ -143,7 +143,7 @@ public static partial class OresStructuredParser
                 Expect(":");
                 Value value = CheckArgument(Expression(expected: field.Type), field.Type,
                     field.Type.Copy ? ParameterMode.Value : ParameterMode.ImplicitTake);
-                if (!given.TryAdd(name, $"{BindingIdentifier(name)}: {value.Code}")) throw Error("DUPLICATE", "field " + name);
+                if (!given.TryAdd(name, $"{BindingIdentifier(name)}: {value.Code}")) throw Error("DUPLICATE", "E_DUPLICATE: field " + name);
                 if (!Take(",") && Current.Text != "}") throw Error("SYNTAX", "expected , or } in a struct literal");
             }
             if (owner.Fields.Find(field => !given.ContainsKey(field.Name)) is { } missing)

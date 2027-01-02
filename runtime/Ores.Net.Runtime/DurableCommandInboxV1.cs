@@ -196,6 +196,7 @@ public sealed partial class DurableCommandInboxV1 : IDisposable
         ArgumentException.ThrowIfNullOrWhiteSpace(trustedDatabasePath);
         if(!Path.IsPathFullyQualified(trustedDatabasePath)||trustedDatabasePath.StartsWith("file:",StringComparison.OrdinalIgnoreCase)||
             trustedDatabasePath.Contains('\0'))throw new ArgumentException("TRUSTED_DATABASE_PATH_REQUIRED");
+        SqliteLibraryV1.Use();
         byte[] pathBytes=Encoding.UTF8.GetBytes(trustedDatabasePath+"\0");
         unsafe
         {
