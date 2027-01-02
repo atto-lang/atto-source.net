@@ -500,10 +500,12 @@ echo ATTO_COMPARATOR_PIPELINE_CORECLR_NATIVEAOT_PASS
 # Direct CIL named arguments: observe actual parameter slots and source effects.
 named_work="$(mktemp -d)"
 trap 'rm -rf "$named_work"' EXIT
-for spec in 'f(b:2,a:4):42' 'f(b=2,a=4):42' 'f(b:2,a=4):42' 'f(b=2,a:4):42' 'f(4,b=2):42' 'f(b=4,a=2):24'; do
+for spec in 'f(b:2,a:4):42' 'f(b=2,a=4):42' 'f(b:2,a=4):42' 'f(b=2,a:4):42' 'f(4,b=2):42' 'f(b=4,a=2):24' \
+  'f b: 2 a=4:42' 'f :b :a:42' 'f :a b=2:42' 'f(:b,:a):42' 'f a :b:42' 'f a+1-1 b:2:42' \
+  'f a: (f a=0 b=4) :b:42'; do
   expr="$(printf '%s' "$spec" | sed 's/:[^:]*$//')"
   expected="$(printf '%s' "$spec" | sed 's/.*://')"
-  printf 'fnc f(int a,int b): int { return a*10+b; }\npub fnc main(): int { return %s; }\n' "$expr" > "$named_work/positive.atto"
+  printf 'fnc f(int a,int b): int { return a*10+b; }\npub fnc main(): int { val a=4; val b=2; return %s; }\n' "$expr" > "$named_work/positive.atto"
   rm -f "$guest"
   dotnet run --no-build -c Release --project "$compiler" -- "$named_work/positive.atto" "$guest"
   test -s "$guest"
@@ -536,7 +538,17 @@ check_named_effects CORECLR dotnet run --no-build -c Release --project "$host"
 dotnet publish "$host" -c Release -r linux-x64 -p:PublishAot=true --self-contained true -o "$named_work/aot"
 check_named_effects NATIVEAOT "$named_work/aot/Atto.Cil.Guest.Host"
 
-for spec in 'f(a=4,a:2):E_NAMED_DUP' 'f(4,a=2):E_NAMED_DUP' 'f(z=4,b:2):E_NAMED_UNKNOWN' 'f(a=4,2):E_NAMED_ORDER' 'f(a:=4,b=2):E_PAIR_UNSUPPORTED'; do
+# Use a newline after the bare call. Observe the same lexical effects as the control.
+sed 's/return f(b=tick(2), a:f(b=tick(3), a=tick(1))-9);/return f b=tick(2) a: (f b=tick(3) a=tick(1))-9/' "$named_work/nested.atto" > "$named_work/bare.atto"
+grep -Fq 'return f b=' "$named_work/bare.atto"
+rm -f "$guest"
+dotnet run --no-build -c Release --project "$compiler" -- "$named_work/bare.atto" "$guest" --allow-stdio
+dotnet build "$host" -c Release -t:Rebuild
+check_named_effects BARE_CORECLR dotnet run --no-build -c Release --project "$host"
+
+for spec in 'f a: 4 a=2:E_NAMED_DUPLICATE' 'f a=4 z=2:E_NAMED_UNKNOWN' 'f b=2:E_NAMED_MISSING' \
+  'f a=4, 2:E_NAMED_ORDER' 'f a=4b=2:E_NAMED_LINE' 'f a=4 :b:E_SYMBOL' \
+  'f(a=4,a:2):E_NAMED_DUP' 'f(4,a=2):E_NAMED_DUP' 'f(z=4,b:2):E_NAMED_UNKNOWN' 'f(a=4,2):E_NAMED_ORDER' 'f(a:=4,b=2):E_PAIR_UNSUPPORTED'; do
   expr="$(printf '%s' "$spec" | sed 's/:[^:]*$//')"
   code="$(printf '%s' "$spec" | sed 's/.*://')"
   printf 'fnc f(int a,int b): int { return a*10+b; }\npub fnc main(): int { return %s; }\n' "$expr" > "$named_work/negative.atto"
