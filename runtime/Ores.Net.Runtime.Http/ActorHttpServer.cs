@@ -94,8 +94,13 @@ public sealed class ActorHttpServer : IAsyncDisposable
     private int _peakRetirementWaiters;
     private readonly SemaphoreSlim _rejections = new(16, 16);
     private readonly CancellationTokenSource _stopping = new();
+    // Listener and idle keep-alive waits end immediately. An admitted turn
+    // still owns its post-response continuations until the grace expires.
+    private readonly CancellationTokenSource _abortRequests = new();
     private readonly object _stopGate = new();
     private Task? _stopTask;
+    private Task? _drainTask;
+    private bool _requestsRetired;
     private Task _acceptLoop = Task.CompletedTask;
     private readonly object _retirementGate = new();
     private sealed class Session
@@ -135,7 +140,7 @@ public sealed class ActorHttpServer : IAsyncDisposable
         }
         catch
         {
-            _listener.Dispose(); _admission.Dispose(); _retirementWaitSlots.Dispose(); _connections.Dispose(); _rejections.Dispose(); _stopping.Dispose(); _scheduler.Dispose();
+            _listener.Dispose(); _admission.Dispose(); _retirementWaitSlots.Dispose(); _connections.Dispose(); _rejections.Dispose(); _stopping.Dispose(); _abortRequests.Dispose(); _scheduler.Dispose();
             throw;
         }
     }
@@ -167,6 +172,11 @@ public sealed class ActorHttpServer : IAsyncDisposable
                 Interlocked.Increment(ref _rejected);
                 return false;
             }
+        }
+        if (_stopping.IsCancellationRequested)
+        {
+            _admission.Release();
+            return false;
         }
         Interlocked.Increment(ref _accepted);
         int active = Interlocked.Increment(ref _active);
@@ -331,15 +341,18 @@ public sealed class ActorHttpServer : IAsyncDisposable
         finally { http.Dispose(); _rejections.Release(); }
     }
 
-    private async Task ErrorAsync(CarrierHttpConnection http, int status, bool drain = false)
+    private async Task ErrorAsync(CarrierHttpConnection http, int status, bool drain = false, bool dispatched = false)
     {
         // Once an exchange has begun its response, physical completion
         // (or lack of it) owns the connection decision. A later logical
         // actor failure cannot revoke a new sequential exchange.
         if (http.HasStarted) return;
         http.ForceClose();
-        if (_stopping.IsCancellationRequested) return;
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(_stopping.Token);
+        // Preserve an admitted handler's terminal error response during
+        // grace. Refusals and framing errors still end with admission.
+        var stop = dispatched ? _abortRequests.Token : _stopping.Token;
+        if (stop.IsCancellationRequested) return;
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(stop);
         timeout.CancelAfter(TimeSpan.FromSeconds(1));
         try
         {
@@ -356,7 +369,7 @@ public sealed class ActorHttpServer : IAsyncDisposable
 
     private async Task DispatchAsync(CarrierHttpConnection http, TaskCompletionSource<bool> transportReady)
     {
-        var timeout = CancellationTokenSource.CreateLinkedTokenSource(_stopping.Token);
+        var timeout = CancellationTokenSource.CreateLinkedTokenSource(_abortRequests.Token);
         var deadline = new RequestDeadline(timeout, _options.RequestTimeout);
         HttpExchangeLease? lease = null; ActorRef actor = default; byte[]? body = null;
         SourceHttpExchange? sourceExchange = null;
@@ -367,7 +380,10 @@ public sealed class ActorHttpServer : IAsyncDisposable
         lock (_retirementGate) _requestAdmissions.Add(http, null);
         try
         {
-            body = await http.ReadRequestAsync(_options.MaxBodyBytes, timeout.Token);
+            // A socket waiting for its first complete request has no actor
+            // turn to drain. Stop its read alongside idle keep-alive waits.
+            await using (_stopping.Token.UnsafeRegister(static state => ((CancellationTokenSource)state!).Cancel(), timeout))
+                body = await http.ReadRequestAsync(_options.MaxBodyBytes, timeout.Token);
             SourceHttpMetadata? metadata = null;
             ActorHttpEndpoint endpoint;
             if (_publishSource is not null)
@@ -468,13 +484,13 @@ public sealed class ActorHttpServer : IAsyncDisposable
         {
             Answered(failure);
             sourceExchange?.CompleteDirect(failure);
-            await ErrorAsync(http, lease is null ? 408 : 504);
+            await ErrorAsync(http, lease is null ? 408 : 504, dispatched: lease is not null);
         }
         catch (Exception failure)
         {
             Answered(failure);
             sourceExchange?.CompleteDirect(failure);
-            await ErrorAsync(http, 500);
+            await ErrorAsync(http, 500, dispatched: lease is not null);
         }
         finally
         {
@@ -648,12 +664,55 @@ public sealed class ActorHttpServer : IAsyncDisposable
 
     public ValueTask DisposeAsync()
     {
-        lock (_stopGate) return new ValueTask(_stopTask ??= StopAsync());
+        // Even if the public deadline failed, disposal must still join the
+        // physical retirement before the owning environment can release it.
+        lock (_stopGate)
+        {
+            if (_stopTask is null) _stopTask = StopAsync(force: true);
+            else if (!_requestsRetired) _abortRequests.Cancel();
+            return new ValueTask(_stopTask);
+        }
     }
 
-    private async Task StopAsync()
+    internal Task ShutdownAsync(long milliseconds)
+    {
+        lock (_stopGate)
+        {
+            if (_drainTask is not null) return _drainTask;
+            if (_stopTask is not null) return _stopTask;
+            if (milliseconds == 0) return _stopTask = StopAsync(force: true);
+            return _drainTask = DrainAsync(milliseconds);
+        }
+    }
+
+    private async Task DrainAsync(long milliseconds)
+    {
+        var expired = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        SocketReadinessReactor.Watch? timer = _reactor.TryTimer(TimeSpan.FromMilliseconds(milliseconds),
+            state => { if (state != SocketReadiness.Cancelled) expired.TrySetResult(); });
+        Task retirement = _stopTask = StopAsync(force: timer is null);
+        if (timer is null) throw new InvalidOperationException("HTTP shutdown deadline could not be scheduled");
+        try
+        {
+            if (await Task.WhenAny(retirement, expired.Task) != retirement)
+            {
+                lock (_stopGate)
+                {
+                    if (!_requestsRetired) _abortRequests.Cancel();
+                }
+                throw new TimeoutException("HTTP shutdown grace expired before the listener drained");
+            }
+            await retirement;
+            if (_abortRequests.IsCancellationRequested)
+                throw new OperationCanceledException("HTTP drain interrupted by forced disposal");
+        }
+        finally { _reactor.Cancel(timer); }
+    }
+
+    private async Task StopAsync(bool force)
     {
         _stopping.Cancel();
+        if (force) _abortRequests.Cancel();
         try { await _acceptLoop; }
         finally
         {
@@ -668,7 +727,23 @@ public sealed class ActorHttpServer : IAsyncDisposable
                 if (_retirementFailure is not null)
                     throw new InvalidOperationException("HTTP retirement failed", _retirementFailure);
             }
-            finally { _stopping.Dispose(); _admission.Dispose(); _retirementWaitSlots.Dispose(); _connections.Dispose(); _rejections.Dispose(); _scheduler.Dispose(); }
+            finally
+            {
+                // The last session can signal completion while the host
+                // continuation which signaled it still holds a carrier.
+                await _scheduler.WhenIdle().ConfigureAwait(false);
+                lock (_stopGate)
+                {
+                    _requestsRetired = true;
+                    _abortRequests.Dispose();
+                }
+                _stopping.Dispose();
+                _admission.Dispose();
+                _retirementWaitSlots.Dispose();
+                _connections.Dispose();
+                _rejections.Dispose();
+                _scheduler.Dispose();
+            }
         }
     }
 }

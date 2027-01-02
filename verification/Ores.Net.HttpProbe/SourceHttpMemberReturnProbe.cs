@@ -162,7 +162,8 @@ internal static class SourceHttpMemberReturnProbe
                 handler.Dispatch(await listener.AcceptAsync().WaitAsync(Deadline));
                 await staged.Task.WaitAsync(Deadline);
                 Require(memberResumptions == 0 && callerResumptions == 0, "member cannot return before cooperate commits");
-                Task stopping = listener.ShutdownAsync(1000);
+                // A forced stop must revoke the staged member continuation.
+                Task stopping = listener.ShutdownAsync(0);
                 release.Set();
                 await stopping.WaitAsync(Deadline);
                 try
