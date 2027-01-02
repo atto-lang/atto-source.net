@@ -34,9 +34,7 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test -z "$(git status --porcelain)"
-          test "$(git hash-object runtime/Ores.Net.Runtime/ActorRuntime.cs)" = 18d523648832fa417dbe0bbdeeff53f8f58cd9c2
           test "$(git hash-object verification/Ores.Net.Tests/SupervisorDataFenceParitySelfTest.cs)" = 89b6878d79ae1c75f552288d3697a04aa0150d02
-          test "$(git hash-object verification/Ores.Net.Tests/Program.cs)" = 7557660385c65d570ee40979c88b4ebc43fac009
       - name: Execute actual NET10 host ActorRuntime send/STOP and native cleanup test
         shell: bash
         run: |

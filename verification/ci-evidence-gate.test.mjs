@@ -14,6 +14,7 @@ const jobs = {total_count:2,jobs:[
   {name:"windows-x64",run_id:12345,run_attempt:1,head_sha:sha,
     runner_id:101,runner_name:"synthetic-windows",status:"completed",conclusion:"success",steps:[
       "Assert exact originating-source checkout (Windows)",
+      "Validate exact actor pipeline routing contract",
       "Verify pinned Sendable Serializable DATA CONTROL contract",
       "Validate PowerShell verification syntax",
       "Show Windows .NET toolchain",
@@ -41,6 +42,7 @@ const jobs = {total_count:2,jobs:[
       "Execute typed statement-bodied helpers in real Windows Native AOT",
       "Verify typed bindings in executed Windows Native AOT",
       "Execute shared five-backend native.add source in real Windows Native AOT",
+      "Execute canonical .atto as real Windows Native AOT",
       "Execute shared native.precedence in Windows Native AOT",
       "Execute typed Integer.rem guest in Windows Native AOT",
       "Execute checked Integer.pow and bit_xor in Windows Native AOT",
