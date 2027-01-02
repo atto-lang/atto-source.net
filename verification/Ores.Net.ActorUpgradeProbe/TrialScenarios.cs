@@ -382,6 +382,7 @@ internal static class TrialScenarios
             Send(app.App, 7, "add"); app.App.Send("show");
             await canary;
             await Error(app.App, Back + ", and 7 later changes of its state are lost");
+            await app.App.Line("v2 none+ 77 shut loud1 added1 new 47"); // reports can overtake the output
             Same(await Show(app.App), "v1 none 7 shut added1", "version 1");
             await app.App.Finish();
         }),
