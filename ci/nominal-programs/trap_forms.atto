@@ -74,7 +74,7 @@ pub susp fnc main(): int {
   stdio.println(text(trap trap half(12)));
   stdio.println(text(trap! trap half(-12)));
   let Result<int, Error> again = trap half(10);
-  set again = trap half(-3);
+  set again <- trap half(-3);
   stdio.println(text(again));
   val int chosen = match trap half(14) over
     on Ok(v) -> v,

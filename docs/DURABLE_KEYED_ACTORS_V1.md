@@ -271,6 +271,10 @@ share a file should use the same time: the shortest one counts for all.
 - The state of one key is at most 1 MiB, which is about 131,000 `int` elements. A message
   that makes it larger stops the key and changes nothing.
 - A message needs one save to arrive and one to finish, and each waits for the drive.
+  Saves that wait at the same moment share one transaction, up to 64 of them, so many keys at
+  once are much faster than one key. A save holds its thread and its shard, so no more of them
+  share than there are threads and shards. If one save is refused, the others are still made. If the transaction itself
+  fails, as with a full disk, all of them fail and nothing is saved.
 - Needs the system's `sqlite3` library. On Windows that is `winsqlite3.dll`, unless
   the application ships its own `sqlite3.dll` beside it. If that file does not load,
   the store fails to open. PATH is not searched.

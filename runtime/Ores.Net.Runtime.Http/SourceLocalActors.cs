@@ -112,20 +112,24 @@ public sealed class SourceLocalActorRef
         }
     }
 
+    // The one client of a protocol gets a failure as the result of its step, so the
+    // end of the program does not report it again.
+    private bool _conversation, _clientKnows;
+
     private SourceLocalActorRef(ActorRuntime runtime, SourceActorRequestContract[] contracts,
         Func<SourceLocalActorContext, SourceLocalActorBehavior> factory, int maximumRequests)
     { _runtime = runtime; _contracts = contracts; _factory = factory; _maximumRequests = maximumRequests; }
 
     internal static async Task<SourceLocalActorRef> SpawnAsync(ActorRuntime runtime, HostContinuationScheduler scheduler,
         ActorKind kind, SourceActorRequestContract[] contracts, Func<SourceLocalActorContext, SourceLocalActorBehavior> factory,
-        ActorRuntime.ActorWorkersSupervisor? workers = null, int mailboxCapacity = 0)
+        ActorRuntime.ActorWorkersSupervisor? workers = null, int mailboxCapacity = 0, bool conversation = false)
     {
         if (contracts.Length is < 1 or > 32 || contracts.Select(contract => contract.Request).Distinct().Count() != contracts.Length)
             throw new ArgumentException("Invalid nominal actor request contract");
         if (mailboxCapacity is < 0 or > MaximumRequests)
             throw new InvalidOperationException("E_SPAWN_POLICY: source request mailbox capacity exceeds its bounded profile");
         var actor = new SourceLocalActorRef(runtime, contracts, factory,
-            mailboxCapacity == 0 ? MaximumRequests : Math.Min(MaximumRequests, mailboxCapacity + 1));
+            mailboxCapacity == 0 ? MaximumRequests : Math.Min(MaximumRequests, mailboxCapacity + 1)) { _conversation = conversation };
         actor._actor = workers is not null ? runtime.SpawnUnderWorkers(workers, kind, actor.Receive, mailboxCapacity)
             : mailboxCapacity != 0 ? runtime.SpawnWithMailboxLimit(kind, actor.Receive, mailboxCapacity)
             : runtime.Spawn(kind, actor.Receive);
@@ -230,6 +234,7 @@ public sealed class SourceLocalActorRef
         {
             if (!_requests.TryGetValue(token, out Invocation? invocation) || !ReferenceEquals(invocation, expected)) return;
             _requests.Remove(token);
+            _clientKnows |= error is not null;
             if (_stopping && _requests.Count == 0) PostStopLocked();
         }
         expected.Finish(reply, error);
@@ -268,12 +273,13 @@ public sealed class SourceLocalActorRef
         {
             _stopping = true;
             pending = _requests.Values.ToArray();
+            _clientKnows |= pending.Length != 0;
             _requests.Clear();
         }
         foreach (Invocation request in pending)
             request.Finish(null, new SourceRequestError(5, "Actor retired before request completion"));
         _ready.TrySetException(failure ?? new InvalidOperationException("Actor retired before initialization"));
-        if (failure is null) _done.TrySetResult();
+        if (failure is null || _conversation && _clientKnows) _done.TrySetResult();
         else _done.TrySetException(failure);
         _behavior = null;
     }

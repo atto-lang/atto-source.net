@@ -306,7 +306,7 @@ internal static class DotnetHostImportTests
         string[] guests = {
             "pub fnc main():int{return Math.Max(Math.Min(42,70),9);}",
             "fnc cap(int x):int{return Math.Min(x,42);} pub fnc main():int{if true{return cap(99);}else{return 0;}}",
-            "pub fnc main():int{let int i=0;while i<42{set i=Math.Min(i+1,42);}return Math.Max(i,0);}",
+            "pub fnc main():int{let int i=0;while i<42{set i <- Math.Min(i+1,42);}return Math.Max(i,0);}",
         };
         foreach (var guest in guests)
         {

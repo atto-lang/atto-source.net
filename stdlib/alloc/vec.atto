@@ -69,16 +69,16 @@ define module alloc_vec as
     fi
     let mut int capacity = current;
     if capacity < 16; do
-      capacity = 16;
+      set capacity <- 16;
     fi
     if capacity > max_capacity; do
-      capacity = max_capacity;
+      set capacity <- max_capacity;
     fi
     while capacity < needed do
       if capacity > max_capacity - capacity; do
-        capacity = max_capacity;
+        set capacity <- max_capacity;
       else
-        capacity = capacity + capacity;
+        set capacity <- capacity + capacity;
       fi
     done
     return Some(capacity);
