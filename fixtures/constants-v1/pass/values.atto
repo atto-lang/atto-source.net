@@ -1,0 +1,58 @@
+// Constants of a file and of a module: what they can be computed from, and every
+// place where a literal could stand.
+define const int flags = 1 <<< 2 | 1;
+define module limits as
+  define pub const int most = low * 10;
+  define const int low as 2;
+  pub fnc least(): int { return low; }
+end
+type Count = int;
+define const Count n = 3;
+define const double half = 1 / 2;
+define const double mixed = 2 * 1.5 - 1;
+define const bool on = n < 4 && !(1 == 2);
+define const bool odd = true xor false;
+define const int pick = if n > 2 then 7 else 9223372036854775807 + 0 fi;
+define const int lowest = -9223372036854775808;
+define const String ab = "a\"b";
+define const text as ab + "\\c\n";
+define const late: int = later + 1;
+define const later = 4;
+define class Box as
+  pub val int a = n;
+  pub val String name = text;
+  pub more(): int { return self.a + n; }
+end
+define enum Shape { Square { n: int }, Point }
+define actor Counter as
+  state { let int count = n; }
+  receive(ActorMail<int> mail): void using state.write {
+    self.handle_state(critical-write |s| -> { set s.count <- s.count + mail.value * n; });
+  }
+  tear_down(): void using state.read {
+    stdio.println("count " + to_string(self.handle_state(critical-read |s| -> s.count)) + " " + ab);
+  }
+end
+// order: count 9 a"b
+fnc same<T>(T x): T { return x; }
+fnc with_n<T>(T x): int { return n; }
+fnc nearer(int pick): int { return pick; }
+fnc shape(Shape s): int { return match s over on Square { n } -> n, on Point -> n end; }
+pub susp fnc main(): int {
+  if flags != 5 || limits.most + limits.least() != 22 do return 1; fi
+  if half != 0.5 || mixed != 2.0 || !on || !odd || pick != 7 do return 2; fi
+  if lowest + 1 != -9223372036854775807 || late != 5 do return 3; fi
+  if ab.length != 3 || text != "a\"b\\c\n" do return 4; fi
+  val box = new Box();
+  if box.more() != 6 || box.name != text do return 5; fi
+  if same<int>(n) + with_n<bool>(true) != 6 || nearer(1) != 1 do return 6; fi
+  if shape(Shape.Square { n: 8 }) != 8 || shape(Shape.Point) != 3 do return 7; fi
+  let mut sum = 0;
+  for (let mut i = 0; i < n; i++) { set sum <- sum + n; }
+  if sum != 9 do return 8; fi
+  val times = |int x| -> x * n;
+  if times(2) != 6 do return 9; fi
+  val counter = spawn Counter();
+  counter.send(2);
+  return 42;
+}

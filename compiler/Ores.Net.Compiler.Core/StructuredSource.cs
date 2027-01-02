@@ -1917,7 +1917,7 @@ public static partial class OresStructuredParser
                 {
                     kind = Current.Text;
                     if (kind is not ("fnc" or "module") &&
-                        !(allowNominalNamedNamespace && kind is ("class" or "struct" or "enum" or "interface" or "extension")))
+                        !(allowNominalNamedNamespace && kind is ("class" or "struct" or "enum" or "interface" or "extension" or "const")))
                         throw Error("Linked source supports fnc, module and authenticated Core wildcard imports");
                     index++;
                     name = kind == "module" ? ModuleName() : Name();
@@ -1997,10 +1997,10 @@ public static partial class OresStructuredParser
             do
             {
                 // A kind word is a name when nothing follows that it could describe.
-                if (Current.Text is "fnc" or "module" or "class" or "struct" or "enum" or "interface" or "extension" or "namespace" or "ns" &&
+                if (Current.Text is "fnc" or "module" or "class" or "struct" or "enum" or "interface" or "extension" or "namespace" or "ns" or "const" or "consts" &&
                     tokens[index + 1].Text is not ("," or "as" or "from" or ")" or "]"))
                 {
-                    kind = Current.Text == "ns" ? "namespace" : Current.Text;
+                    kind = Current.Text == "ns" ? "namespace" : Current.Text == "consts" ? "const" : Current.Text;
                     index++;
                 }
                 if (kind.Length == 0) throw Error("an import of several names says what they are, as in `import fnc f, g from`");
