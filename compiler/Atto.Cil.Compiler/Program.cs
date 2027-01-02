@@ -10,6 +10,9 @@ namespace Atto.Cil.Compiler;
 
 internal sealed class CompilerError(string code, string message, string? unresolvedValue = null) : Exception(message)
 {
+    internal static CompilerError AssignNeedsArrow(string name) =>
+        new("E_ASSIGN_NEEDS_ARROW", $"write `set {name} <- value` to give a variable a new value");
+
     internal string Code { get; } = code;
     // Resolver-owned detail, never reconstructed from legacy error text.
     internal string? UnresolvedValue { get; } = unresolvedValue;
@@ -442,7 +445,8 @@ internal sealed partial class Parser
             else if (c == '<' && i < source.Length && source[i] == '|') i++;
             // Tokenize < so unsupported nominal ADT patterns reach the
             // typed E_UNSUPPORTED_TYPE gate; it is not a scalar operator.
-            else if (!"(){}:;,+-*/^<>=.!".Contains(c) && !(typedScalar && c == '?') &&
+            else if (!"(){}:;,+-*/^<>=.!".Contains(c) &&
+                !(c == '?' && (typedScalar || (!countedReady && _tokens.Count > 0 && _tokens[0] is "define" or "constructor"))) &&
                 !(!typedScalar && !countedReady && (c == '|' || c == '•')))
                 throw new CompilerError("E_LEX", $"unsupported source character at {start}");
             // Only the contiguous seq! spelling is a sequence marker.
@@ -709,6 +713,11 @@ internal sealed partial class Parser
         for (int i = 0; i + 1 < _tokens.Count; i++)
             if (_tokens[i] == "define" && _tokens[i + 1] == "class")
                 return ParseReceiverUnit();
+        if (Peek is "define" or "constructor")
+            for (int i = 1; i + 3 < _tokens.Count; i++)
+                if (_tokens[i] == ":" && _tokens[i + 1] == ":" && _tokens[i + 2] == "make"
+                    && _tokens[i + 3] is "(" or "{")
+                    return new ClosedStructs(_tokens, _offsets, _source).Parse();
         return ParseCore(false);
     }
 

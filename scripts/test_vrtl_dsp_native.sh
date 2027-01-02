@@ -38,10 +38,10 @@ pub fnc main(): int {
     while x < 3 do
         let int y = 0;
         while y < 2 {
-            set total = total + 7;
-            set y = y + 1;
+            set total <- total + 7;
+            set y <- y + 1;
         }
-        set x = x + 1;
+        set x <- x + 1;
     done
     return total;
 }

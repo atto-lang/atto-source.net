@@ -4,7 +4,7 @@ fnc main():int {
     val int limit = answer;
     let int current = 0;
     while current < limit {
-        current = current + 1;
+        set current <- current + 1;
     }
     if enabled { return current; } else { return 0; }
 }
