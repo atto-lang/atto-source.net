@@ -53,11 +53,19 @@ public sealed class SourceActorDeploy(string socketPath, IReadOnlyList<SourceAct
     /// the version it was built with.</summary>
     public TimeSpan Confirm { get; init; } = TimeSpan.FromSeconds(10);
 
+    /// <summary>A SHA-256 of the Atto runtime that this program was built with. It covers the
+    /// sources, the C# compiler and its options, but not the .NET runtime. <c>inspect</c> shows
+    /// it, and <c>oresnet print-runtime-code-v1</c> prints that of the compiler's own build.</summary>
+    public static string RuntimeCode { get; } = Name([typeof(AttoDeployEndpointV1).Module, typeof(SourceActorDeploy).Module]);
+
+    private static string Name(IEnumerable<System.Reflection.Module> modules) =>
+        Convert.ToHexStringLower(SHA256.HashData([.. modules.Distinct().SelectMany(module => module.ModuleVersionId.ToByteArray())]));
+
     /// <summary>Another build of the program or of its runtime has another name.</summary>
     private string Build()
     {
         var modules = versions.Select(version => version.Resume.Method.Module).Concat(Http.Select(version => version.Module)).Append(typeof(SourceActorDeploy).Module).Append(typeof(AttoDeployEndpointV1).Module);
-        return Convert.ToHexStringLower(SHA256.HashData([.. modules.Distinct().SelectMany(module => module.ModuleVersionId.ToByteArray())]));
+        return Name(modules);
     }
 
     /// <summary>Offers actors of another kind on the same socket.</summary>
@@ -68,6 +76,7 @@ public sealed class SourceActorDeploy(string socketPath, IReadOnlyList<SourceAct
     {
         var endpoint = await (_service ? AttoDeployEndpointV1.OpenServiceAsync(socketPath, reactor, scheduler, report)
             : AttoDeployEndpointV1.OpenAsync(socketPath, reactor, scheduler, report)).ConfigureAwait(false);
+        endpoint.RuntimeCode = RuntimeCode;
         var cohorts = versions.ToDictionary(version => version.Name, version => new SourceActorCohort(environment, version, load, Drain, DrainPolicy), StringComparer.Ordinal);
         var http = Http.ToDictionary(version => version.Name, version => new SourceHttpCohort(environment, version, load, Drain), StringComparer.Ordinal);
         foreach (var (name, type, target) in cohorts.Select(known => (known.Key, known.Key, (IAttoDeployTargetV1)known.Value))

@@ -804,6 +804,10 @@ public sealed partial class AttoDeployEndpointV1 : IAsyncDisposable
     private static string ImageName(Entry entry, object? image, string none) =>
         image is null ? none : entry.Images.TryGetValue(image, out Version? version) ? version.Sha256 : "unknown";
 
+    /// <summary>What the operator sees as <c>runtime_code</c>: a SHA-256 of the runtime that the
+    /// program was built with, which no image changes. Without it the line is left out.</summary>
+    public string? RuntimeCode { get; set; }
+
     private string InspectLocked()
     {
         var text = new StringBuilder(Head(AttoDeployRouteV1.Ok));
@@ -814,6 +818,7 @@ public sealed partial class AttoDeployEndpointV1 : IAsyncDisposable
         Put("drain_policy", 1);
         Put("images", _entries.Sum(entry => entry.Images.Count));
         if (_entries.Select(entry => (entry.Target as IAttoCodeDeployTargetV1)?.ProgramCode).FirstOrDefault(code => code is not null) is { } main) Put("main_code", main);
+        if (RuntimeCode is { } runtime) Put("runtime_code", runtime);
         foreach (Entry entry in _entries)
         {
             AttoDeployStateV1 state = entry.Target.State();
