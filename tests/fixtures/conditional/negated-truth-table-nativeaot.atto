@@ -3,19 +3,19 @@
 fnc main(): int {
     let int total = 0;
     do ifnot true then
-        total = 99;
+        set total <- 99;
     else
-        total = 1;
+        set total <- 1;
     fi
     do unless false then
-        total = total + 2;
+        set total <- total + 2;
     else
-        total = 99;
+        set total <- 99;
     fi
     do ifnot total eq 3 then
-        total = 99;
+        set total <- 99;
     else
-        total = total + 5;
+        set total <- total + 5;
     fi
     return total;
 }

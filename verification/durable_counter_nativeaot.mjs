@@ -6,7 +6,7 @@ import {join,resolve} from 'node:path';
 const cli=resolve(process.env.ATTO_NET_COMPILER||'artifacts/compiler/linux-x64/oresnet');
 const dir=mkdtempSync(join(tmpdir(),'atto-net-durable-'));
 const source=`define durable actor Counter as
-    state count: int = 0;
+    state { let int count = 0; }
     receive(ActorMail<int> mail) -> void {
         self.handle_state(critical-write |s| -> { s.count = s.count + mail.value; });
     }
@@ -39,7 +39,7 @@ try{
   assert.notDeepEqual(first,emit(source.replaceAll('count','balance').replaceAll('mail','event')));
   for(const bad of [
     source.replace('durable actor','actor'),source.replace('durable actor','persistent actor'),
-    source.replace('= 0;','= 1;'),source.replace('state count','pub state count'),
+    source.replace('= 0;','= 1;'),source.replace('state {','pub state {'),source.replace('state { let int count = 0; }','state count: int = 0;'),
     source.replace('s.count + mail.value','s.count - mail.value'),
     source.replace('mail.value','9'),source.replace('ActorMail<int>','ActorMail<bool>'),
     source.replace('s.count =','s.unknown ='),source.replace('receive(','pub receive('),
