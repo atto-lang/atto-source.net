@@ -1,6 +1,7 @@
-// Tenants that read and write files, run from .NET. The guest is copier.atto of tests/tenant-vm/lowered/typed in
-// atto-source.llvm: it copies a file, and where it cannot read it, it writes the reason instead. What the service itself
-// refuses is tested there.
+// Tenants that read and write files, run from .NET. The guests are copier.atto and copier_waits.atto of
+// tests/tenant-vm/lowered/typed in atto-source.llvm: they copy a file, and where they cannot read it, they write the reason
+// instead. The first sends messages to the file service, and the second waits with `await`. What the service itself refuses
+// is tested there.
 using System.Text.Json;
 using Atto.Net.Tenancy;
 
@@ -12,20 +13,29 @@ internal sealed class FilesSuite : IDisposable
     private readonly TenantGuest _guest;
     private readonly ActorTypes _types;
     private readonly string _folder;
+    // Whether the guest is the one that waits. It has the service after its own actors, and no arguments.
+    private readonly bool _waits;
+
+    private int ServiceKind => _waits ? Copier : Files;
+    private int CopierKind => _waits ? Files : Copier;
 
     public static int Run(string corePath, string guests)
     {
-        using var suite = new FilesSuite(corePath, Path.Combine(guests, "atto_typed_copier"));
-        suite.Permissions();
-        suite.Refusals();
-        suite.ManyAtOnce();
-        Directory.Delete(suite._folder, recursive: true);
+        foreach (bool waits in new[] { false, true })
+        {
+            using var suite = new FilesSuite(corePath, Path.Combine(guests, waits ? "atto_typed_copier_waits" : "atto_typed_copier"), waits);
+            suite.Permissions();
+            if (!waits) suite.Refusals();
+            suite.ManyAtOnce();
+            Directory.Delete(suite._folder, recursive: true);
+        }
         Console.WriteLine("FILES_SUITE_PASS");
         return 0;
     }
 
-    private FilesSuite(string corePath, string guest)
+    private FilesSuite(string corePath, string guest, bool waits)
     {
+        _waits = waits;
         _host = new TenantVMHost(corePath, 4, 100);
         using JsonDocument manifest = JsonDocument.Parse(File.ReadAllText(Path.Combine(guest, "manifest.json")));
         string library = manifest.RootElement.GetProperty("library").GetString()!, digest = manifest.RootElement.GetProperty("sha256").GetString()!;
@@ -52,7 +62,7 @@ internal sealed class FilesSuite : IDisposable
         {
             string to = Path.Combine(root, "out", "copy.txt");
             File.Delete(to);
-            byte[] message = Suite._types.Message(FilesSuite.Copier, $$"""{"from": "{{from}}", "to": "out/copy.txt"}""");
+            byte[] message = Suite._types.Message(Suite.CopierKind, $$"""{"source": "{{from}}", "to": "out/copy.txt"}""");
             Same(Copier.Call(message, [], out _), TenantVMStatus.Ok);
             Same(Vm.WaitIdle(TimeSpan.FromSeconds(10)), true);
             return File.Exists(to) ? File.ReadAllText(to) : "-";
@@ -83,8 +93,8 @@ internal sealed class FilesSuite : IDisposable
     private Tenant Open(string name, FileGrant grant)
     {
         TenantVM vm = _host.Open(name, _guest, TimeSpan.FromSeconds(5));
-        TenantActor files = _files.Open(vm, Files, _types, grant), copier = vm.Spawn(Copier);
-        Same(copier.Call(_types.Arguments(Copier, """[{"ActorRef": 0}]""", [files]), [], out _), TenantVMStatus.Ok);
+        TenantActor files = _files.Open(vm, ServiceKind, _types, grant), copier = vm.Spawn(CopierKind);
+        if (!_waits) Same(copier.Call(_types.Arguments(Copier, """[{"ActorRef": 0}]""", [files]), [], out _), TenantVMStatus.Ok);
         return new Tenant(this, vm, files, copier);
     }
 
