@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using Atto.Generated;
 using Ores.Net.Runtime;
@@ -185,6 +186,16 @@ internal static partial class AttoDurableKeyedActorsChecks
         mover.Leave("tenant", "domain", "counter", "B");
         var local = writer.Activate(key);
         Require(local.Snapshot.State is [2] && local.Inbox.Count == 0 && local.Outbox.Count == 0, "settled once");
+
+        // A process that renews too late keeps its shard when nobody took it, so its work goes on.
+        var kept = new AttoDurableAddressV1("tenant", "domain", "late", "k");
+        var held = writer.Share("tenant", "domain", "late", "E", 1, TimeSpan.FromMilliseconds(1), []).Claims.Single();
+        Require(writer.Bootstrap(kept, "counter", [0]), "provision before a late renewal");
+        var running = writer.Activate(kept, held);
+        Require(writer.Enqueue(kept, new("one", [1])), "input before a late renewal");
+        Thread.Sleep(20);
+        Equal(held, writer.Share("tenant", "domain", "late", "E", 1, lease, []).Claims.Single(), "a late renewal");
+        writer.Commit(kept, running.Epoch, "one", new("counter", 1, [1]), []);
 
         var high = new AttoDurableAddressV1("tenant", "domain", "shrink", "high");
         var orphan = writer.Share("tenant", "domain", "shrink", "C", 2, TimeSpan.FromMilliseconds(1), [])
@@ -1267,6 +1278,27 @@ internal static partial class AttoDurableKeyedActorsChecks
     }
 
     /// <summary>
+    /// Processes that start together all find a new file, and one of them prepares it. Connections
+    /// lock each other out in the same way, so threads show it too.
+    /// </summary>
+    private static void ANewFileIsOpenedTogether()
+    {
+        for (var round = 0; round < 40; round++) {
+            var file = NewFile();
+            var failures = new ConcurrentQueue<string>();
+            using var ready = new Barrier(6);
+            var owners = Enumerable.Range(0, 6).Select(_ => new Thread(() => {
+                ready.SignalAndWait();
+                try { using var store = new AttoSqliteActorStoreV1(file); }
+                catch (InvalidOperationException failure) { failures.Enqueue(failure.Message); }
+            })).ToList();
+            owners.ForEach(owner => owner.Start());
+            owners.ForEach(owner => owner.Join());
+            Equal("", string.Join("; ", failures), "every owner opens the new file");
+        }
+    }
+
+    /// <summary>
     /// The owning process is killed at random moments. Afterwards every message
     /// was applied once, in order: the replies, without repeats, are the model's.
     /// Restarts go through the old version, both at once and the new one, and
@@ -1339,6 +1371,7 @@ internal static partial class AttoDurableKeyedActorsChecks
         _folder = Directory.CreateTempSubdirectory("atto-durable-").FullName;
         try {
             ShardClaimFencesBeforeActivation();
+            ANewFileIsOpenedTogether();
             StateAndUnreadMessagesSurviveARestart();
             TheReportShowsWhatWaitsAndWhatStopped();
             AMoveKeepsStateAndOrder();
