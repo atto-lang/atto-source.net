@@ -2,6 +2,8 @@
   <PropertyGroup>
     <IsAotCompatible>true</IsAotCompatible>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <!-- SourceActorDeploy.RuntimeCode: a commit that leaves the runtime alone is the same runtime. -->
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../Ores.Net.Runtime/Ores.Net.Runtime.csproj" />

@@ -235,6 +235,11 @@ atto-deploy release --from running/shop.atto --source shop.atto --compiler atto-
 - A digest covers all code that the type can reach. Names of functions, comments, and
   changes elsewhere in the program do not count. Two compilers, and two versions of
   one, have different digests.
+- `inspect` also shows `runtime_code`, a SHA-256 of the Atto runtime that the program was
+  built with. No image changes that. `atto-deploy changed --runtime "$(oresnet
+  print-runtime-code-v1)"` says whether the processes have the runtime of this compiler.
+  It covers the sources, the C# compiler and its options, but not the .NET runtime. A
+  build outside CI contains the path of its folder, so compare builds from CI.
 - `oresnet build-actor-image-v1 shop.atto v2.dll` builds the image alone and prints its
   SHA-256. The same source, compiler and SDK give the same bytes. The process
   must have the same version of the Atto runtime as the compiler.

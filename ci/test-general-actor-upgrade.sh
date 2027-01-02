@@ -169,6 +169,7 @@ cmp "$work/again.sha256" "$work/built.sha256"
 cmp "$work/crew-built.net/Again.dll" "$work/crew-built.net/Program.dll"
 # What each version of the code is called. The probe compares it with a live process.
 pids=()
+dotnet "$work/compiler/oresnet.dll" print-runtime-code-v1 > "$work/runtime.code"
 for name in crew crew-built web web-v2; do
   dotnet "$work/compiler/oresnet.dll" print-actor-code-v1 "$work/source/$name/program.atto" > "$work/$name.code" & pids+=($!)
 done
