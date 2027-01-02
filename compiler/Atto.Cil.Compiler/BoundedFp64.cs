@@ -54,7 +54,7 @@ internal sealed partial class Parser
         void Need(string s) { if (!Eat(s)) throw Bad(); }
         string Binding()
         {
-            if (Peek is "if" or "then" or "else" or "fi" or "while" or "for" or "eq" or "neq" or "void")
+            if (Peek is "_" or "if" or "then" or "else" or "fi" or "while" or "for" or "eq" or "neq" or "void")
                 throw Bad("E_RESERVED");
             return Name();
         }

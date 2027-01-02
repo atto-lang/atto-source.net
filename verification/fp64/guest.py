@@ -98,5 +98,8 @@ with tempfile.TemporaryDirectory() as temp:
     ]:
         extra.write_text('pub fnc main(): int { val Array<float> a = [1.0]; ' + invalid + ' return 42; }')
         compile_case(extra, error)
+    for selector in ['_', 'a', 'if']:
+        extra.write_text(f'pub fnc probe(int {selector}): int {{ val Array<float> a = [1.0]; return 42; }}')
+        compile_case(extra, 'E_RESERVED')
     host()
-    print('FP64_NET_PASS JIT NativeAOT programs=142 rejections=16 extra=7 probes=18 calls=981 bounds=90')
+    print('FP64_NET_PASS JIT NativeAOT programs=142 rejections=16 extra=10 probes=18 calls=981 bounds=90')
