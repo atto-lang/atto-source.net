@@ -50,6 +50,14 @@ internal static class OwnedNominalBorrowReportTests
         RequireVerdict(Report(Item + "pub susp fnc main() -> int { let mut Item p = new Item(21); val view = borrow! mut p; " +
             "await process.sleep_async(1); return view.value; }").Single(), "reject", "E_LOAN_SUSPEND");
 
+        // Moved on one path and borrowing on the other: nothing waits here.
+        RequireVerdict(Report(Item + "pub fnc main() -> int { let mut Item p = new Item(21); let mut Item q = new Item(1); " +
+            "if p.value > 1 do set q <- p; else val Item r = take! q; fi return q.value; }").Single(), "reject", "E_MOVED");
+
+        // The loan ends at a wait in one arm, and the other arm only moved it.
+        RequireVerdict(Report(Item + "pub susp fnc main() -> int { let mut Item p = new Item(21); let mut Item q = new Item(1); " +
+            "if p.value > 1 do set q <- p; await process.sleep_async(1); else val Item r = take! q; return q.value; fi return 0; }").Single(), "reject", "E_MOVED");
+
         // The callee holds this loan while its caller is parked. A graph that
         // ends it before Suspend would let the verifier certify a hidden loan.
         JsonElement retained = Report(Item + "susp fnc later(borrow! Item x) -> int { await process.sleep_async(1); return x.value; }\n" +
