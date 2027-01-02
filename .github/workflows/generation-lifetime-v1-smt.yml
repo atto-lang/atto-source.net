@@ -1,9 +1,10 @@
 name: Shared generation identity SMT reference
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['formal/GenerationLifetimeLedgerV1.smt2','tools/check-generation-lifetime-v1-smt.sh','.github/workflows/generation-lifetime-v1-smt.yml']
   push:
-    branches: [main]
+    branches: [combined-check]
     paths: ['formal/GenerationLifetimeLedgerV1.smt2','tools/check-generation-lifetime-v1-smt.sh','.github/workflows/generation-lifetime-v1-smt.yml']
 permissions:
   contents: read

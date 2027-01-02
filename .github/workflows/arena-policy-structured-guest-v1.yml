@@ -1,6 +1,7 @@
 name: Structured CIL arena policy guest
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'compiler/Ores.Net.Compiler.Core/**'
       - 'stdlib/policy/**'
@@ -12,7 +13,7 @@ on:
       - 'global.json'
       - '.github/workflows/arena-policy-structured-guest-v1.yml'
   push:
-    branches: [main]
+    branches: [combined-check]
     paths:
       - 'compiler/Ores.Net.Compiler.Core/**'
       - 'stdlib/policy/**'

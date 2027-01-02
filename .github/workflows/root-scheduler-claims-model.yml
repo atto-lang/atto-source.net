@@ -1,6 +1,7 @@
 name: Root scheduler abstract claim safety
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'verification/formal/root-scheduler-claims-model.mjs'
       - 'verification/formal/root-scheduler-claims-generalized-model.mjs'

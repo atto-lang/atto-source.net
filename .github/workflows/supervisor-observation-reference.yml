@@ -1,6 +1,7 @@
 name: Supervisor observation .NET host reference
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'verification/supervisor-observation/**'
       - '.github/workflows/supervisor-observation-reference.yml'

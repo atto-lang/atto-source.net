@@ -53,9 +53,9 @@ public static partial class OresStructuredParser
             else
             {
                 NominalType message = ReadType();
-                bool Copyable(NominalType part) => part == Int || part == Bool || part.Enum &&
+                bool Copyable(NominalType part) => part == Int || part == Double || part == Bool || part.Enum &&
                     EnumOf(part).Variants.All(variant => variant.Fields.All(field => Copyable(field.Type)));
-                if (!Copyable(message)) throw Error("TYPE", "ActorTargets messages are int, bool or an enum of those");
+                if (!Copyable(message)) throw Error("TYPE", "ActorTargets messages are int, double, bool or an enum of those");
                 type = new NominalType(name, message);
             }
             Expect(">");

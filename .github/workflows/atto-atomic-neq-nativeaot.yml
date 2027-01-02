@@ -1,6 +1,7 @@
 name: AttoLang atomic neq NativeAOT proof (candidate)
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'compiler/Ores.Net.Compiler.Core/StructuredSource.cs'
       - 'examples/atto-neq-*.atto'

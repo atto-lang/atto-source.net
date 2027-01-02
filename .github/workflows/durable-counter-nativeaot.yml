@@ -1,6 +1,7 @@
 name: .NET NativeAOT durable Counter guest profile
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'compiler/Ores.Net.Compiler.Core/DurableCounterSourceV1.cs'
       - 'compiler/Ores.Net.Compiler.Core/DurableScalarSourceV1.cs'

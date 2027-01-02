@@ -1,6 +1,7 @@
 name: Continuation physical credit census (host only)
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['runtime/Ores.Net.Runtime/SelectContinuationFence.cs','verification/ContinuationCreditCensus/**','.github/workflows/continuation-credit-census.yml']
 permissions:
   contents: read

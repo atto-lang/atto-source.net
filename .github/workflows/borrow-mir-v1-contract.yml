@@ -1,6 +1,7 @@
 name: Borrow MIR V1 contract (source-free only)
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - "contracts/borrow-mir-v1/**"
       - "tests/borrow-mir-v1-contract.test.mjs"

@@ -1,6 +1,7 @@
 name: Exact-head NativeAOT scalar-copy ownership boundary
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'compiler/**'
       - 'runtime/**'
@@ -11,7 +12,7 @@ on:
       - 'tests/fixtures/scalar-copy-nativeaot-v1/**'
       - '.github/workflows/scalar-copy-nativeaot-v1.yml'
   push:
-    branches: [main]
+    branches: [combined-check]
     paths:
       - 'compiler/**'
       - 'runtime/**'

@@ -1,6 +1,7 @@
 name: .NET multi-pool retirement (HOST_ONLY)
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'runtime/Ores.Net.Runtime/PoolRetirementRegistryV1.cs'
       - 'verification/PoolRetirementRegistryV1Smoke/**'

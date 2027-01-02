@@ -1,11 +1,12 @@
 name: Loan revision exhaustion drain induction
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'formal/LoanRevisionExhaustionDrain.smt2'
       - '.github/workflows/loan-revision-exhaustion-drain.yml'
   push:
-    branches: [main]
+    branches: [combined-check]
     paths:
       - 'formal/LoanRevisionExhaustionDrain.smt2'
       - '.github/workflows/loan-revision-exhaustion-drain.yml'

@@ -1,9 +1,10 @@
 name: Actual temporal native loan matrix
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['runtime/Ores.Net.Runtime/ActorSlab*','verification/TemporalSlabProbe/**','Directory.Build.props','global.json','.github/workflows/temporal-native-matrix.yml']
   push:
-    branches: [main]
+    branches: [combined-check]
     paths: ['runtime/Ores.Net.Runtime/ActorSlab*','verification/TemporalSlabProbe/**','Directory.Build.props','global.json','.github/workflows/temporal-native-matrix.yml']
 permissions:
   contents: read

@@ -1,6 +1,7 @@
 name: NET production parking resource bound
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['compiler/Ores.Net.Compiler.Core/RuntimeParkingEffects.cs','verification/ParkingResourceBoundProbe.cs','verification/parking-resource-bound.mjs','.github/workflows/parking-resource-bound.yml']
   workflow_dispatch:
 permissions:

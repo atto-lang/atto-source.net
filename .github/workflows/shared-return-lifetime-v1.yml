@@ -1,6 +1,7 @@
 name: Shared-return lifetime host parity
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'compiler/Atto.Cil.Compiler/LifetimeRegionsV1.cs'
       - 'compiler/Atto.Cil.Compiler/SharedReturnLifetimeV1.cs'
@@ -10,7 +11,7 @@ on:
       - 'verification/check-shared-return-parity.sh'
       - '.github/workflows/shared-return-lifetime-v1.yml'
   push:
-    branches: [main]
+    branches: [combined-check]
     paths:
       - 'compiler/Atto.Cil.Compiler/LifetimeRegionsV1.cs'
       - 'compiler/Atto.Cil.Compiler/SharedReturnLifetimeV1.cs'

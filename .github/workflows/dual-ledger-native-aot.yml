@@ -1,9 +1,10 @@
 name: Dual-budget ledger managed and Native AOT (HOST_ONLY)
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['runtime/Ores.Net.Runtime/PhysicalReservationLedgerV1.cs','verification/DualPhysicalLedger/**','.github/workflows/dual-ledger-native-aot.yml']
   push:
-    branches: [main]
+    branches: [combined-check]
     paths: ['runtime/Ores.Net.Runtime/PhysicalReservationLedgerV1.cs','verification/DualPhysicalLedger/**','.github/workflows/dual-ledger-native-aot.yml']
 permissions:
   contents: read

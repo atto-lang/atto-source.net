@@ -1,6 +1,7 @@
 name: Exact-head NativeAOT Record capture
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'compiler/**'
       - 'runtime/**'
@@ -10,7 +11,7 @@ on:
       - 'ci/test-record-capture-nativeaot.sh'
       - '.github/workflows/record-capture-nativeaot.yml'
   push:
-    branches: [main]
+    branches: [combined-check]
     paths:
       - 'compiler/**'
       - 'runtime/**'

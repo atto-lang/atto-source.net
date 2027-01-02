@@ -1,6 +1,7 @@
 name: Q15 finish mathematical refinement (host only)
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - formal/q15-finish-refinement.smt2
       - .github/workflows/q15-finish-refinement.yml

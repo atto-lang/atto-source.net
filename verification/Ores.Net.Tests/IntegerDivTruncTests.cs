@@ -61,11 +61,13 @@ internal static class IntegerDivTruncTests
             Require(rejected, "accepted invalid call " + call);
         }
 
-        // int / int is a double. These lanes have none, so they refuse the operator.
+        // int / int is a double. The structured lane has none, so it refuses the operator.
         Refuses("structured", () => OresStructuredParser.Parse(Source("a / b", "84", "2")));
         Refuses("structured nested", () => OresStructuredParser.Parse(Source("1 + (a / b) * 2", "84", "2")));
         const string nominal = "pub fnc main() -> int { val a = 84; return ";
-        Refuses("nominal", () => OresStructuredParser.EmitOwnedNominalCSharp(nominal + "a / 2; }"));
+        try { OresStructuredParser.EmitOwnedNominalCSharp(nominal + "a / 2; }"); Require(false, "nominal lane made an int of a double"); }
+        catch (FormatException error) when (error.Message.Contains("Integer.div_trunc", StringComparison.Ordinal)) { }
+        Require(OresStructuredParser.EmitOwnedNominalCSharp(nominal + "a / 2 == 42.0 ? 42 : 0; }").Contains("(double)", StringComparison.Ordinal), "nominal lane divides to a double");
         Require(OresStructuredParser.EmitOwnedNominalCSharp(nominal + "Integer.div_trunc(a + 1, 2) - 42; }")
             .Contains(" / ", StringComparison.Ordinal), "nominal lane must divide");
         bool typed = false;

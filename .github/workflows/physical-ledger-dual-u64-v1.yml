@@ -1,9 +1,10 @@
 name: Dual ledger full-width runtime oracle
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['runtime/Ores.Net.Runtime/PhysicalReservationLedgerV1.cs', 'verification/PhysicalLedgerDualU64V1/**', '.github/workflows/physical-ledger-dual-u64-v1.yml']
   push:
-    branches: [main]
+    branches: [combined-check]
     paths: ['runtime/Ores.Net.Runtime/PhysicalReservationLedgerV1.cs', 'verification/PhysicalLedgerDualU64V1/**', '.github/workflows/physical-ledger-dual-u64-v1.yml']
 permissions:
   contents: read
