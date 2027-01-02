@@ -154,20 +154,18 @@ public sealed class SourceTaskHandle<T> : ISourceChildTask
                 SourceHttpEnvironment.TaskCancellation.Value = token;
                 SourceHttpEnvironment.TaskIdentity.Value = identity;
                 SourceConversations conversations = SourceHttpEnvironment.OpenConversations();
-                bool finished = false;
                 try
                 {
                     token.ThrowIfCancellationRequested();
                     T value = await operation();
                     token.ThrowIfCancellationRequested();
-                    finished = true;
                     return value;
                 }
                 catch (Exception failure) when (SourceMailActorRef.NotePanic(failure)) { throw; }
                 finally
                 {
                     actor?.RemoveTask();
-                    if (!finished) conversations.Stop();
+                    conversations.Stop();
                     try { if (retire is not null) await retire(identity); }
                     finally
                     {
