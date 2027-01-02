@@ -90,7 +90,7 @@ internal static class OwnedNominalErrorClassTests
         Reject("try { return one(); } catch (Error e) { return e.status; }", "TYPE");
         Reject("try { return one(); } catch (Error e) { let Error a = take! e; return e.message.length; }", "MOVED");
         // What one clause consumes is gone after the statement.
-        Reject("let Array<int> a = new Array<int>(); let int n = 0; try { n = one(); } catch (Status e) { n = keep(take! a); } catch { n = 1; } return a.size;", "MOVED");
+        Reject("let Array<int> a = new Array<int>(); let int n = 0; try { set n <- one(); } catch (Status e) { set n <- keep(take! a); } catch { set n <- 1; } return a.size;", "MOVED");
         RejectSource("define class Twice extends Error as end define class Twice as end " + Entry("return 0;"), "DUPLICATE");
 
         // T: Eq is checked at each use.

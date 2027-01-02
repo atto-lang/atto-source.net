@@ -7,8 +7,8 @@ pub fnc main():int {
   let Option<int> last = None;
   let int index = 0;
   while index < 2 {
-    last = values.get_copy(index);
-    index = index + 1;
+    set last <- values.get_copy(index);
+    set index <- index + 1;
   }
   if last.is_some() {
     return last.unwrap_or(0);

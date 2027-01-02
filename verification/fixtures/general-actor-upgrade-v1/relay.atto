@@ -12,7 +12,7 @@ define actor Log as
   receive(ActorMail<String> mail): void { stdio.println(mail.value); }
 end
 define actor Back as
-  let int jobs = 0;
+  state { let int jobs = 0; }
   receive(ActorMail<Job> mail): void using state.read, state.write {
     self.handle_state(critical-write |s| -> { set s.jobs <- s.jobs + 1; });
     val jobs = self.handle_state(critical-read |s| -> s.jobs);
@@ -21,10 +21,7 @@ define actor Back as
   }
 end
 define actor Front as
-  val ActorRef<Back> back;
-  val ActorRef<Log> log;
-  let int notes = 0;
-  let Color color = Color.Red;
+  state { val ActorRef<Back> back; val ActorRef<Log> log; let int notes = 0; let Color color = Color.Red; }
   init(ActorRef<Back> back, ActorRef<Log> log): void using state.write {
     self.handle_state(critical-write |s| -> { set s.back <- back; set s.log <- log; });
   }

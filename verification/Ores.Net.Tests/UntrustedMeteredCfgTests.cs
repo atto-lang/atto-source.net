@@ -83,8 +83,8 @@ internal static class UntrustedMeteredCfgTests
                 Check(Loop(iterations), FileAt("loop-" + iterations),
                     expected: iterations, mustTrap: false);
             Check("fnc main():int{let int i=0;let int total=0;" +
-                "while i<3{let int j=0;while j<3{total=total+1;j=j+1;}" +
-                "i=i+1;}return total;}", FileAt("nested-loops"),
+                "while i<3{let int j=0;while j<3{set total <- total+1;set j <- j+1;}" +
+                "set i <- i+1;}return total;}", FileAt("nested-loops"),
                 expected: 9, mustTrap: false);
             Check(Loop(100_000), FileAt("exhausted"),
                 expected: null, mustTrap: true);

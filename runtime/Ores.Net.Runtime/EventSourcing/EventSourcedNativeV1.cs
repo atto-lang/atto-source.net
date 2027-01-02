@@ -113,6 +113,10 @@ internal static unsafe partial class EventSourcedNativeV1
 
     [LibraryImport(Library, EntryPoint = Prefix + "store_open_v1")]
     internal static partial Store OpenStore(Bytes path, Bytes tenant, byte* error);
+    [LibraryImport(Library, EntryPoint = Prefix + "store_open_nodes_v1")]
+    internal static partial Store OpenNodes(Bytes directory, byte* error);
+    [LibraryImport(Library, EntryPoint = Prefix + "store_renew_v1")]
+    internal static partial void Renew(Store store);
     [LibraryImport(Library, EntryPoint = Prefix + "store_close_v1")]
     private static partial void CloseStore(nint store);
     [LibraryImport(Library, EntryPoint = Prefix + "actor_new_v1")]

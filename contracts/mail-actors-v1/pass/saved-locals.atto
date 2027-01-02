@@ -20,7 +20,7 @@ susp fnc nested(int n, String tag): int {
   return first + second;
 }
 define actor Worker receives int as
-  val ActorRef<Printer> printer;
+  state { val ActorRef<Printer> printer; }
   init(ActorRef<Printer> printer): void using state.write {
     self.handle_state(critical-write |s| -> { set s.printer <- printer; });
   }
@@ -35,7 +35,7 @@ define actor Worker receives int as
     let int total = 0;
     for (let i = 0; i < 5; i++) {
       await process.sleep_async(1);
-      total = total + i * n;
+      set total <- total + i * n;
     }
     val int sum = n + await nested(n, words) + n;
     val String shown = match note over

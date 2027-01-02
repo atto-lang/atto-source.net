@@ -279,7 +279,7 @@ internal static class OptionI64CompilerTests
             42, "int? readonly Option local (Some)");
         Check("fnc main():int{val int? value=None;return value.unwrap_or(42);}",
             42, "int? readonly Option local (None)");
-        Check("fnc main():int{let int? value=None;value=Some(42);return value.unwrap_or(0);}",
+        Check("fnc main():int{let int? value=None;set value <- Some(42);return value.unwrap_or(0);}",
             42, "int? mutable Option local pair assignment");
         Check("fnc main():int{if None eq None{return 42;}return 0;}",
             42, "None equals None");
@@ -295,7 +295,7 @@ internal static class OptionI64CompilerTests
             42, "minimum signed i64 equality");
         Check("fnc main():int{if Some(9223372036854775807) neq Some(-9223372036854775808){return 42;}return 0;}",
             42, "full i64 comparison without floating conversion");
-        Check("fnc main():int{let Option<int> a=None;a=Some(0);if a eq None{return 0;}if a eq Some(0){return 42;}return 0;}",
+        Check("fnc main():int{let Option<int> a=None;set a <- Some(0);if a eq None{return 0;}if a eq Some(0){return 42;}return 0;}",
             42, "mutable Option full-tag equality after reassignment");
         Check("fnc main():int{if None.is_none(){return 42;}return 0;}",
             42, "None.is_none true");
@@ -303,7 +303,7 @@ internal static class OptionI64CompilerTests
             42, "Some(0).is_none false independent of zero payload");
         Check("fnc main():int{val Option<int> x=None;if x.is_none(){return 42;}return 0;}",
             42, "named Option local .is_none()");
-        Check("fnc main():int{let Option<int> x=None;x=Some(0);if x.is_none(){return 0;}return 42;}",
+        Check("fnc main():int{let Option<int> x=None;set x <- Some(0);if x.is_none(){return 0;}return 42;}",
             42, "mutable Option full tag replacement .is_none()");
 
         Check("fnc main():int{if Some(0).is_some(){return 42;}return 0;}",
@@ -316,13 +316,13 @@ internal static class OptionI64CompilerTests
             long.MaxValue, "maximum i64 payload preserved");
         Check("fnc main():int{return None.unwrap_or(-9223372036854775808);}",
             long.MinValue, "minimum i64 fallback preserved");
-        Check("fnc main():int{let Option<int> x=None;x=Some(42);return x.unwrap_or(0);}",
+        Check("fnc main():int{let Option<int> x=None;set x <- Some(42);return x.unwrap_or(0);}",
             42, "mutable Option variable, complete tag/payload replacement");
-        Check("fnc main():int{let Option<int> x=None;if true{x=Some(42);}else{x=Some(0);}return x.unwrap_or(0);}",
+        Check("fnc main():int{let Option<int> x=None;if true{set x <- Some(42);}else{set x <- Some(0);}return x.unwrap_or(0);}",
             42, "both-branch Option pair join");
-        Check("fnc main():int{let Option<int> x=Some(42);if false{x=None;}return x.unwrap_or(0);}",
+        Check("fnc main():int{let Option<int> x=Some(42);if false{set x <- None;}return x.unwrap_or(0);}",
             42, "one-branch Option pair join");
-        Check("fnc main():int{let Option<int> x=None;let int n=0;while n<2{x=Some(21);n=n+1;}return x.unwrap_or(0)+21;}",
+        Check("fnc main():int{let Option<int> x=None;let int n=0;while n<2{set x <- Some(21);set n <- n+1;}return x.unwrap_or(0)+21;}",
             42, "loop-carried Option pair with two scalar phi values");
         CheckModuleHelper("fnc answer():int{val Option<int> x=Some(42);return x.unwrap_or(0);}fnc main():int{return answer();}",
             42, "Option local inside statically linked helper");
@@ -374,7 +374,7 @@ internal static class OptionI64CompilerTests
             ("no implicit scalar return as int?", "fnc get():int?{return 42;}fnc main():int{return 42;}"),
             ("no bare scalar omission", "fnc get(int x?):int{return x;}fnc main():int{return 42;}"),
             ("no unlowered parameter default", "fnc get(int x?=42):int{return x;}fnc main():int{return 42;}"),
-            ("no tagged/untagged assignment", "fnc main():int{let Option<int> x=None;x=42;return 0;}"),
+            ("no tagged/untagged assignment", "fnc main():int{let Option<int> x=None;set x <- 42;return 0;}"),
             ("no wrong fallback", "fnc main():int{return Some(42).unwrap_or(false);}"),
             ("no unknown Option method", "fnc main():int{return None.flatten();}"),
             ("is_none rejects arguments", "fnc main():int{if None.is_none(42){return 1;}return 0;}"),
