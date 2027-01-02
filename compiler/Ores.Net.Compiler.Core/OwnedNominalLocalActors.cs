@@ -393,10 +393,18 @@ public static partial class OresStructuredParser
                 if (!actor.Contracts.TryGetValue(request.Type, out NominalType? reply))
                     throw Error("ACTOR", "request does not match the actor's declared receive protocol");
                 request = CheckArgument(request, request.Type, ParameterMode.ImplicitTake);
+                string deadline = "";
+                if (member == "ask" && Take(","))
+                {
+                    Expect("timeout_ms"); Expect(":");
+                    Value timeout = Expression();
+                    RequireType(timeout, Int);
+                    deadline = ", " + timeout.Code;
+                }
                 Expect(")");
                 var result = new NominalType("Result", reply, RequestErrorType);
                 return new Value(new NominalType("Future", result), Access.Owned,
-                    FutureExpression(result, $"GuestLocalActors.Request<{TypeCode(request.Type)}, {TypeCode(reply)}>({receiver.Code}, {request.Code})"), Writable: true);
+                    FutureExpression(result, $"GuestLocalActors.Request<{TypeCode(request.Type)}, {TypeCode(reply)}>({receiver.Code}, {request.Code}{deadline})"), Writable: true);
             }
             if (receiver.Type == RequestErrorType)
                 return member switch
@@ -747,9 +755,9 @@ public static partial class OresStructuredParser
 
                 internal static class GuestLocalActors
                 {
-                    internal static async Task<GuestResult<R, SourceRequestError>> Request<Q, R>(SourceLocalActorRef actor, Q request)
+                    internal static async Task<GuestResult<R, SourceRequestError>> Request<Q, R>(SourceLocalActorRef actor, Q request, long? timeoutMs = null)
                     {
-                        var outcome = await actor.Request<Q, R>(request, SourceHttpEnvironment.CurrentSourceCancellation());
+                        var outcome = await actor.Request<Q, R>(request, SourceHttpEnvironment.CurrentSourceCancellation(), timeoutMs);
                         return outcome.Error is { } error ? GuestResult<R, SourceRequestError>.Err(error) : GuestResult<R, SourceRequestError>.Ok(outcome.Value);
                     }
                     internal static GuestResult<bool, SourceRequestError> Respond<T>(SourceLocalActorMail mail, T value)
