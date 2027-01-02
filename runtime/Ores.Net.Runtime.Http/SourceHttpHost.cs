@@ -1163,19 +1163,37 @@ public sealed class SourceHttpListener : IAsyncDisposable
         finally { Volatile.Write(ref _serving, 0); }
     }
 
-    public async Task ShutdownAsync(long milliseconds)
+    public Task ShutdownAsync(long milliseconds)
     {
-        if (milliseconds < 0) throw new ArgumentOutOfRangeException(nameof(milliseconds));
-        await DisposeAsync();
+        // Reject deadlines the monotonic timer cannot represent before
+        // sealing the listener. Leave room for conversion to timer ticks.
+        long seconds = (long.MaxValue - System.Diagnostics.Stopwatch.GetTimestamp()) /
+            System.Diagnostics.Stopwatch.Frequency;
+        if (milliseconds < 0 || milliseconds > TimeSpan.MaxValue.Ticks / TimeSpan.TicksPerMillisecond ||
+            milliseconds / 1000 >= seconds - 1)
+            return Task.FromException(new ArgumentOutOfRangeException(nameof(milliseconds)));
+        lock (_accepted)
+        {
+            SealAdmission();
+            return _server!.ShutdownAsync(milliseconds);
+        }
     }
 
-    public async ValueTask DisposeAsync()
+    public ValueTask DisposeAsync()
+    {
+        lock (_accepted)
+        {
+            SealAdmission();
+            return _server!.DisposeAsync();
+        }
+    }
+
+    private void SealAdmission()
     {
         if (Interlocked.Exchange(ref _closed, 1) != 0) return;
         _accepted.Writer.TryComplete();
         while (_accepted.Reader.TryRead(out SourceHttpExchange? exchange))
             exchange.Reject(503);
-        if (_server is not null) await _server.DisposeAsync();
     }
 }
 

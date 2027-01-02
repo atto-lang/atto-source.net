@@ -8,6 +8,7 @@ using Ores.Net.Runtime.Http;
 if (await SourceHttpRegressionProbe.TryRunChildAsync(args)) return;
 if (await SourceHttpProxyProbe.TryRunChildAsync(args)) return;
 if (args is ["proxy"]) { await SourceHttpProxyProbe.RunAsync(); return; }
+if (args is ["shutdown-grace"]) { await SourceHttpShutdownProbe.Run(); return; }
 
 static void Require(bool value, string label)
 { if (!value) throw new Exception("HTTP probe failed: " + label); }
@@ -30,6 +31,7 @@ await SourceHeaderValidationProbe.Run();
 await SourceHttpMemberReturnProbe.Run();
 await SourceHttpReadRelayProbe.Run();
 await SourceAdmissionPressureProbe.Run();
+await SourceHttpShutdownProbe.Run();
 
 using var reactor = new SocketReadinessReactor(256);
 using var actors = new ActorRuntime(new ActorRuntimeOptions
@@ -540,7 +542,8 @@ await SourceHttpEnvironment.RunAsync(async () =>
         SourceHttpExchange request = await listener.AcceptAsync().WaitAsync(TimeSpan.FromSeconds(5));
         handler.Dispatch(request);
         await enteredReceive.Task.WaitAsync(TimeSpan.FromSeconds(5));
-        Task stopping = listener.ShutdownAsync(1000);
+        // Force cancellation while registration is held behind its barrier.
+        Task stopping = listener.ShutdownAsync(0);
         registerAwait.Set();
         await stopping.WaitAsync(TimeSpan.FromSeconds(5));
         try
@@ -590,7 +593,8 @@ await SourceHttpEnvironment.RunAsync(async () =>
         await stagedCooperation.Task.WaitAsync(TimeSpan.FromSeconds(5));
         Require(Volatile.Read(ref cooperationResumptions) == 0,
             "cooperative segment cannot resume before owning physical turn exits");
-        Task stopping = listener.ShutdownAsync(1000);
+        // Revoke the staged token before the actor is allowed to commit.
+        Task stopping = listener.ShutdownAsync(0);
         releaseCooperation.Set();
         await stopping.WaitAsync(TimeSpan.FromSeconds(5));
         try
