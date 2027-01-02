@@ -48,7 +48,7 @@ reject() {
 }
 reject duplicate E_DUP_LOCAL 'const x = 1; const x = 42; return x;'
 reject implicit_duplicate E_DUP_LOCAL 'int x = 1; const int x = 42; return x;'
-reject rebind E_PARSE 'const x = 1; set x = 42; return x;'
+reject rebind E_PARSE 'const x = 1; set x <- 42; return x;'
 reject bare_rebind E_PARSE 'int x = 1; x = 42; return x;'
 reject self_init E_SYMBOL 'const x = x; return x;'
 reject type_mismatch E_TYPE 'const int x = 1 eq 1; return x;'

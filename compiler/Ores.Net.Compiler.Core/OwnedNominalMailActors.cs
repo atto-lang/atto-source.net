@@ -262,7 +262,7 @@ public static partial class OresStructuredParser
             if (!array && (type.Array || type.Inverted))
                 throw Error("STATE", "an array in actor state holds int, double, bool, String or a plain enum, or is an InvertedArray of such fields");
             if (!array && !MailStateType(type))
-                throw Error("STATE", "actor state supports int, double, bool, String, enum, ActorRef, ActorTargets, Array and InvertedArray fields in this version");
+                throw Error("STATE", "actor state supports int, double, bool, String, enum, ActorRef, an Option of these, ActorTargets, Array and InvertedArray fields in this version");
             if (type.Targets && mutable) throw Error("STATE", "an ActorTargets field is val");
             string field = Name();
             string initial;
@@ -275,6 +275,7 @@ public static partial class OresStructuredParser
             Expect(";");
             if (state.Fields.Any(existing => existing.Name == field)) throw Error("DUPLICATE", "state field " + field);
             state.Fields.Add(new Field(field, type, true, mutable, array && mutable, initial));
+            storesOptions |= type.Option;
             if (type.Inverted) stateStores.Add(type.Argument!.Name);
             else stateArrays |= array;
         }
@@ -309,6 +310,35 @@ public static partial class OresStructuredParser
             if (actor.Durable) throw Error("ACTOR", "E_PERSISTENCE_IO: spawn has no storage for the durable actor " + QualifiedName(actor.Key, actor.Unit) + "; the host runs it, one actor per key");
         }
 
+        private readonly Dictionary<string, int> declaredMailboxes = new(StringComparer.Ordinal);
+
+        private void ReadMailbox(string key)
+        {
+            Expect("{");
+            int capacity = 0;
+            bool reject = false;
+            while (!Take("}"))
+            {
+                if (capacity == 0 && Take("capacity"))
+                {
+                    Expect(":");
+                    if (!int.TryParse(Current.Text, System.Globalization.NumberStyles.None,
+                            System.Globalization.CultureInfo.InvariantCulture, out capacity) || capacity is < 1 or > 1024)
+                        throw Error("ACTOR", "E_MAILBOX: expected capacity 1..1024");
+                    index++;
+                }
+                else if (!reject && Take("overflow"))
+                {
+                    Expect(":"); Expect("#"); Expect("reject");
+                    reject = true;
+                }
+                else throw Error("ACTOR", "E_MAILBOX: duplicate or unknown mailbox option");
+                if (!Take(",")) { Expect("}"); break; }
+            }
+            if (!reject || capacity == 0 || !declaredMailboxes.TryAdd(key, capacity))
+                throw Error("ACTOR", "E_MAILBOX: expected one mailbox with capacity and overflow");
+        }
+
         private void ReadMailActor(bool isPublic)
         {
             bool durable = TakeDurable();
@@ -327,6 +357,7 @@ public static partial class OresStructuredParser
             {
                 if (Current.Text is "let" or "val" or "var")
                     throw Error("ACTOR", "E_ACTOR_FIELD: an actor keeps its fields in a state block: state { let int count = 0; }");
+                else if (Take("mailbox")) ReadMailbox(key);
                 else if (AtMigration) ReadMailMigration(key);
                 else if (Take("state"))
                 {
@@ -431,8 +462,14 @@ public static partial class OresStructuredParser
             spawnArguments = true;
             string args = Arguments(actor.Init?.Parameters ?? []);
             var options = ReadSpawnOptions(stage: false);
-            if (options.Explicit || options.MailboxCapacity != 0)
-                args += (args.Length == 0 ? "" : ", ") + $"supervised: {(options.Explicit ? "true" : "false")}, mailboxCapacity: {options.MailboxCapacity}";
+            int capacity = options.MailboxCapacity;
+            if (declaredMailboxes.TryGetValue(actor.Key, out int limit))
+            {
+                if (capacity > limit) throw Error("ACTOR", "E_MAILBOX: spawn cannot widen mailbox capacity");
+                if (capacity == 0) capacity = limit;
+            }
+            if (options.Explicit || capacity != 0)
+                args += (args.Length == 0 ? "" : ", ") + $"supervised: {(options.Explicit ? "true" : "false")}, mailboxCapacity: {capacity}";
             NominalType reference = LocalActorReference(actor.Key);
             string code = $"NominalProgram.{SpawnIdentifier(actor.Key)}({args})";
             // spawn returns at once; await spawn also waits for the start hook.
@@ -450,7 +487,7 @@ public static partial class OresStructuredParser
                 return new Value(new NominalType("Future", Void), Access.Owned,
                     receiver.Code + (member == "get_ready" ? ".GetReady()" : ".GetDone()"));
             }
-            if (member != "send")
+            if (member is not ("send" or "try_send" or "try_send_result"))
                 throw Error(actor.State?.Fields.Any(field => field.Name == member) == true ? "PRIVATE" : "ACTOR",
                     "actor state and methods are not reachable through a reference: " + member);
             if (inStateGuard) throw Error("EFFECT", "actor send cannot run under a state guard");
@@ -612,6 +649,11 @@ public static partial class OresStructuredParser
                     Line(1, $"internal {TypeCode(fieldType)} {FieldIdentifier(state.Fields[at].Name)} {{ get => ({TypeCode(fieldType)})ReadArray({at}); set => WriteArray({at}, value); }}");
                     continue;
                 }
+                if (fieldType.Option)
+                {
+                    Line(1, $"internal {TypeCode(fieldType)} {FieldIdentifier(state.Fields[at].Name)} {{ get => {DecodeOption(fieldType, $"ReadText({at})")}; set => WriteText({at}, {EncodeOption(fieldType, "value")}); }}");
+                    continue;
+                }
                 if (fieldType == Double)
                 {
                     Line(1, $"internal double {FieldIdentifier(state.Fields[at].Name)} {{ get => {DoubleOfBits($"ReadInt({at})")}; set => WriteInt({at}, {DoubleBits("value")}); }}");
@@ -624,7 +666,7 @@ public static partial class OresStructuredParser
             Line(0, "}");
         }
 
-        private bool StoredAsText(NominalType type) => type == Text || type.Targets || type.Enum && !EnumOf(type).Plain;
+        private bool StoredAsText(NominalType type) => type == Text || type.Targets || type.Option || type.Enum && !EnumOf(type).Plain;
 
         private static string FactoryIdentifier(string key) => "Factory_" + key;
         private static string ReserveIdentifier(string key) => "Reserve_" + key;

@@ -263,6 +263,18 @@ The table `durable_inbox_times` notes which message was the newest at each searc
 that is older than this rule is therefore cleaned 7 days after its first note. Owners that
 share a file should use the same time: the shortest one counts for all.
 
+## Watching it
+
+`table.Report(20)` says how the table is doing: how many keys are in memory, which keys stopped
+and why (here the first 20), how many messages wait to run and how many outputs to be delivered,
+what each node did, how long the saves take, and why old ids could not be removed, if so. It
+counts in the store, so ask every few seconds and not for every message.
+
+`OpenMetrics()` gives the numbers as text that Prometheus and others read. The host serves it, as
+`application/openmetrics-text; version=1.0.0; charset=utf-8`. The names are those of Java, and
+[its table of what to watch](https://github.com/atto-lang/atto-source.java/blob/main/docs/runtime/DURABLE_KEYED_ACTORS_V1.md#watching-it)
+applies. Names and reasons of keys are not in the text, as they can be private.
+
 ## Limits
 
 - An `int` message has no other type than `int`. If the next version gives it another
