@@ -24,7 +24,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           repository: atto-lang/atto-common-source
-          ref: 4b94af8aa8106ef1ab2eb171e44989b7f069f165
+          ref: b7219fc0838668ec4f7f35c151669ac1d2160969
           path: _common
           persist-credentials: false
       - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9

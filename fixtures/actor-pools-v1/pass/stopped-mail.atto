@@ -5,6 +5,7 @@
 // says: Plain is done
 // says: Own is done
 // says: Late is done
+// says: 2 messages were not handled, because the program was stopped
 // never: woke
 // never: waiting 2
 // never: main went on

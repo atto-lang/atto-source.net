@@ -957,6 +957,10 @@ public sealed class SourceHttpEnvironment
             }
             await Task.WhenAll(actors.Select(actor => actor.Done).Concat(stages.Select(stage => stage.GetDone()))
                 .Concat(mailActors.Select(actor => actor.Done)));
+            int dropped = mailActors.Sum(actor => actor.Unhandled);
+            if (dropped != 0)
+                ReportLine(dropped + (dropped == 1 ? " message was" : " messages were") + " not handled, because " +
+                    (_mainFailed ? "main failed" : "the program was stopped"));
         }
         finally
         {

@@ -672,9 +672,18 @@ public sealed class SourceMailActorRef
         }
     }
 
+    /// <summary>How many messages it dropped because the program had failed or
+    /// was told to stop. Final once the actor is done.</summary>
+    internal int Unhandled { get { lock (_gate) return _unhandled; } }
+    private int _unhandled;
+
     private void Drop(object payload)
     {
-        lock (_gate) LeaveQueueLocked(TokenOf(payload), payload);
+        lock (_gate)
+        {
+            LeaveQueueLocked(TokenOf(payload), payload);
+            if (_interrupted) ++_unhandled;
+        }
         (payload as SourceQueuedMessage)?.Free();
         Settle(1);
     }
@@ -1317,6 +1326,7 @@ public sealed class SourceMailActorRef
         {
             if (_ended) return;
             _ended = _stopping = true;
+            if (_interrupted) _unhandled += _queued;
             _boundary?.Over(_failure is not null);
             abandoned = _outstanding;
             _outstanding = _queued = _queuedInts = _queuedBools = 0;
@@ -1350,6 +1360,7 @@ public sealed class SourceMailActorRef
         int abandoned;
         lock (_gate)
         {
+            if (_interrupted) _unhandled += _queued;
             abandoned = _outstanding;
             _outstanding = _queued = _queuedInts = _queuedBools = 0;
             if (!_ended)
