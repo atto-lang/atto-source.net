@@ -20,7 +20,9 @@ and sends with what they reach. Nothing is compiled, and every other command wor
 - A function lists in `gaps` what its records leave out, and is then `partial`. Of a generic
   declaration, one instance is listed under the written name. One that is never used has a
   signature and no body, because nothing checked it.
-- A guard is at the first token of its condition, and a statement at its first token.
+- A condition is at its outermost operator, at the parenthesis around all of it, or at the dot of a
+  call. A statement is at its first token, and a call of a member at its dot. The coverage map has
+  the same places.
 
 `verification/fixtures/nominal-index-v1` holds two programs with the facts of
 atto-source.cranelift. `OwnedNominalIndexTests` checks that this compiler lists the same records
