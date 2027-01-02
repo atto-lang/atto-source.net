@@ -111,7 +111,8 @@ public static partial class OresStructuredParser
             foreach (var field in declared.Variants.SelectMany(variant => variant.Fields).ToArray())
             {
                 ValidateType(field.Type);
-                if (!EnumOwns(field.Type)) throw Error("TYPE", "enum fields are int, bool, String, an enum, an object, an interface, an Array, an Option, a Result or the ActorRef of a general actor");
+                if (protocolParts.Count != 0 && HoldsHandle(field.Type)) throw ProtocolError("HANDLE", "an enum cannot keep a handle");
+                if (!EnumOwns(field.Type)) throw Error("TYPE", "enum fields are int, double, bool, String, an enum, an object, an interface, an Array, an Option, a Result or the ActorRef of a general actor");
             }
             SwitchScope(outerScope, outerIndex);
             typeArguments = outerArguments;
@@ -338,7 +339,7 @@ public static partial class OresStructuredParser
                     else type = ReadSingleType();
                     // Whether an enum may own an object is checked once the classes are read.
                     if (type.Copy && !type.Scalar && !type.Enum && !IsMailActorReference(type) || type.Void)
-                        throw Error("TYPE", "enum fields are int, bool, String, an enum, an object, an interface, an Array, an Option, a Result or the ActorRef of a general actor");
+                        throw Error("TYPE", "enum fields are int, double, bool, String, an enum, an object, an interface, an Array, an Option, a Result or the ActorRef of a general actor");
                     if (++fieldCount > MaximumEnumFields) throw Error("LIMIT", "enum fields");
                     return type;
                 }
@@ -455,6 +456,7 @@ public static partial class OresStructuredParser
                 if (SavesActorFrames && declared.Plain) Line(1, $"public static {type} FromTag(long tag) => new(tag);");
                 foreach (var field in fields)
                     Line(1, $"internal {TypeCode(field.Type)} {field.Code} {{ get; init; }}{(field.Type == Text ? " = \"\";" : field.Type.ActorReference ? " = null!;" : "")}");
+                if (fields.Any(field => field.Type == Double)) EmitDoubleEquality(type, fields.Select(field => (field.Code, field.Type)));
                 if (!declared.Plain)
                 {
                     Line(1, "internal void Write(StringBuilder cells)");
@@ -588,6 +590,7 @@ public static partial class OresStructuredParser
 
         private string WriteCell(NominalType type, string code) =>
             type.Void ? "" :
+            type == Double ? $"GuestCells.Write(cells, {DoubleBits(code)});" :
             type == ErrorValue ? $"GuestCells.Write(cells, {code}.Parts());" :
             type == SendAckType ? $"GuestCells.Write(cells, {code}.Sequence);" :
             CodedError(type) ? $"GuestCells.Write(cells, {code}.Code); GuestCells.Write(cells, {code}.Message);" :
@@ -599,6 +602,7 @@ public static partial class OresStructuredParser
 
         private string ReadCell(NominalType type) =>
             type.Void ? "default" :
+            type == Double ? DoubleOfBits("GuestCells.ReadInt(ref cells)") :
             type == ErrorValue ? "Ores.Net.Runtime.GuestError.OfParts(GuestCells.ReadTexts(ref cells))" :
             type == SendAckType ? "new SourceSendAck(GuestCells.ReadInt(ref cells))" :
             CodedError(type) ? $"new {TypeCode(type)}(GuestCells.ReadInt(ref cells), GuestCells.ReadText(ref cells))" :
@@ -910,8 +914,7 @@ public static partial class OresStructuredParser
             Expect("then");
             conditionalDepth++;
             var before = LiveBindings();
-            if (returned) returnedAt = index;
-            Value yes = Expression(expected: result);
+            Value yes = ConditionalArm(result, returned);
             var after = LiveBindings();
             Restore(before);
             Value no;
@@ -919,8 +922,7 @@ public static partial class OresStructuredParser
             else
             {
                 if (!Take("else")) throw Error("TYPE", "an if value needs an else part");
-                if (returned) returnedAt = index;
-                no = Expression(expected: result ?? yes.Type);
+                no = ConditionalArm(result ?? yes.Type, returned);
                 Expect("fi");
             }
             conditionalDepth--;
@@ -932,6 +934,46 @@ public static partial class OresStructuredParser
             string shared = yes.Type is { Future: true, Argument.Void: true } ? $"({TypeCode(yes.Type)})" : "";
             return new Value(yes.Type, yes.Type.Owned ? Access.Owned : Access.Value, $"({(negated ? "!" : "")}({test.Code}) ? {shared}{yes.Code} : {shared}{no.Code})",
                 Writable: yes.Type.Owned && !yes.Type.Shared);
+        }
+
+        // An arm holds immutable bindings and expressions, separated by `;` or `,`. Its last
+        // expression is the value, and a `;` after that changes nothing (atto-spec chapter 27).
+        private Value ConditionalArm(NominalType? expected, bool returned)
+        {
+            scopes.Add(new Dictionary<string, Binding>(StringComparer.Ordinal));
+            var before = new StringBuilder();
+            int open = 0;
+            void Bound(string value, string pattern)
+            {
+                before.Append(CultureInfo.InvariantCulture, $"({value} is var {pattern} ? ");
+                open++;
+            }
+            while (true)
+            {
+                if (Current.Text is "const" or "val")
+                {
+                    var (type, local, code) = LocalParts();
+                    Bound($"(({type})({code}))", local);
+                    continue;
+                }
+                if (returned) returnedAt = index;
+                Value value = Expression(expected: expected);
+                bool comma = Take(",");
+                if (!comma) Take(";");
+                if (Current.Text is "elif" or "else" or "fi")
+                {
+                    if (comma) throw Error("TYPE", "a value must follow the comma in this if arm");
+                    RequireUsed(scopes[^1].Values);
+                    LeaveScope();
+                    return open == 0 ? value : value with
+                    {
+                        Code = before + value.Code + string.Concat(Enumerable.Repeat($" : {UnreachedArm})", open)),
+                    };
+                }
+                if (value.Type.Void || MustUse(value.Type) is not null)
+                    throw Error("TYPE", "only a plain value can be discarded in an if value; use `do if` for effects");
+                Bound($"({value.Code})", "_");
+            }
         }
 
         private void SetInitialized(HashSet<string> fields)

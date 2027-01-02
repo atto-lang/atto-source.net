@@ -30,11 +30,21 @@ start() { build "$@" & pids+=($!); if ((${#pids[@]} % 4 == 0)); then wait "${pid
 label='let String label = "v1";'
 start store1 store-v1
 start store2 store-v2
+# A store whose slow receive has a cleanup and a task with one. The cleanup changes the
+# state, and waits if the receive was to take very long.
+careful=('s/^        stdio\.println("v1 waits");/        susp defer {\n          stdio.println("v1 closing");\n          self.handle_state(critical-write |s| -> { set s.count <- s.count + 1000; });\n          if ms > 5000 do await process.sleep_async(2000); fi\n          stdio.println("v1 closed");\n        };\n        val helper = task<int> {\n          defer stdio.println("v1 helper closed");\n          await process.sleep_async(ms);\n          return 1;\n        };\n&/'
+  's/^        await process\.sleep_async(ms);/&\n        val helped = await helper;/'
+  's/^      on Show -> { }/&\n      on FailSlowly -> {\n        susp defer {\n          stdio.println("v1 failing");\n          await process.sleep_async(600);\n          stdio.println("v1 failed");\n        };\n        throw! new Error("asked to fail");\n      }/'
+  's/Fail, Show,/Fail, FailSlowly, Show,/'
+  's/^    elif text eq "fail"/    elif text eq "longer" do store.send(Step.Slow { ms: 6000 });\n    elif text eq "slow fail" do store.send(Step.FailSlowly);\n&/')
+start careful store-v1 "${careful[@]}"
+start careful-panics store-v1 "${careful[@]}" 's/^          stdio\.println("v1 closed");/          panic! new Error("cleanup fails");/'
+start slow-start store-v1 's/^  on_start(): void { stdio\.println("on_start v1"); }/  susp on_start(): void {\n    stdio.println("on_start v1");\n    await process.sleep_async(1000);\n    stdio.println("v1 started");\n  }/'
 start relay1 relay 's/VERSION/v1/'
 start relay2 relay 's/VERSION/v2/'
 start counter counter
 start counter-more counter "s/$label/let int extra = 40; &/" 's/println("one " + label + " " + to_string(count))/println("one " + label + " " + to_string(count) + " " + to_string(self.handle_state(critical-write |s| -> { set s.extra <- s.extra + 1; return s.extra; })))/'
-waits='s/  receive(ActorMail/  susp receive(ActorMail/; s/define actor/define serial actor/; s/val by = mail.value;/& await process.sleep_async(100);/'
+waits='s/  receive(ActorMail/  susp receive(ActorMail/; s/define actor/define serial actor/; s/val by = mail.value;/& await process.sleep_async(500);/'
 start numbers counter "$waits"
 start numbers-text counter "$waits" 's/ActorMail<int>/ActorMail<String>/' 's/val by = mail.value;/val by = 1;/' 's/counter.send(1)/counter.send("x")/'
 # The desk and the till with other messages. In `variants` Old is gone, Fresh is
@@ -65,6 +75,7 @@ start lists lists
 start lists-next lists 's/"one"/"two"/'
 # The columns are other ones now, so the old elements do not fit.
 start lists-row lists 's/pub let bool even;/pub let bool odd;/; s/self\.even/self.odd/; s/row\.even/row.odd/'
+start lists-words lists 's/let Array<String> words = new Array<String>/let Array<int> words = new Array<int>/; s/words\.add(.*/words.add(1);/; s/words\.set(0, "lost")/words.set(0, 9)/; s/s\.words\[i\] neq "word " + to_string(i + 1)/s.words[i] neq 1/; s/WRONG " + s\.words\[i\]/WRONG"/'
 start lists-more lists 's/^  let Array<int> seen.*/&\n  let Array<int> extra = new Array<int>();/'
 start counter-retyped counter "s/$label/let int label = 1;/" 's/+ label +/+ to_string(label) +/'
 start counter-renamed counter 's/label/title/g'
@@ -77,6 +88,10 @@ start level1 counter "s/^define actor Counter/$level\n&/" "s/$label/let Level le
 start level-inplace counter "s/^define actor Counter/define enum Level { Low, Mid, High { size: int } }\n&/" "s/$label/let Level level = Level.Low;/" 's/val label = .*/val level = self.handle_state(critical-read |s| -> s.level);/' 's/+ label +/+ (match level over on Level.Low -> "low", on Level.Mid -> "mid", on Level.High { size } -> "high" + to_string(size) end) +/'
 # The old enum stays as it was, and the block converts to a new one.
 start level2 counter "s/^define actor Counter/$level\ndefine enum Height { Flat, Peak { size: int, rest: int } }\n&/" "s/$label/let Height height = Height.Flat;/" 's/  init(int first)/  upgrade from (int count, Level level) as |old, s| -> { s.height = match old.level over on Level.Low -> Height.Flat, on Level.High { size } -> Height.Peak { size: size, rest: 0 } end; }\n&/' 's/val label = .*/val height = self.handle_state(critical-read |s| -> s.height);/' 's/"one " + label +/"two " + (match height over on Height.Flat -> "flat", on Height.Peak { size, rest } -> "peak" + to_string(size) + "\/" + to_string(rest) end) +/'
+# A double in the state keeps its exact value, also through a block.
+share='s/val label = .*/val share = self.handle_state(critical-read |s| -> s.share);/; s/+ label +/+ to_string(share) +/'
+start double1 counter "s/$label/let double share = 0.1;/" "s/$set/& set s.share <- s.share + by \/ 4;/" "$share"
+start double2 counter "s/$label/let double tenth = 0.0;/" 's/  init(int first)/  upgrade from (int count, double share) as |old, s| -> { s.tenth = old.share \/ 10; }\n&/' "$share" 's/s\.share/s.tenth/' 's/"one "/"two "/'
 # An enum that holds an ActorRef: the same one, another one, and one that names another actor.
 start mesh1 mesh
 start mesh2 mesh 's/hub1/hub2/g; s/log1/log2/'
@@ -90,6 +105,13 @@ start mesh-journal mesh 's/Log/Journal/g'
 start crew crew
 start crew-v2 crew 's/"v1 /"v2 /'
 start crew-v3 crew 's/"v1 /"v3 /'
+# "long" gives one worker a job of four seconds, and "held" one of a minute.
+slow=('s/^  receive(ActorMail<int> mail): void using state\.write {/  susp receive(ActorMail<int> mail): void using state.write {\n    if mail.value >= 100 do\n      defer stdio.println("v1 closed");\n      stdio.println("v1 waits");\n      await process.sleep_async(mail.value * 40);\n    fi/'
+  's/^    if order eq "new" do/    if order eq "long" do a.send(100); fi\n    if order eq "held" do a.send(1500); fi\n&/')
+start slow1 crew "${slow[@]}"
+start slow2 crew "${slow[@]}" 's/"v1 /"v2 /'
+start slow3 crew "${slow[@]}" 's/"v1 /"v3 /'
+start slow-mail crew 's/"v1 /"v2 /' 's/receive(ActorMail<int> mail): void using/receive(ActorMail<String> mail): void using/; s/worker " + to_string(mail\.value)/worker " + mail.value/; s/\.send(\([0-9]\))/.send("\1")/; s/worker\.send(made)/worker.send(to_string(made))/'
 jobs=('s/"v1 worker/"v2 worker/' 's/s\.jobs/s.done/g')
 up='upgrade from (int jobs) as |old, s| -> { s.done = old.jobs; }'
 down='downgrade to (int jobs) as |cur, s| -> { s.jobs = cur.done; }'

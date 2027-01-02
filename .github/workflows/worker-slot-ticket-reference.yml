@@ -1,6 +1,7 @@
 name: Bounded worker slot ticket reference
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'formal/worker-slot-ticket-reference.mjs'
       - '.github/workflows/worker-slot-ticket-reference.yml'

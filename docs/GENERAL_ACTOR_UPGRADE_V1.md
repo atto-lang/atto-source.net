@@ -80,7 +80,7 @@ Every accepted message is handled. If the new code cannot read a queued message,
 the actor stays on the old code up to and including the last such message. Then
 it switches, and the messages behind it run on the new code. The time for this
 is part of `drain`. If it runs out, the answer is `DrainTimeout` and the actor
-keeps its old code and all its mail.
+keeps its old code and all its mail, unless it [gives way](#when-the-time-is-over).
 
 A send is checked when it is made:
 
@@ -102,7 +102,7 @@ these is used:
 1. an `upgrade from (...)` block of the new version that lists the old fields;
 2. a `downgrade to (...)` block of the old version that lists the new fields;
 3. nothing, if every old field still exists and every new one has an `int`,
-   `bool` or `String` literal that no start hook replaces.
+   `double`, `bool` or `String` literal that no start hook replaces.
 
 ```atto
 define actor Store as
@@ -143,6 +143,35 @@ change together. If the block fails, for example on an overflow, the answer is
 `MigrationFailed` and the actor continues on its old code and state. If the
 suspended receives and old mail take longer than the given time, it is `DrainTimeout`, and
 nothing changed either. The host can try again.
+
+## When the time is over
+
+Whoever upgrades chooses what happens to an actor that has not finished its old
+work in time (atto-spec chapter 27, rule 12):
+
+| Policy | When `drain` is over |
+| --- | --- |
+| roll back, the default | The actor keeps its old code, its receives and its mail. |
+| cancel | The actor gives up what holds it back, and then switches. |
+
+Cancel does this:
+
+- **Receives** are cancelled. Each runs its `defer` and `finally` blocks on the old
+  code, and its tasks end with it. What a cleanup writes to the state moves along.
+- **Old mail** that only the old code can read is lost, although its `send` returned
+  `Ok`. Mail that the new code can read stays, in order.
+- The program writes one line to standard error:
+  `actor Store changes its code late: receives cancelled=1 messages lost=0`.
+
+The cleanup gets the same time once more. If it takes longer, the actor keeps its old
+code after all, with `DrainTimeout`. What was cancelled or lost by then does not come
+back. A start hook that still runs is not cancelled. A cancelled receive is no failure,
+but a panic in its cleanup restarts the actor on its old code, which then switches.
+
+- For one actor: `UpgradeAsync(..., drain, cancel: true)`.
+- For one deploy: `atto-deploy stage --drain-policy cancel` or `roll-back`. It holds for
+  every actor that this deploy moves, also back, until the version is promoted or dropped.
+- For all other deploys: `SourceActorDeploy.DrainPolicy`.
 
 ## Using it
 
@@ -210,6 +239,8 @@ Every actor type of the program is a cohort with its name. The protocol is
   there are too many, or too few receives in the time for a step.
 - `atto-deploy` can run one canary in several processes. If one of them dies, also
   if it starts again at once, the version goes back in all of them.
+- `inspect` shows `draining`, the actors that have not switched yet, and what was given
+  up since the last `stage`: `receives_cancelled` and `messages_lost`.
 - An operation runs once. A repeated request gets the first answer again.
 - A replaced image is unloaded once no actor or suspended receive uses it.
 
@@ -341,14 +372,15 @@ HTTP actor have `HttpVersions`.
   field needs a literal that `on_start` does not replace, and a version with a new
   field has no way back: it takes all requests or none, and cannot be a canary.
 - **After a restart** the workers start on the promoted version if there is a store.
-- `--key-argument` is refused, because a request has no start arguments.
+- `--key-argument` is refused, because a request has no start arguments, and
+  `--drain-policy`, because a deploy never cancels a request.
 
 `check-actor-upgrade` compares the HTTP actors too.
 
 ### Time and access
 
 `Drain` is the time one actor gets to finish its suspended receives and old
-mail, 30 seconds by default. `Add` offers actors of another kind on the same
+mail, 30 seconds by default, and `DrainPolicy` says [what happens then](#when-the-time-is-over). `Add` offers actors of another kind on the same
 socket, through `IAttoDeployTargetV1`.
 
 Whoever can run programs as the user of the process can deploy, unless versions
@@ -363,7 +395,7 @@ the socket must be closed to other users, or the program does not start.
 - There is no control socket on Windows.
 - The endpoint shares the carriers of `Shared` actors. Up to 6 processors there
   is one, so while such an actor computes without a pause, commands wait.
-- State fields are `int`, `bool`, `String`, enums and `ActorRef`. An enum may hold
+- State fields are `int`, `double`, `bool`, `String`, enums and `ActorRef`. An enum may hold
   the `ActorRef` of a general actor.
 - An enum stores at most 1,024 values, counting every case and the enums inside it.
   The written-out definition of a message or state type has at most 65,536 characters.

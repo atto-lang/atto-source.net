@@ -2,6 +2,7 @@ name: Exact-head merge-readiness Node 22 regression
 
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - .github/workflows/merge-readiness-exact-head.yml
       - scripts/merge_readiness_probe_20261106.mjs

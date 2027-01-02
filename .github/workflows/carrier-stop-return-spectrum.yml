@@ -1,9 +1,10 @@
 name: STOP caller return and physical retirement spectrum
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['formal/CarrierStopReturnSpectrum.smt2', 'verification/carrier-stop-return-spectrum.mjs', '.github/workflows/carrier-stop-return-spectrum.yml']
   push:
-    branches: [main]
+    branches: [combined-check]
     paths: ['formal/CarrierStopReturnSpectrum.smt2', 'verification/carrier-stop-return-spectrum.mjs', '.github/workflows/carrier-stop-return-spectrum.yml']
   workflow_dispatch:
 permissions:

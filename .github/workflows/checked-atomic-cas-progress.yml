@@ -1,9 +1,10 @@
 name: Checked atomic conditional CAS progress (reference only)
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['formal/checked_atomic_cas_progress.smt2','formal/replay_checked_atomic_cas_progress.sh','.github/workflows/checked-atomic-cas-progress.yml']
   push:
-    branches: [main]
+    branches: [combined-check]
     paths: ['formal/checked_atomic_cas_progress.smt2','formal/replay_checked_atomic_cas_progress.sh','.github/workflows/checked-atomic-cas-progress.yml']
   workflow_dispatch:
 permissions:

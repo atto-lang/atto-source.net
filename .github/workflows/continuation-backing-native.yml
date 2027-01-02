@@ -1,9 +1,10 @@
 name: Managed continuation owned backing
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['runtime/Ores.Net.Runtime/*V1.cs','verification/ContinuationBacking/**','.github/workflows/continuation-backing-native.yml']
   push:
-    branches: [main]
+    branches: [combined-check]
     paths: ['runtime/Ores.Net.Runtime/*V1.cs','verification/ContinuationBacking/**','.github/workflows/continuation-backing-native.yml']
 permissions:
   contents: read

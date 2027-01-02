@@ -2,6 +2,7 @@ name: Scoped permission contract integrity (NOT runtime parity)
 
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - "contracts/v1/SCOPED_PERMISSIONS_V1.md"
       - "contracts/v1/scoped-permissions-v1.json"

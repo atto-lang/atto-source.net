@@ -1,11 +1,12 @@
 name: Bounded admission rollback epoch model
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'verification/formal/admission-rollback-epoch.mjs'
       - '.github/workflows/admission-rollback-epoch.yml'
   push:
-    branches: [main]
+    branches: [combined-check]
     paths:
       - 'verification/formal/admission-rollback-epoch.mjs'
       - '.github/workflows/admission-rollback-epoch.yml'

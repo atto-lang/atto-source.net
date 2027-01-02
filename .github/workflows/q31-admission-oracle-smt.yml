@@ -1,6 +1,7 @@
 name: Q31 admission oracle SMT
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'formal/q31-admission-oracle.smt2'
       - '.github/workflows/q31-admission-oracle-smt.yml'

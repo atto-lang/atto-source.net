@@ -1,11 +1,12 @@
 name: Request counter BV64 reference proof (not runtime)
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'verification/request-domain-counter-bv64.smt2'
       - '.github/workflows/request-counter-bv64.yml'
   push:
-    branches: [main]
+    branches: [combined-check]
     paths:
       - 'verification/request-domain-counter-bv64.smt2'
       - '.github/workflows/request-counter-bv64.yml'

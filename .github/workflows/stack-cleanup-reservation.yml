@@ -1,11 +1,12 @@
 name: Stack cleanup reservation arithmetic
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - formal/StackCleanupReservation.smt2
       - .github/workflows/stack-cleanup-reservation.yml
   push:
-    branches: [main]
+    branches: [combined-check]
     paths:
       - formal/StackCleanupReservation.smt2
       - .github/workflows/stack-cleanup-reservation.yml

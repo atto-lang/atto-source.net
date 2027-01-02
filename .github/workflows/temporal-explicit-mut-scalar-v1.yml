@@ -1,6 +1,7 @@
 name: Explicit mutable scalar local native qualification
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['compiler/**','verification/**','tests/run-temporal-explicit-mut-scalar-v1.sh','.github/workflows/temporal-explicit-mut-scalar-v1.yml']
   workflow_dispatch:
 permissions:

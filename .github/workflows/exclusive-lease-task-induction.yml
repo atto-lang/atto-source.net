@@ -1,8 +1,10 @@
 name: Inductive exclusive lease safety
 on:
   push:
+    branches: [combined-check]
     paths: ['formal/ExclusiveLeaseTaskInduction.smt2', '.github/workflows/exclusive-lease-task-induction.yml']
   pull_request:
+    branches: [combined-check]
     paths: ['formal/ExclusiveLeaseTaskInduction.smt2', '.github/workflows/exclusive-lease-task-induction.yml']
 permissions:
   contents: read

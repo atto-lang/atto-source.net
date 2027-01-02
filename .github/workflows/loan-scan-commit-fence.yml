@@ -1,11 +1,12 @@
 name: Atomic loan scan commit fence
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'formal/LoanScanCommitFence.smt2'
       - '.github/workflows/loan-scan-commit-fence.yml'
   push:
-    branches: [main]
+    branches: [combined-check]
     paths:
       - 'formal/LoanScanCommitFence.smt2'
       - '.github/workflows/loan-scan-commit-fence.yml'

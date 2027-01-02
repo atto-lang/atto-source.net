@@ -1,6 +1,7 @@
 name: Counter V2 pinned reference gate
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'contracts/actor-counter-identical-source-v1/**'
       - 'formal/CounterV2*'

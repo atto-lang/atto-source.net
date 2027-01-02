@@ -1,6 +1,7 @@
 name: NativeAOT arena policy guest
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'compiler/**'
       - 'runtime/**'

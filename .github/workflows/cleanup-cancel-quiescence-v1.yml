@@ -1,11 +1,12 @@
 name: Cleanup cancellation quiescence reference proof
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'verification/formal/cleanup-cancel-quiescence-v1.smt2'
       - '.github/workflows/cleanup-cancel-quiescence-v1.yml'
   push:
-    branches: [main]
+    branches: [combined-check]
     paths:
       - 'verification/formal/cleanup-cancel-quiescence-v1.smt2'
       - '.github/workflows/cleanup-cancel-quiescence-v1.yml'

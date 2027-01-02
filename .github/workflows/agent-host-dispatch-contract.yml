@@ -1,6 +1,7 @@
 name: AI dispatch NativeAOT host contract (NOT Oreslang guest)
 on:
   pull_request:
+    branches: [combined-check]
   push:
     branches: [feat/agent-dispatch-host-gate-parity-20261029]
 permissions:

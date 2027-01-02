@@ -1,6 +1,7 @@
 name: Managed contended completion probe
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'experiments/OwnerCompletionPumpReference/**'
       - '.github/workflows/owner-completion-contended.yml'

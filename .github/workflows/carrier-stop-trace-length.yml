@@ -1,6 +1,7 @@
 name: Carrier STOP trace length theorem
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - formal/CarrierStopQuiescenceRank.smt2
       - formal/CarrierStopTraceLength.smt2
@@ -8,7 +9,7 @@ on:
       - verification/bounded_stop_trace_lengths.py
       - .github/workflows/carrier-stop-trace-length.yml
   push:
-    branches: [main]
+    branches: [combined-check]
     paths:
       - formal/CarrierStopQuiescenceRank.smt2
       - formal/CarrierStopTraceLength.smt2

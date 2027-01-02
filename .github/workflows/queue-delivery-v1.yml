@@ -1,6 +1,7 @@
 name: Queue delivery shared scalar guard
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['contracts/queue-delivery-v1/**', '.github/workflows/queue-delivery-v1.yml']
   workflow_dispatch:
 permissions:

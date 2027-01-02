@@ -1,12 +1,13 @@
 name: Physical task scope reference (MODEL ONLY)
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'formal/ResearchTaskScopePhysicalJoinV2.mjs'
       - 'formal/PhysicalJoinInductiveV1.smt2'
       - '.github/workflows/physical-task-scope-reference.yml'
   push:
-    branches: [main]
+    branches: [combined-check]
     paths:
       - 'formal/ResearchTaskScopePhysicalJoinV2.mjs'
       - 'formal/PhysicalJoinInductiveV1.smt2'

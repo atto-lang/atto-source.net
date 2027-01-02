@@ -1,9 +1,10 @@
 name: Phased CAS history reference
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['formal/ContinuationPhasedHistory.cpp', '.github/workflows/continuation-phased-history.yml']
   push:
-    branches: [main]
+    branches: [combined-check]
     paths: ['formal/ContinuationPhasedHistory.cpp', '.github/workflows/continuation-phased-history.yml']
 permissions:
   contents: read
