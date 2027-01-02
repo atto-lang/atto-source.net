@@ -1,0 +1,27 @@
+// `trap!` takes a failed check of arithmetic, as `catch` does (atto-spec spec/07 and spec/18).
+fnc grow(int n): int { return n + 9223372036854775807; }
+fnc part(int n): int { return Integer.div_trunc(10, n); }
+fnc check(int n): void { val int ignored = grow(n); return; }
+fnc attempt(int n): Result<int, Error> { return Ok(part(n)); }
+susp fnc later(int n): int { await process.sleep_async(1); return grow(n); }
+susp fnc later_check(int n): void { await process.sleep_async(1); check(n); return; }
+susp fnc later_attempt(int n): Result<int, Error> { await process.sleep_async(1); return attempt(n); }
+fnc said(Result<int, Error> given): string {
+  return match given over on Ok(v) -> to_string(v), on Err(e) -> e.message end;
+}
+fnc done(Result<void, Error> given): string {
+  return given.is_ok() ? "done" : "failed";
+}
+pub susp fnc main(): int {
+  val a = trap! grow(1);
+  val b = trap! part(0);
+  val c = trap! part(5);
+  val d = trap! check(1);
+  val e = trap! attempt(0);
+  val f = trap! await later(1);
+  val g = trap! await later_check(1);
+  val h = trap! await later_attempt(0);
+  stdio.println(said(a)); stdio.println(said(b)); stdio.println(said(c)); stdio.println(done(d));
+  stdio.println(said(e)); stdio.println(said(f)); stdio.println(done(g)); stdio.println(said(h));
+  return 0;
+}
