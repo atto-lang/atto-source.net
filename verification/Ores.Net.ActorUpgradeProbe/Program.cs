@@ -763,7 +763,7 @@ internal static class Scenarios
     internal static async Task<int> RunAsync(string images, string name)
     {
         string Image(string name) => Path.Combine(images, name + ".net", "Program.dll");
-        (string Name, Func<Task> Run)[] chosen = [.. All.Concat(DrainScenarios.Each).Select(scenario => (scenario.Name, (Func<Task>)(async () =>
+        (string Name, Func<Task> Run)[] chosen = [.. All.Concat(DrainScenarios.Each).Concat(RequestScenarios.Each).Select(scenario => (scenario.Name, (Func<Task>)(async () =>
         {
             await using App app = await App.StartAsync(Image(scenario.Program));
             await scenario.Run(app, Image);

@@ -37,6 +37,10 @@ start() { build "$@" & pids+=($!); if ((${#pids[@]} % 4 == 0)); then wait "${pid
 label='let String label = "v1";'
 start store1 store-v1
 start store2 store-v2
+start teller teller
+start teller-next teller 's/new Sum(total)/new Sum(total + 1000)/'
+# Its callers would read another answer than they were compiled for.
+start teller-other teller 's/class Sum as pub val int n;/class Sum as pub val String n;/' 's/new Sum(total)/new Sum(to_string(total))/' 's/to_string(sum\.n)/sum.n/'
 # A store whose slow receive has a cleanup and a task with one. The cleanup changes the
 # state, and waits if the receive was to take very long.
 careful=('s/^        stdio\.println("v1 waits");/        susp defer {\n          stdio.println("v1 closing");\n          self.handle_state(critical-write |s| -> { set s.count <- s.count + 1000; });\n          if ms > 5000 do await process.sleep_async(2000); fi\n          stdio.println("v1 closed");\n        };\n        val helper = task<int> {\n          defer stdio.println("v1 helper closed");\n          await process.sleep_async(ms);\n          return 1;\n        };\n&/'
