@@ -371,7 +371,7 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "Canonical numeric.atto compilation failed for $($case.label)" }
             $graph = $witness | ConvertFrom-Json -ErrorAction Stop
             $units = @($graph.sources)
-            $expectedPaths = @('0/' + [System.IO.Path]::GetFileName($case.source), '@atto.core/numeric.atto')
+            $expectedPaths = @(('0/' + [System.IO.Path]::GetFileName($case.source)), '@atto.core/numeric.atto')
             $paths = @($units | ForEach-Object { [string]$_.path })
             if ($units.Count -ne 2 -or
                 [string]::Join('|', $paths) -cne [string]::Join('|', $expectedPaths) -or
