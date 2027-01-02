@@ -2621,6 +2621,10 @@ public static partial class OresStructuredParser
                     Expect(";");
                     if (call.Type == DeliveryReportType) throw Error("UNUSED", "a DeliveryReport must be read");
                     if (MustUse(call.Type) is { } unused) throw Unused(unused);
+                    // An error that nobody looks at is a bug (atto-spec pipeline-effect-proof-v1,
+                    // "Static must-handle policy"). The answer to a send or a reply may go unused.
+                    if (call.Type.Result && call.Type.Error != SendErrorType && call.Type != new NominalType("Result", Bool, RequestErrorType))
+                        throw Error("UNUSED", "E_UNUSED: a Result must be used: match it, return it, or call unwrap or is_err");
                     Line(indentation, call.Type.Void ? call.Code + ";" : "_ = " + call.Code + ";");
                 }
             }
@@ -2790,7 +2794,7 @@ public static partial class OresStructuredParser
             return (TypeCode(type), binding.Code, value.Code);
         }
 
-        /// <summary>`set a &lt;- b`, and the older `a = b` without `set`. An arrow always needs `set`.</summary>
+        /// <summary>`set a &lt;- b` for a variable, and `self.f = b` for a field. An arrow always needs `set`.</summary>
         private string Assignment(bool set)
         {
             borrowObserver?.Unavailable("assignment ownership graph requires explicit reinitialization");
@@ -2808,6 +2812,7 @@ public static partial class OresStructuredParser
             }
             finally { parsingAssignmentTarget = false; }
             if (!set && Current.Text == "<-") throw ArrowNeedsSet(place.Element is not null);
+            if (Current.Text == "=" && index == placeStart + 1) throw Error("ASSIGN_NEEDS_ARROW", AssignNeedsArrow(tokens[placeStart].Text));
             if (place.Type.Row)
             {
                 if (!Take("<-")) Expect("=");
@@ -2881,6 +2886,8 @@ public static partial class OresStructuredParser
             return place.Type == BytesType
                 ? $"GuestBytes.Replace(ref {place.Code}, {value.Code})" : $"{place.Code} = {value.Code}";
         }
+
+        private static string AssignNeedsArrow(string name) => OresStructuredParser.AssignNeedsArrow(name);
 
         private FormatException ArrowNeedsSet(bool element) => Error("ARROW_NEEDS_SET", element
             ? "an element is replaced with `=`, as in `items[0] = value`"

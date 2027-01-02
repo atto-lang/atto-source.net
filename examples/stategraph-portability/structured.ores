@@ -2,7 +2,7 @@
 define pub fnc main(): int {
   let int steps = 0;
   while steps < 42 {
-    steps = steps + 1;
+    set steps <- steps + 1;
   }
   return steps;
 }
