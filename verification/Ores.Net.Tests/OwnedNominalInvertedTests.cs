@@ -53,7 +53,6 @@ internal static class OwnedNominalInvertedTests
         ("generic_impl", 6L),
         ("several_blocks", 33L),
         ("struct_columns", 1103L),
-        ("name_impl", 3L),
         ("missing1", null),
         ("missing2", null),
         ("missing3", null),

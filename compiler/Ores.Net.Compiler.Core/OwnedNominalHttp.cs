@@ -102,7 +102,8 @@ public static partial class OresStructuredParser
             bool generalAsync = !unary && (!suspend || helpers.Count != 0 ||
                 Enumerable.Range(receive.BodyStart + 1, receive.BodyEnd - receive.BodyStart - 2)
                     .Any(at => tokens[at - 1].Text == "." && tokens[at + 1].Text == "(" &&
-                        tokens[at].Text is "start" or "write" or "write_bytes" or "finish" or "read_chunk" or "abort"));
+                        tokens[at].Text is "start" or "write" or "write_bytes" or "finish" or "read_chunk" or "abort"
+                            or "relay" or "relay_response" or "tunnel" or "forward"));
             if (!httpActors.TryAdd(key, new HttpActor(key, receive, isolated, unary, serial, state, onStart, generalAsync, helpers)))
                 throw Error("DUPLICATE", "HTTP actor " + key);
             usesHttp = true;
@@ -137,13 +138,19 @@ public static partial class OresStructuredParser
             Line(1, "internal static ActorHttpEndpoint BindHttpActor(string name) => name switch");
             Line(1, "{");
             foreach (HttpActor actor in httpActors.Values)
+                Line(2, $"\"{JsonEncodedText.Encode(actor.Key)}\" => {BindIdentifier(actor)}(),");
+            Line(2, "_ => throw new ArgumentException(\"Unknown compiled HTTP actor\", nameof(name))");
+            Line(1, "};");
+            // One member for each, so that each has its own code digest.
+            foreach (HttpActor actor in httpActors.Values)
             {
                 string key = "\"" + JsonEncodedText.Encode(actor.Key) + "\"";
                 string kind = actor.Isolated ? "Private" : "Shared";
+                Line(1, $"private static ActorHttpEndpoint {BindIdentifier(actor)}() =>");
                 if (actor.Unary)
                 {
-                    Line(2, $"{key} => ActorHttpEndpoint.Unary(ActorKind.{kind}, static (context, request) =>");
-                    Line(3, $"{CallableCode(actor.Receive)}(new SourceUnaryHttpMail(context, request))) with {{ SourceName = {key} }},");
+                    Line(2, $"ActorHttpEndpoint.Unary(ActorKind.{kind}, static (context, request) =>");
+                    Line(3, $"{CallableCode(actor.Receive)}(new SourceUnaryHttpMail(context, request))) with {{ SourceName = {key} }};");
                     continue;
                 }
                 string settings = $"SourceEndsAfterResponse = {actor.EndAfterResponse.ToString().ToLowerInvariant()}, " +
@@ -156,7 +163,7 @@ public static partial class OresStructuredParser
                     : receiveCall + ";";
                 if (actor.State is not null || actor.OnStart is not null)
                 {
-                    Line(2, $"{key} => new ActorHttpEndpoint(ActorKind.{kind}, static (_, _) => throw new InvalidOperationException())");
+                    Line(2, $"new ActorHttpEndpoint(ActorKind.{kind}, static (_, _) => throw new InvalidOperationException())");
                     Line(2, "{");
                     Line(3, "AfterResponse = static (context, runtime) => runtime.Stop(context.Self),");
                     Line(3, settings + ",");
@@ -188,21 +195,21 @@ public static partial class OresStructuredParser
                     Line(4, "}) { AfterResponse = static (context, runtime) => runtime.Stop(context.Self), " + settings +
                         $", SourceState = {(fields.Count == 0 ? "static " : "")}() => [{string.Join(", ", fields.Select(field => "actorState." + FieldIdentifier(field.Name)))}] }};");
                     Line(3, "}");
-                    Line(2, "},");
+                    Line(2, "};");
                 }
                 else
                 {
-                    Line(2, $"{key} => new ActorHttpEndpoint(ActorKind.{kind}, static (context, exchange) =>");
+                    Line(2, $"new ActorHttpEndpoint(ActorKind.{kind}, static (context, exchange) =>");
                     Line(2, "{");
                     Line(3, "var mail = new SourceHttpMail(context, exchange);");
                     Line(3, receiveCode);
                     if (!actor.GeneralAsync) Line(3, "mail.ValidateTerminalAwait();");
-                    Line(2, "}) { AfterResponse = static (context, runtime) => runtime.Stop(context.Self), " + settings + " },");
+                    Line(2, "}) { AfterResponse = static (context, runtime) => runtime.Stop(context.Self), " + settings + " };");
                 }
             }
-            Line(2, "_ => throw new ArgumentException(\"Unknown compiled HTTP actor\", nameof(name))");
-            Line(1, "};");
         }
+
+        private string BindIdentifier(HttpActor actor) => "Bind_" + CallableCode(actor.Receive);
 
         private Value HttpIntrinsic()
         {
@@ -225,9 +232,10 @@ public static partial class OresStructuredParser
                         $"new SourceHttpHandler(NominalProgram.BindHttpActor({encoded}))", Writable: true);
                 }
                 case "listen":
+                case "listen_proxy":
                 {
                     if (!method!.Suspend || method.ActorKey is not null)
-                        throw Error("EFFECT", "http.listen requires the suspended root supervisor");
+                        throw Error("EFFECT", $"http.{intrinsic} requires the suspended root supervisor");
                     string arguments = Arguments([
                         new Parameter("address", Text, ParameterMode.Value),
                         new Parameter("port", Int, ParameterMode.Value),
@@ -236,7 +244,7 @@ public static partial class OresStructuredParser
                         new Parameter("timeout", Int, ParameterMode.Value)
                     ]);
                     return new Value(HttpServer, Access.Owned,
-                        $"SourceHttpEnvironment.Listen({arguments})", Writable: true);
+                        $"SourceHttpEnvironment.{(intrinsic == "listen" ? "Listen" : "ListenProxy")}({arguments})", Writable: true);
                 }
                 case "claim":
                 {
@@ -486,6 +494,25 @@ public static partial class OresStructuredParser
                     return new Value(ResponseFuture, Access.Owned, $"{receiver.Code}.WriteBytes({arguments}.Entries)",
                         BorrowedResponseFuture: receiver.Mode == Access.Borrow);
                 }
+                case "relay":
+                case "relay_response":
+                case "tunnel":
+                {
+                    // The host moves the octets, so none of them becomes a guest value.
+                    EnsureWritable(receiver);
+                    var maximum = new Parameter("max_bytes", Int, ParameterMode.Value);
+                    string arguments = Arguments(member switch
+                    {
+                        "relay" => [new Parameter("status", Int, ParameterMode.Value),
+                            new Parameter("media", Text, ParameterMode.Value),
+                            new Parameter("body", ClientBody, ParameterMode.Take), maximum],
+                        "relay_response" => [new Parameter("response", ClientResponse, ParameterMode.Take), maximum],
+                        _ => [new Parameter("authority", Text, ParameterMode.Value), new Parameter("idle_ms", Int, ParameterMode.Value)]
+                    }, receiver, mutableReceiver: true);
+                    string operation = member switch { "relay" => "Relay", "relay_response" => "RelayResponse", _ => "Tunnel" };
+                    return new Value(ResponseFuture, Access.Owned, $"{receiver.Code}.{operation}({arguments})",
+                        BorrowedResponseFuture: receiver.Mode == Access.Borrow);
+                }
                 case "finish":
                     EnsureWritable(receiver);
                     Expect("("); Expect(")");
@@ -671,7 +698,7 @@ public static partial class OresStructuredParser
                 scopes.Count != 1 || httpActors[method!.ActorKey!].Unary)
                 throw Error("ACTOR", "timer suspension requires a straight-line owning HTTP receive frame");
             if (HasActiveLocalLoans || HasCallLoans)
-                throw Error("BORROW", "actor receive cannot suspend with active loans");
+                throw Error("BORROW", "E_BORROW_ACROSS_SUSPENSION: actor receive cannot suspend with active loans");
             Expect("await");
             Expect("sleep");
             Expect("(");
@@ -767,7 +794,7 @@ public static partial class OresStructuredParser
             if (InStageActor)
             {
                 if (HasActiveLocalLoans || HasCallLoans)
-                    throw Error("BORROW", "streaming actor await cannot preserve a scoped active loan");
+                    throw Error("BORROW", "E_BORROW_ACROSS_SUSPENSION: streaming actor await cannot preserve a scoped active loan");
                 future = ConsumeIntrinsicReceiver(future);
                 string task = result.Void ? future.Code : future.Code + ".TakeAsync()";
                 string expression = $"await {CurrentActorMail().Code}.Await({task})";
@@ -779,7 +806,7 @@ public static partial class OresStructuredParser
                 if (httpActors[method.ActorKey].GeneralAsync)
                 {
                     if (HasActiveLocalLoans || HasCallLoans)
-                        throw Error("BORROW", "actor await cannot preserve a scoped active loan");
+                        throw Error("BORROW", "E_BORROW_ACROSS_SUSPENSION: actor await cannot preserve a scoped active loan");
                     future = ConsumeIntrinsicReceiver(future);
                     string task = result.Void ? future.Code : future.Code + ".TakeAsync()";
                     string expression = $"await {CurrentActorMail().Code}.Await({task})";
@@ -800,7 +827,7 @@ public static partial class OresStructuredParser
             if (HasActiveLocalLoans || HasCallLoans)
             {
                 borrowObserver?.Suspend(Current.Offset);
-                throw Error("BORROW", "await cannot preserve a scoped active loan");
+                throw Error("BORROW", "E_BORROW_ACROSS_SUSPENSION: await cannot preserve a scoped active loan");
             }
             future = ConsumeIntrinsicReceiver(future);
             borrowObserver?.DropTemporary(future.ReportOwner, Current.Offset);
@@ -824,9 +851,11 @@ public static partial class OresStructuredParser
             exceptionalFlows.Add(before);
             borrowObserver?.TryStart(scopes.Count - 1);
             bool successReturns;
+            int outerTries = tryScopes.Count;
+            if (CatchesErrors(index)) tryScopes.Add((scopes.Count - 1, []));
             try { successReturns = Statements(indentation + 1, "}"); }
             catch { exceptionalFlows.Remove(interrupted); throw; }
-            finally { exceptionalFlows.Remove(before); }
+            finally { exceptionalFlows.Remove(before); tryScopes.RemoveRange(outerTries, tryScopes.Count - outerTries); }
             Expect("}");
             LeaveScope();
             Dictionary<Binding, BindingLiveness> afterSuccess = LiveBindings();

@@ -24,8 +24,11 @@ internal readonly record struct SourceHttpMembers(int Stable, int Candidate, int
 /// requests. A pool switches its own workers, without this object's help, when
 /// they have no request; it only reads <see cref="Rollout"/>.</summary>
 internal sealed class SourceHttpCohort(SourceHttpEnvironment environment, SourceHttpVersion own,
-    Func<string, string, Task<SourceActorImage>> load, TimeSpan drain) : IAttoRestartDeployTargetV1
+    Func<string, string, Task<SourceActorImage>> load, TimeSpan drain) : IAttoRestartDeployTargetV1, IAttoCodeDeployTargetV1
 {
+    public string? ProgramCode => own.ProgramCode;
+    public string? CodeOf(object? image) => (image is Loaded loaded ? loaded.Version : own).Code;
+
     private sealed record Loaded(SourceActorImage Image, SourceHttpVersion Version);
 
     private sealed class Canary(AttoDeployCanaryPolicyV1 policy, SourceHttpVersion version)

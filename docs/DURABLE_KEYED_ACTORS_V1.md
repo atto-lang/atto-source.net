@@ -48,7 +48,7 @@ table can only change between versions of the same kind:
 |---|---|---|
 | Declared with | a receive that takes an `int` | `receive(ActorMail<T> mail)`, a general actor |
 | Messages | `int` | `int`, `bool`, `String`; `T` can also be a union of them |
-| State | 1 to 16 fields of `int` and `bool` | fields of `int`, `bool` and `String`, enums of these, and arrays |
+| State | 1 to 16 fields of `int` and `bool` | fields of `int`, `double`, `bool` and `String`, enums of these, and arrays |
 | Outputs of a message | its reply | every `self.send(value)`, up to 4,096 |
 | `await` inside a receive | No | Yes |
 | `init` and `on_start` | No | Once in a key's life |
@@ -90,7 +90,7 @@ The .NET column is for general actors.
 | Order | One message at a time per key | One message at a time per shard; keys take turns |
 | Storage calls | On the executor | On the caller's thread, also in `Tell` |
 | Messages and outputs | `int`, `double`, `bool`, `String` | `int`, `bool`, `String` |
-| State fields | `int`, `bool`, `String`, enums of these | The same, and arrays |
+| State fields | `int`, `bool`, `String`, enums of these | The same, `double`, and arrays |
 | State that an `upgrade from` or `downgrade to` block converts | `int`, `bool`, `String`, enums | The same. `int` only for the other kind |
 | A receive that waits | Holds no thread, and its key waits | Holds no thread, and its shard waits |
 
@@ -189,11 +189,16 @@ they are `let` or `val`. If their versions differ, the state is converted. Use t
 same tenant, domain and actor type on both sides. Close one owner before starting
 the other. If both run, the store still stops the earlier one from saving.
 
-`Array<T>` of `int`, `bool` or an enum without payloads, and `InvertedArray<T>` of a
-class with such fields, can be saved on .NET only, because Java does not have them in
-actor state yet. Each message saves the whole array again. A new version carries an
-array of the same type; a migration block cannot change one yet. A column starts with
-a letter for its type, so `String` and `double` columns can follow later.
+`Array<T>` of `int`, `double`, `bool`, `String` or an enum without payloads, and
+`InvertedArray<T>` of a class with such fields, can be saved on .NET only, because Java
+cannot save them yet. Each message saves the whole array again, and a state may have
+1 MiB. A new version carries an array of the same type; a migration block cannot change
+one yet.
+
+A `double` is saved as its 64 bits, so `NaN` and `-0.0` come back unchanged. Java does
+not save one in state yet. In the saved bytes, a value or a column starts with a number
+for its type: 1 `int`, 2 `bool`, 3 `String`, 4 an enum, 8 `double`. 6 is an `Array` and 7
+an `InvertedArray`. Java uses 5 for a reference to an actor.
 
 An enum is saved as the name of its case and its payload. The backends give an enum
 the same schema unless it is declared in a named module or writes its own numbers
@@ -258,6 +263,18 @@ The table `durable_inbox_times` notes which message was the newest at each searc
 that is older than this rule is therefore cleaned 7 days after its first note. Owners that
 share a file should use the same time: the shortest one counts for all.
 
+## Watching it
+
+`table.Report(20)` says how the table is doing: how many keys are in memory, which keys stopped
+and why (here the first 20), how many messages wait to run and how many outputs to be delivered,
+what each node did, how long the saves take, and why old ids could not be removed, if so. It
+counts in the store, so ask every few seconds and not for every message.
+
+`OpenMetrics()` gives the numbers as text that Prometheus and others read. The host serves it, as
+`application/openmetrics-text; version=1.0.0; charset=utf-8`. The names are those of Java, and
+[its table of what to watch](https://github.com/atto-lang/atto-source.java/blob/main/docs/runtime/DURABLE_KEYED_ACTORS_V1.md#watching-it)
+applies. Names and reasons of keys are not in the text, as they can be private.
+
 ## Limits
 
 - An `int` message has no other type than `int`. If the next version gives it another
@@ -270,6 +287,10 @@ share a file should use the same time: the shortest one counts for all.
 - The state of one key is at most 1 MiB, which is about 131,000 `int` elements. A message
   that makes it larger stops the key and changes nothing.
 - A message needs one save to arrive and one to finish, and each waits for the drive.
+  Saves that wait at the same moment share one transaction, up to 64 of them, so many keys at
+  once are much faster than one key. A save holds its thread and its shard, so no more of them
+  share than there are threads and shards. If one save is refused, the others are still made. If the transaction itself
+  fails, as with a full disk, all of them fail and nothing is saved.
 - Needs the system's `sqlite3` library. On Windows that is `winsqlite3.dll`, unless
   the application ships its own `sqlite3.dll` beside it. If that file does not load,
   the store fails to open. PATH is not searched.
@@ -292,7 +313,7 @@ dotnet run --project verification/Ores.Net.DurableKeyedActors -c Release -- 100
 
 `ci/test-durable-general-actors.sh 100 native` does both for general actors. It
 compiles several versions of `ledger.atto`, `gauge.atto` (enums) and `shelf.atto`
-(arrays) from `verification/fixtures/durable-general-actors-v1`. Java runs the first
+(arrays) and `notes.atto` (text and doubles) from `verification/fixtures/durable-general-actors-v1`. Java runs the first
 two unchanged, and both check the same schema, state and message bytes.
 
 The workflow `durable-keyed-actors.yml` runs all of this with NativeAOT binaries on

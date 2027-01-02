@@ -25,7 +25,7 @@ channel_futures_source="$root/examples/task-i64-channel-futures.atto"
 select_source="$root/examples/task-i64-select.atto"
 [[ ! -L "$select_source" && "$(git hash-object --no-filters "$select_source")" == "c60aa90aafc748650993d303550fff606c3cd7df" ]]
 critical_source="$root/examples/task-i64-critical.atto"
-[[ ! -L "$critical_source" && "$(git hash-object --no-filters "$critical_source")" == "b343c1f0697316c5b70d0cdfd73f5c2bd6284150" ]]
+[[ ! -L "$critical_source" && "$(git hash-object --no-filters "$critical_source")" == "83f5de38e212a48d520df1a7a8d181a78057d2b8" ]]
 iterator_source="$root/examples/async-iterator-i64.atto"
 [[ ! -L "$iterator_source" && "$(git hash-object --no-filters "$iterator_source")" == "64bd9e0c76a2ac279fe4554a8a68809f22bbb7fa" ]]
 exhaustion_source="$root/examples/async-iterator-i64-exhaustion.atto"

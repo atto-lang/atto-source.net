@@ -1,4 +1,4 @@
-// expect: actor state supports int, bool, String, enum, ActorRef, ActorTargets, Array and InvertedArray fields in this version
+// expect: actor state supports int, double, bool, String, enum, ActorRef, an Option of these, ActorTargets, Array and InvertedArray fields in this version
 define enum Poll<T> { Ready { value: T }, Pending }
 define enum Either<L, R> { Left { value: L }, Right { value: R } }
 define enum Tree<T> { Leaf, Node { left: Tree<T>, value: T, right: Tree<T> } }

@@ -3,7 +3,7 @@
 // stays small while they wait.
 fnc long(int n): String {
   let String text = "é2" + to_string(n);
-  for (let i = 0; i < 4; i++) { text = text + text + text + text + text + text + text + text + text + text + text; }
+  for (let i = 0; i < 4; i++) { set text <- text + text + text + text + text + text + text + text + text + text + text; }
   return text;
 }
 fnc fail(int n): Result<int, Error> { return Err(new Error(long(n))); }

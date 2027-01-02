@@ -57,20 +57,20 @@ susp fnc pairs(): int {
 // Many tasks read one channel.
 susp fnc fan(): int {
   val work = Channel<int>.bounded(2);
-  val done = Channel<int>.bounded(0);
+  val answers = Channel<int>.bounded(0);
   do task { let int i = 1; while (i <= 40) do writech work, i; set i <- i + 1; done work.close(); }
   let int lanes = 0;
   while (lanes < 4) do
     do task {
       let int sum = 0;
       try { while (true) do val int n = readch work; set sum <- sum + n; done }
-      catch (Error e) { writech done, sum; }
+      catch (Error e) { writech answers, sum; }
     }
     set lanes <- lanes + 1;
   done
   let int total = 0;
   let int got = 0;
-  while (got < 4) do val int part = readch done; set total <- total + part; set got <- got + 1; done
+  while (got < 4) do val int part = readch answers; set total <- total + part; set got <- got + 1; done
   return total;
 }
 

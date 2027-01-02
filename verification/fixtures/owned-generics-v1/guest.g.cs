@@ -50,7 +50,7 @@ internal sealed partial class GuestOption<T>
     internal static GuestOption<T> None() => new(false, default!);
     internal bool IsNone() => !present;
     internal bool IsSome() => present;
-    internal bool SomeIs(T other) => present && System.Collections.Generic.EqualityComparer<T>.Default.Equals(value, other);
+    internal bool SomeIs(T other) => present && Ores.Net.Runtime.AttoDouble.Same(value, other);
     /// <summary>The value, left in place; only copyable values are read this way.</summary>
     internal GuestOption<T> Copy() => new(present, value);
     internal T Peek() => present ? value : throw new InvalidOperationException("None");
@@ -82,7 +82,7 @@ internal sealed partial class GuestResult<T, E>
     internal static GuestResult<T, E> Err(E error) => new(2, default!, error);
     internal bool IsErr() => tag == 2;
     internal bool IsOk() => tag == 1;
-    internal bool OkIs(T other) => tag == 1 && System.Collections.Generic.EqualityComparer<T>.Default.Equals(value, other);
+    internal bool OkIs(T other) => tag == 1 && Ores.Net.Runtime.AttoDouble.Same(value, other);
     internal bool ErrIs(Func<E, bool> test) => tag == 2 && test(error);
     internal GuestResult<T, E> Copy() => new(tag, value, error);
     internal T Peek() => tag == 1 ? value : throw new InvalidOperationException("Err or consumed Result");
@@ -340,13 +340,13 @@ internal sealed partial class Class_u0_Row_of_int
 }
 internal static partial class NominalProgram
 {
-    internal static long Call_u0_fold_of_int_int(GuestArray<long> Local_from_0, long Local_start_1, Func<long, long, long> Local_step_2)
+    internal static long Call_u0_fold_of_int_int(GuestArray<long> Local_items_0, long Local_start_1, Func<long, long, long> Local_step_2)
     {
         System.Runtime.CompilerServices.RuntimeHelpers.EnsureSufficientExecutionStack();
         long Local_sum_3 = Local_start_1;
-        for (long Local_i_4 = 0L; (Local_i_4 < Local_from_0.Size); Local_i_4 = checked(Local_i_4 + 1L))
+        for (long Local_i_4 = 0L; (Local_i_4 < Local_items_0.Size); Local_i_4 = checked(Local_i_4 + 1L))
         {
-            Local_sum_3 = Local_step_2(Local_sum_3, Local_from_0.Get(Local_i_4));
+            Local_sum_3 = Local_step_2(Local_sum_3, Local_items_0.Get(Local_i_4));
         }
         return Local_sum_3;
     }

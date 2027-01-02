@@ -339,7 +339,7 @@ public sealed class SourceMailActorRef
         ActorRuntime.ActorWorkersSupervisor? workers = null, int mailboxCapacity = 0, bool nested = false, SourceActorVersion? version = null, string type = "", Func<int, ulong?>? key = null)
     {
         var actor = new SourceMailActorRef(runtime, name, serial ? 1 : MaximumLiveReceives,
-            mailboxCapacity == 0 ? DataCapacity : Math.Min(DataCapacity, mailboxCapacity), quiescence, report, enter, factory, version) { Id = id, Workers = workers, Type = type, _key = key };
+            mailboxCapacity == 0 ? DataCapacity : Math.Min(1024, mailboxCapacity), quiescence, report, enter, factory, version) { Id = id, Workers = workers, Type = type, _key = key };
         // The DATA bound is enforced here. The runtime mailbox stays wider so
         // full DATA can never refuse a resumption or a stop.
         string? own = kind == ActorKind.Private ? name : null;
@@ -503,7 +503,7 @@ public sealed class SourceMailActorRef
             }
             catch (Exception error) when (error is OutOfMemoryException or OverflowException)
             {
-                return Refuse(1, "FULL: no memory for a message to actor " + _name);
+                return Refuse(4, "QUOTA: no memory for a message to actor " + _name);
             }
             if (_queued >= _capacity) return Refuse(1, "FULL: mailbox of actor " + _name + " is full");
             long sequence = _nextSequence;
@@ -518,7 +518,7 @@ public sealed class SourceMailActorRef
                 try { _objects.Add(sequence, SourceQueuedMessage.Store(text ?? codec.Encode(message), codec, _runtime)); }
                 catch (Exception error) when (error is InvalidOperationException or OutOfMemoryException or OverflowException)
                 {
-                    return Refuse(1, "FULL: no memory for a message to actor " + _name);
+                    return Refuse(4, "QUOTA: no memory for a message to actor " + _name);
                 }
             }
             else _objects.Add(sequence, message);
@@ -574,7 +574,7 @@ public sealed class SourceMailActorRef
             LeaveQueueLocked(token, _objects.GetValueOrDefault(sequence));
             DropObject(sequence);
             // The upgrade may have waited only for this message.
-            if (_upgrade is { OldMail: 0 })
+            if (_upgrade is { OldMail: 0 } or { Late: true })
                 try { _runtime.PostHostMessage(_actor, [(byte)Token.Upgrade]); }
                 catch (InvalidOperationException) { }
             if (--_outstanding == 0 && _stopping) PostStopLocked();
@@ -760,10 +760,13 @@ public sealed class SourceMailActorRef
         _upgrade is null or { OldMail: > 0, Late: false };
     private bool Idle => _exclusive is null && _holder is null && _recovering is null && _behavior is not null && _live.Count == 0 &&
         _heldResumes.Count == 0 && !_stopRequested;
-    // A suspended receive that can be told to end, or a message that only the old code can read.
-    private bool GivesWay => _upgrade is { Late: true } pending && !_interrupted && !_stopRequested && _behavior is not null &&
-        _exclusive is null && _holder is null && _recovering is null &&
-        (_live.Any(static frame => frame.CanBeCut) || _deferred.Any(waiting => !Reads(pending.Version, waiting.Payload)));
+    // A suspended receive that can be told to end.
+    private bool GivesWay => _upgrade is { Late: true } && !_interrupted && !_stopRequested && _behavior is not null &&
+        _exclusive is null && _holder is null && _recovering is null && _live.Any(static frame => frame.CanBeCut);
+    // Nothing of the old code is left. A late upgrade gives up messages that only it can read, but
+    // not before all of them are here: the turn that sends one may still fail.
+    private bool CanSwitch(PendingUpgrade pending) => Idle &&
+        (pending.OldMail == 0 || pending.Late && pending.OldMail == _deferred.Count(waiting => !Reads(pending.Version, waiting.Payload)));
     private static bool Reads(SourceActorVersion version, object payload) => Reads(version, TokenOf(payload), payload);
     private static Token TokenOf(object payload) => payload switch { long => Token.Int, bool => Token.Bool, _ => Token.Object };
     internal SourceActorVersion? CurrentVersion => _version;
@@ -836,32 +839,44 @@ public sealed class SourceMailActorRef
     }
 
     // On the old code: cancelled receives run their cleanup, and what that writes to
-    // the state moves along. Messages that only this code can read are lost. Receives
-    // that begin later, if the actor keeps its code after all, are not cancelled.
+    // the state moves along. Messages that only this code can read stay until the
+    // switch. Receives that begin later, if the actor keeps its code after all, are
+    // not cancelled.
     private void GiveWay(ActorContext context)
     {
         SourceActorLosses losses;
         CancellationTokenSource? ending = null;
-        int cancelled = 0, lost = 0;
+        int cancelled = 0;
         lock (_gate)
         {
-            if (_interrupted || _upgrade is not { Late: true, Drain.Cancel: { } counted } pending) return;
+            if (_interrupted || _upgrade is not { Late: true, Drain.Cancel: { } counted }) return;
             losses = counted;
-            for (int left = _deferred.Count; left > 0; --left)
-            {
-                var waiting = _deferred.Dequeue();
-                if (Reads(pending.Version, waiting.Payload)) { _deferred.Enqueue(waiting); continue; }
-                Drop(waiting.Payload);
-                ++lost;
-            }
             foreach (Frame frame in _live)
                 if (frame.CanBeCut) { frame.Cut = true; ++cancelled; }
             if (cancelled != 0) (ending, _ending) = (_ending, new());
         }
-        if (cancelled + lost == 0) return;
-        losses.Add(cancelled, lost);
-        _report("actor " + _name + " changes its code late: receives cancelled=" + cancelled + " messages lost=" + lost);
+        if (cancelled == 0) return;
+        losses.Add(cancelled, 0);
+        ReportLate(cancelled, 0);
         ending?.Cancel();
+    }
+
+    private void ReportLate(int cancelled, int lost) =>
+        _report("actor " + _name + " changes its code late: receives cancelled=" + cancelled + " messages lost=" + lost);
+
+    // The actor has its new code. What only the old one could read is lost.
+    private int DropOldMailLocked(PendingUpgrade pending)
+    {
+        int lost = 0;
+        for (int left = _deferred.Count; left > 0; --left)
+        {
+            var waiting = _deferred.Dequeue();
+            if (Reads(pending.Version, waiting.Payload)) { _deferred.Enqueue(waiting); continue; }
+            Drop(waiting.Payload);
+            ++lost;
+        }
+        if (lost != 0) pending.Drain.Cancel!.Add(0, lost);
+        return lost;
     }
 
     private void AbandonUpgradeLocked(PendingUpgrade pending, SourceActorUpgradeOutcome outcome)
@@ -917,7 +932,7 @@ public sealed class SourceMailActorRef
         {
             pending = _ended ? null : _upgrade;
             if (pending is { OldMail: < 0 }) pending.OldMail = CountOldMailLocked(pending.Version);
-            if (pending is not { OldMail: 0 } || !Idle) pending = null;
+            if (pending is not null && !CanSwitch(pending)) pending = null;
             if (pending is not null) pending.Running = true;
         }
         if (pending is not null) Switch(context, pending);
@@ -957,9 +972,11 @@ public sealed class SourceMailActorRef
             }
         }
         long generation;
+        int discarded = 0;
         (SourceActorVersion Version, SourceActorDrain Drain)? next;
         lock (_gate)
         {
+            if (pending.Late && outcome == SourceActorUpgradeOutcome.Committed) discarded = DropOldMailLocked(pending);
             _upgrade = null;
             next = _next;
             if (outcome == SourceActorUpgradeOutcome.Committed)
@@ -971,6 +988,7 @@ public sealed class SourceMailActorRef
             }
             generation = _generation;
         }
+        if (discarded != 0) ReportLate(0, discarded);
         if (reasons.Length != 0)
         {
             to.Tally?.Fail();
@@ -1129,7 +1147,7 @@ public sealed class SourceMailActorRef
 
     private void SchedulePump()
     {
-        if (!_ended && !_upgradePosted && (_upgrade is { OldMail: <= 0 } && Idle || GivesWay))
+        if (!_ended && !_upgradePosted && (_upgrade is { } pending && (pending.OldMail < 0 && Idle || CanSwitch(pending)) || GivesWay))
         {
             _upgradePosted = true;
             try { _runtime.PostHostMessage(_actor, [(byte)Token.Upgrade]); }

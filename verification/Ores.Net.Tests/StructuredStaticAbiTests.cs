@@ -380,7 +380,7 @@ internal static class StructuredStaticAbiTests
             42, 1, "canonical eq in a typed private static MethodDef");
         Check("fnc inc(int x):int{return x+1;}" +
             "fnc main():int{let int total=0;let int i=0;" +
-            "while i<3{total=inc(total);i=i+1;}return total;}",
+            "while i<3{set total <- inc(total);set i <- i+1;}return total;}",
             3, 1, "native call inside CFG loop");
         Check("fnc unused():int{return 500;}" +
             "fnc main():int{return 42;}",
@@ -469,7 +469,7 @@ internal static class StructuredStaticAbiTests
 
         Check("fnc calculate(int x):int{" +
             "let int sum=0;let int i=0;" +
-            "while i<x{sum=sum+i;i=i+1;}" +
+            "while i<x{set sum <- sum+i;set i <- i+1;}" +
             "return sum;}" +
             "fnc main():int{return calculate(10);}",
             45, 1, "statement helper loop with persistent locals", false);
@@ -480,7 +480,7 @@ internal static class StructuredStaticAbiTests
         Check("fnc plus_one(int x):int{return x+1;}" +
             "fnc calculate(int value):int{" +
             "let int x=value;let int i=0;" +
-            "while i<3{x=plus_one(x);i=i+1;}" +
+            "while i<3{set x <- plus_one(x);set i <- i+1;}" +
             "return x;}" +
             "fnc main():int{return calculate(39);}",
             42, 2, "loop in helper calls separate earlier method", false);
@@ -489,7 +489,7 @@ internal static class StructuredStaticAbiTests
             "fnc main():int{if eligible(42){return 42;}else{return 0;}}",
             42, 1, "bool-return helper local", false);
         Check("fnc unused(int n):int{" +
-            "let int x=n;while x<5{x=x+1;}return x;}" +
+            "let int x=n;while x<5{set x <- x+1;}return x;}" +
             "fnc main():int{return 42;}",
             42, 1, "unselected statement helper remains an emitted MethodDef", false);
 

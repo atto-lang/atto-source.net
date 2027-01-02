@@ -1,4 +1,5 @@
 using System.Runtime.CompilerServices;
+using System.Runtime.ExceptionServices;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
@@ -14,7 +15,7 @@ public sealed record AttoDurableSnapshotV1(string Schema, long Version, byte[] S
 /// <summary>A message with its delivery id, or an output with its output id.</summary>
 public sealed record AttoDurableRecordV1(string Id, byte[] Payload);
 
-/// <param name="Epoch">The caller owns the key until someone activates it again.</param>
+/// <param name="Epoch">New activation or loss of the bound shard claim fences this key.</param>
 /// <param name="Inbox">Accepted messages that have not run, oldest first.</param>
 /// <param name="Outbox">Outputs without a delivery receipt, oldest first.</param>
 public sealed record AttoDurableActivationV1(long Epoch, AttoDurableSnapshotV1 Snapshot,
@@ -28,6 +29,9 @@ public sealed record AttoDurableSavedStatesV1(string Schema, long Actors, byte[]
 /// greatest of their payloads, compared as unsigned bytes.
 /// </summary>
 public sealed record AttoDurableWaitingMessagesV1(long Messages, byte[] Greatest);
+
+/// <summary>What waits for all actors of one type: messages to run, and outputs to deliver.</summary>
+public sealed record AttoDurableBacklogV1(long Messages, long Outputs);
 
 /// <summary>A pass over old messages: it goes on after one message number, up to the last one.</summary>
 public readonly record struct AttoDurableReceiptPassV1(long After, long Last);
@@ -59,6 +63,8 @@ public interface IAttoDurableActorStoreV1
     IReadOnlyList<AttoDurableSavedStatesV1> SavedStates(string tenant, string domain, string actorType);
     /// <summary>The unconsumed messages of one actor type, by first payload byte. Only reads.</summary>
     IReadOnlyList<AttoDurableWaitingMessagesV1> WaitingMessages(string tenant, string domain, string actorType);
+    /// <summary>Only reads.</summary>
+    AttoDurableBacklogV1 Backlog(string tenant, string domain, string actorType);
     /// <summary>Up to <paramref name="limit"/> keys after <paramref name="after"/>, in order, saved with another schema. Only reads.</summary>
     IReadOnlyList<string> SavedByOthers(string tenant, string domain, string actorType, string schema, string after, int limit);
     /// <summary>Replace the state by the same state in another schema, without consuming a message. Otherwise like Commit.</summary>
@@ -78,9 +84,9 @@ public interface IAttoDurableActorStoreV1
 /// <summary>
 /// <see cref="IAttoDurableActorStoreV1"/> in one SQLite file, with the tables
 /// and bytes of Java's SqliteDurableActorStore: either can continue an actor the
-/// other saved. Each operation is a <c>BEGIN IMMEDIATE</c> transaction, so
-/// owners in different processes that share the file are fenced from each other
-/// by the stored epoch.
+/// other saved. Each operation runs in a <c>BEGIN IMMEDIATE</c> transaction,
+/// which several that wait at once share, so owners in different processes that
+/// share the file are fenced from each other by the stored epoch.
 ///
 /// <para>A payload is dropped once its message is consumed or its output is
 /// acknowledged. The id and digest stay, as they are what recognizes a repeat,
@@ -93,7 +99,7 @@ public sealed unsafe partial class AttoSqliteActorStoreV1 : IAttoDurableActorSto
 {
     private const int MaxPayloadBytes = 16 * 1024 * 1024;
     private const string Key = "tenant=?1 AND workflow=?2 AND run=?3 AND node=?4";
-    private const int Row = 100, Done = 101, ReadWriteCreate = 6, FullMutex = 0x10000;
+    private const int Row = 100, Done = 101, Busy = 5, Waits = 25_000, ReadWriteCreate = 6, FullMutex = 0x10000;
     private static readonly UTF8Encoding Utf8 = new(false, true);
 
     private readonly object _gate = new();
@@ -106,7 +112,7 @@ public sealed unsafe partial class AttoSqliteActorStoreV1 : IAttoDurableActorSto
         try {
             if (status != 0) throw Failure("open");
             _ = Native.BusyHandler(_db, &Wait, IntPtr.Zero);
-            Execute("PRAGMA journal_mode=WAL");
+            UseLog();
             Execute("PRAGMA synchronous=FULL");
             Execute("PRAGMA fullfsync=ON"); // macOS: a plain fsync may stay in the drive's cache
             Execute("PRAGMA foreign_keys=ON");
@@ -153,6 +159,21 @@ public sealed unsafe partial class AttoSqliteActorStoreV1 : IAttoDurableActorSto
     }
 
     /// <summary>
+    /// A new file gets its write-ahead log. While another process does the same, SQLite says that
+    /// the file is locked and does not ask <see cref="Wait"/>, so this tries again for as long.
+    /// </summary>
+    private void UseLog()
+    {
+        for (var times = 0; ; times++) {
+            try {
+                Execute("PRAGMA journal_mode=WAL");
+                return;
+            }
+            catch (InvalidOperationException) when ((Native.ErrorCode(_db) & 0xff) == Busy && times < Waits) { _ = Native.Sleep(1); }
+        }
+    }
+
+    /// <summary>
     /// Another connection is writing. SQLite's own waits grow to 100 ms. A process that saves one message
     /// after the other leaves the file free for much less than that in between, so the others would hardly
     /// ever get it. This gives up after about 30 seconds.
@@ -160,7 +181,7 @@ public sealed unsafe partial class AttoSqliteActorStoreV1 : IAttoDurableActorSto
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     private static int Wait(IntPtr _, int times)
     {
-        if (times >= 25_000) return 0;
+        if (times >= Waits) return 0;
         _ = Native.Sleep(1);
         return 1;
     }
@@ -252,6 +273,14 @@ public sealed unsafe partial class AttoSqliteActorStoreV1 : IAttoDurableActorSto
                 [tenant, domain, actorType], row => new AttoDurableSavedStatesV1(row.Text(0), row.Int(1), row.Blob(2)));
     }
 
+    public AttoDurableBacklogV1 Backlog(string tenant, string domain, string actorType)
+    {
+        const string of = " WHERE tenant=?1 AND workflow=?2 AND run=?3 AND ";
+        lock (_gate)
+            return Query($"SELECT (SELECT count(*) FROM durable_inbox{of}consumed=0), (SELECT count(*) FROM durable_outbox{of}receipt_id IS NULL)",
+                [tenant, domain, actorType], row => new AttoDurableBacklogV1(row.Int(0), row.Int(1))).Single();
+    }
+
     public IReadOnlyList<AttoDurableWaitingMessagesV1> WaitingMessages(string tenant, string domain, string actorType)
     {
         lock (_gate)
@@ -313,7 +342,13 @@ public sealed unsafe partial class AttoSqliteActorStoreV1 : IAttoDurableActorSto
 
     private void RequireOwner(AttoDurableAddressV1 a, long epoch)
     {
-        if (Query($"SELECT 1 FROM durable_actors WHERE {Key} AND epoch=?5 AND active=1", At(a, epoch), _ => true).Count != 1)
+        // A successor may own the shard without having activated this key yet.
+        // Local activations have no binding for their epoch.
+        if (Query($"SELECT 1 FROM durable_actors WHERE {Key} AND epoch=?5 AND active=1 "
+            + $"AND NOT EXISTS (SELECT 1 FROM durable_actor_claims c WHERE {Key} AND actor_epoch=?5 "
+            + "AND NOT EXISTS (SELECT 1 FROM durable_shards s WHERE s.tenant=c.tenant AND s.workflow=c.workflow "
+            + "AND s.run=c.run AND s.shard=c.shard AND s.owner=c.owner AND s.epoch=c.shard_epoch))",
+            At(a, epoch), _ => true).Count != 1)
             throw new InvalidOperationException($"epoch {epoch} no longer owns {a.Key}");
     }
 
@@ -325,20 +360,69 @@ public sealed unsafe partial class AttoSqliteActorStoreV1 : IAttoDurableActorSto
 
     private static string Digest(byte[] bytes) => System.Convert.ToHexStringLower(SHA256.HashData(bytes));
 
+    private sealed class Work(Action run)
+    {
+        public readonly Action Run = run;
+        public Exception? Failure;
+    }
+
+    private const int MostWorksAtOnce = 64;
+    private readonly object _joining = new();
+    private List<Work>? _open; // others may still join it
+
+    /// <summary>
+    /// Runs the operation in a transaction and returns when the drive has it. Callers that wait for each
+    /// other share one transaction, since each commit takes as long as the drive needs, whatever is in
+    /// it: while one thread commits, others gather here, and then the first of them runs all. An operation
+    /// that fails is undone without the others. If the commit fails, all of them fail.
+    /// </summary>
     private T Transaction<T>(Func<T> operation)
     {
-        lock (_gate) {
-            Execute("BEGIN IMMEDIATE");
+        T value = default!;
+        var mine = new Work(() => value = operation());
+        List<Work> group;
+        bool first;
+        lock (_joining) {
+            first = _open is not { Count: < MostWorksAtOnce };
+            if (first) Monitor.Enter(_open = []); // the first has its lock until all are saved
+            group = _open!;
+            group.Add(mine);
+        }
+        if (first) {
             try {
-                var value = operation();
-                Execute("COMMIT");
-                return value;
+                lock (_gate) {
+                    lock (_joining) if (_open == group) _open = null;
+                    Run(group);
+                }
             }
-            catch {
-                // Some failures end the transaction themselves; then there is nothing to roll back.
-                if (_db != IntPtr.Zero && Native.Autocommit(_db) == 0) Execute("ROLLBACK");
-                throw;
+            finally { Monitor.Exit(group); }
+        }
+        else lock (group) { }
+        if (mine.Failure is { } failure) ExceptionDispatchInfo.Throw(failure);
+        return value;
+    }
+
+    private void Run(List<Work> group)
+    {
+        var alone = group.Count == 1;
+        try {
+            Execute("BEGIN IMMEDIATE");
+            foreach (var work in group) {
+                if (!alone) Execute("SAVEPOINT one");
+                try { work.Run(); }
+                catch (Exception failure) {
+                    work.Failure = failure;
+                    if (alone || Native.Autocommit(_db) != 0) throw; // a full disk, for example, ends the whole transaction
+                    Execute("ROLLBACK TO one");
+                }
+                if (!alone) Execute("RELEASE one");
             }
+            Execute("COMMIT");
+        }
+        catch (Exception failure) {
+            foreach (var work in group) work.Failure ??= alone ? failure : new InvalidOperationException(failure.Message, failure);
+            try { if (_db != IntPtr.Zero && Native.Autocommit(_db) == 0) Execute("ROLLBACK"); }
+            catch (InvalidOperationException) { } // the next transaction cannot begin, and says so
         }
     }
 
@@ -409,6 +493,8 @@ public sealed unsafe partial class AttoSqliteActorStoreV1 : IAttoDurableActorSto
         internal static partial int Close(IntPtr database);
         [LibraryImport(Library, EntryPoint = "sqlite3_errmsg")]
         internal static partial IntPtr ErrorMessage(IntPtr database);
+        [LibraryImport(Library, EntryPoint = "sqlite3_errcode")]
+        internal static partial int ErrorCode(IntPtr database);
         [LibraryImport(Library, EntryPoint = "sqlite3_busy_handler")]
         internal static partial int BusyHandler(IntPtr database, delegate* unmanaged[Cdecl]<IntPtr, int, int> handler, IntPtr context);
         [LibraryImport(Library, EntryPoint = "sqlite3_sleep")]

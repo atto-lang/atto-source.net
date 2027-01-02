@@ -57,7 +57,7 @@ internal static class AttoHotDeployContractV1Tests
             Require(actual == m.Groups[1].Value, m.Groups[2].Value + " was edited; re-vendor from atto-common-source");
             checkedFiles++;
         }
-        Eq(8, checkedFiles, "provenance entries");
+        Eq(9, checkedFiles, "provenance entries");
     }
 
     private static int CheckBuckets(string dir)

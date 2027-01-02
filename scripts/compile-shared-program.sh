@@ -50,5 +50,5 @@ done > "$work/Usings.cs"
 cp "$runtime"/*.dll "$work/"
 printf '{"runtimeOptions":{"tfm":"net10.0","framework":{"name":"Microsoft.NETCore.App","version":"%s"}}}\n' "$version" \
   > "$work/Program.runtimeconfig.json"
-printf '#!/bin/sh\nexec "%s" "%s"\n' "$(command -v "$dotnet")" "$work/Program.dll" > "$output"
+printf '#!/bin/sh\nexec "%s" "%s" "$@"\n' "$(command -v "$dotnet")" "$work/Program.dll" > "$output"
 chmod +x "$output"
