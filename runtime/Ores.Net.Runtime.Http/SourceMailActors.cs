@@ -1324,13 +1324,14 @@ public sealed class SourceMailActorRef
         _quiet.TrySetResult();
         DiscardOutbox();
         fault ??= _failure;
+        bool starts = !_ready.Task.IsCompletedSuccessfully;
         _onEnd?.Invoke(this);
         _ready.TrySetException(fault ?? new InvalidOperationException("Actor " + _name + " ended before it was ready"));
         _ = _ready.Task.Exception;
         if (fault is null) _done.TrySetResult();
         else
         {
-            _done.TrySetException(new SourceActorFailureException("actor " + _name + " failed: " + fault.Message, fault));
+            _done.TrySetException(new SourceActorFailureException("actor " + _name + (starts ? " failed to start: " : " failed: ") + fault.Message, fault));
             _ = _done.Task.Exception;
         }
         _behavior = null;
