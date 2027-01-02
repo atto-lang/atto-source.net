@@ -312,7 +312,7 @@ public static partial class OresStructuredParser
                 return ReadMailSpawn(mailActor, awaitOperand);
             }
             index = spawned;
-            if (!method!.Suspend || method.ActorKey is not null || inStateGuard)
+            if (!method!.Suspend || method.ActorKey is not null && !InMailActor || inStateGuard)
                 throw Error("EFFECT", "actor spawn requires an admitted root suspension scope");
             string key = NominalName();
             if (!localActors.TryGetValue(key, out LocalActor? actor) || actor.Unit != currentScope.Unit.Identity && !actor.Public)
