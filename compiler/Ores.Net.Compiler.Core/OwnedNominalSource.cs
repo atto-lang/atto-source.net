@@ -418,13 +418,31 @@ public static partial class OresStructuredParser
         private int emittedStatements;
         private Token Current => tokens[index];
 
+        // Keep offsets for existing consumers. JVM diagnostics use one-based
+        // lines and UTF-16 columns, with a CRLF counted as one line break.
+        private string Location(int offset)
+        {
+            string source = currentScope.Unit.Source;
+            if ((uint)offset > (uint)source.Length) return $"at offset {offset}";
+            int line = 1, start = 0;
+            for (int i = 0; i < offset; i++)
+            {
+                if (source[i] is not ('\r' or '\n' or '\u0085' or '\u2028' or '\u2029')) continue;
+                if (source[i] == '\r' && i + 1 < offset && source[i + 1] == '\n') i++;
+                line++;
+                start = i + 1;
+            }
+            return $"at offset {offset} ({line}:{offset - start + 1})";
+        }
+
         // Preserve the native category for .NET tooling. Include a portable
         // category for callers that compare the same rejection across backends.
         private FormatException Error(string code, string message, string? category = null)
         {
             category ??= code is "BORROW" or "MOVED" or "OWNERSHIP" or "MUTABILITY" ? "E_" + code : null;
             string prefix = category is null ? "" : category + ": ";
-            return new($"NET_NOMINAL_{code}: {currentScope.Unit.Identity}: {prefix}{message} at offset {Current.Offset}");
+            string location = category is null ? $"at offset {Current.Offset}" : Location(Current.Offset);
+            return new($"NET_NOMINAL_{code}: {currentScope.Unit.Identity}: {prefix}{message} {location}");
         }
 
         private static string TypeIdentifier(string name) => "Class_" + name;
@@ -498,7 +516,7 @@ public static partial class OresStructuredParser
                 _ => null
             };
             if (instead is not null)
-                throw new FormatException($"NET_NOMINAL_SIGNATURE: {currentScope.Unit.Identity}: E_SIGNATURE: {tokens[at].Text} belongs at the call. Write {instead} at offset {tokens[at].Offset}");
+                throw new FormatException($"NET_NOMINAL_SIGNATURE: {currentScope.Unit.Identity}: E_SIGNATURE: {tokens[at].Text} belongs at the call. Write {instead} {Location(tokens[at].Offset)}");
         }
 
         // Check unused generic declarations too, before an instantiation exists.

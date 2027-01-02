@@ -51,6 +51,8 @@ internal static class OwnedNominalCallSiteOwnershipTests
 
     internal static void Run()
     {
+        Reject("// take! is in a comment\r\nfnc f(/*😀*/take! int i): int { return i; }\n" +
+            "pub fnc main(): int { return 0; }", "SIGNATURE", "(2:13)");
         KeepingNeedsATransfer();
         BorrowingAcceptsBoth();
         MarkersGrantNothingElse();
