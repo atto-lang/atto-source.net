@@ -4,7 +4,7 @@
 // flags: --allow-env --deny-env=ATTO_ENV_SECRET,OTHER_*
 // flags: --allow-env=ATTO_ENV_WORD
 // env: ATTO_ENV_SECRET=hunter2 ATTO_ENV_WORD=blue OTHER_SET=hunter2
-// order: environment variable ATTO_ENV_SECRET was not granted | environment variable OTHER_SET was not granted | environment variable OTHER_UNSET was not granted | invalid environment variable name | blue
+// order: may not read the environment variable ATTO_ENV_SECRET | may not read the environment variable OTHER_SET | may not read the environment variable OTHER_UNSET | invalid environment variable name | blue
 // never: hunter2
 import module std_env from std.env;
 fnc ask(string name): void {

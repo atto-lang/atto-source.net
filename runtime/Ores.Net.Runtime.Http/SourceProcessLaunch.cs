@@ -32,7 +32,7 @@ public static class SourceProcessLaunch
         StdEnvHostSnapshotV1 values = EnvironmentValues.Value;
         try { return values.Get(name).Value; }
         catch (UnauthorizedAccessException)
-        { throw GuestResults.Throw(new GuestError("PermissionError", $"environment variable {name} was not granted")); }
+        { throw GuestResults.Throw(new GuestError("PermissionError", "may not read the environment variable " + name)); }
         catch (ArgumentException)
         { throw GuestResults.Throw(new GuestError("ValueError", "invalid environment variable name")); }
     }
@@ -89,7 +89,10 @@ public static class SourceProcessLaunch
             // Names of variables. NAME* is every name that starts with NAME.
             if (flag is "--allow-env" or "--deny-env")
             {
-                (flag == "--allow-env" ? environment.Allow : environment.Deny).AddRange(scope.Split(','));
+                List<string> names = flag == "--allow-env" ? environment.Allow : environment.Deny;
+                names.AddRange(scope.Split(','));
+                try { StdEnvHostSnapshotV1.Create(new Dictionary<string, string>(), names, [], true); }
+                catch (ArgumentException) { throw new ArgumentException("an environment permission needs names such as HOME or APP_*"); }
                 continue;
             }
             if (flag is "--allow-net" or "--allow-net-listen" or "--allow-net-connect")

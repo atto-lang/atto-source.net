@@ -4005,6 +4005,15 @@ public static partial class OresStructuredParser
                 EnsureReadable(receiver);
                 return new Value(Bool, Access.Value, receiver.Code + "." + query + "()");
             }
+            // Copyable values are read where they are, so the variable can be used again.
+            if (CopyableSum(receiver.Type) && receiver.Mode != Access.Owned &&
+                (member == "unwrap" || member == "unwrap_err" && receiver.Type.Result))
+            {
+                EnsureReadable(receiver);
+                return member == "unwrap"
+                    ? new Value(receiver.Type.Argument!, Access.Value, receiver.Code + ".Peek()")
+                    : new Value(receiver.Type.Error!, Access.Value, receiver.Code + ".PeekErr()");
+            }
             if (member == "unwrap_err" && receiver.Type.Result)
             {
                 receiver = ConsumeIntrinsicReceiver(receiver);

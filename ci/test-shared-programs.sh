@@ -16,7 +16,7 @@
 #                              name (on Linux, where others can see the names)
 #   // before: command         runs in a new empty folder, in which the program then starts
 #   // after: command          has to succeed there when the program has ended
-#   // env: NAME=value ...     it has these environment variables as well
+#   // env: NAME=value         it has this environment variable as well; also several lines
 #   // stop: text              it gets SIGTERM once it has printed this line
 # and its reject/ programs start with the error that the compiler must give:
 #   // expect: text
