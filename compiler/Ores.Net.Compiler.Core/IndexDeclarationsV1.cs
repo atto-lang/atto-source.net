@@ -13,8 +13,13 @@ public static partial class OresStructuredParser
     {
         ValidateSourceInput(source);
         var lexer = new Lexer(source, moduleMode: false);
+        string before = "", last = "";
         while (lexer.Read() is { Text.Length: > 0 } token)
         {
+            // The arrow of `set x <- value` arrives as `<` and `-`. It compares nothing.
+            bool arrow = token.Text == "<" && before == "set";
+            (before, last) = (last, token.Text);
+            if (arrow) continue;
             if (token.Text is "use" or "namespace" or "module" or "import" or "export"
                 or "class" or "actor" or "struct" or "type" or "denote" or "enum"
                 or "gen" or "generator" or "routine" or "task" or "sync" or "async"
