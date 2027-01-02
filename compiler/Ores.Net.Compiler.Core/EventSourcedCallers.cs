@@ -9,10 +9,10 @@ using Scalar = EventSourcedScalar;
 /// Event-sourced actors for the rest of a program.
 ///
 /// <para><c>define durable actor X implements EventSourced&lt;...&gt;</c> is compiled by itself.
-/// A file that imports it gets a class with the same name instead, which names one actor and
-/// makes commands for it (atto-spec architecture/actor-transactions-v1.md). The library file
-/// <c>std.distributed.transaction</c> sends them. atto-source.cranelift has the same in
-/// src/event_sourced_calls.rs.</para>
+/// A file that imports it gets a class with the same name instead, which names one actor, and
+/// makes commands for it and questions for its state (atto-spec
+/// architecture/actor-transactions-v1.md). The library file <c>std.distributed.transaction</c>
+/// sends them. atto-source.cranelift has the same in src/event_sourced_calls.rs.</para>
 /// </summary>
 internal static class EventSourcedCallers
 {
@@ -41,32 +41,87 @@ internal static class EventSourcedCallers
         if (command.Scalar is { } kind) (takes, arms) = (TypeName(kind), Made("", [("atto_command", kind)]));
         else
         {
-            var shown = Enumerable.Range(0, words.Length).Any(at =>
-                words.AsSpan(at) is ["define", "pub", "enum", var one, ..] && one == command.Name ||
-                words.AsSpan(at) is ["pub", "define", "enum", var two, ..] && two == command.Name);
-            if (isPublic && !shown) throw Refuse($"{name} is public, so its commands must be too: define pub enum {command.Name}");
-            static string Braces(EventSourcedCase one, Func<(string Name, Scalar Kind), string> show) =>
-                one.Fields.Count == 0 ? "" : $" {{ {string.Join(", ", one.Fields.Select(show))} }}";
-            var cases = command.Cases.Select(one => one.Name + Braces(one, field => $"{field.Name}: {TypeName(field.Kind)}"));
-            commands = $"define {visible}enum {command.Name} {{ {string.Join(", ", cases)} }}\n";
+            if (isPublic && !Shown(words, "enum", command.Name)) throw Refuse($"{name} is public, so its commands must be too: define pub enum {command.Name}");
+            commands = Enum(visible, command);
             takes = command.Name;
             arms = "    do match atto_command over\n" + string.Concat(command.Cases.Select((one, index) =>
                 $"      on {command.Name}.{one.Name}{Braces(one, field => field.Name)} -> {{ {Made(Item(Number(index + 1)), one.Fields)} }}\n")) + "    end\n";
         }
+        string to = Item(actor.Namespace) + Item(actor.StoredType);
+        var (type, state) = State(actor, isPublic, words, to);
         return $$"""
             // The callers' side of an event-sourced actor.
             use namespace {{actor.Namespace}};
             import module transaction as atto_transaction from std.distributed.transaction;
-            {{commands}}define {{visible}}class {{name}} as
+            {{commands}}{{type}}define {{visible}}class {{name}} as
               val String atto_key;
               pub static fnc ref_for(String key): {{name}} { return new {{name}}(key); }
               pub fnc command({{takes}} atto_command): atto_transaction.ActorCommand {
-                const atto_to = "{{Item(actor.Namespace)}}{{Item(actor.StoredType)}}" + atto_transaction.item(self.atto_key);
+                const atto_to = "{{to}}" + atto_transaction.item(self.atto_key);
             {{arms}}  }
-            end
+            {{state}}end
 
             """.Replace("\r\n", "\n", StringComparison.Ordinal);
     }
+
+    /// <summary>
+    /// The type of the state for the importers, and the method that asks for it. Both are empty
+    /// if the actor is public and its state is not.
+    /// </summary>
+    private static (string Type, string Method) State(EventSourcedActor actor, bool isPublic, string[] words, string to)
+    {
+        var state = actor.Types[actor.State];
+        string visible = isPublic ? "pub " : "", name = state.Name, type = "", made;
+        if (state.Scalar is { } kind) (name, made) = (TypeName(kind), $"  return {Read("atto_text", kind)};\n");
+        else
+        {
+            if (isPublic && !Shown(words, state.IsRecord ? "record" : "enum", name)) return ("", "");
+            made = "  const atto_parts = atto_transaction.items(atto_text);\n";
+            if (state.IsRecord)
+            {
+                // A class, because programs have no records. Nobody can change its fields.
+                var fields = state.Cases[0].Fields;
+                type = $"define {visible}class {name} as\n{string.Concat(fields.Select(field => $"  pub val {TypeName(field.Kind)} {field.Name};\n"))}end\n";
+                made += $"  return new {name}({string.Join(", ", fields.Select((field, at) => Read($"atto_parts.get({Number(at)})", field.Kind)))});\n";
+            }
+            else
+            {
+                type = Enum(visible, state);
+                for (var number = 1; number <= state.Cases.Count; number++)
+                {
+                    var (one, at) = (state.Cases[number - 1], 0);
+                    var value = $"{name}.{one.Name}{Braces(one, field => $"{field.Name}: {Read($"atto_parts.get({Number(++at)})", field.Kind)}")}";
+                    // The runtime gives no other number.
+                    made += number == state.Cases.Count ? $"  return {value};\n"
+                        : $"  if atto_parts.get(0) == \"{Number(number)}\" do return {value}; fi\n";
+                }
+            }
+        }
+        return ($"{type}fnc atto_state(String atto_text): {name} {{\n{made}}}\n", $$"""
+              pub fnc state(): atto_transaction.ActorState<{{name}}> {
+                return new atto_transaction.ActorState<{{name}}>("{{to}}" + atto_transaction.item(self.atto_key), atto_state);
+              }
+
+            """);
+    }
+
+    private static string Read(string text, Scalar kind) => kind switch
+    {
+        Scalar.Int => $"atto_transaction.number({text})",
+        Scalar.Bool => $"{text} == \"true\"",
+        _ => text,
+    };
+
+    /// <summary>True if the file has <c>define pub KIND NAME</c> or <c>pub define KIND NAME</c>.</summary>
+    private static bool Shown(string[] words, string kind, string name) => Enumerable.Range(0, words.Length).Any(at =>
+        words.AsSpan(at) is ["define", "pub", var one, var first, ..] && (one, first) == (kind, name) ||
+        words.AsSpan(at) is ["pub", "define", var two, var second, ..] && (two, second) == (kind, name));
+
+    private static string Enum(string visible, EventSourcedType type) =>
+        $"define {visible}enum {type.Name} {{ {string.Join(", ", type.Cases.Select(one => one.Name + Braces(one, field => $"{field.Name}: {TypeName(field.Kind)}")))} }}\n";
+
+    private static string Braces(EventSourcedCase one, Func<(string Name, Scalar Kind), string> show) =>
+        one.Fields.Count == 0 ? "" : $" {{ {string.Join(", ", one.Fields.Select(show))} }}";
 
     // Names are ASCII, so their length in characters is the one in code points.
     private static string Item(string text) => $"{Number(text.Length)}:{text}";

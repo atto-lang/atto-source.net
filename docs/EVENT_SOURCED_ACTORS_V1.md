@@ -31,6 +31,20 @@ pub susp fnc main(): int {
 Either all commands are done or none, also after a crash. `transaction.submit` sends one
 command to one actor. After a lost answer, repeat the call with the same operation ID.
 
+`transaction.read` gives the states of 1 to 64 actors of one type at one moment, if their file
+says `define pub record Account`. A transfer is then in both accounts or in none:
+
+```atto
+const now = await transaction.read([alice.state(), bob.state()]);
+do match now over
+  on Read { states } -> { stdio.println(to_string(states.get(0).balance + states.get(1).balance)); }
+  on Fault { reason } -> { stdio.println("fault " + reason); }
+  on Unavailable { reason } -> { stdio.println("unavailable " + reason); }
+end
+```
+
+The program sees a record as a class, and cannot change its fields.
+
 Compile the program as any other one. Its project needs `AllowUnsafeBlocks` and references
 `Ores.Net.Runtime` and `Ores.Net.Runtime.Http`, and the native library must be next to it:
 

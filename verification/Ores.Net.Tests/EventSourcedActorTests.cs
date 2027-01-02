@@ -129,6 +129,48 @@ internal static class EventSourcedActorTests
             Contains(Compile(bank.Replace("balance + amount", "nothing + amount", StringComparison.Ordinal)), "bank.atto: E_EVENT_SOURCED_ACTOR: ");
             Contains(Compile(bank.Replace("define pub enum", "define enum", StringComparison.Ordinal)), "E_EVENT_SOURCED_CALL: BankAccount is public, so its commands must be too");
             Contains(Compile(publishing), "E_EVENT_SOURCED_CALL: BankAccount publishes messages");
+            const string read = """
+                import class BankAccount from "./bank.atto";
+                import transaction from std.distributed.transaction;
+                pub susp fnc main(): int {
+                  const now = await transaction.read([BankAccount.ref_for("a").state(), BankAccount.ref_for("b").state()]);
+                  return match now over
+                    on Read { states } -> states.get(0).balance + states.get(1).balance,
+                    on Fault { reason } -> reason.length,
+                    on Unavailable { reason } -> reason.length
+                  end;
+                }
+                """;
+            string shown = bank.Replace("define record Account", "define pub record Account", StringComparison.Ordinal);
+            Contains(Compile(shown, read), "actors: [EventSourcedActor0.Program]");
+            Contains(Compile(bank, read), "state"); // It is private, so there is no such method.
+            Contains(Compile(shown, read.Replace("(1).balance", "(1).wrong", StringComparison.Ordinal)), "wrong");
+            const string door = """
+                import enum Door from "./bank.atto";
+                fnc times(Door door): int { return match door over on Shut -> 0, on Open { times, by, now } -> times + by.length end; }
+                """;
+            foreach (var (state, first, used) in new[]
+            {
+                ("int", "0", "states.get(0) + 1"), ("bool", "false", "if states.get(0) then 1 else 0 fi"),
+                ("string", "\"\"", "states.get(0).length"), ("Door", "Door.Shut", "times(states.get(0))"),
+            })
+                Contains(Compile($$"""
+                    use namespace demo.plain;
+                    define pub enum Door { Shut, Open { times: int, by: string, now: bool } }
+                    define pub durable actor Plain implements EventSourced<{{state}}, int, int> as
+                      state { let {{state}} now = {{first}}; }
+                      pure decide({{state}} now, int command): Result<Array<int>, string> { return Ok([1]); }
+                      pure apply_event({{state}} now, int event): {{state}} { return now; }
+                    end
+                    """, $$"""
+                    import class Plain from "./bank.atto";
+                    import transaction from std.distributed.transaction;
+                    {{(state == "Door" ? door : "")}}
+                    pub susp fnc main(): int {
+                      const now = await transaction.read([Plain.ref_for("a").state()]);
+                      do match now over on Read { states } -> { return {{used}}; } on _ -> { return 2; } end
+                    }
+                    """), "actors: [EventSourcedActor0.Program]");
             Contains(Compile(bank, """
                 import class BankAccount as One from "./bank.atto";
                 import class BankAccount as Two from "./second.atto";

@@ -124,7 +124,7 @@ cd "$llvm"
 case $part in
   nodes-programs)
     mkdir "$work/programs"
-    for name in transfers many waits; do
+    for name in transfers many waits looks; do
       bash "$work/program.sh" "$llvm/tests/fixtures/event-sourced-program-v1/$name.atto" "$work/programs/$name"
     done
     cd "$EVENTLOG/capi"
