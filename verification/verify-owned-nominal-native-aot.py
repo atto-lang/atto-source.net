@@ -44,6 +44,16 @@ POSITIVE = {
             return sum(borrow! pair.left, borrow! pair.right);
         }
     """,
+    "given-argument-returned": """
+        define class Cell as pub let int value = 0; end
+        fnc escape(mut Cell cell): Cell { return take! cell; }
+        pub fnc main(): int {
+            val mut cell = new Cell();
+            set cell.value <- 42;
+            val kept = escape(take! cell);
+            return kept.value;
+        }
+    """,
     "homogeneous-tuple-projection": """
         fnc selector(): int { return 1; }
         pub fnc main(): int {
@@ -132,26 +142,38 @@ PANIC = """
     }
 """
 
+# A `mut` parameter can be lent a value or given it. When the body keeps the
+# value, the call must write take!, and a call that lends is refused. See atto-spec
+# decisions/2026-12-31-ownership-operators-call-site-only.md.
 NEGATIVE = {
     "borrowed-http-response-future-return": ("""
         fnc escape(mut HttpExchange exchange): Future<void> {
             return exchange.respond(200, "text/plain", "payload");
         }
+        susp fnc lend(mut HttpExchange exchange): void {
+            await escape(borrow! exchange);
+        }
         pub fnc main(): int { return 42; }
-    """, "BORROW"),
+    """, "OWNERSHIP: root: the body keeps parameter exchange"),
     "borrowed-http-response-future-local": ("""
         fnc escape(mut HttpExchange exchange): Future<void> {
             val pending = exchange.respond(200, "text/plain", "payload");
             return take! pending;
         }
+        susp fnc lend(mut HttpExchange exchange): void {
+            await escape(borrow! exchange);
+        }
         pub fnc main(): int { return 42; }
-    """, "BORROW"),
+    """, "OWNERSHIP: root: the body keeps parameter exchange"),
     "borrowed-http-response-future-conditional": ("""
         fnc escape(mut HttpExchange exchange): Future<void> {
             return true ? exchange.respond(200, "text/plain", "payload") : exchange.finish();
         }
+        susp fnc lend(mut HttpExchange exchange): void {
+            await escape(borrow! exchange);
+        }
         pub fnc main(): int { return 42; }
-    """, "BORROW"),
+    """, "OWNERSHIP: root: the body keeps parameter exchange"),
     "directed-borrow-suspended-escape-denied": ("""
         define class Cell as pub let int value = 0; end
         susp fnc delayed(mut Cell cell): int { return cell.value; }
@@ -161,7 +183,7 @@ NEGATIVE = {
             set cell.value <- 1;
             return await pending;
         }
-    """, "BORROW"),
+    """, "OWNERSHIP: root: a loan to mut parameter cell cannot cross a suspension"),
     "bare-mut-callsite": ("""
         define class Cell as pub let int value = 0; end
         fnc write(mut Cell cell): void { set cell.value <- 1; }
@@ -198,8 +220,12 @@ NEGATIVE = {
     "directed-borrow-consume-denied": ("""
         define class Cell as pub let int value = 0; end
         fnc escape(mut Cell cell): Cell { return take! cell; }
-        pub fnc main(): int { return 42; }
-    """, "OWNERSHIP"),
+        pub fnc main(): int {
+            val cell = new Cell();
+            val kept = escape(borrow! cell);
+            return 42;
+        }
+    """, "OWNERSHIP: root: the body keeps parameter cell"),
     "heterogeneous-dynamic-tuple": ("pub fnc main(): int { val product = Tuple.of(1, true); return product[0]; }", "TYPE"),
     "scalar-identity": ("pub fnc main(): int { if 1 is 1 do return 42; fi return 0; }", "IDENTITY"),
     "value-equality": (WITNESS + "pub fnc main(): int {" + TWO +
@@ -281,6 +307,23 @@ NEGATIVE = {
         "return bad(borrow! a, take! a);}", "BORROW"),
 }
 
+# The same bodies, called with take!. These need a root task or a live
+# exchange, so they are only compiled here, not published and run.
+ACCEPTED = {
+    **{name.replace("borrowed-", "given-"): NEGATIVE[name][0].replace("borrow! exchange", "take! exchange")
+       for name in ("borrowed-http-response-future-return", "borrowed-http-response-future-local",
+                    "borrowed-http-response-future-conditional")},
+    "given-suspended-argument": """
+        define class Cell as pub let int value = 0; end
+        susp fnc delayed(mut Cell cell): int { return cell.value; }
+        pub susp fnc main(): int {
+            val cell = new Cell();
+            val pending = delayed(take! cell);
+            return await pending;
+        }
+    """,
+}
+
 
 def main():
     parser = argparse.ArgumentParser()
@@ -297,7 +340,9 @@ def main():
         guest = work / "guest"
         guest.mkdir()
         project = guest / "NominalGuest.csproj"
-        project.write_text("""
+        # Every generated program uses the runtime, as in build-native-source.py.
+        runtime = repo / "runtime/Ores.Net.Runtime.Http/Ores.Net.Runtime.Http.csproj"
+        project.write_text(f"""
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>Exe</OutputType>
@@ -305,6 +350,9 @@ def main():
     <PublishAot>true</PublishAot>
     <StripSymbols>true</StripSymbols>
   </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="{runtime}" />
+  </ItemGroup>
 </Project>
 """)
         (guest / "Program.cs").write_text("return checked((int)Oreslang.Generated.NominalProgram.Run());\n")
@@ -382,16 +430,7 @@ def main():
 
         result = compile_source("panic-bypasses-catch", PANIC)
         assert result.returncode == 0, result.stderr
-        # Panic and catch use the runtime's failure types, as every guest that
-        # build-native-source.py publishes does. The guests above need none.
-        standalone = project.read_text()
-        runtime = repo / "runtime/Ores.Net.Runtime.Http/Ores.Net.Runtime.Http.csproj"
-        project.write_text(standalone.replace("</Project>", f"""  <ItemGroup>
-    <ProjectReference Include="{runtime}" />
-  </ItemGroup>
-</Project>"""))
         publish_guest("panic-bypasses-catch", expected_exit=None)
-        project.write_text(standalone)
 
         package = work / "package"
         (package / "src").mkdir(parents=True)
@@ -468,13 +507,19 @@ pub fnc main(): int {
         assert result.returncode != 0 and "E_PACKAGE_UNDECLARED" in result.stderr, result.stderr
         assert not generated.exists()
 
+        for name, source in ACCEPTED.items():
+            result = compile_source(name, source)
+            assert result.returncode == 0 and generated.exists(), (name, result.stderr)
+            generated.unlink()
+
         for name, (source, diagnostic) in NEGATIVE.items():
             result = compile_source(name, source)
             assert result.returncode != 0 and f"NET_NOMINAL_{diagnostic}" in result.stderr, (name, result.stderr)
             if name == "bare-mut-callsite":
                 assert "E_CALLSITE_MUT_REQUIRES_BORROW" in result.stderr, result.stderr
             assert not generated.exists(), name
-    print(f"ATTO_NET_OWNED_NOMINAL_NATIVE_AOT_PASS positives={len(POSITIVE) + 1} negatives={len(NEGATIVE) + 2}")
+    print(f"ATTO_NET_OWNED_NOMINAL_NATIVE_AOT_PASS positives={len(POSITIVE) + 1} "
+          f"compiled={len(ACCEPTED)} negatives={len(NEGATIVE) + 2}")
 
 
 if __name__ == "__main__":
