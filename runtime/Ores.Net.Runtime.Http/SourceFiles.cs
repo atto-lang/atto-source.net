@@ -320,10 +320,19 @@ internal sealed unsafe partial class SourceFileBroker : IDisposable
     private static partial int OpenAtOnStack(int folder, byte* path, int flags, nint a, nint b, nint c, nint d, nint e, long mode);
     [LibraryImport("libc", EntryPoint = "syscall", SetLastError = true)]
     private static partial nint SystemCall(nint number, nint folder, byte* path, ulong* how, nint size);
+    // Intel Macs keep the record of an older system under the plain name.
+    private static int Fstat(int file, byte* data) => OperatingSystem.IsMacOS() && RuntimeInformation.ProcessArchitecture == Architecture.X64
+        ? FstatOnIntelMac(file, data) : FstatPlain(file, data);
     [LibraryImport("libc", EntryPoint = "fstat", SetLastError = true)]
-    private static partial int Fstat(int file, byte* data);
+    private static partial int FstatPlain(int file, byte* data);
+    [LibraryImport("libc", EntryPoint = "fstat$INODE64", SetLastError = true)]
+    private static partial int FstatOnIntelMac(int file, byte* data);
+    private static int FstatAt(int folder, byte* path, byte* data, int flags) => Darwin && !Arm
+        ? FstatAtOnIntelMac(folder, path, data, flags) : FstatAtPlain(folder, path, data, flags);
     [LibraryImport("libc", EntryPoint = "fstatat", SetLastError = true)]
-    private static partial int FstatAt(int folder, byte* path, byte* data, int flags);
+    private static partial int FstatAtPlain(int folder, byte* path, byte* data, int flags);
+    [LibraryImport("libc", EntryPoint = "fstatat$INODE64", SetLastError = true)]
+    private static partial int FstatAtOnIntelMac(int folder, byte* path, byte* data, int flags);
     [LibraryImport("libc", EntryPoint = "read", SetLastError = true)]
     private static partial nint Read(int file, byte* into, nint length);
     [LibraryImport("libc", EntryPoint = "write", SetLastError = true)]
