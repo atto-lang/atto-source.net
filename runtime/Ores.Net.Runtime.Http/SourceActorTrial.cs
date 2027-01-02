@@ -57,16 +57,28 @@ public sealed partial class SourceMailActorRef
                 if (_receives < limits.Receives || _timer is not null) return false;
                 timer = _timer = new();
             }
-            _ = Task.Delay(left, timer.Token).ContinueWith(_ =>
+            _ = EndsInAsync(left, timer.Token, later);
+            return false;
+        }
+
+        private async Task EndsInAsync(TimeSpan left, CancellationToken released, Action later)
+        {
+            for (;;)
             {
+                // It counts whole milliseconds, so without one more it can end too early.
+                try { await Task.Delay(left + TimeSpan.FromMilliseconds(1), released).ConfigureAwait(false); }
+                catch (OperationCanceledException) { return; }
                 lock (_gate)
                 {
+                    bool over = OverLocked(out left);
+                    // It failed meanwhile and has more to receive: then the last receive asks again.
+                    if (!over && _receives >= limits.Receives) continue;
                     _timer = null;
-                    if (!OverLocked(out TimeSpan _)) return; // it failed meanwhile, and the next receive asks again
+                    if (!over) return;
                 }
                 later();
-            }, CancellationToken.None, TaskContinuationOptions.OnlyOnRanToCompletion, TaskScheduler.Default);
-            return false;
+                return;
+            }
         }
 
         internal void Release()
