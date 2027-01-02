@@ -387,7 +387,7 @@ public static partial class OresStructuredParser
                     Expect("("); Expect(")");
                     return new Value(new NominalType("Future", Void), Access.Owned, receiver.Code + ".GetDone()");
                 }
-                if (member != "request") throw Error("ACTOR", "unknown typed actor reference operation " + member);
+                if (member is not ("request" or "ask")) throw Error("ACTOR", "unknown typed actor reference operation " + member);
                 Expect("(");
                 Value request = Expression();
                 if (!actor.Contracts.TryGetValue(request.Type, out NominalType? reply))
@@ -441,7 +441,7 @@ public static partial class OresStructuredParser
                         MoveCode: (actor.StageInput ?? actor.Mail) is not null && request.Owned
                             ? $"{receiver.Code}.TakeValue<{TypeCode(request)}>()" : null);
                 }
-                if (member == "respond_with")
+                if (member is "respond_with" or "reply")
                 {
                     if (actor.Mail is not null || actor.StageInput is not null || actor.Unary || actor.Contracts.Count != 1 && narrowedReply is null)
                         throw Error("ACTOR", "reply requires the narrowed request in an ordinary receive");

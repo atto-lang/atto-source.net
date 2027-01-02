@@ -110,6 +110,10 @@ internal static class OwnedNominalChannelImmediateTests
               return first.unwrap();
             }
             """;
+        string aliases = mail.Replace("reader.request(", "reader.ask(").Replace("mail.respond_with(", "mail.reply(");
+        OresStructuredParser.EmitOwnedNominalCSharp(aliases);
+        Reject(aliases.Replace("reply(request.n)", "reply(false)"), "NET_NOMINAL_TYPE");
+        Reject(aliases.Replace("new Ping(42)", "42"), "NET_NOMINAL_ACTOR");
         string dispatch = OresStructuredParser.EmitOwnedNominalCSharp(mail);
         if (!dispatch.Contains(".Is<", StringComparison.Ordinal) ||
             !dispatch.Contains(".Value<", StringComparison.Ordinal))
