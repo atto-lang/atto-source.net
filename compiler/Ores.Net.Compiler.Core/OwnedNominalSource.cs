@@ -3723,6 +3723,18 @@ public static partial class OresStructuredParser
         {
             string variant = Current.Text;
             index++;
+            if (expectedExpression is null && variant == "Some")
+            {
+                // `val a = Some(1);` is an Option<int>. `None`, `Ok` and `Err` do not say their whole type.
+                Expect("(");
+                Value held = Expression();
+                Expect(")");
+                if (held.Type.Void) throw Error("TYPE", "Some requires a value");
+                var option = new NominalType("Option", held.Type);
+                ValidateType(option);
+                held = CheckArgument(held, held.Type, held.Type.Copy ? ParameterMode.Value : ParameterMode.ImplicitTake);
+                return new Value(option, Access.Owned, $"{TypeCode(option)}.Some({held.Code})", Writable: true);
+            }
             NominalType type = expectedExpression ??
                 throw Error("TYPE", "tagged constructor requires an expected Option or Result type");
             if (variant == "None" && type.Option)
