@@ -2437,6 +2437,8 @@ public static partial class OresStructuredParser
                         Take(";");
                         continue;
                     }
+                    if (Current.Text is "nb" or "nb!")
+                        throw TwoChannelWords("; 'do nb' would discard a pending Future, so bind or await it");
                     Expect("match");
                     borrowObserver?.Unavailable("match ownership requires its typed arm graph");
                     int subject = index + (Current.Text == "<" ? 3 : 0);
@@ -2625,6 +2627,7 @@ public static partial class OresStructuredParser
                 {
                     // Without `do` or braces this is the older spelling of the statement.
                     Expect("try");
+                    RefuseSecondChannelWord();
                     bool keywords = Current.Text != "{";
                     returns = TryStatementAsPart(indentation);
                     if (keywords) Take(";");
