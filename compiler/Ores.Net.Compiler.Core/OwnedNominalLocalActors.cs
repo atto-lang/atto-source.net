@@ -193,6 +193,7 @@ public static partial class OresStructuredParser
             foreach (NominalType request in stage ? [] : Alternatives(requests))
             {
                 NominalType reply = MailReply(request);
+                if (protocolActors.ContainsKey(key) && !Alternatives(replies).Contains(reply)) throw WrongAnswer(request);
                 if (!Alternatives(replies).Contains(reply) || !contracts.TryAdd(request, reply))
                     throw Error("ACTOR", "actor request and declared reply protocol disagree");
             }
@@ -302,6 +303,8 @@ public static partial class OresStructuredParser
         private Value ReadLocalSpawn(bool awaitOperand)
         {
             int spawned = index;
+            if (!InProtocolCode && NominalName() is var conversing && protocolActors.ContainsKey(conversing)) return ProtocolSpawn(conversing);
+            index = spawned;
             if (NominalName() is var general && localActors.TryGetValue(general, out LocalActor? mailActor) && mailActor.Mail is not null)
             {
                 if (mailActor.Unit != currentScope.Unit.Identity && !mailActor.Public)
@@ -367,7 +370,7 @@ public static partial class OresStructuredParser
             string handler = actor.Unary ? $"mail => mail.ReturnUnary({invocation})" : $"mail => {invocation}";
             string teardown = actor.TearDown is null ? "null" : $"context => {CallableCode(actor.TearDown)}({state}context)";
             Line(3, $"return new {(stage ? "SourceStageBehavior" : "SourceLocalActorBehavior")}({handler}, {teardown});");
-            Line(2, "}, supervised, mailboxCapacity);");
+            Line(2, $"}}, supervised, mailboxCapacity{(protocolActors.ContainsKey(actor.Key) ? ", conversation: true" : "")});");
         }
 
         private bool IsLocalActorNativeType(NominalType type) => type.ActorReference || type == RequestErrorType ||

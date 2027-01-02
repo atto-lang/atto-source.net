@@ -144,6 +144,11 @@ if (args.Length == 2 && args[0] == "--frozen-cil-cache-guests")
     return;
 }
 
+if (args.Length == 1 && args[0] == "--protocol-actors")
+{
+    OwnedNominalProtocolTests.Run();
+    return;
+}
 if (args.Length == 1 && args[0] == "--actor-owned-pair")
 {
     ActorOwnedPairV1SelfTest.Run();
@@ -1886,6 +1891,7 @@ SuiteLedger.Run("OwnedNominalCatchSelectTests.Run", () => OwnedNominalCatchSelec
 SuiteLedger.Run("OwnedNominalChannelImmediateTests.Run", () => OwnedNominalChannelImmediateTests.Run());
 SuiteLedger.Run("OwnedNominalTaskValueTests.Run", () => OwnedNominalTaskValueTests.Run());
 SuiteLedger.Run("OwnedNominalThreadTests.Run", () => OwnedNominalThreadTests.Run());
+SuiteLedger.Run("OwnedNominalProtocolTests.Run", () => OwnedNominalProtocolTests.Run());
 SuiteLedger.Run("OwnedNominalLambdaTests.Run", () => OwnedNominalLambdaTests.Run());
 SuiteLedger.Run("GeneralActorMigrationBlockTests.Run", () => GeneralActorMigrationBlockTests.Run());
 SuiteLedger.Run("OwnedNominalSuspendingLoanTests.Run", () => OwnedNominalSuspendingLoanTests.Run());
