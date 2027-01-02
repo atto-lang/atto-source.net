@@ -6,6 +6,8 @@
 //   host move DATABASE ACCOUNTS RUN     opens the accounts, and prints "open ACCOUNT BALANCE" for each.
 //                                       Then it moves money between them until it is killed, and prints
 //                                       "ack t-RUN-NUMBER-FROM-TO-AMOUNT STATUS"
+//   host transfers --journal DIRECTORY --journal ...   does what transfers.atto of atto-source.llvm does
+//   host waits --journal DIRECTORY --journal ...       does what waits.atto there does
 using System.Text.Json;
 using Ores.Net.Runtime;
 using Ores.Net.Runtime.EventSourcing;
@@ -28,13 +30,31 @@ if (args[0] == "open")
     return 0;
 }
 
+// The event log's own tests start these two, and expect this code without a journal.
+var journals = args.Zip(args.Skip(1)).Where(pair => pair.First == "--journal").Select(pair => pair.Second).ToArray();
+if (args[0] is "transfers" or "waits")
+{
+    if (journals.Length == 0) return 1;
+    // For those tests, a program that crashes looks like one that was killed.
+    AppDomain.CurrentDomain.UnhandledException += (_, error) =>
+    {
+        Console.Error.WriteLine(error.ExceptionObject);
+        Environment.Exit(3);
+    };
+}
+
 await using var runtime = new ActorRuntime(new() { Dispatcher = new() { SharedWorkers = 2, PrivateWorkers = 1, UntrustedWorkers = 1 } });
-using var store = Open(args[1]);
+using var store = journals.Length switch { 0 => Open(args[1]), 1 => EventSourcedStoreV1.OpenNodes(journals[0]), _ => EventSourcedStoreV1.OpenSeveralNodes(journals) };
 await using var service = new EventSourcedServiceV1(runtime, store);
 switch (args[0])
 {
     case "steps": await StepsAsync(args[2]); return 0;
     case "move": await MoveAsync(int.Parse(args[2]), args[3]); return 0;
+    case "transfers": await TransfersAsync(); return 0;
+    case "waits":
+        Console.WriteLine(await DoAsync([], "open", ("watcher", new AccountCommand.Open { owner = "Watcher" })) == "committed" ? "ready" : "not open");
+        await Task.Delay(TimeSpan.FromSeconds(30));
+        return 0;
     case "stuck": await StuckAsync(); return 1;
     case "idle": Console.WriteLine("ready"); Console.ReadLine(); return 0;
     default: return 64;
@@ -72,6 +92,58 @@ async Task StepsAsync(string file)
             : (await service.CommitAsync(operation, [.. commands.Select(command => command.Account.Command(command.Value))])).Status;
         var expected = step.GetProperty("status").GetString()!;
         if (!status.ToString().Equals(expected, StringComparison.OrdinalIgnoreCase)) throw new InvalidOperationException($"{operation}: {status}, not {expected}");
+    }
+}
+
+async Task TransfersAsync()
+{
+    Dictionary<string, Bank> open = [];
+    for (var i = 0; i < 4; i++)
+    {
+        Console.WriteLine($"open {i} {await DoAsync(open, "open", ($"account-{i}", new AccountCommand.Open { owner = $"Zoë {i}" }))}");
+        Console.WriteLine($"first {i} {await DoAsync(open, "first", ($"account-{i}", new AccountCommand.Deposit { amount = 100 }))}");
+    }
+    for (var i = 0; i < 40; i++)
+    {
+        var (from, amount) = (i % 4, i * 37 % 90 + 1);
+        var to = (from + 1 + i % 3) % 4;
+        Console.WriteLine($"transfer {i} {await DoAsync(open, $"transfer-{i}",
+            ($"account-{from}", new AccountCommand.Withdraw { amount = amount }), ($"account-{to}", new AccountCommand.Deposit { amount = amount }))}");
+    }
+}
+
+// Repeats a command until it is known what it did. An account that has stopped is opened again.
+async Task<string> DoAsync(Dictionary<string, Bank> open, string operation, params (string Account, AccountCommand Command)[] commands)
+{
+    while (true)
+    {
+        foreach (var (account, _) in commands)
+            if (!open.ContainsKey(account))
+                try { open[account] = await OpenAsync(service, account); }
+                catch (EventSourcedExceptionV1 error) { Console.Error.WriteLine($"{operation}: {account}: {error.Code}"); }
+        if (commands.All(one => open.ContainsKey(one.Account)))
+        {
+            var (status, part, detail) = (default(EventSourcedStatusV1), 0, "");
+            if (commands.Length == 1)
+            {
+                var reply = await open[commands[0].Account].SubmitAsync(operation, commands[0].Command);
+                (status, detail) = (reply.Status, reply.Detail);
+            }
+            else
+            {
+                var reply = await service.CommitAsync(operation, [.. commands.Select(one => open[one.Account].Command(one.Command))]);
+                (status, part, detail) = (reply.Status, reply.Part ?? 0, reply.Detail);
+            }
+            switch (status)
+            {
+                case EventSourcedStatusV1.Committed: return "committed";
+                case EventSourcedStatusV1.Refused: return $"refused {part} {detail}";
+                case EventSourcedStatusV1.Conflict or EventSourcedStatusV1.Fault: throw new InvalidOperationException($"{operation}: {status} {detail}");
+            }
+            Console.Error.WriteLine($"{operation}: {status} {detail}");
+        }
+        foreach (var (account, _) in commands)
+            if (open.Remove(account, out var old)) await old.DisposeAsync();
     }
 }
 

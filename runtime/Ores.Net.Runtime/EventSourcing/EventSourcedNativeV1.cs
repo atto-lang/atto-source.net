@@ -137,17 +137,18 @@ internal static unsafe partial class EventSourcedNativeV1
     }
 
     // The library copies what it is given.
-    internal static Store OpenSeveral(IReadOnlyList<string> paths, string tenant, byte* error)
+    /// <param name="tenant">Null for groups of nodes, because their directories name it.</param>
+    internal static Store OpenSeveral(IReadOnlyList<string> paths, string? tenant, byte* error)
     {
         byte[][] files = [.. paths.Select(Utf8.GetBytes)];
         var views = new Bytes[files.Length];
         var all = files.SelectMany(file => file).ToArray();
-        var name = Utf8.GetBytes(tenant);
+        var name = Utf8.GetBytes(tenant ?? "");
         fixed (byte* file = all, nameStart = name)
         fixed (Bytes* list = views)
         {
             for (int i = 0, at = 0; i < files.Length; at += files[i++].Length) views[i] = new(file + at, files[i].Length);
-            return OpenSeveral(list, files.Length, new Bytes(nameStart, name.Length), error);
+            return tenant is null ? OpenSeveralNodes(list, files.Length, error) : OpenSeveral(list, files.Length, new Bytes(nameStart, name.Length), error);
         }
     }
     internal static int Submit(Actor actor, byte[] operation, ReadOnlySpan<byte> command)
@@ -193,6 +194,8 @@ internal static unsafe partial class EventSourcedNativeV1
     internal static partial Store OpenNodes(Bytes directory, byte* error);
     [LibraryImport(Library, EntryPoint = Prefix + "store_open_several_v1")]
     private static partial Store OpenSeveral(Bytes* paths, long count, Bytes tenant, byte* error);
+    [LibraryImport(Library, EntryPoint = Prefix + "store_open_several_nodes_v1")]
+    private static partial Store OpenSeveralNodes(Bytes* directories, long count, byte* error);
     [LibraryImport(Library, EntryPoint = Prefix + "store_finish_open_v1")]
     internal static partial long FinishOpen(Store store);
     [LibraryImport(Library, EntryPoint = Prefix + "store_renew_v1")]

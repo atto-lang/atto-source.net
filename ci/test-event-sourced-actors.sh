@@ -8,8 +8,9 @@
 # Node 24. ORESNET may name a built oresnet.dll; otherwise it is built here.
 #
 # compare needs ATTO_LLVM, a built atto-llvm. power and async-power need root. nodes and
-# nodes-native run the service on five nodes, and need cargo, protoc and EVENTLOG, a checkout
-# of atto-eventlog.rs at the commit in EVENTLOG_SOURCE next to SOURCE.
+# nodes-native run the service on five nodes, and transfers between two groups of them. They
+# need cargo, protoc and EVENTLOG, a checkout of atto-eventlog.rs at the commit in
+# EVENTLOG_SOURCE next to SOURCE.
 set -euo pipefail
 usage='usage: bash ci/test-event-sourced-actors.sh LLVM storage|syntax|service|compare|power|host|native|async|async-native|async-power|nodes|nodes-native'
 [[ $# -eq 2 ]] || { echo "$usage" >&2; exit 2; }
@@ -82,6 +83,14 @@ case $part in
     cd "$EVENTLOG/capi"
     # Four checks are only for a file.
     ATTO_ACTOR_HOST="$work/host" ATTO_ACTOR_CHECKS=10 cargo test --locked --test actors -- --nocapture
+    # These tests are for Atto programs. Here, C# programs do the same, and print the same.
+    (cd "$llvm" && PROBE_SOURCE=Transactions.cs bash "$work/host.sh" tests/fixtures/event-sourced-actor-v1/bank_account.atto "$work/transactions")
+    mkdir "$work/programs"
+    for name in transfers waits; do
+      printf '#!/bin/sh\nexec "%s" %s "$@"\n' "$work/transactions" "$name" >"$work/programs/$name"
+      chmod +x "$work/programs/$name"
+    done
+    ATTO_PROGRAMS="$work/programs" cargo test --locked --test programs -- --nocapture transfer
     ;;
   host | native) ATTO_LLVM="$work/compiler.sh" node --test tests/event_sourced_actor_v1.test.mjs ;;
   storage) ATTO_LLVM="$work/compiler.sh" node --test tests/event_sourced_actor_v1.test.mjs ;;
