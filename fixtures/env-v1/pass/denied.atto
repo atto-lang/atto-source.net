@@ -1,0 +1,22 @@
+// A name that was not granted is an error, also for get_or and has, and the error
+// is the same whether or not the variable is set.
+// flags: --allow-env=ATTO_ENV_* --deny-env=ATTO_ENV_SECRET
+// flags: --allow-env --deny-env=ATTO_ENV_SECRET,OTHER_*
+// flags: --allow-env=ATTO_ENV_WORD
+// env: ATTO_ENV_SECRET=hunter2 ATTO_ENV_WORD=blue OTHER_SET=hunter2
+// order: environment variable ATTO_ENV_SECRET was not granted | environment variable OTHER_SET was not granted | environment variable OTHER_UNSET was not granted | invalid environment variable name | blue
+// never: hunter2
+import module std_env from std.env;
+fnc ask(string name): void {
+  try { stdio.println(std_env.get_or(name, "fallback")); }
+  catch (e) { stdio.println(e.message); }
+}
+pub fnc main(): int {
+  ask("ATTO_ENV_SECRET");
+  ask("OTHER_SET");
+  ask("OTHER_UNSET");
+  ask("NOT A NAME");
+  ask("ATTO_ENV_WORD");
+  try { return std_env.has("ATTO_ENV_SECRET") ? 1 : 2; }
+  catch (e) { return 42; }
+}

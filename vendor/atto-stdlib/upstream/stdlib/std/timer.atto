@@ -77,9 +77,9 @@ define module timer as
         val bool ours = held.size > 0 && (due_ns == 0 || quiet_until <= due_ns);
         let mut stream.Step<T> step = stream.ended<T>();
         if ours && bell.is_none(); do
-          set step = await source.next_until(quiet_until);
+          set step <- await source.next_until(quiet_until);
         else
-          set step = await source.next_for(due_ns, bell);
+          set step <- await source.next_for(due_ns, bell);
         fi
         if step.late && ours && process.monotonic_ns() >= quiet_until; do
           return stream.yielded<T>(held.pop().unwrap());
@@ -128,7 +128,7 @@ define module timer as
     let mut int left = left_ms(due_ns);
     while left > 0 {
       await sleep(if left > 86400000 then 86400000 else left fi);
-      set left = left_ms(due_ns);
+      set left <- left_ms(due_ns);
     }
     return;
   }

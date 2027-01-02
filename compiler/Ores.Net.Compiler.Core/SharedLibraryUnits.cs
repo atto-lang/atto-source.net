@@ -43,10 +43,6 @@ internal static class SharedLibraryUnits
             ["std/db/sqlite"] = ("library/std/db/sqlite.atto", "9dd8934d6b0366e7d49eec36d5677da7d998c602abe3c0ef6502c581b2b474ba"),
         }.ToFrozenDictionary(StringComparer.Ordinal);
 
-    // It reads the process environment through a runtime operation that this compiler
-    // does not have, and a program must not get that access by accident.
-    private const string Unbound = "std/env";
-
     private static readonly Lazy<FrozenDictionary<string, (string File, string Sha256)>> Locked = new(ReadLock);
 
     /// <summary>
@@ -57,7 +53,7 @@ internal static class SharedLibraryUnits
         if (Native.ContainsKey(name))
             return fromLibrary && Locked.Value.ContainsKey(name) ? Hidden + name["std/".Length..] : name;
         name = Aliases.GetValueOrDefault(name, name);
-        return name != Unbound && Locked.Value.ContainsKey(name) ? name : null;
+        return Locked.Value.ContainsKey(name) ? name : null;
     }
 
     /// <summary>The checked bytes of a file that <see cref="Find"/> returned.</summary>

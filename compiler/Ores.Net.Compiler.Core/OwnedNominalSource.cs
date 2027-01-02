@@ -1838,6 +1838,7 @@ public static partial class OresStructuredParser
             if (mailActorKeys.Count != 0) EmitMailActorCoreTypes();
             EmitEnums();
             EmitTargetCoreTypes();
+            if (sourceScopes.Any(scope => scope.Unit.Identity == "@atto.std/env.atto")) EmitEnvironmentCoreTypes();
             if (sourceScopes.Any(scope => scope.Tokens.Any(token => token.Text == "trap!"))) EmitTrapCoreTypes();
         }
 

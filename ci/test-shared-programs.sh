@@ -16,6 +16,7 @@
 #                              name (on Linux, where others can see the names)
 #   // before: command         runs in a new empty folder, in which the program then starts
 #   // after: command          has to succeed there when the program has ended
+#   // env: NAME=value ...     it has these environment variables as well
 #   // stop: text              it gets SIGTERM once it has printed this line
 # and its reject/ programs start with the error that the compiler must give:
 #   // expect: text
@@ -59,7 +60,7 @@ settings() { # settings FLAGS: the variables that mean the same on .NET
 permissions() { # permissions FLAGS: the options that are the same on .NET
     local word
     for word in $1; do
-        case "$word" in --allow-read=* | --allow-write* | --deny-read* | --deny-write*) printf '%s\n' "$word" ;; esac
+        case "$word" in --allow-read=* | --allow-write* | --deny-read* | --deny-write* | --allow-env* | --deny-env*) printf '%s\n' "$word" ;; esac
     done
 }
 
@@ -72,7 +73,7 @@ run_once() { # run_once NAME FILE PROGRAM LOG FLAGS
         return
     fi
     # shellcheck disable=SC2046
-    (cd "$folder" && exec env $(settings "$flags") "$3" $(permissions "$flags")) > "$log" 2>&1 &
+    (cd "$folder" && exec env $(settings "$flags") $(said env "$file") "$3" $(permissions "$flags")) > "$log" 2>&1 &
     pid=$!
     end=$((SECONDS + 120))
     want="$(said threads "$file")"
