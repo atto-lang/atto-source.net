@@ -135,9 +135,14 @@ internal static partial class AttoDurableKeyedActorsChecks
         public AttoDurableTurnV1 RunAll()
         {
             AttoDurableTurnV1 last = new(Durable.Idle);
+            var clock = System.Diagnostics.Stopwatch.StartNew();
             for (var shard = 0; shard < _shards; shard++)
-                for (AttoDurableTurnV1 turn; (turn = Table.DispatchNext(shard)).Status != Durable.Idle; last = turn)
-                    if (turn.Status is not (Durable.Ok or Durable.Stopped)) throw new Exception("durable: " + turn);
+                for (AttoDurableTurnV1 turn; (turn = Table.DispatchNext(shard)).Status != Durable.Idle; last = turn) {
+                    if (turn.Status is Durable.Ok or Durable.Stopped) continue;
+                    // A deploy that runs at the same time holds a shard while it moves it.
+                    if (turn.Status != Durable.Busy || clock.Elapsed > TimeSpan.FromSeconds(60)) throw new Exception("durable: " + turn);
+                    Thread.Sleep(1);
+                }
             return last;
         }
 
