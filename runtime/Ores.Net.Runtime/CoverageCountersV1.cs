@@ -3,7 +3,8 @@ using System.Buffers.Binary;
 namespace Ores.Net.Runtime;
 
 /// <summary>
-/// Counters of a guest compiled with <c>oresnet compile-coverage-v1</c>. Ordinary guests never
+/// Counters of a guest compiled with <c>oresnet compile-coverage-v1</c> or
+/// <c>emit-coverage-nominal-csharp-v1</c>. Ordinary guests never
 /// refer to this class, so trimming removes it from their executables.
 /// </summary>
 public static class CoverageCountersV1
@@ -16,6 +17,13 @@ public static class CoverageCountersV1
     {
         ref long counter = ref Counters[site];
         if (Volatile.Read(ref counter) < uint.MaxValue) Interlocked.Increment(ref counter);
+    }
+
+    /// <summary>Counts one hit in a condition, which stays true.</summary>
+    public static bool Count(int site)
+    {
+        Hit(site);
+        return true;
     }
 
     /// <summary>Counts the missing else of a branch: a hit when its condition is false.</summary>

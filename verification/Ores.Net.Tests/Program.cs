@@ -100,6 +100,7 @@ if (args is ["--interfaces"])
 if (args is ["--nominal-index"])
 {
     OwnedNominalIndexTests.Run();
+    OwnedNominalCoverageTests.Run();
     ToolHooksCapabilitiesV1Tests.Run();
     return;
 }
@@ -1976,6 +1977,7 @@ SuiteLedger.Run("StaticFactsV0Tests.Run", () => StaticFactsV0Tests.Run());
 SuiteLedger.Run("OwnedNominalIndexTests.Run", () => OwnedNominalIndexTests.Run());
 SuiteLedger.Run("ToolHooksCapabilitiesV1Tests.Run", () => ToolHooksCapabilitiesV1Tests.Run());
 SuiteLedger.Run("CoverageCilV1Tests.Run", () => CoverageCilV1Tests.Run());
+SuiteLedger.Run("OwnedNominalCoverageTests.Run", () => OwnedNominalCoverageTests.Run());
 SuiteLedger.Run("ValueBoundaryTests.Run", () => ValueBoundaryTests.Run());
 SuiteLedger.Run("CpuGpuExecutionGraphTests.Run", () => CpuGpuExecutionGraphTests.Run());
 SuiteLedger.Run("AttoStdlibShardRouteGuestTests.Run", () => AttoStdlibShardRouteGuestTests.Run()); // shared stdlib/core/shard_route.atto compiled to CIL

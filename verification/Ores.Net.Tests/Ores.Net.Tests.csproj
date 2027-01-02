@@ -42,6 +42,7 @@
     <Content Include="../fixtures/nominal-index-v1/*" LinkBase="nominal-index-v1" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="../fixtures/owned-generics-v1/*" LinkBase="owned-generics-v1" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="../fixtures/owned-inverted-v1/*" LinkBase="owned-inverted-v1" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="../fixtures/owned-coverage-v1/*" LinkBase="owned-coverage-v1" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="../fixtures/owned-double-v1/*" LinkBase="owned-double-v1" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="../fixtures/actor-upgrade-v1/*" LinkBase="actor-upgrade-v1" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="../fixtures/event-sourced-actor-v1/*" LinkBase="event-sourced-actor-v1" CopyToOutputDirectory="PreserveNewest" />

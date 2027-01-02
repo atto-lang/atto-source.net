@@ -164,13 +164,14 @@ public static partial class OresStructuredParser
         /// and <c>catch</c> take everything thrown. What no clause takes goes on unchanged.
         /// </summary>
         /// <returns>Whether every clause leaves the function.</returns>
-        private bool CatchClauses(int indentation, Dictionary<Binding, BindingLiveness> before, bool braced, TryValue? value)
+        private bool CatchClauses(int head, int indentation, Dictionary<Binding, BindingLiveness> before, bool braced, TryValue? value)
         {
-            bool all = false, returns = true;
+            bool all = false, returns = true, only = true;
             Dictionary<Binding, BindingLiveness>? joined = null;
             if (Current.Text is not ("catch" or "finally")) Expect("catch");
             while (Current.Text == "catch" && (!braced || AtBracedHandler(index)))
             {
+                int clause = index;
                 Expect("catch");
                 if (all) throw Error("CATCH", "an earlier catch takes everything");
                 NominalType? type = null;
@@ -199,6 +200,7 @@ public static partial class OresStructuredParser
                 Line(indentation, $"catch (Exception {caught}) when ({caught} is Ores.Net.Runtime.GuestThrowSignal" + (type is null || type == ErrorValue
                     ? " or OverflowException or DivideByZeroException)" : $" {{ Error: {ErrorIdentifier(type)} }})"));
                 Line(indentation, "{");
+                CountLine(indentation + 1, 'c', clause);
                 scopes.Add(new Dictionary<string, Binding>(StringComparer.Ordinal));
                 if (name is not null && indexObserver is not null)
                 {
@@ -213,6 +215,10 @@ public static partial class OresStructuredParser
                     Line(indentation + 1, $"var {error.Code} = Ores.Net.Runtime.GuestResults.Caught({caught});");
                 }
                 bool leaves = TryBody(indentation + 1, braced, value);
+                // A single clause is listed at its `try`.
+                only &= !(Current.Text == "catch" && (!braced || AtBracedHandler(index)));
+                indexObserver?.Block('c', clause, only ? head : clause, braced ? index - 1 : index);
+                only = false;
                 LeaveScope();
                 Line(indentation, "}");
                 if (leaves) continue;

@@ -842,7 +842,7 @@ public static partial class OresStructuredParser
         /// <summary>After <c>try</c>. With <paramref name="value"/> each body ends in that value.</summary>
         private bool TryStatement(int indentation, TryValue? value = null)
         {
-            int start = output.Length;
+            int start = output.Length, head = value?.Start ?? statementStart;
             bool braced = Current.Text == "{";
             if (method!.Constructor) RequireCompleteConstructor();
             Dictionary<Binding, BindingLiveness> before = LiveBindings();
@@ -866,7 +866,7 @@ public static partial class OresStructuredParser
             var reportHandler = borrowObserver?.TryCatch();
             bool caught = Current.Text == "catch";
             bool catchReturns;
-            try { catchReturns = CatchClauses(indentation, before, braced, value); }
+            try { catchReturns = CatchClauses(head, indentation, before, braced, value); }
             finally { exceptionalFlows.Remove(interrupted); }
             if (catchReturns) Restore(afterSuccess);
             else if (!successReturns) Join(afterSuccess, LiveBindings());
@@ -875,7 +875,7 @@ public static partial class OresStructuredParser
             if (Current.Text == "finally" && (!braced || AtBracedHandler(index)))
             {
                 Expect("finally");
-                left |= FinallyBlock(indentation, start, caught, left, interrupted, braced);
+                left |= FinallyBlock(head, indentation, start, caught, left, interrupted, braced);
             }
             if (!braced) Expect("end");
             return left;

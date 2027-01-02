@@ -24,6 +24,12 @@ internal static class ToolHooksCapabilitiesV1Tests
         var hooks = root.GetProperty("hooks");
         Require(hooks.EnumerateObject().Count() == 29, "complete hook catalogue");
 
+        // OwnedNominalCoverageTests counts these; a raise is numbered and counted like a throw.
+        string[] counted = ["fn.enter", "stmt", "branch.arm", "branch.else_implicit", "error.throw", "error.raise", "error.catch", "cleanup.defer", "cleanup.finally"];
+        foreach (var hook in hooks.EnumerateObject())
+            Require((hook.Value.ValueKind == JsonValueKind.Object && hook.Value.TryGetProperty("coverage", out var status) && status.GetString() == "supported") ==
+                counted.Contains(hook.Name), "coverage of " + hook.Name);
+
         // Tie the claims to the producer. Update both together.
         string path = Path.Combine(AppContext.BaseDirectory, "nominal-index-v1", "calls.atto");
         var kinds = OresStructuredParser.NominalIndexFacts(path, "calls.atto", null, out _)
