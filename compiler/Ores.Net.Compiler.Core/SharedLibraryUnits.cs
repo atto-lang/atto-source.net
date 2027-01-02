@@ -38,7 +38,6 @@ internal static partial class SharedLibraryUnits
     private static readonly FrozenDictionary<string, (string File, string Sha256)> Native =
         new Dictionary<string, (string, string)>
         {
-            ["std/stream"] = ("library/std/stream.atto", "ff048925228490045d1979582bc1d591ecef3f0e8b8ccdae8336dec7a1f2cc8f"),
             ["std/rx"] = ("library/std/rx.atto", "468bef841546327fc6772ec622e06f10d35c11428a8411a0a7e2614b4b99cfba"),
             ["std/flow"] = ("library/std/flow.atto", "6aa0456f69f2285c00f4e7d3ee72c1e5ea5f3a30334d30abc6aafcaac009ec72"),
             ["std/http"] = ("library/std/http.atto", "0a950fa32297169c49fc59c666c738cff202f1ac0f360947738682b948a25cae"),
