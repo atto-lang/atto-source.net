@@ -370,8 +370,8 @@ public static partial class OresStructuredParser
             Binding? priorSelf = selfBinding;
             StringBuilder priorOutput = output;
             int priorCapture = taskCaptureScope, priorFloor = loopBreakFloor;
-            var priorCleanup = (inFinally, cleanupSuspends, statementEnd);
-            (inFinally, cleanupSuspends, statementEnd) = (false, true, -1);
+            var priorCleanup = (inFinally, cleanupSuspends, statementEnd, tryValue);
+            (inFinally, cleanupSuspends, statementEnd, tryValue) = (false, true, -1, null);
             var priorStatement = (conditionalDepth, hoistedEffects, statementIndentation, statementStart);
             // The body runs later, so the loans around the lambda do not stop it from
             // waiting, and its waits do not end them. They still decide what it may use.
@@ -456,7 +456,7 @@ public static partial class OresStructuredParser
                 output = priorOutput;
                 taskCaptureScope = priorCapture;
                 loopBreakFloor = priorFloor;
-                (inFinally, cleanupSuspends, statementEnd) = priorCleanup;
+                (inFinally, cleanupSuspends, statementEnd, tryValue) = priorCleanup;
                 (conditionalDepth, hoistedEffects, statementIndentation, statementStart) = priorStatement;
                 if (frame is not null) lambdas.Remove(frame);
                 hiddenLoans = priorHidden;

@@ -78,7 +78,7 @@ public static partial class OresStructuredParser
             return leaves;
         }
 
-        private bool FinallyBlock(int indentation, int start, bool caught, bool bodyLeaves, Dictionary<Binding, BindingLiveness> interrupted)
+        private bool FinallyBlock(int indentation, int start, bool caught, bool bodyLeaves, Dictionary<Binding, BindingLiveness> interrupted, bool braced)
         {
             borrowObserver?.Unavailable("finally requires a graph of every exit");
             RequireCleanupPlace("finally");
@@ -89,10 +89,8 @@ public static partial class OresStructuredParser
             if (caught) Line(indentation, "}");
             return Cleanup(indentation, guard, interrupted, bodyLeaves, first, at =>
             {
-                Expect("{");
                 scopes.Add(new Dictionary<string, Binding>(StringComparer.Ordinal));
-                bool leaves = Statements(at, "}");
-                Expect("}");
+                bool leaves = TryBody(at, braced, value: null);
                 LeaveScope();
                 return leaves;
             });
@@ -169,8 +167,11 @@ public static partial class OresStructuredParser
             scopes.Add(new Dictionary<string, Binding>(StringComparer.Ordinal));
             nonRetiringFlowDepth++;
             bool returns;
+            // What follows is still the body of a try value, which ends in the value.
+            TryValue? tried = tryValue is { } given && given.Depth == scopes.Count - 1 ? given : null;
+            if (tried is not null) tried.Depth++;
             try { returns = Statements(indentation + 1, terminators); }
-            finally { exceptionalFlows.Remove(interrupted); nonRetiringFlowDepth--; }
+            finally { exceptionalFlows.Remove(interrupted); nonRetiringFlowDepth--; if (tried is not null) tried.Depth--; }
             LeaveScope();
             Line(indentation, "}");
             int after = index;
