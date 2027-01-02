@@ -305,6 +305,7 @@ internal sealed partial class Parser
 {
     private readonly List<string> _tokens = [];
     private readonly List<int> _offsets = [];
+    private readonly int _localLimit;
     private readonly string _source;
     private int _position;
     private bool _originalTokenStream = true;
@@ -352,9 +353,10 @@ internal sealed partial class Parser
             offset >= 0 && offset + subject.Length <= _source.Length &&
             _source.AsSpan(offset, subject.Length).SequenceEqual(subject.AsSpan());
     }
-    internal Parser(string source, bool countedReady = false, bool typedScalar = false)
+    internal Parser(string source, bool countedReady = false, bool typedScalar = false, int localLimit = 4)
     {
         _source = source;
+        _localLimit = localLimit;
         if (Encoding.UTF8.GetByteCount(source) > 65536)
             throw new CompilerError("E_LIMIT", "64 KiB source limit");
         // Keep the existing raw control/format policy. A supplementary scalar
@@ -937,9 +939,9 @@ internal sealed partial class Parser
                     if (depth == 0 && AtInstanceLocal())
                         ReadInstanceLocal(Identifier, n => args.Contains(n) || _instances.ContainsKey(n) ||
                             statements.Any(s => s is LocalBinding local && local.Name == n));
-                    else if (depth == 0 && Eat("const"))
+                    else if (depth == 0 && (Eat("const") || (_localLimit > 4 && Eat("val"))))
                     {
-                        if (++locals > 4) throw new CompilerError("E_LIMIT", "4 local bindings per function");
+                        if (++locals > _localLimit) throw new CompilerError("E_LIMIT", $"{_localLimit} local bindings per function");
                         Require("int"); string key = Identifier(); Require("=");
                         if (_instances.ContainsKey(key)) throw new CompilerError("E_DUP_LOCAL", key);
                         statements.Add(new LocalBinding(key, Expr(0, 0))); Require(";");
@@ -3611,6 +3613,8 @@ internal static class Program
             { Console.Error.WriteLine("E_ASSEMBLY_NAME: invalid simple guest name"); return 64; }
             args = args[1..];
         }
+        bool selectArms = args.Length == 3 && args[0] == "--select-arms-v1";
+        if (selectArms) args = args[1..];
         bool typedScalar = args.Length == 3 && args[0] == "--typed-scalar-v1";
         if (typedScalar) args = args[1..];
         if ((args.Length != 2 && args.Length != 3) ||
@@ -3618,7 +3622,7 @@ internal static class Program
             !args[1].EndsWith(".dll", StringComparison.Ordinal) ||
             (args.Length == 3 && args[2] != "--allow-stdio"))
         {
-            Console.Error.WriteLine("usage: atto-cil input.atto output.dll [--allow-stdio] | atto-cil --typed-scalar-v1 input.atto output.dll");
+            Console.Error.WriteLine("usage: atto-cil input.atto output.dll [--allow-stdio] | atto-cil --typed-scalar-v1 input.atto output.dll | atto-cil --select-arms-v1 input.atto output.dll");
             return 64;
         }
         string source = "";
@@ -3633,7 +3637,11 @@ internal static class Program
             if (ActorStateAdmission.Inspect(source) is not null)
                 throw new CompilerError("E_UNSUPPORTED_ACTOR_STATE",
                     "attached actor state parsed, but guarded CIL lowering and actor lifecycle are unavailable");
-            var parser = new Parser(source, typedScalar: typedScalar);
+            // Select arms are checked and lowered before the ordinary parser runs.
+            string program = selectArms ? SelectArmsV1.Lower(source) : source;
+            // Lowered select arms are typed scalar code with one `val` per received value.
+            typedScalar |= selectArms;
+            var parser = new Parser(program, typedScalar: typedScalar, localLimit: selectArms ? 64 : 4);
             var fns = typedScalar ? parser.ParseTypedScalar() : parser.Parse();
             new CIL(fns, allowStdio: args.Length == 3).Emit(args[1], source, assemblyName);
             foreach (int offset in parser.RedundantReturnOffsets)
@@ -3647,6 +3655,7 @@ internal static class Program
             Console.Error.WriteLine($"{e.Code}: {e.Message}");
             return 2;
         }
+        catch (SelectArmsError e) { Console.Error.WriteLine(e.Message); return 2; }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or DecoderFallbackException)
         { Console.Error.WriteLine($"E_IO: {e.Message}"); return 3; }
     }

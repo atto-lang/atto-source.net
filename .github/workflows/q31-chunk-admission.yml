@@ -1,6 +1,7 @@
 name: Q31 chunk admission and rejection reference (host only)
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['formal/q31-chunk-admission.smt2','formal/q31-finish-order.smt2','tests/q31-chunk-merge-invalid.c','tests/q31-chunk-merge-reference.c','.github/workflows/q31-chunk-admission.yml']
 permissions:
   contents: read

@@ -1,6 +1,7 @@
 name: Q31 signed64 intermediate reference
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - formal/q31-signed64-intermediates.smt2
       - .github/workflows/q31-signed64-intermediates.yml

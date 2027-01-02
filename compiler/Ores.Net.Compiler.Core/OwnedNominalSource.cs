@@ -47,6 +47,16 @@ public static partial class OresStructuredParser
             tokens.Add(lexer.Read());
             if (tokens.Count > MaxTokens) throw new FormatException("Nominal source token budget exceeded");
         } while (tokens[^1].Text.Length != 0);
+        // `throw e` and `trap f()` are also written without the `!`. Both words can be names too.
+        for (int at = 1; at + 1 < tokens.Count; at++)
+        {
+            string word = tokens[at].Text, next = tokens[at + 1].Text, before = tokens[at - 1].Text;
+            bool operand = next.Length != 0 && (char.IsAsciiLetter(next[0]) || next[0] == '_') && next is not ("is" or "eq" or "neq" or "of" or "in" or "as" or "do" or "then" or "over" or "and" or "or" or "xor");
+            if (operand && (word is "throw" or "raise" && before is ";" or "{" or "}" or "do" or "then" or "else" or "fi" or "done" or "end" or "->" ||
+                word == "trap" && before is "=" or ":=" or "<-" or "(" or "[" or "," or "?" or ":" or "return" or "->" or "{" or "}" or ";" or "do" or "then" or "else" or
+                    "over" or "match" or "if" or "not" or "and" or "or" or "xor" or "!" or "&&" or "||" or "trap!"))
+                tokens[at] = tokens[at] with { Text = word + "!" };
+        }
         return tokens;
     }
 
@@ -70,7 +80,7 @@ public static partial class OresStructuredParser
         {
             var result = new Dictionary<string, ResolvedSourceImport>(StringComparer.Ordinal);
             foreach (var import in imports)
-                if (!result.TryAdd(import.Import.Name, import))
+                if (import.Import.Kind != "extension" && !result.TryAdd(import.Import.Name, import))
                     throw new FormatException("NET_NOMINAL_IMPORT: duplicate import " + import.Import.Name);
             return result;
         }
@@ -89,11 +99,18 @@ public static partial class OresStructuredParser
             _ = Ores.Net.Runtime.SourceWorkersPolicy.ChildLimit();
             sourceScopes = SplitModules(units);
             if (NeedsSharedMembers(units, sourceScopes)) sourceScopes = SplitModules(units = [.. units, .. SharedMemberUnits]);
+            // Some passes read the same units again.
+            if (NeedsPairs(sourceScopes) && !units.Any(unit => unit.Identity == PairUnitIdentity))
+            {
+                units = [.. units, PairUnit];
+                sourceScopes = [.. sourceScopes, new SourceScope(PairUnit, sourceScopes.Length, LexOwnedNominal(PairUnit.Source))];
+            }
             sourceUnits = units;
             sourceByIdentity = sourceScopes.ToDictionary(scope => scope.Unit.Identity, StringComparer.Ordinal);
             entryScope = sourceScopes.Single(scope => scope.Unit.Entry);
             currentScope = entryScope;
             tokens = entryScope.Tokens;
+            ExpandProtocols();
         }
 
         // A program may declare modules and continue with its own functions after
@@ -113,6 +130,7 @@ public static partial class OresStructuredParser
                 }
                 all = JoinModulePaths(all, header, unit.Imports.Where(import => import.Import.Kind == "module")
                     .Select(import => import.Import.Binding), plainNames: false);
+                all = QualifyImportedTypes(all, header, unit.Imports);
                 WriteBracedModulesWithEnd(all, header);
                 var modules = new List<(string Name, int Start, int End)>();
                 int at = header;
@@ -149,6 +167,34 @@ public static partial class OresStructuredParser
             }
             return scopes.ToArray();
         }
+
+        // Writes an imported type `C` as `C.C`, which every later pass reads like `module.C`.
+        private static List<Token> QualifyImportedTypes(List<Token> all, int header, IReadOnlyList<ResolvedSourceImport> imports)
+        {
+            var types = new Dictionary<string, SourceImport>(StringComparer.Ordinal);
+            foreach (ResolvedSourceImport resolved in imports.Where(import => import.Import.SelectsType))
+                if (!types.TryAdd(resolved.Import.Name, resolved.Import))
+                    throw new FormatException("NET_NOMINAL_IMPORT: duplicate import " + resolved.Import.Name);
+            if (types.Count == 0) return all;
+            List<Token> written = all[..header];
+            for (int at = header; at < all.Count; at++)
+            {
+                Token token = all[at];
+                string before = at == header ? "" : all[at - 1].Text;
+                written.Add(token);
+                if (before == "." || !types.TryGetValue(token.Text, out SourceImport? import)) continue;
+                if (before is "class" or "enum" or "interface" or "type" or "module" or "fnc")
+                    throw new FormatException($"NET_NOMINAL_IMPORT: {token.Text} is declared here and also imported at offset {token.Offset}");
+                written.Add(token with { Text = "." });
+                written.Add(token with { Text = import.ExportedName ?? import.Name });
+            }
+            return written;
+        }
+
+        private bool HasPublicType(string kind, string name) =>
+            templates.TryGetValue(name, out Template? template) ? template.Public && template.Kind.ToString().Equals(kind, StringComparison.OrdinalIgnoreCase)
+            : enums.TryGetValue(name, out EnumDeclaration? choice) ? choice.Public && kind == "enum"
+            : classes.TryGetValue(name, out Class? type) && type.Public && type.Interface == (kind == "interface") && type.Struct == (kind == "struct") && kind != "enum";
 
         // `define module M { ... }` means the same as `define module M as ... end`,
         // so every later pass sees only the second form.
@@ -228,16 +274,18 @@ public static partial class OresStructuredParser
             internal bool Channel => Name == "Channel" && Argument is not null;
             internal bool ActorReference => Name.StartsWith("ActorRef:", StringComparison.Ordinal);
             internal bool Enum => Name.StartsWith(EnumPrefix, StringComparison.Ordinal);
-            internal bool EnumCase => Name.StartsWith(CasePrefix, StringComparison.Ordinal);
+            /// <summary>An enum with a field that has an owner, such as an object, an array or the enum itself.</summary>
+            internal bool OwningEnum => Name.StartsWith(OwningEnumPrefix, StringComparison.Ordinal);
+            internal bool EnumCase => Name.StartsWith(CasePrefix, StringComparison.Ordinal) || Name.StartsWith(OwningCasePrefix, StringComparison.Ordinal);
             internal bool Targets => Name == "ActorTargets";
             internal bool Function => Name == FunctionTypeName && Argument is not null && !Sendable;
             internal bool Suspends => Function && Arity == 1;
             /// <summary>`Sendable&lt;fnc(A) -> B>`: a copyable function that several tasks may call at once.</summary>
             internal bool Sendable => Name == FunctionTypeName && Arity == 2;
             internal bool Callable => Function || Sendable;
-            internal bool Scalar => Argument is null && Name is "int" or "bool" or "String";
+            internal bool Scalar => Argument is null && Name is "int" or "double" or "bool" or "String";
             internal bool Void => Name == "void" && Argument is null;
-            internal bool Copy => Scalar || ActorReference || Enum || EnumCase || Targets || Name == "DeliveryReport" || Channel || Sendable || Tuple && Argument!.Scalar ||
+            internal bool Copy => Scalar || ActorReference || Enum || Name.StartsWith(CasePrefix, StringComparison.Ordinal) || Targets || Name == "DeliveryReport" || Channel || Sendable || Tuple && Argument!.Scalar ||
                 Product && Elements.All(element => element.Copy);
             internal bool Owned => !Copy && !Void;
         }
@@ -271,6 +319,7 @@ public static partial class OresStructuredParser
             internal bool Interface { get; } = interfaceType;
             internal bool ActorState { get; } = actorState;
             internal bool NativeState { get; init; }
+            internal bool Struct { get; init; }
             /// <summary>For the rows of an InvertedArray: the class they are objects of.</summary>
             internal string? RowOf { get; init; }
             /// <summary>What a generic class's type parameters stand for in this instance.</summary>
@@ -308,6 +357,8 @@ public static partial class OresStructuredParser
             /// <summary>On some path to here it still holds its value.</summary>
             internal bool Pending { get; set; } = true;
             internal bool SelectedValueLive { get; set; } = true;
+            /// <summary>`drop!` ended this name for good. After take! it can get a new value.</summary>
+            internal bool Dropped { get; set; }
             /// <summary>A lambda that changes this variable owns it now.</summary>
             internal bool TakenByLambda { get; set; }
             /// <summary>A lambda keeps this object, so its body can only lend it.</summary>
@@ -338,7 +389,8 @@ public static partial class OresStructuredParser
             bool ResponseFuture = false, string? MoveCode = null, bool BorrowedResponseFuture = false,
             bool RequiresImmediateAwait = false, bool IndependentScalarTimer = false, int ReportOwner = 0,
             bool ExplicitBorrow = false, bool ReturnedReadBorrow = false, bool ReadonlyIntermediate = false,
-            bool ExplicitOwnershipTransfer = false, RowPlace? Row = null, IReadOnlyList<Loan>? LambdaLoans = null);
+            bool ExplicitOwnershipTransfer = false, RowPlace? Row = null, IReadOnlyList<Loan>? LambdaLoans = null,
+            bool StartedCall = false, (Value List, string Index)? Element = null, string? MustAwait = null);
 
         private readonly Dictionary<string, Class> classes = new(StringComparer.Ordinal);
         private readonly Dictionary<string, Method> functions = new(StringComparer.Ordinal);
@@ -414,7 +466,7 @@ public static partial class OresStructuredParser
             string word = Current.Text;
             if (word.Length is < 1 or > 128 ||
                 !(char.IsAsciiLetter(word[0]) || word[0] == '_') ||
-                word.Any(c => !(char.IsAsciiLetterOrDigit(c) || c == '_')) ||
+                word.Any(c => !(char.IsAsciiLetterOrDigit(c) || c is '_' or Mark)) ||
                 PrimitiveSpelling.IsSized(word) ||
                 word is "self" or "new" or "val" or "let" or "const" or "int" or "bool" or "void" or "String" or "string" or
                     "define" or "class" or "pub" or "private" or "return" or "fnc" or "mtd" or "as" or
@@ -454,12 +506,14 @@ public static partial class OresStructuredParser
                 return ProductType(elements);
             }
             if (Take("int")) return Int;
-            if (Take("bool")) return Bool;
+            if (Take("double") || Take("f64")) return Double;
+            if (Take("bool") || Take("boolean")) return Bool;
             if (Take("void")) return Void;
             if (Take("String") || Take("string")) return Text;
             if (Take("Error")) return ErrorValue;
             if (Take("IoError")) return IoErrorValue;
             if (Take("RequestError")) return RequestErrorType;
+            if (Current.Text == "ProtocolHandle" && tokens[index + 1].Text == "<" && Take("ProtocolHandle")) return ReadProtocolHandle();
             if (Take("Bytes")) return BytesType;
             if (Take("NioListener")) return NioListener;
             if (Take("NioConnection")) return NioConnection;
@@ -508,11 +562,13 @@ public static partial class OresStructuredParser
             if (tokens[index + 1].Text != "." && FindEnum(Current.Text) is { } declaredEnum)
             {
                 index++;
-                return new NominalType(EnumPrefix + declaredEnum.Key);
+                return EnumType(declaredEnum);
             }
             string nominal = NominalName();
             if (enums.TryGetValue(nominal, out EnumDeclaration? importedEnum))
-                return importedEnum.Public ? new NominalType(EnumPrefix + nominal) : throw Error("VISIBILITY", "private imported enum");
+                return importedEnum.Public ? EnumType(importedEnum) : throw Error("VISIBILITY", "private imported enum");
+            if (IsTemplate(nominal, TemplateKind.Enum))
+                return GenericEnumType(nominal);
             if (templates.TryGetValue(nominal, out Template? template) && template.Kind != TemplateKind.Function) return InstantiateType(nominal, template);
             return new NominalType(nominal);
         }
@@ -533,6 +589,7 @@ public static partial class OresStructuredParser
         {
             { Name: "@lifetime-type", Argument: null } => "__LifetimeType",
             { Name: "int", Argument: null } => "long",
+            { Name: "double", Argument: null } => "double",
             { Name: "bool", Argument: null } => "bool",
             { Name: "void", Argument: null } => "void",
             { Name: "String", Argument: null } => "string",
@@ -546,7 +603,7 @@ public static partial class OresStructuredParser
             { Name: var name } when name.StartsWith("ActorRef:", StringComparison.Ordinal) =>
                 mailActorKeys.Contains(name["ActorRef:".Length..]) ? "SourceMailActorRef" :
                 IsStageActor(name["ActorRef:".Length..]) ? "SourceStageActorRef" : "SourceLocalActorRef",
-            { Enum: true } or { EnumCase: true } => EnumIdentifier(EnumOf(type).Key),
+            { Enum: true } or { OwningEnum: true } or { EnumCase: true } => EnumIdentifier(EnumOf(type).Key),
             { Name: "ActorTargets" } => "SourceActorTargets",
             { Name: "ActorTargetsBuilder" } => "SourceActorTargetsBuilder",
             { Name: "ActorSlot" } => "SourceMailActorSlot",
@@ -602,7 +659,8 @@ public static partial class OresStructuredParser
 
         private void ValidateType(NominalType type, bool allowVoid = false)
         {
-            if (IsThread(type)) return;
+            if (IsThread(type) || type.OwningEnum) return;
+            RefuseKeptHandles(type);
             if (IsStreamType(type)) { if (type.Argument is { } payload) ValidateType(payload); usesProcessIo = true; return; }
             if (type.Callable)
             {
@@ -714,14 +772,17 @@ public static partial class OresStructuredParser
                 Expect("("); Expect(")");
                 return $"new {TypeCode(type)}()";
             }
-            if (type.Enum)
+            if (type.Enum || type.OwningEnum)
             {
                 EnumDeclaration declared = EnumOf(type);
+                string named = instanceOf.GetValueOrDefault(declared.Key, declared.Key);
                 if (currentScope.Imports.ContainsKey(Current.Text)) { index++; Expect("."); }
-                if (declared.Key != currentScope.Canonical(Current.Text) && declared.Key != Current.Text &&
-                    (declared.Unit.Length == 0 || declared.Key != sourceByIdentity[declared.Unit].Canonical(Current.Text)))
+                if (named != currentScope.Canonical(Current.Text) && named != Current.Text &&
+                    (declared.Unit.Length == 0 || named != sourceByIdentity[declared.Unit].Canonical(Current.Text)))
                     throw Error("TYPE", "initializer names another enum");
                 index++;
+                if (Current.Text == "<" && GenericEnumType(named) != type)
+                    throw Error("TYPE", "initializer names another enum");
                 return EnumLiteral(declared, constant: true).Code;
             }
             if (type.Option && Take("None")) return $"{TypeCode(type)}.None()";
@@ -740,6 +801,7 @@ public static partial class OresStructuredParser
                 throw Error("TYPE", "bool field default must be bool");
             }
             bool negative = Take("-");
+            if (type == Double && ReadDouble(out string? real)) return (negative ? "-" : "") + real;
             if (type != Int || !ReadInteger(negative, out string? value))
                 throw Error("INIT", "immutable field default requires a scalar literal");
             return value!;
@@ -824,9 +886,13 @@ public static partial class OresStructuredParser
             CheckGenericOverloads(owner);
         }
 
+        // `a: int` rather than `int a`, after any `mut` or `rebind`.
+        private static bool NameFirst(List<Token> source, int at) => at + 1 < source.Count && source[at + 1].Text == ":";
+
         private Method ReadMethod(string? owner, bool isPublic, bool routine = false,
             bool constructor = false, bool staticMethod = false, bool suspend = false,
-            string? actorKey = null, bool signatureOnly = false, bool actorHook = false, string? named = null)
+            string? actorKey = null, bool signatureOnly = false, bool actorHook = false, string? named = null,
+            Parameter? receiver = null)
         {
             string name;
             if (constructor) { Expect("constructor"); name = "constructor"; }
@@ -854,13 +920,14 @@ public static partial class OresStructuredParser
                 }
                 else Expect(",");
             }
-            var parameters = new List<Parameter>();
+            List<Parameter> parameters = receiver is null ? [] : [receiver];
             if (!receiverOnly && !Take(")"))
             {
                 do
                 {
-                    // `rebind` is a type name when only a formal name follows it.
-                    bool rebind = Current.Text == "rebind" && index + 2 < tokens.Count &&
+                    // `rebind` is a type name when only a formal name follows it,
+                    // and a formal name when a `:` does.
+                    bool rebind = Current.Text == "rebind" && !NameFirst(tokens, index) && index + 2 < tokens.Count &&
                         tokens[index + 2].Text is not ("," or ")");
                     if (rebind)
                     {
@@ -871,14 +938,23 @@ public static partial class OresStructuredParser
                     bool take = Take("take!");
                     bool borrow = !take && Take("borrow!");
                     bool mutable = Take("mut");
+                    // `mut Cell c` and `mut c: Cell` are the same formal.
+                    int nameAt = index;
+                    bool nameFirst = NameFirst(tokens, index);
+                    string parameterName = nameFirst ? Name() : "";
+                    if (nameFirst) Expect(":");
                     NominalType type = ReadType();
-                    if (Take("mut")) mutable = true;
+                    if (!nameFirst)
+                    {
+                        if (Take("mut")) mutable = true;
+                        nameAt = index;
+                    }
                     if (mutable && (type.Scalar || type.Shared))
                         throw Error("BORROW", "mutable loan requires an exclusively owned mutable referent");
                     if (type.Copy && (take || borrow) && typeArguments is null)
                         throw Error("BORROW", "scalar formals take value copies");
-                    string? transfer = !type.Copy && !take && !borrow && (mutable || rebind) ? TransferKey(index) : null;
-                    string parameterName = Name();
+                    string? transfer = !type.Copy && !take && !borrow && (mutable || rebind) ? TransferKey(nameAt) : null;
+                    if (!nameFirst) parameterName = Name();
                     if (parameters.Any(parameter => parameter.Name == parameterName))
                         throw Error("DUPLICATE", "parameter " + parameterName);
                     // Without a body nothing shows whether `rebind` keeps the value.
@@ -971,6 +1047,9 @@ public static partial class OresStructuredParser
                 throw Error("DUPLICATE", "member " + member.Name);
             if (!owner.Methods.TryGetValue(member.Name, out List<Method>? overloads))
                 owner.Methods.Add(member.Name, overloads = []);
+            if (overloads.Any(existing => existing.Parameters.Select(parameter => parameter.Type)
+                .SequenceEqual(member.Parameters.Select(parameter => parameter.Type))))
+                throw Error("DUPLICATE", $"method {owner.Name}.{member.Name} with the same parameter types");
             if (overloads.Any(existing => existing.Parameters.Count == member.Parameters.Count))
                 throw Error("OVERLOAD", "same-arity overloads require type-directed resolution");
             overloads.Add(member);
@@ -993,7 +1072,11 @@ public static partial class OresStructuredParser
                     .Concat(actor.OnStart is { } hook ? [hook] : Array.Empty<Method>())))
                 .Concat(MailActorMethods())
                 .Where(declaration => !declaration.SignatureOnly).ToArray();
-            IEnumerable<Method> ResolveCandidates(Method declaration, int at)
+            IEnumerable<Method> ResolveCandidates(Method declaration, int at) =>
+                at > declaration.BodyStart && sourceByIdentity[declaration.Unit].Tokens[at - 1].Text == "."
+                    ? Members(declaration, at).Concat(ExtensionsNamed(declaration.Unit, sourceByIdentity[declaration.Unit].Tokens[at].Text))
+                    : Members(declaration, at);
+            IEnumerable<Method> Members(Method declaration, int at)
             {
                 SourceScope scope = sourceByIdentity[declaration.Unit];
                 string symbol = scope.Tokens[at].Text;
@@ -1003,7 +1086,8 @@ public static partial class OresStructuredParser
                     if (scope.Imports.TryGetValue(receiver, out var imported) && imported.Import.Qualifies)
                     {
                         SourceScope target = sourceByIdentity[imported.TargetIdentity];
-                        if (functions.TryGetValue(target.Canonical(symbol), out Method? importedFunction))
+                        if (functions.TryGetValue(target.Canonical(symbol), out Method? importedFunction) ||
+                            functions.TryGetValue(target.Canonical(ExtensionPrefix + symbol), out importedFunction))
                             return [importedFunction];
                         return [];
                     }
@@ -1086,7 +1170,7 @@ public static partial class OresStructuredParser
                     .Concat(classes.Values.SelectMany(owner => owner.Constructors))
                     .Concat(httpActors.Values.SelectMany(actor => actor.Helpers.Values)).Concat(MailActorMethods())
                     .Where(candidate => !candidate.SignatureOnly).Distinct().ToArray();
-                ILookup<string, Method> named = all.Select(candidate => (Name: PlainName(candidate.Constructor ? candidate.Owner! : candidate.Name), candidate))
+                ILookup<string, Method> named = all.Select(candidate => (Name: Written(PlainName(candidate.Constructor ? candidate.Owner! : candidate.Name)), candidate))
                     .Concat(httpActors.Values.SelectMany(actor => actor.Helpers).Concat(localActors.Values.SelectMany(actor => actor.Helpers))
                         .Where(helper => all.Contains(helper.Value)).Select(helper => (Name: helper.Key, candidate: helper.Value)))
                     .ToLookup(entry => entry.Name, entry => entry.candidate);
@@ -1137,8 +1221,7 @@ public static partial class OresStructuredParser
                 int importCount = 0;
                 while (Current.Text == "import")
                 {
-                    SkipHeaderDeclaration();
-                    importCount++;
+                    importCount += SkipImport();
                 }
                 if (importCount != scope.Unit.Imports.Count)
                     throw Error("IMPORT", "source header does not match resolved import graph");
@@ -1162,21 +1245,24 @@ public static partial class OresStructuredParser
                 {
                     bool isPublic = Take("pub");
                     if (AtAlias(index, "=")) SkipAlias();
+                    else if (AtExtension()) ReadExtension(isPublic);
+                    else if (!isPublic && Take("impl")) SkipImplementation();
                     else if (Take("declare")) ReadForwardActor();
                     else if (Current.Text is "mtd" || Current.Text is "susp" or "suspends" && tokens[index + 1].Text == "mtd")
                     {
                         bool suspendsMethod = Take("susp") || Take("suspends");
                         Expect("mtd");
-                        ReadAttachedActorMethod(suspendsMethod, isPublic);
+                        ReadAttachedMethod(suspendsMethod, isPublic);
                     }
                     else if (Take("define"))
                     {
                         if (!isPublic) isPublic = Take("pub");
                         if (AtEnumDeclaration(index)) { SkipEnumDeclaration(); continue; }
                         if (AtAlias(index, "as")) { SkipAlias(); continue; }
-                        if (Current.Text is "actor" or "isolated" or "shared" or "serial" or "unary")
+                        if (Current.Text is "actor" or "isolated" or "shared" or "serial" or "unary" or "durable" or "persistent")
                         {
                             if (IsMailActorDeclaration(index, out _)) ReadMailActor(isPublic);
+                            else if (AtStoredActor()) throw Error("ACTOR", "a durable actor needs a receive of ActorMail<int>, ActorMail<bool> or ActorMail<String>, and no HTTP");
                             else if (IsLocalActorDeclaration()) ReadLocalActor(isPublic);
                             else ReadHttpActor();
                         }
@@ -1185,6 +1271,7 @@ public static partial class OresStructuredParser
                         else if (Current.Text == "state" && tokens[index + 1].Text == "on") { index++; ReadAttachedActorState(); }
                         else if (Take("interface")) ReadInterface(isPublic);
                         else if (Take("inverted")) ReadInverted(isPublic);
+                        else if (Current.Text == "struct") ReadStruct(isPublic);
                         else ReadClass(isPublic);
                     }
                     else
@@ -1202,6 +1289,12 @@ public static partial class OresStructuredParser
                 if (Current.Text.Length != 0)
                     throw Error("SYNTAX", "trailing source after module");
             }
+            ReadImplementations();
+            foreach (var (scope, at, suspend, isPublic) in earlyMethods)
+            {
+                SwitchScope(scope, at);
+                ReadAttachedMethod(suspend, isPublic, last: true);
+            }
             foreach (SourceScope scope in sourceScopes)
             {
                 SwitchScope(scope);
@@ -1212,7 +1305,8 @@ public static partial class OresStructuredParser
                     string exported = import.ExportedName ?? import.Name;
                     if (import.Kind == "module")
                     {
-                        if (target.ModuleName != exported || import.Package && !target.PublicModule)
+                        if (!OresSourceModuleCompiler.IsLibraryFileWithoutModule(resolved.TargetIdentity, target.ModuleName) &&
+                            (target.ModuleName != exported || import.Package && !target.PublicModule))
                             throw Error("IMPORT", "import does not select the declared public module " + exported);
                     }
                     else if (import.Kind == "namespace")
@@ -1223,17 +1317,27 @@ public static partial class OresStructuredParser
                     else if (import.Kind == "fnc")
                     {
                         if (!functions.TryGetValue(target.Canonical(exported), out Method? function) || !function.Public)
-                            throw Error("VISIBILITY", "import does not select a public function " + exported);
+                            throw Error("VISIBILITY", $"{ImportRefusal(target, exported, "fnc")}: import does not select a public function {exported}");
                     }
-                    else throw Error("IMPORT", "unsupported nominal import selector " + import.Kind);
+                    else if (import.Kind == "extension") continue;
+                    else if (!import.SelectsType)
+                        throw Error("IMPORT", "unsupported nominal import selector " + import.Kind);
+                    else if (!HasPublicType(import.Kind, target.Canonical(exported)))
+                        throw Error("VISIBILITY", $"{ImportRefusal(target, exported, import.Kind)}: import does not select a public {import.Kind} {exported}");
                 }
             }
+            foreach (var (name, template) in templates)
+                if (template.Kind != TemplateKind.Function && (classes.ContainsKey(name) || enums.ContainsKey(name)))
+                    throw Error("DUPLICATE", "type name " + PlainName(name));
             FinishMailActors();
+            CheckProtocolActors();
             CheckAliases();
+            ActivateExtensions();
             InferReceivers();
             ValidateErrorClasses();
             foreach (Class owner in classes.Values.ToArray()) ValidateClass(owner);
             ValidateNominalFieldDefaults();
+            foreach (EnumDeclaration declared in enums.Values.ToArray()) ValidateEnum(declared);
             declarationsRead = true;
             foreach (Method function in functions.Values.ToArray())
             {
@@ -1275,6 +1379,14 @@ public static partial class OresStructuredParser
                 throw Error("ENTRY", "expected main(): int or void");
         }
 
+        // `import extension f, g as h from "./x.atto"` counts as two.
+        private int SkipImport()
+        {
+            int start = index;
+            SkipHeaderDeclaration();
+            return 1 + tokens.Skip(start).Take(index - start).Count(token => token.Text == ",");
+        }
+
         private void SkipHeaderDeclaration()
         {
             while (!Take(";"))
@@ -1302,6 +1414,7 @@ public static partial class OresStructuredParser
                 foreach (Method member in owner.Methods.Values.SelectMany(overloads => overloads)) ValidateSignature(member);
                 return;
             }
+            RefuseHandleFields(owner.Name, owner.Fields);
             if (IsInverted(owner.Name)) RequireColumns(owner);
             foreach (Field field in owner.Fields)
                 ValidateType(field.Type);
@@ -1360,7 +1473,8 @@ public static partial class OresStructuredParser
             InferKeptParameters(allowLibrary);
             Prepare(allowLibrary);
             EmitProgram();
-            return output.ToString();
+            // The same text on every host: AppendLine and raw strings follow Windows line endings.
+            return output.Replace("\r\n", "\n").ToString();
         }
 
         // Everything that has to be known before a body is read.
@@ -1372,6 +1486,7 @@ public static partial class OresStructuredParser
             usesProcessIo |= usesNetwork;
             usesOutboundHttp |= sourceScopes.Any(scope => scope.Imports.Values.Any(imported => imported.TargetIdentity == HttpClientModule));
             usesProcessIo |= usesOutboundHttp;
+            usesTasks |= functions.GetValueOrDefault(entryScope.Canonical("main")) is { Suspend: true };
             usesTasks |= sourceScopes.Any(scope => scope.Tokens.Any(token => token.Text is "task" or "nb" or "nb!") || AtFutureFunction(scope.Tokens));
             usesProcessIo |= functions.Values.Concat(classes.Values.SelectMany(owner =>
                 owner.Methods.Values.SelectMany(overloads => overloads))).Any(declaration =>
@@ -1391,6 +1506,7 @@ public static partial class OresStructuredParser
         private void EmitProgram()
         {
             Line(0, "// Generated from checked Atto nominal ownership and types.");
+            if (UsesDouble) Line(0, "#pragma warning disable CS0162, CS1718 // `x != x` finds NaN, and constants decide some branches.");
             Line(0, "#nullable enable");
             Line(0, "using System;");
             Line(0, "using System.Text;");
@@ -1605,6 +1721,7 @@ public static partial class OresStructuredParser
                     internal static GuestOption<T> None() => new(false, default!);
                     internal bool IsNone() => !present;
                     internal bool IsSome() => present;
+                    internal bool SomeIs(T other) => present && Ores.Net.Runtime.AttoDouble.Same(value, other);
                     /// <summary>The value, left in place; only copyable values are read this way.</summary>
                     internal GuestOption<T> Copy() => new(present, value);
                     internal T Peek() => present ? value : throw new InvalidOperationException("None");
@@ -1636,6 +1753,8 @@ public static partial class OresStructuredParser
                     internal static GuestResult<T, E> Err(E error) => new(2, default!, error);
                     internal bool IsErr() => tag == 2;
                     internal bool IsOk() => tag == 1;
+                    internal bool OkIs(T other) => tag == 1 && Ores.Net.Runtime.AttoDouble.Same(value, other);
+                    internal bool ErrIs(Func<E, bool> test) => tag == 2 && test(error);
                     internal GuestResult<T, E> Copy() => new(tag, value, error);
                     internal T Peek() => tag == 1 ? value : throw new InvalidOperationException("Err or consumed Result");
                     internal E PeekErr() => tag == 2 ? error : throw new InvalidOperationException("Ok or consumed Result");
@@ -1793,7 +1912,7 @@ public static partial class OresStructuredParser
             actorTimerAwait = false;
             actorClaimUsed = false;
             SwitchScope(sourceByIdentity[declaration.Unit], declaration.BodyStart);
-            borrowObserver?.Begin(declaration.Name, Current.Offset, declaration.Owner is null && declaration.ActorKey is null &&
+            borrowObserver?.Begin(Written(declaration.Name), Current.Offset, declaration.Owner is null && declaration.ActorKey is null &&
                 !declaration.Routine && (declaration.Result.Scalar || declaration.Result.Void || declaration.NamedLifetime is not null) &&
                 !declaration.Parameters.Any(parameter => parameter.Mode == ParameterMode.MutBorrow ||
                     declaration.Suspend && parameter.Mode == ParameterMode.Borrow));
@@ -1805,6 +1924,7 @@ public static partial class OresStructuredParser
             callTemporaries.Clear();
             loops.Clear();
             exceptionalFlows.Clear();
+            tryScopes.Clear();
             loopBreakFloor = 0;
             nonRetiringFlowDepth = 0;
             scopes.Add(new Dictionary<string, Binding>(StringComparer.Ordinal));
@@ -1823,6 +1943,7 @@ public static partial class OresStructuredParser
                 Bind(parameter.Name, parameter.Type, parameter.Mode == ParameterMode.Take, parameter.Rebind && parameter.Type.Copy,
                     parameter.Mode is ParameterMode.Take or ParameterMode.MutBorrow && parameter.Writable && !parameter.Type.Shared,
                     reportParameter: true);
+            RequireKeptHandles(declaration);
             bool localActor = declaration.ActorKey is { } key && localActors.ContainsKey(key);
             Binding? hookMail = declaration.ActorHook || declaration.ActorHelper
                 ? Bind("_actor_mail", localActor ? LocalActorContextType : HttpMail, false, false) : null;
@@ -1885,6 +2006,7 @@ public static partial class OresStructuredParser
                 result = CheckArgument(result, declaration.Result,
                     declaration.Result.Copy || declaration.Result.Void ? ParameterMode.Value : ParameterMode.ImplicitTake);
                 RequireLocalActorInitialization();
+                RequireUsed(scopes[^1].Values);
                 Line(2, declaration.Result.Void ? result.Code + ";" : $"return {result.Code};");
                 borrowObserver?.Return(ActiveLocalLoans, Current.Offset);
                 returns = true;
@@ -1901,7 +2023,8 @@ public static partial class OresStructuredParser
                 throw Error("RETURN", "callable requires its declared terminal return");
             if (startsTasks && asyncMethod && declaration.Suspend && (declaration.ActorKey is null || InMailActor) && !HandsOutFutures(declaration))
             {
-                (string before, string after) = OwnTasks("__task_scope");
+                (string before, string after) = OwnTasks("__task_scope",
+                    main: declaration is { Name: "main", Owner: null, ActorKey: null } && declaration.Unit == entryScope.Unit.Identity);
                 output.Insert(scopeOutput, before).Append(after);
             }
             Line(1, "}");
@@ -2000,14 +2123,14 @@ public static partial class OresStructuredParser
                     if (binding.TakenByLambda)
                         throw Error("CAPTURE", $"a lambda changes `{name}`, so the variable belongs to that lambda now");
                     if (taskCaptureScope >= 0 && i < taskCaptureScope) RequireUsedHere(binding);
-                    bool initializes = allowReinitialize && binding.Mutable && (binding.DeclaredOwner || binding.Type == Text);
+                    bool initializes = allowReinitialize && binding.Mutable && (binding.DeclaredOwner || binding.Type.Copy && !binding.Dropped);
                     if (!initializes) RequireLendersInScope(binding);
                     if (!binding.Live && !initializes)
                     {
                         borrowObserver?.Read(binding, Current.Offset);
                         if (binding.Loan is not null || binding.Held.Count != 0)
                             throw Error("BORROW", "E_BORROW_ACROSS_SUSPENSION: local loan " + name + " expired at a prior await");
-                        if (binding.Type == Int || binding.Type == Bool)
+                        if (binding.Dropped)
                             throw Error("DROPPED", "scalar " + name + " has already been dropped");
                         throw Error("MOVED", binding.MovedIntoLambda ? $"`{name}` moved into a lambda, which keeps it now" : "owner " + name + " has already moved");
                     }
@@ -2086,7 +2209,7 @@ public static partial class OresStructuredParser
             foreach (var (binding, live) in entry)
             {
                 if (RepeatingMove(binding, live))
-                    throw Error("OWNERSHIP", "outer owner consumed inside a repeating loop");
+                    throw Error("MOVED", "outer owner consumed inside a repeating loop");
                 // The body was checked with the loans that exist at its start.
                 if (binding.Held.Any(loan => !(live.Held ?? []).Any(known => known.Root == loan.Root && known.Path == loan.Path)) ||
                     binding.Type == BytesType && binding.MayOwn != live.MayOwn)
@@ -2213,6 +2336,13 @@ public static partial class OresStructuredParser
                     try { returns = IfStatement(indentation); }
                     finally { localActorInitConditionalDepth--; }
                 }
+                else if (AtNegatedIf())
+                {
+                    index++;
+                    localActorInitConditionalDepth++;
+                    try { returns = IfStatement(indentation, negated: true); }
+                    finally { localActorInitConditionalDepth--; }
+                }
                 else if (Current.Text == "defer" || SuspendWord(Current.Text) && tokens[index + 1].Text == "defer")
                     returns = DeferStatement(indentation, terminators);
                 else if (Current.Text == "task" && tokens[index + 1].Text == "scope")
@@ -2224,6 +2354,15 @@ public static partial class OresStructuredParser
                         Value child = ReadSourceTask(discard: true);
                         Take(";");
                         Line(indentation, $"_ = {child.Code};");
+                        continue;
+                    }
+                    if (Current.Text == "if" || AtNegatedIf())
+                    {
+                        bool negated = Current.Text != "if";
+                        index++;
+                        localActorInitConditionalDepth++;
+                        try { returns = IfStatement(indentation, negated, prefixDo: true); }
+                        finally { localActorInitConditionalDepth--; }
                         continue;
                     }
                     Expect("match");
@@ -2262,7 +2401,7 @@ public static partial class OresStructuredParser
                 }
                 else if (Take("set"))
                 {
-                    Line(indentation, Assignment() + ";");
+                    Line(indentation, Assignment(set: true) + ";");
                     Expect(";");
                 }
                 else if (Take("for"))
@@ -2381,7 +2520,7 @@ public static partial class OresStructuredParser
                     if (method!.ActorKey is not null || inStateGuard || taskCaptureScope >= 0)
                         throw Error("OWNERSHIP", "scalar drop requires an ordinary local binding outside actor or child-task capture");
                     Binding binding = Lookup(Name());
-                    if (binding.Type != Int && binding.Type != Bool)
+                    if (binding.Type != Int && binding.Type != Double && binding.Type != Bool)
                     {
                         borrowObserver?.Unavailable("resource-owning drop requires a deterministic destructor path");
                         throw Error("OWNERSHIP", "drop requires a resource-free scalar; owning resource cleanup is not admitted");
@@ -2391,6 +2530,7 @@ public static partial class OresStructuredParser
                     // local slot and invalidate it on every outgoing flow.
                     borrowObserver?.DropScalar(binding, Current.Offset);
                     binding.Live = false;
+                    binding.Dropped = true;
                     RecordExceptionalMove(binding);
                     Line(indentation, binding.Code + " = default;");
                 }
@@ -2431,6 +2571,7 @@ public static partial class OresStructuredParser
                     if (raises) borrowObserver?.Unavailable("raise requires a graph of every exit");
                     else Expect("throw!");
                     Value error = Expression(expected: ErrorValue);
+                    RequireFinished(raises);
                     // `throw! e` ends the use of `e`, as `return e` does.
                     if (error.Mode == Access.Place && error.Path.Length == 0 && (error.Type == ErrorValue || IsErrorClass(error.Type)))
                         error = ConsumeIntrinsicReceiver(error);
@@ -2470,7 +2611,7 @@ public static partial class OresStructuredParser
                 }
                 else if (AtPlainAssignment())
                 {
-                    Line(indentation, Assignment() + ";");
+                    Line(indentation, Assignment(set: false) + ";");
                     Expect(";");
                 }
                 else
@@ -2478,7 +2619,7 @@ public static partial class OresStructuredParser
                     Value call = Expression();
                     Expect(";");
                     if (call.Type == DeliveryReportType) throw Error("UNUSED", "a DeliveryReport must be read");
-                    if (MustUse(call.Type) is { } unused) throw Error("THREAD", unused);
+                    if (MustUse(call.Type) is { } unused) throw Unused(unused);
                     Line(indentation, call.Type.Void ? call.Code + ";" : "_ = " + call.Code + ";");
                 }
             }
@@ -2493,17 +2634,25 @@ public static partial class OresStructuredParser
             initializedFields.UnionWith(fields);
         }
 
-        private bool IfStatement(int indentation)
+        private bool AtNegatedIf() => Current.Text is "ifnot" or "unless" &&
+            tokens[index + 1].Text is not ("." or "," or ")" or ";" or "=" or "(" or "[" or "<-");
+
+        /// <summary>
+        /// A statement `if`. Braces end it on their own; the keyword forms `if c do ... fi` and
+        /// `do if c then ... fi` end at `fi`.
+        /// </summary>
+        private bool IfStatement(int indentation, bool negated = false, bool prefixDo = false)
         {
             Value condition = Expression();
             RequireType(condition, Bool);
             // `if ready; do` and `if ready do` mean the same.
-            bool braced = !Take(";") && Take("{");
-            if (!braced && !Take("do")) Expect("then");
+            bool braced = !prefixDo && !Take(";") && Take("{");
+            bool suffixDo = !braced && !prefixDo && Take("do");
+            if (!braced && !suffixDo) Expect("then");
             var fieldsBefore = new HashSet<string>(initializedFields, StringComparer.Ordinal);
             Dictionary<Binding, BindingLiveness> before = LiveBindings();
             borrowObserver?.IfStart();
-            Line(indentation, $"if ({condition.Code})");
+            Line(indentation, negated ? $"if (!({condition.Code}))" : $"if ({condition.Code})");
             Line(indentation, "{");
             var initializedBefore = new HashSet<string>(localActorInitialized, StringComparer.Ordinal);
             scopes.Add(new Dictionary<string, Binding>(StringComparer.Ordinal));
@@ -2525,12 +2674,15 @@ public static partial class OresStructuredParser
             {
                 Line(indentation, "else");
                 Line(indentation, "{");
-                falseReturns = IfStatement(indentation + 1);
+                falseReturns = IfStatement(indentation + 1, prefixDo: prefixDo);
                 Line(indentation, "}");
             }
             else if (Take("else"))
             {
                 if (braced) Expect("{");
+                // `else do if` starts a nested statement; any other `else do` is one marker.
+                else if (suffixDo && Current.Text == "do" && tokens[index + 1].Text is
+                    not ("if" or "ifnot" or "unless" or "match" or "task")) index++;
                 Line(indentation, "else");
                 Line(indentation, "{");
                 scopes.Add(new Dictionary<string, Binding>(StringComparer.Ordinal));
@@ -2560,15 +2712,21 @@ public static partial class OresStructuredParser
 
         private string LocalDeclaration()
         {
+            var (type, local, value) = LocalParts();
+            return $"{type} {local} = {value}";
+        }
+
+        private (string Type, string Local, string Value) LocalParts()
+        {
             bool mutable = Take("let");
             bool val = !mutable && Take("val");
             if (!mutable && !val) Expect("const");
             bool mutQualifier = Take("mut");
             NominalType? annotation = null;
             string name;
-            if (Current.Text == "InvertedArray" && tokens[index + 1].Text == "<" ||
+            if (Current.Text == "InvertedArray" && tokens[index + 1].Text == "<" || AtDoubleType ||
                 Current.Text is "int" or "bool" or "String" or "string" or "Shared" or "Array" or "Option" or "Result" or
-                "Future" or "TaskFuture" or "ActorRef" or "ActorTargets" or "ActorTargetsBuilder" or "ActorSlot" or "RequestError" or "Channel" or "HttpExchange" or "HttpHandler" or "HttpServer" or "HttpResponse" or "IoError" or "Error" or "SelectPlan" or "SelectResult" or "TryWriteResult" or "Bytes" or "NioListener" or "NioConnection" or "NioReader" or "NioWriter" ||
+                "Future" or "TaskFuture" or "ActorRef" or "ActorTargets" or "ActorTargetsBuilder" or "ActorSlot" or "RequestError" or "ProtocolHandle" or "Channel" or "HttpExchange" or "HttpHandler" or "HttpServer" or "HttpResponse" or "IoError" or "Error" or "SelectPlan" or "SelectResult" or "TryWriteResult" or "Bytes" or "NioListener" or "NioConnection" or "NioReader" or "NioWriter" ||
                 classes.ContainsKey(currentScope.Canonical(Current.Text)) || errorClasses.ContainsKey(currentScope.Canonical(Current.Text)) || FindEnum(Current.Text) is not null ||
                 Current.Text == "DeliveryReport" && usesTargets || AtFunctionType() || AtListType || typeArguments?.ContainsKey(Current.Text) == true ||
                 templates.ContainsKey(currentScope.Canonical(Current.Text)) ||
@@ -2583,9 +2741,12 @@ public static partial class OresStructuredParser
                 name = Name();
                 if (Take(":") || Take("as")) annotation = ReadType();
             }
-            bool arrow = Take("<-");
-            if (!arrow) Expect("=");
-            Value value = arrow ? ArrowValue(annotation) : Expression(expected: annotation);
+            bool arrow = Take("<-"), pair = annotation is null && Current.Text == PairArrow;
+            if (!arrow && !pair) Expect("=");
+            // `val pending = later(1);` keeps the call for a later `await`.
+            if (!arrow && !pair && annotation is null or { Future: true }) keptCallAt = index;
+            // `const x := 5;` is `const x = x := 5;`.
+            Value value = arrow ? ArrowValue(annotation) : pair ? PairValue($"\"{name}\"", null) : Expression(expected: annotation);
             if (annotation is not null) value = TaskReceipt(value, annotation);
             RequireRetainableValue(value);
             NominalType type = annotation ?? value.Type;
@@ -2621,14 +2782,15 @@ public static partial class OresStructuredParser
                 Loan held = ReturnedOrLexicalLoan(value, value.Binding!, false);
                 held.Borrower = local;
                 local.Borrow(held);
-                return $"{TypeCode(type)} {local.Code} = {value.Code}";
+                return (TypeCode(type), local.Code, value.Code);
             }
             Loan? loan = borrowed && value.Binding is { } root ? ReturnedOrLexicalLoan(value, root, writable) : null;
             Binding binding = Bind(name, type, owner, mutable, writable, loan, value.ResponseFuture, value.ReportOwner);
-            return $"{TypeCode(type)} {binding.Code} = {value.Code}";
+            return (TypeCode(type), binding.Code, value.Code);
         }
 
-        private string Assignment()
+        /// <summary>`set a &lt;- b`, and the older `a = b` without `set`. An arrow always needs `set`.</summary>
+        private string Assignment(bool set)
         {
             borrowObserver?.Unavailable("assignment ownership graph requires explicit reinitialization");
             int placeStart = index;
@@ -2644,11 +2806,13 @@ public static partial class OresStructuredParser
                     : Prefix();
             }
             finally { parsingAssignmentTarget = false; }
+            if (!set && Current.Text == "<-") throw ArrowNeedsSet(place.Element is not null);
             if (place.Type.Row)
             {
                 if (!Take("<-")) Expect("=");
                 return ReplaceRow(place).Code;
             }
+            if (place.Element is { } element && Current.Text is "=" or "<-") return SetElement(element.List, element.Index);
             bool fixedField = InitializesFixedField(place);
             if (!fixedField && !place.Rebind && place.Path.Length != 0 &&
                 (place.ReadonlyIntermediate || place.Binding is { Owns: true, Writable: false }))
@@ -2659,14 +2823,15 @@ public static partial class OresStructuredParser
                 throw Error("BORROW", "assignment conflicts with an active loan");
             if (Take("++") || Take("--"))
             {
-                if (place.Type != Int) throw Error("TYPE", "increment requires int");
+                if (place.Type != Int && place.Type != Double) throw Error("TYPE", "increment requires int or double");
+                string one = place.Type == Int ? "1L" : "1D";
                 string sign = tokens[index - 1].Text == "++" ? "+" : "-";
                 if (place.Row is not null)
                 {
                     RequirePureRow(placeStart);
-                    return $"{place.Row.Code}.Set_{place.Row.Field}(checked({place.Code} {sign} 1L))";
+                    return $"{place.Row.Code}.Set_{place.Row.Field}(checked({place.Code} {sign} {one}))";
                 }
-                return $"{place.Code} = checked({place.Code} {sign} 1L)";
+                return $"{place.Code} = checked({place.Code} {sign} {one})";
             }
             string? compound = null;
             if (Current.Text is "+" or "-" && tokens[index + 1].Text == "=")
@@ -2677,7 +2842,7 @@ public static partial class OresStructuredParser
             }
             bool arrow = compound is null && Take("<-");
             if (compound is null && !arrow) Expect("=");
-            if (compound is not null && place.Type != Int) throw Error("TYPE", "compound assignment requires int");
+            if (compound is not null && place.Type != Int && place.Type != Double) throw Error("TYPE", "compound assignment requires int or double");
             int valueStart = index;
             Value value = arrow ? ArrowValue(place.Type, place) : Expression(expected: place.Type);
             if (arrow && value.Mode == Access.Borrow && place.Type.Owned)
@@ -2688,8 +2853,8 @@ public static partial class OresStructuredParser
             }
             if (compound is not null)
             {
-                RequireType(value, Int);
-                value = value with { Code = $"checked({place.Code} {compound} {value.Code})", Mode = Access.Value };
+                if (value.Type != Int || place.Type == Int) RequireType(value, place.Type);
+                value = value with { Type = place.Type, Code = $"checked({place.Code} {compound} {value.Code})", Mode = Access.Value };
             }
             bool skipped = SkippedAfterRestart(place);
             if (InLocalActorInit && inStateGuard && (InMailActor || localActorInitConditionalDepth == 0) && loops.Count == 0 && place.Binding?.Type.Name == localActors[method!.ActorKey!].State?.Name &&
@@ -2701,17 +2866,36 @@ public static partial class OresStructuredParser
             if ((place.Type.Owned || place.Type.Targets) && place.Path.Length == 0 && place.Binding is { } binding)
             {
                 if (!binding.DeclaredOwner) throw Error("OWNERSHIP", "replacement requires an owning local");
+                if (binding.Pending && MustFinish(place.Type)) throw Unused(MustUse(place.Type)!);
+                foreach ((_, HashSet<Binding> replaced) in tryScopes) replaced.Add(binding);
                 string replacement = ReplaceLocal(place, value);
                 binding.Own();
                 binding.SelectedValueLive = true;
                 return replacement;
             }
-            else if (place.Path.Length == 0 && place.Type == Text && place.Binding is { } text) text.Live = true;
+            else if (place.Path.Length == 0 && place.Type.Copy && place.Binding is { } plain) plain.Live = true;
             else if (place.Binding is { } projectionOwner)
                 projectionOwner.MovedProjections.RemoveWhere(path => path == place.Path || path.StartsWith(place.Path + ".", StringComparison.Ordinal));
             if (skipped) return $"if (!actorState.Restarted) {place.Code} = {value.Code}";
             return place.Type == BytesType
                 ? $"GuestBytes.Replace(ref {place.Code}, {value.Code})" : $"{place.Code} = {value.Code}";
+        }
+
+        private FormatException ArrowNeedsSet(bool element) => Error("ARROW_NEEDS_SET", element
+            ? "an element is replaced with `=`, as in `items[0] = value`"
+            : "write `set` before the name, as in `set a <- value`, or `let` to declare a new name");
+
+        // `list[at] = value`, which is `list.set(at, value)`.
+        private string SetElement(Value list, string at)
+        {
+            if (!Take("<-")) Expect("=");
+            EnsureWritable(list);
+            NominalType type = list.Type.Argument!;
+            Value value = CheckArgument(Expression(expected: type), type, type.Copy ? ParameterMode.Value : ParameterMode.ImplicitTake);
+            // The value may have moved or lent the list.
+            if (list.Binding is { Live: false }) throw Error("MOVED", "the new element moved the list it is for");
+            EnsureWritable(list);
+            return type == BytesType ? $"GuestBytes.ReplaceElement({list.Code}, {at}, {value.Code})" : $"{list.Code}.Set({at}, {value.Code})";
         }
 
         // Opens a loop body and returns the word that closes it.
@@ -2769,8 +2953,7 @@ public static partial class OresStructuredParser
                 Value condition = Expression();
                 RequireType(condition, Bool);
                 Expect(";");
-                Take("set");
-                string update = Assignment();
+                string update = Assignment(set: Take("set"));
                 Expect(")");
                 close = LoopBody();
                 Line(indentation, $"for ({initializer}; {condition.Code}; {update})");
@@ -2797,8 +2980,10 @@ public static partial class OresStructuredParser
             NominalType? previousExpected = expectedExpression;
             expectedExpression = expected;
             bool returned = precedence == 0 && returnedAt == index;
+            bool kept = precedence == 0 && keptCallAt == index;
             try
             {
+                if (precedence == 0 && AtPair) return PairLiteral(expected);
                 Value left = Prefix(argumentMode, awaitOperand);
                 EnsureReadable(left);
                 while (OperatorPriority(NominalOperator()) is int priority && priority > precedence)
@@ -2808,7 +2993,13 @@ public static partial class OresStructuredParser
                     Dictionary<Binding, BindingLiveness>? before = op is "&&" or "||" ? LiveBindings() : null;
                     if (before is not null) borrowObserver?.IfStart();
                     if (before is not null) conditionalDepth++;
-                    Value right = Expression(priority);
+                    if (AtTaggedComparison(op, left))
+                    {
+                        left = TaggedComparison(op, left);
+                        continue;
+                    }
+                    // `p == Poll.Pending`: the left side says which Poll it is.
+                    Value right = Expression(priority, left.Type.Enum ? left.Type : null);
                     if (before is not null) conditionalDepth--;
                     if (before is not null)
                     {
@@ -2829,11 +3020,13 @@ public static partial class OresStructuredParser
                     conditionalDepth++;
                     Dictionary<Binding, BindingLiveness> before = LiveBindings();
                     if (returned) returnedAt = index;
+                    if (kept) keptCallAt = index;
                     Value yes = Expression(expected: expected, argumentMode: argumentMode, awaitOperand: awaitOperand);
                     Expect(":");
                     Dictionary<Binding, BindingLiveness> afterYes = LiveBindings();
                     Restore(before);
                     if (returned) returnedAt = index;
+                    if (kept) keptCallAt = index;
                     Value no = Expression(expected: expected ?? yes.Type, argumentMode: argumentMode, awaitOperand: awaitOperand);
                     RequireType(no, yes.Type);
                     if (yes.Type.Row) throw RowEscapes("a choice cannot give a stored row");
@@ -2849,6 +3042,7 @@ public static partial class OresStructuredParser
                         yes.Writable && no.Writable, Path: yes.Path,
                         BorrowedResponseFuture: yes.BorrowedResponseFuture || no.BorrowedResponseFuture,
                         RequiresImmediateAwait: yes.RequiresImmediateAwait || no.RequiresImmediateAwait,
+                        StartedCall: yes.StartedCall || no.StartedCall,
                         ExplicitBorrow: yes.ExplicitBorrow && no.ExplicitBorrow,
                         ReturnedReadBorrow: yes.ReturnedReadBorrow || no.ReturnedReadBorrow,
                         ExplicitOwnershipTransfer: yes.ExplicitOwnershipTransfer || no.ExplicitOwnershipTransfer);
@@ -2862,6 +3056,10 @@ public static partial class OresStructuredParser
         // holds where p is the payload of Some, Ok or Err, or an arm of a conditional or
         // a match, if that is what returns. This is the token where such an operand starts.
         private int returnedAt = -1;
+
+        // The token where an operand starts that may keep a suspending call, to await it
+        // later. Everywhere else the call waits and gives its value.
+        private int keptCallAt = -1;
         private int returnedMoves;
 
         private Value ReturnOperand(NominalType? expected)
@@ -2931,7 +3129,7 @@ public static partial class OresStructuredParser
             if (Take("trap!"))
             {
                 borrowObserver?.Unavailable("trapped result requires checked success and exception edges");
-                return ReadTrapExpression();
+                return ReadTrapExpression(keepOption: Take("?"));
             }
             if (Take("try"))
             {
@@ -2991,6 +3189,7 @@ public static partial class OresStructuredParser
             {
                 if (ReadInteger(true, out string? number)) return new Value(Int, Access.Value, number!);
                 Value operand = Prefix();
+                if (operand.Type == Double) return new Value(Double, Access.Value, $"(-({operand.Code}))");
                 RequireType(operand, Int);
                 return new Value(Int, Access.Value, $"checked(-({operand.Code}))");
             }
@@ -3041,9 +3240,12 @@ public static partial class OresStructuredParser
                     if (binding is not null && StateArrayPlace(binding, operand))
                         throw Error("OWNERSHIP", "an array cannot be moved out of actor state; change it in place, or put another one there");
                     borrowObserver?.Unavailable("partial move requires the projected ownership graph");
-                    if (binding is null || !(binding.Owns || binding == selfBinding || inStateGuard && binding.Writable || InStageActor && !inStateGuard && binding.Type.Name == "ActorMail" && operand.Path == ".value") || HasConflictingLoan(operand, mutable: true) ||
-                        binding.MovedProjections.Any(path => Overlaps(path, operand.Path)))
-                        throw Error("OWNERSHIP", "projection move requires its live unborrowed owner or exclusive state place");
+                    if (binding is null || !(binding.Owns || binding == selfBinding || inStateGuard && binding.Writable || (InMailActor || InStageActor && !inStateGuard) && binding.Type.Name == "ActorMail" && operand.Path == ".value"))
+                        throw Error("OWNERSHIP", "projection move requires its live owner or exclusive state place");
+                    if (binding.MovedProjections.Any(path => Overlaps(path, operand.Path)))
+                        throw Error("MOVED", $"`{binding.Name}{operand.Path}` has already moved");
+                    if (HasConflictingLoan(operand, mutable: true))
+                        throw Error("BORROW", $"cannot move `{binding.Name}{operand.Path}` while it is borrowed");
                     if (binding.Type == SelectResultType && operand.Path == ".value")
                     {
                         if (!binding.SelectedValueLive) throw Error("MOVED", "selection value already moved");
@@ -3053,8 +3255,8 @@ public static partial class OresStructuredParser
                     RecordExceptionalMove(binding);
                     return new Value(operand.Type, Access.Owned, move, Writable: true, ExplicitOwnershipTransfer: true);
                 }
-                // A string is a value, so taking one only ends the use of the name.
-                if (operand.Type == Text && operand.Path.Length == 0 && binding is not null)
+                // An int, a string or an enum of plain data is a value, so taking one only ends the use of the name.
+                if (operand.Type.Copy && operand.Path.Length == 0 && binding is not null)
                 {
                     EnsureReadable(operand);
                     binding.Live = false;
@@ -3101,13 +3303,19 @@ public static partial class OresStructuredParser
             }
             int effectsBefore = evaluatedEffects;
             int movesBefore = returnedAt == index ? returnedMoves : -1;
+            bool kept = keptCallAt == index;
             Value primary = Primary(argumentMode, awaitOperand);
             // `return Ok(p).is_ok()` does not return the wrapped value, so it moves nothing.
             if (movesBefore >= 0 && returnedMoves != movesBefore && !AtReturnedEnd())
                 throw Error("OWNERSHIP", "only a returned value moves without take!; this one is used first");
             Value checkedOperand = Postfix(primary);
+            kept = kept && OperatorPriority(NominalOperator()) is null && Current.Text is not ("?" or "|>" or "pipe");
+            if (!awaitOperand && !kept) checkedOperand = WaitForCall(checkedOperand);
             while (!awaitOperand && AtEarlyReturn()) checkedOperand = Postfix(EarlyReturn(checkedOperand, effectsBefore));
-            if (checkedOperand.RequiresImmediateAwait && !awaitOperand)
+            // What follows the parenthesis decides, so the operand around it checks this.
+            bool grouped = kept && checkedOperand.StartedCall && Current.Text == ")";
+            if (checkedOperand.MustAwait is { } lost && !awaitOperand && !grouped) throw Error("PROTOCOL", lost);
+            if (checkedOperand.RequiresImmediateAwait && !awaitOperand && !grouped)
             {
                 borrowObserver?.Unavailable("retained borrowed call rejected by the immediate-await source contract");
                 throw Error("BORROW", "the join of a thread, and a suspending call that borrows a parameter or receiver or is given a function, must be awaited immediately");
@@ -3121,9 +3329,11 @@ public static partial class OresStructuredParser
             if (Current.Text is "Some" or "None" or "Ok" or "Err" or "spawn" or "emit" or "Channel" or "SelectPlan" or
                 "String" or "string" or "Bytes" or "network" or "Tuple" or "tuple" or "Array" or "http" or "stdio")
                 borrowObserver?.Unavailable("aggregate or hosted operation requires its complete checked ownership graph");
+            bool kept = keptCallAt == index;
             if (Take("("))
             {
                 if (AtTupleElements()) return TupleConstructor();
+                if (kept) keptCallAt = index;
                 if (returned) returnedAt = index;
                 // Only grouping preserves the direct await operand. Argument, trap,
                 // selection and other nested expressions check their own use.
@@ -3134,6 +3344,7 @@ public static partial class OresStructuredParser
             }
             if (Take("true")) return new Value(Bool, Access.Value, "true");
             if (Take("false")) return new Value(Bool, Access.Value, "false");
+            if (ReadDouble(out string? real)) return new Value(Double, Access.Value, real!);
             if (ReadInteger(false, out string? number)) return new Value(Int, Access.Value, number!);
             if (Current.Text.StartsWith('"')) return new Value(Text, Access.Value, ReadTextLiteral());
             if (Current.Text is "Some" or "None" or "Ok" or "Err")
@@ -3232,6 +3443,7 @@ public static partial class OresStructuredParser
                 string name = type.Name;
                 if (!classes.TryGetValue(name, out Class? owner))
                     throw Error("TYPE", "unknown constructor " + name);
+                if (owner.Struct) throw Error("STRUCT", $"{PlainName(name)} is a struct; build it with {PlainName(name)}{{field: value}}");
                 IReadOnlyList<Parameter> parameters;
                 CallLabelKind labels;
                 if (owner.Constructors.Count == 0)
@@ -3261,16 +3473,21 @@ public static partial class OresStructuredParser
                 if (inActorTask) throw Error("STATE", "a task cannot use `self` or the state of its actor; take what it needs into a `val` before it starts");
                 if (method!.ActorKey is not null)
                     return new Value(ActorSelf, Access.Borrow, CurrentActorMail().Code);
+                if (IsExtension(method)) return BindingPlace(Lookup("self"));
                 if (method.Owner is null || method.Static)
                     throw Error("RECEIVER", "self requires an instance method");
                 return new Value(new NominalType(method.Owner), Access.Borrow, "this", selfBinding,
                     method.MutableReceiver);
             }
+            if (AtPairFactory) return PairFactory();
             string identifier = QualifierOrName();
+            if (Current.Text == "{" && !scopes.Any(scope => scope.ContainsKey(identifier)) && classes.ContainsKey(currentScope.Canonical(identifier)))
+                return StructLiteral(currentScope.Canonical(identifier));
             if (Current.Text == "(" && scopes.Any(scope => scope.TryGetValue(identifier, out Binding? local) && local.Type.Callable))
                 return BindingPlace(Lookup(identifier));
-            if (Current.Text == "." && !scopes.Any(scope => scope.ContainsKey(identifier)) && FindEnum(identifier) is { } declaredEnum)
-                return EnumLiteral(declaredEnum);
+            if (Current.Text is "." or "<" && !scopes.Any(scope => scope.ContainsKey(identifier)) &&
+                (FindEnum(identifier) ?? GenericEnumToBuild(currentScope.Canonical(identifier))) is { } declaredEnum && Current.Text == ".")
+                return EnumLiteral(declaredEnum, returned: returned);
             if (identifier == "http" && Current.Text == "." && !currentScope.Imports.ContainsKey(identifier))
                 return HttpIntrinsic();
             if (identifier == "sleep" && Current.Text == "(" && !functions.ContainsKey(currentScope.Canonical("sleep")) &&
@@ -3293,6 +3510,7 @@ public static partial class OresStructuredParser
                     IndependentScalarTimer: true, ReportOwner: borrowObserver?.InitializeTemporary(ResponseFuture, Current.Offset) ?? 0);
             }
             if (AtThreadOperation(identifier)) return ThreadOperation();
+            if (AtHostOperation(identifier)) return HostOperationCall(identifier);
             if (identifier == "process" && Current.Text == "." && !currentScope.Imports.ContainsKey(identifier))
             {
                 if (inStateGuard) throw Error("EFFECT", "process operation cannot enter a state guard");
@@ -3345,8 +3563,7 @@ public static partial class OresStructuredParser
                 Value scalar = Expression();
                 if (!scalar.Type.Scalar) throw Error("TYPE", "to_string requires a scalar value");
                 Expect(")");
-                return new Value(Text, Access.Value,
-                    scalar.Type == Text ? scalar.Code : $"GuestText.Format({scalar.Code})");
+                return new Value(Text, Access.Value, TextCode(scalar));
             }
             if (identifier == "stdio" && Current.Text == "." && !currentScope.Imports.ContainsKey(identifier))
             {
@@ -3367,13 +3584,13 @@ public static partial class OresStructuredParser
                 {
                     if (UsesSourceRuntime) throw Error("EFFECT", "stdio.print is not available in a program that uses the source runtime");
                     return new Value(Void, Access.Value,
-                        $"GuestText.PrintPart({(value.Type == Text ? value.Code : $"GuestText.Format({value.Code})")})");
+                        $"GuestText.PrintPart({TextCode(value)})");
                 }
-                if (!UsesSourceRuntime) return new Value(Void, Access.Value, $"GuestText.Print({value.Code})");
+                if (!UsesSourceRuntime) return new Value(Void, Access.Value, $"GuestText.Print({(value.Type == Double ? TextCode(value) : value.Code)})");
                 if (!parksForOutput.Contains(method!) || HasActiveLocalLoans || HasCallLoans)
                     throw Error("EFFECT", "stdout parking requires an admitted continuation without live loans");
                 string mail = ContextMailCode();
-                string formatted = value.Type == Text ? value.Code : $"GuestText.Format({value.Code})";
+                string formatted = TextCode(value);
                 if (operation is "err" or "meta")
                 {
                     if (method!.ActorKey is not null && !InMailActor) throw Error("EFFECT", "process diagnostic output requires the source root");
@@ -3394,7 +3611,7 @@ public static partial class OresStructuredParser
                     Expect(".");
                     return HttpClientModuleCall(Name());
                 }
-                if (IsProcessModule(imported.TargetIdentity))
+                if (AtProcessMember(imported, index))
                 {
                     Expect(".");
                     return ProcessModuleCall(imported.TargetIdentity, Name());
@@ -3406,8 +3623,10 @@ public static partial class OresStructuredParser
                     Expect(".");
                     member = MemberName();
                 }
-                if (Current.Text == "." && enums.TryGetValue(targetScope.Canonical(member), out EnumDeclaration? importedEnum))
-                    return EnumLiteral(importedEnum);
+                if ((enums.GetValueOrDefault(targetScope.Canonical(member)) ?? GenericEnumToBuild(targetScope.Canonical(member))) is { } importedEnum &&
+                    Current.Text == ".")
+                    return EnumLiteral(importedEnum, returned: returned);
+                if (Current.Text == "{" && classes.ContainsKey(targetScope.Canonical(member))) return StructLiteral(targetScope.Canonical(member));
                 if (Current.Text == "." && classes.TryGetValue(targetScope.Canonical(member), out Class? importedClass))
                 {
                     if (!importedClass.Public) throw Error("VISIBILITY", "private imported class");
@@ -3417,9 +3636,10 @@ public static partial class OresStructuredParser
                 Method? importedFunction;
                 if (templates.TryGetValue(targetScope.Canonical(member), out Template? importedTemplate) && importedTemplate.Kind == TemplateKind.Function)
                     importedFunction = InstantiateFunction(targetScope.Canonical(member), importedTemplate);
-                else functions.TryGetValue(targetScope.Canonical(member), out importedFunction);
+                else if (!functions.TryGetValue(targetScope.Canonical(member), out importedFunction) && imported.Import.Qualifies)
+                    functions.TryGetValue(targetScope.Canonical(ExtensionPrefix + member), out importedFunction);
                 if (importedFunction is null || !importedFunction.Public)
-                    throw Error("VISIBILITY", "unknown or private imported function " + member);
+                    throw Error("VISIBILITY", $"{(importedFunction is null ? "E_UNBOUND" : "E_PRIVATE")}: unknown or private imported function {member}");
                 if (Current.Text != "(") return FunctionReference(importedFunction);
                 return Call(importedFunction, "NominalProgram.", null);
             }
@@ -3440,6 +3660,8 @@ public static partial class OresStructuredParser
                 return target.NamedLifetime is not null ? CallLifetimeProjection(target) : Call(target, "NominalProgram.", null);
             if (Current.Text == "(" && InLocalActor && localActors[method!.ActorKey!].Helpers.TryGetValue(identifier, out Method? localHelper))
                 return CallLocalActorHelper(localHelper);
+            if (!isLocal && Current.Text == "(" && OnlyAnExtension(identifier))
+                throw Error("NAME", $"E_UNBOUND: {identifier} is an extension; call it on a value, like `value.{identifier}(...)`");
             return BindingPlace(Lookup(identifier));
         }
 
@@ -3488,6 +3710,7 @@ public static partial class OresStructuredParser
         {
             while (Current.Text is "." or "[" || Current.Text == "(" && receiver.Type.Callable)
             {
+                receiver = WaitForCall(receiver);
                 if (Current.Text == "(")
                 {
                     receiver = CallFunctionValue(receiver);
@@ -3509,13 +3732,20 @@ public static partial class OresStructuredParser
                             $"{receiver.Code}.Get({indexValue.Code})");
                     }
                     else if (receiver.Type.Inverted) receiver = RowAt(receiver, indexValue.Code, projection: true);
-                    else receiver = ArrayRead(receiver, indexValue.Code, projection: true);
+                    else receiver = ArrayRead(receiver, indexValue.Code, projection: true) with { Element = (receiver, indexValue.Code) };
                     continue;
                 }
                 Expect(".");
                 string member;
                 if (Take("set")) member = "set";
                 else member = Name();
+                if (Current.Text == "(" && FindExtension(receiver.Type, member) is { } extension)
+                {
+                    receiver = CallExtension(extension, receiver);
+                    continue;
+                }
+                if (Current.Text != "(" && FindExtension(receiver.Type, member) is not null)
+                    throw Error("EXTENSION", $"E_UNSUPPORTED: {member} is an extension, which can only be called");
                 if (receiver.Type.EnumCase)
                 {
                     receiver = EnumCaseMember(receiver, member);
@@ -3524,6 +3754,11 @@ public static partial class OresStructuredParser
                 if (IsTargetNativeType(receiver.Type))
                 {
                     receiver = TargetMember(receiver, member);
+                    continue;
+                }
+                if (protocolParts.ContainsKey(receiver.Type.Name) && !InProtocolCode)
+                {
+                    receiver = ProtocolMember(receiver, member);
                     continue;
                 }
                 if (IsThread(receiver.Type))
@@ -3585,7 +3820,7 @@ public static partial class OresStructuredParser
                 {
                     EnsureReadable(receiver);
                     Expect("("); Expect(")");
-                    receiver = new Value(Text, Access.Value, receiver.Type == Text ? receiver.Code : $"GuestText.Format({receiver.Code})");
+                    receiver = new Value(Text, Access.Value, TextCode(receiver));
                     continue;
                 }
                 if (receiver.Type == Text)
@@ -3634,7 +3869,7 @@ public static partial class OresStructuredParser
                     continue;
                 }
                 Field? field = owner.Fields.Find(field => field.Name == member);
-                if (field is null || !field.Public && !sameOwner)
+                if (field is null || !field.Public && !MayUseField(owner))
                     throw Error("VISIBILITY", "unknown or private field " + member);
                 if (InLocalActorInit && !parsingAssignmentTarget && receiver.Binding?.Type.Name == localActors[method!.ActorKey!].State?.Name &&
                     receiver.Path.Length == 0 && (field.Default is "default!" or "null!") && !localActorInitialized.Contains(member))
@@ -3768,6 +4003,7 @@ public static partial class OresStructuredParser
             };
             if (query.Length != 0)
             {
+                if (receiver.Binding is null && MustUse(receiver.Type) is { } unused) throw Unused(unused);
                 EnsureReadable(receiver);
                 return new Value(Bool, Access.Value, receiver.Code + "." + query + "()");
             }
@@ -3799,8 +4035,6 @@ public static partial class OresStructuredParser
             if (borrowObserver is { } observer && (target.Owner is not null || target.ActorKey is not null ||
                 target.Routine || target.Result.Owned || target.Parameters.Any(parameter => parameter.Mode == ParameterMode.MutBorrow)))
                 observer.Unavailable("call graph outside the reported synchronous or owned-suspending scalar result profile");
-            if (target.Routine && !method!.Routine)
-                throw Error("EFFECT", "fnc cannot call a blocking routine");
             if (target.Suspend && target.Owner is not null) RequireSendableArguments(target);
             List<string>? stageArguments = InStageActor && target.Suspend ? [] : null;
             bool parking = parksForOutput.Contains(target);
@@ -3809,9 +4043,20 @@ public static partial class OresStructuredParser
                 : target.Owner is { } declaring && classes[declaring].Interface
                     ? CallLabelKind.Declaration : CallLabelKind.Ordinal;
             var rows = new List<int>();
-            string arguments = Arguments(target.Parameters, out bool scopedLoan,
-                receiverValue, target.MutableReceiver, stageArguments,
-                retainsTemporaryLoan: target.Suspend || parking, requireReceiverProof: true, labels: labels, rows: rows);
+            bool extension = receiverValue is not null && IsExtension(target);
+            IReadOnlyList<Parameter> formals = extension ? [.. target.Parameters.Skip(1)] : target.Parameters;
+            if (extension && receiverValue!.Type.Row) RowFormal(target.Parameters[0], rows, 0);
+            if (extension) borrowObserver?.Unavailable("extension call outside the reported call graph");
+            string arguments = Arguments(formals, out bool scopedLoan,
+                extension && !receiverValue!.Type.Owned ? null : receiverValue,
+                target.MutableReceiver || extension && target.Parameters[0].Mode == ParameterMode.MutBorrow, stageArguments,
+                retainsTemporaryLoan: target.Suspend || parking, requireReceiverProof: true, labels: labels, rows: rows,
+                offset: target.Parameters.Count - formals.Count);
+            if (extension)
+            {
+                arguments = receiverValue!.Code + (arguments.Length == 0 ? "" : ", " + arguments);
+                stageArguments?.Insert(0, receiverValue.Code);
+            }
             if (rows.Count != 0) UseRowVariant(target, rows);
             // Arguments() records these loans as ended, but a suspending callee
             // holds them while the caller is parked. Do not export a graph that
@@ -3858,7 +4103,7 @@ public static partial class OresStructuredParser
             NominalType result = target.Suspend ? new NominalType("Future", target.Result) : target.Result;
             if (target.Suspend && !target.Result.Void) code = FutureExpression(target.Result, code);
             return new Value(result, result.Owned ? Access.Owned : Access.Value, code,
-                Writable: result.Owned && !result.Shared,
+                Writable: result.Owned && !result.Shared, StartedCall: target.Suspend,
                 ReportOwner: target.Suspend ? borrowObserver?.InitializeTemporary(result, Current.Offset) ?? 0 : 0,
                 ResponseFuture: !target.Suspend && result.Future && result.Argument == Void,
                 // Argument evaluation ends the temporary loans in Arguments().
@@ -3866,7 +4111,17 @@ public static partial class OresStructuredParser
                 // keeps the caller parked until the callee returns.
                 // A function may change what it captured, so only one task may hold it.
                 RequiresImmediateAwait: target.Suspend && (scopedLoan || receiverValue is not null && ContainsFunction(receiverValue.Type) ||
-                    target.Parameters.Any(parameter => ContainsFunction(parameter.Type))));
+                    target.Parameters.Any(parameter => ContainsFunction(parameter.Type))),
+                MustAwait: LosesHandle(target));
+        }
+
+        // A suspending call that is used as a value waits here. Only `task` makes a Future
+        // for other code; a call kept in a local can be awaited later.
+        private Value WaitForCall(Value call)
+        {
+            if (!call.StartedCall || !method!.Suspend || inStateGuard || method.ActorKey is not null && !InMailActor) return call;
+            evaluatedEffects++;
+            return AwaitValue(call with { StartedCall = false, RequiresImmediateAwait = false, MustAwait = null });
         }
 
         private string FutureExpression(NominalType payload, string task) =>
@@ -3879,7 +4134,7 @@ public static partial class OresStructuredParser
         private string Arguments(IReadOnlyList<Parameter> formal, out bool scopedLoan,
             Value? receiver = null, bool mutableReceiver = false, List<string>? stageArguments = null,
             bool retainsTemporaryLoan = false, bool requireReceiverProof = false,
-            CallLabelKind labels = CallLabelKind.None, List<int>? rows = null)
+            CallLabelKind labels = CallLabelKind.None, List<int>? rows = null, int offset = 0)
         {
             bool spawning = spawnArguments;
             spawnArguments = false;
@@ -3968,7 +4223,7 @@ public static partial class OresStructuredParser
                             loans.Add(loan);
                             callLoans.Add(loan);
                         }
-                        if (value.Type.Row && ElementOf(value.Type) == parameter.Type) parameter = RowFormal(parameter, rows, slot);
+                        if (value.Type.Row && ElementOf(value.Type) == parameter.Type) parameter = RowFormal(parameter, rows, slot + offset);
                         if (spawning && parameter.Type.Targets && value.Binding is not null)
                             throw Error("OWNERSHIP", "a new actor keeps this list; pass it with copy! or take!: " + value.Binding.Name);
                         if (parameter is { Transfer: not null, Mode: ParameterMode.Take } && value.Mode != Access.Owned)
@@ -3993,7 +4248,7 @@ public static partial class OresStructuredParser
                         if (named)
                         {
                             string labelCode = labels == CallLabelKind.Declaration
-                                ? BindingIdentifier(parameter.Name) : BindingIdentifier(parameter.Name, slot);
+                                ? BindingIdentifier(parameter.Name) : BindingIdentifier(parameter.Name, slot + offset);
                             actual.Add(labelCode + ": " + value.Code);
                         }
                         else actual.Add(value.Code);
@@ -4040,7 +4295,7 @@ public static partial class OresStructuredParser
         private Value CheckArgument(Value value, NominalType type, ParameterMode mode)
         {
             value = TaskReceipt(value, type);
-            if (MustUse(value.Type) is not null)
+            if (MustUse(value.Type) is not null && !MustFinish(value.Type))
                 throw Error("THREAD", "E_THREAD: a created thread and its handle stay in the function that made them, which runs and joins them");
             RequireType(value, type);
             RequireRetainableValue(value);
@@ -4079,7 +4334,9 @@ public static partial class OresStructuredParser
             if (value.Type == expected) return;
             if (Implements(value.Type, expected) || ExtendsError(value.Type, expected)) return;
             if (value.Type.Row) throw RowEscapes("a stored row is only borrowed");
-            throw Error("TYPE", $"expected {DescribeType(expected)}, found {DescribeType(value.Type)}");
+            if (value.Type == Double && expected == Int)
+                throw Error("TYPE", "E_TYPE: type mismatch: a double does not become an int by itself; Integer.div_trunc(a, b) divides whole numbers");
+            throw Error("TYPE", $"expected {DescribeHandle(expected)}, found {DescribeHandle(value.Type)}");
         }
 
         // `take! self.slot` leaves an empty value behind, so the object stays whole
@@ -4087,6 +4344,7 @@ public static partial class OresStructuredParser
         private string? TakeOwnField(Value receiver, Field field, string code) =>
             receiver.Binding == selfBinding && receiver.Writable && field.Rebind && receiver.Path.Length == 0 && !method!.Constructor
                 ? field.Type.Option ? $"OwnedMove.Replace(ref {code}, {TypeCode(field.Type)}.None())"
+                    : field.Type.OwningEnum ? EmptyVariant(field.Type) is { } empty ? $"OwnedMove.Replace(ref {code}, {empty})" : null
                     : field.Type.Array || field.Type.Inverted ? $"OwnedMove.Replace(ref {code}, new {TypeCode(field.Type)}())" : null
                 : null;
 
@@ -4127,8 +4385,14 @@ public static partial class OresStructuredParser
                 RequireType(left, Bool); RequireType(right, Bool);
                 return new Value(Bool, Access.Value, $"({left.Code} {op} {right.Code})");
             }
+            if (WorksOnDouble(op, left.Type, right.Type)) return DoubleBinary(op, left, right);
             if (op is "eq" or "neq" or "==" or "!=" or "!eq")
             {
+                // Two generic channel types can turn out to be one.
+                if (left.Type.Channel && right.Type.Channel && (left.Type == right.Type || typeArguments is not null))
+                    return new Value(Bool, Access.Value, $"{(op is "eq" or "==" ? "" : "!")}object.ReferenceEquals({left.Code}, {right.Code})");
+                if (left.Type.OwningEnum)
+                    throw Error("EQUALITY", "E_EQUALITY: an enum that holds an object, an array or itself cannot be compared yet; use match");
                 if (!left.Type.Scalar && !left.Type.Enum || left.Type != right.Type)
                     throw Error("EQUALITY", "value equality requires the same scalar type");
                 string comparison = op is "eq" or "==" ? "==" : "!=";
@@ -4147,8 +4411,6 @@ public static partial class OresStructuredParser
                 return new Value(Int, Access.Value,
                     $"({left.Code} {shift} GuestShift.Count({right.Code}))");
             }
-            // int / int is a double, and this lane has no floating-point type.
-            if (op == "/") throw Error("INT_DIVISION", IntDivision.Message);
             if (op == "^^") op = "^";
             return new Value(Int, Access.Value, $"checked({left.Code} {op} {right.Code})");
         }

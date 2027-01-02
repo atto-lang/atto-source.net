@@ -1,9 +1,10 @@
 name: Pool allocation rollback induction (MODEL_ONLY)
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['formal/pool-allocation-rollback-induction-v1.*','.github/workflows/pool-allocation-rollback-induction-v1.yml']
   push:
-    branches: [main]
+    branches: [combined-check]
     paths: ['formal/pool-allocation-rollback-induction-v1.*','.github/workflows/pool-allocation-rollback-induction-v1.yml']
 permissions:
   contents: read

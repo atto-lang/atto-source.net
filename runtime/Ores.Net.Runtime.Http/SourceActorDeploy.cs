@@ -17,8 +17,8 @@ public sealed class SourceActorDeploy(string socketPath, IReadOnlyList<SourceAct
     /// <summary>For processes that <c>atto-deploy --service NAME</c> finds by
     /// the name of their service, without a path.</summary>
     public static SourceActorDeploy ForService(string service, IReadOnlyList<SourceActorVersion> versions, Func<string, string, Task<SourceActorImage>> load, TimeSpan? drain = null,
-        IReadOnlyList<SourceHttpVersion>? http = null) =>
-        new(service, versions, load) { _service = true, Drain = drain ?? TimeSpan.FromSeconds(30), Http = http ?? [] };
+        IReadOnlyList<SourceHttpVersion>? http = null, AttoDeployDrainV1 drainPolicy = AttoDeployDrainV1.Default) =>
+        new(service, versions, load) { _service = true, Drain = drain ?? TimeSpan.FromSeconds(30), Http = http ?? [], DrainPolicy = drainPolicy };
 
     private readonly List<(string Name, string Type, IAttoDeployTargetV1 Target)> _others = [];
     // Read under the lock of the program's actor list.
@@ -30,14 +30,23 @@ public sealed class SourceActorDeploy(string socketPath, IReadOnlyList<SourceAct
     public IReadOnlyList<SourceHttpVersion> Http { get; init; } = [];
 
     /// <summary>How long the suspended receives and old mail of one actor may
-    /// take before it gives up and keeps its code.</summary>
+    /// take. <see cref="DrainPolicy"/> says what happens then.</summary>
     public TimeSpan Drain { get; init; } = TimeSpan.FromSeconds(30);
+
+    /// <summary>For general actors, and for every deploy that does not choose itself
+    /// with <c>atto-deploy stage --drain-policy</c>. The default is to roll back.</summary>
+    public AttoDeployDrainV1 DrainPolicy { get; init; }
 
     /// <summary>Where promoted versions are kept, so that the next process of this
     /// build starts on them: an absolute path that only this user can enter, for one
     /// process at a time. Without it a restarted program runs the versions it was
     /// built with.</summary>
     public string? Store { get; init; }
+
+    /// <summary>A file with the public keys whose signature an image needs, one
+    /// <c>p256 KEY NAME</c> in each line, as <c>atto-deploy keygen</c> prints it. If it
+    /// cannot be used, the program does not start. Without it only the SHA-256 is checked.</summary>
+    public string? TrustedKeys { get; init; }
 
     /// <summary>A start with stored versions is a good one once the program has run
     /// for this long or has returned 0. After three others in a row the program runs
@@ -59,7 +68,7 @@ public sealed class SourceActorDeploy(string socketPath, IReadOnlyList<SourceAct
     {
         var endpoint = await (_service ? AttoDeployEndpointV1.OpenServiceAsync(socketPath, reactor, scheduler, report)
             : AttoDeployEndpointV1.OpenAsync(socketPath, reactor, scheduler, report)).ConfigureAwait(false);
-        var cohorts = versions.ToDictionary(version => version.Name, version => new SourceActorCohort(environment, version, load, Drain), StringComparer.Ordinal);
+        var cohorts = versions.ToDictionary(version => version.Name, version => new SourceActorCohort(environment, version, load, Drain, DrainPolicy), StringComparer.Ordinal);
         var http = Http.ToDictionary(version => version.Name, version => new SourceHttpCohort(environment, version, load, Drain), StringComparer.Ordinal);
         foreach (var (name, type, target) in cohorts.Select(known => (known.Key, known.Key, (IAttoDeployTargetV1)known.Value))
             .Concat(http.Select(known => (known.Key, known.Key, (IAttoDeployTargetV1)known.Value))).Concat(_others))
@@ -67,6 +76,7 @@ public sealed class SourceActorDeploy(string socketPath, IReadOnlyList<SourceAct
                 report($"actor {name} cannot be deployed to: {AttoDeployEndpointV1.MaximumTargets} types at most, with names of up to 63 letters, digits, dots and _");
         try
         {
+            if (TrustedKeys is not null) await endpoint.TrustAsync(TrustedKeys).ConfigureAwait(false);
             if (Store is not null) await endpoint.RestoreAsync(Store, Build(), (int)Math.Clamp(Confirm.TotalMilliseconds, 1, int.MaxValue)).ConfigureAwait(false);
         }
         catch
@@ -83,20 +93,21 @@ public sealed class SourceActorDeploy(string socketPath, IReadOnlyList<SourceAct
     internal SourceHttpCohort? HttpCohort(string name) => _httpCohorts.GetValueOrDefault(name);
 
     /// <summary>The code for a new actor, or null if its type was never rolled out.</summary>
-    internal (SourceActorVersion Version, TimeSpan Drain)? Choose(string type, long id, Func<int, ulong?>? arguments) =>
-        _cohorts.GetValueOrDefault(type)?.Choose(id, arguments) is { } version ? (version, Drain) : null;
+    internal (SourceActorVersion Version, SourceActorDrain Drain)? Choose(string type, long id, Func<int, ulong?>? arguments) =>
+        _cohorts.GetValueOrDefault(type) is { } cohort && cohort.Choose(id, arguments) is { } version ? (version, cohort.Drain) : null;
 }
 
 /// <summary>All actors of one type of a running program, now and later.
 /// Changes come from the endpoint, one at a time. Whatever a new actor must see
 /// changes under the lock of the program's actor list.</summary>
 internal sealed class SourceActorCohort(SourceHttpEnvironment environment, SourceActorVersion own,
-    Func<string, string, Task<SourceActorImage>> load, TimeSpan drain) : IAttoRestartDeployTargetV1
+    Func<string, string, Task<SourceActorImage>> load, TimeSpan time, AttoDeployDrainV1 policy) : IAttoRestartDeployTargetV1
 {
     private sealed record Loaded(SourceActorImage Image, SourceActorVersion Version, ulong Salt)
     {
         /// <summary>Which start argument its actors are chosen by, or 0.</summary>
         internal int KeyArgument;
+        internal AttoDeployDrainV1 Drain;
     }
 
     private sealed class Canary(AttoDeployCanaryPolicyV1 policy, SourceActorTally tally)
@@ -115,11 +126,15 @@ internal sealed class SourceActorCohort(SourceHttpEnvironment environment, Sourc
     private long _lastImage = 1;
     private Loaded? _stable, _candidate;
     private bool _routed;
+    private readonly SourceActorLosses _losses = new(); // since the last stage
     private Canary? _canary;
 
     private object Gate => environment.MailActorList;
     private SourceActorVersion Stable => _stable?.Version ?? own;
     private int KeyArgument => _candidate?.KeyArgument ?? 0;
+    /// <summary>For every move of the deploy that is staged, also back.</summary>
+    internal SourceActorDrain Drain => new(time,
+        (_candidate is { Drain: not AttoDeployDrainV1.Default } candidate ? candidate.Drain : policy) == AttoDeployDrainV1.Cancel ? _losses : null);
     // Without a key it is a reserved actor that has no arguments yet, and belongs to nobody.
     private SourceActorVersion Chosen(ulong? key, long bps) => _candidate is { } candidate && (key is { } known
         ? AttoDeployRouteV1.RoutesToCandidate(AttoDeployRouteV1.Bucket(candidate.Salt, known), bps)
@@ -171,10 +186,11 @@ internal sealed class SourceActorCohort(SourceHttpEnvironment environment, Sourc
         lock (Gate)
         {
             long bps = _routing.TrafficBps;
-            int stable = 0, candidate = 0, stableFaulty = 0, candidateFaulty = 0;
+            int stable = 0, candidate = 0, stableFaulty = 0, candidateFaulty = 0, draining = 0;
             foreach (var (actor, state) in MembersLocked())
             {
                 SourceActorVersion chosen = Chosen(actor, bps);
+                if (state.Next is not null) ++draining;
                 // It failed since it got its code, or its state could not move.
                 bool faulty = state.Faults != 0 || _routed && state.Next is null && state.Version is { } version && !ReferenceEquals(version, chosen);
                 if (ReferenceEquals(chosen, Stable)) { ++stable; if (faulty) ++stableFaulty; }
@@ -182,7 +198,8 @@ internal sealed class SourceActorCohort(SourceHttpEnvironment environment, Sourc
             }
             return new(_routing.RoutingEpoch, (int)bps, _stable, _candidate, stable, candidate, stableFaulty, candidateFaulty,
                 _canary is { } canary ? new(canary.Phase, canary.Step + 1, canary.Policy.StepsBps.Count, canary.Samples, canary.Tally.Failed,
-                    canary.Policy.Held, canary.Phase == AttoDeployCanaryPhaseV1.Running && canary.Waiting) : null, (ulong)KeyArgument, Stable.InitialText);
+                    canary.Policy.Held, canary.Phase == AttoDeployCanaryPhaseV1.Running && canary.Waiting) : null, (ulong)KeyArgument, Stable.InitialText,
+                _candidate?.Drain ?? AttoDeployDrainV1.Default, new(draining, _losses.Receives, _losses.Messages));
         }
     }
 
@@ -207,7 +224,7 @@ internal sealed class SourceActorCohort(SourceHttpEnvironment environment, Sourc
         if (expectedEpoch != _routing.RoutingEpoch) return new(AttoDeployRouteV1.StaleEpoch);
         return change switch
         {
-            AttoDeployChangeV1.Stage stage => Stage((Loaded)stage.Image, stage.KeyArgument),
+            AttoDeployChangeV1.Stage stage => Stage((Loaded)stage.Image, stage.KeyArgument, stage.Drain),
             AttoDeployChangeV1.SetTraffic traffic => Route(traffic.Bps),
             AttoDeployChangeV1.Promote => Settle(promote: true),
             AttoDeployChangeV1.Abort => Settle(promote: false),
@@ -216,12 +233,12 @@ internal sealed class SourceActorCohort(SourceHttpEnvironment environment, Sourc
         };
     }
 
-    private AttoDeployOutcomeV1 Stage(Loaded image, ulong argument)
+    private AttoDeployOutcomeV1 Stage(Loaded image, ulong argument, AttoDeployDrainV1 drains)
     {
         // Versions that can replace each other have the same start arguments.
         if (argument != 0 && (argument > (ulong)own.Initial.Count || own.Initial[(int)argument - 1] is not ("int" or "String")))
             return new(AttoDeployRouteV1.InvalidArgument, Reason: $"actor {own.Name} has no int or String as start argument {argument}");
-        var reasons = Stable.RefusalsTo(image.Version).ToList();
+        var reasons = Stable.RefusalsInMemoryTo(image.Version).ToList();
         if (reasons.Count == 0 && image.Version.Create is null)
             reasons.Add("E_UPGRADE_SEAM_INCOMPATIBLE: actor " + own.Name + ": an init argument cannot be given to a new actor of another program");
         lock (Gate)
@@ -231,6 +248,8 @@ internal sealed class SourceActorCohort(SourceHttpEnvironment environment, Sourc
                 return new(status, Reason: status == AttoDeployRouteV1.Incompatible ? string.Join("; ", reasons) : "another version is staged");
             ++_lastImage;
             image.KeyArgument = (int)argument;
+            image.Drain = drains;
+            _losses.Clear();
             _candidate = image;
             _canary = null;
             return new(status);
@@ -249,7 +268,7 @@ internal sealed class SourceActorCohort(SourceHttpEnvironment environment, Sourc
                 {
                     SourceActorVersion to = Chosen(actor, bps);
                     // All of them move, or none.
-                    if (state.Version is { } from && !ReferenceEquals(from, to) && from.RefusalsTo(to) is { Count: > 0 } reasons)
+                    if (state.Version is { } from && !ReferenceEquals(from, to) && from.RefusalsInMemoryTo(to) is { Count: > 0 } reasons)
                         return new(ReferenceEquals(to, Stable) ? AttoDeployRouteV1.RollbackUnavailable : AttoDeployRouteV1.Incompatible, Reason: reasons[0]);
                     if (ReferenceEquals(Chosen(actor, _routing.TrafficBps), to)) continue;
                     if (ReferenceEquals(to, Stable)) ++toStable; else ++toCandidate;
@@ -260,7 +279,7 @@ internal sealed class SourceActorCohort(SourceHttpEnvironment environment, Sourc
                     ? "the state of the new version has no way back, so it takes all actors at once and keeps them" : null);
             _routed |= _candidate is not null;
         }
-        Move(members);
+        Move(members, Drain);
         return new(AttoDeployRouteV1.Ok, toCandidate, toStable);
     }
 
@@ -268,6 +287,7 @@ internal sealed class SourceActorCohort(SourceHttpEnvironment environment, Sourc
     private AttoDeployOutcomeV1 Settle(bool promote)
     {
         List<(SourceMailActorRef Actor, SourceMailActorRef.Member State)> members;
+        SourceActorDrain drain = Drain;
         lock (Gate)
         {
             int status = promote ? _routing.Promote(_routing.RoutingEpoch) : _routing.Abort(_routing.RoutingEpoch);
@@ -276,13 +296,13 @@ internal sealed class SourceActorCohort(SourceHttpEnvironment environment, Sourc
             _candidate = null;
             members = _routed ? MembersLocked() : [];
         }
-        Move(members);
+        Move(members, drain);
         return new(AttoDeployRouteV1.Ok);
     }
 
     // Nothing else changes the routes, and an actor that is spawned meanwhile
     // has looked at them already.
-    private void Move(List<(SourceMailActorRef Actor, SourceMailActorRef.Member State)> members)
+    private void Move(List<(SourceMailActorRef Actor, SourceMailActorRef.Member State)> members, SourceActorDrain drain)
     {
         foreach (var (actor, _) in members) actor.MoveTo(Chosen(actor, _routing.TrafficBps), drain);
     }

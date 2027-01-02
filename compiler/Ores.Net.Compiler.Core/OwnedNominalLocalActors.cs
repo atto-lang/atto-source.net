@@ -12,7 +12,7 @@ public static partial class OresStructuredParser
             IReadOnlyDictionary<NominalType, NominalType> Contracts, Class? State, Method? Init,
             Method Receive, Method? TearDown, IReadOnlyDictionary<string, Method> Helpers,
             NominalType? StageInput = null, NominalType? StageOutput = null,
-            NominalType? Mail = null, bool Serial = false, Method? Start = null,
+            NominalType? Mail = null, bool Serial = false, Method? Start = null, bool Durable = false,
             IReadOnlySet<string>? InitAssigned = null);
         private readonly Dictionary<string, LocalActor> localActors = new(StringComparer.Ordinal);
         private bool usesLocalActors, usesTasks;
@@ -193,6 +193,7 @@ public static partial class OresStructuredParser
             foreach (NominalType request in stage ? [] : Alternatives(requests))
             {
                 NominalType reply = MailReply(request);
+                if (protocolActors.ContainsKey(key) && !Alternatives(replies).Contains(reply)) throw WrongAnswer(request);
                 if (!Alternatives(replies).Contains(reply) || !contracts.TryAdd(request, reply))
                     throw Error("ACTOR", "actor request and declared reply protocol disagree");
             }
@@ -302,6 +303,8 @@ public static partial class OresStructuredParser
         private Value ReadLocalSpawn(bool awaitOperand)
         {
             int spawned = index;
+            if (!InProtocolCode && NominalName() is var conversing && protocolActors.ContainsKey(conversing)) return ProtocolSpawn(conversing);
+            index = spawned;
             if (NominalName() is var general && localActors.TryGetValue(general, out LocalActor? mailActor) && mailActor.Mail is not null)
             {
                 if (mailActor.Unit != currentScope.Unit.Identity && !mailActor.Public)
@@ -367,7 +370,7 @@ public static partial class OresStructuredParser
             string handler = actor.Unary ? $"mail => mail.ReturnUnary({invocation})" : $"mail => {invocation}";
             string teardown = actor.TearDown is null ? "null" : $"context => {CallableCode(actor.TearDown)}({state}context)";
             Line(3, $"return new {(stage ? "SourceStageBehavior" : "SourceLocalActorBehavior")}({handler}, {teardown});");
-            Line(2, "}, supervised, mailboxCapacity);");
+            Line(2, $"}}, supervised, mailboxCapacity{(protocolActors.ContainsKey(actor.Key) ? ", conversation: true" : "")});");
         }
 
         private bool IsLocalActorNativeType(NominalType type) => type.ActorReference || type == RequestErrorType ||
@@ -407,7 +410,7 @@ public static partial class OresStructuredParser
                     receiver.Code + (member == "message" ? ".Message" : member == "code" ? ".Code" : ".Sequence"));
             if (receiver.Type.Name == "Future")
             {
-                if (member == "map") return MapFuture(receiver);
+                if (member is "map" or "flat_map") return MapFuture(receiver, member == "flat_map");
                 EnsureReadable(receiver);
                 Expect("("); Expect(")");
                 if (member == "cancel") return new Value(Void, Access.Value, receiver.Code + ".Cancel()");
@@ -415,7 +418,7 @@ public static partial class OresStructuredParser
             }
             if (receiver.Type.Name == "TaskFuture")
             {
-                if (member == "map") return MapFuture(receiver);
+                if (member is "map" or "flat_map") return MapFuture(receiver, member == "flat_map");
                 Expect("("); Expect(")");
                 if (member is "cancel_task" or "cancel") return new Value(Void, Access.Value, receiver.Code + ".Cancel()");
                 if (member == "get_ready") return new Value(new NominalType("Future", receiver.Type.Argument), Access.Owned,
@@ -619,7 +622,20 @@ public static partial class OresStructuredParser
             return wanted is null || Current.Text == "." ? task : TaskReceipt(task, wanted);
         }
 
-        private Value ReadTrapExpression()
+        /// <summary>
+        /// A Result with the value of the operand or the error it threw. `trap` also takes an
+        /// Option apart: Some gives its value and None an Err. `trap!?` keeps the Option.
+        /// </summary>
+        private Value ReadTrapExpression(bool keepOption)
+        {
+            Value settled = ReadTrapped();
+            if (keepOption || settled.Type.Argument is not { Option: true } option) return settled;
+            NominalType present = option.Argument!;
+            return new Value(new NominalType("Result", present, ErrorValue), Access.Owned,
+                $"GuestTrap.Present<{TypeCode(present)}>({settled.Code})", Writable: true);
+        }
+
+        private Value ReadTrapped()
         {
             bool suspending = Current.Text is "await" or "readch";
             if (suspending && method!.ActorKey is { } actorKey && httpActors.TryGetValue(actorKey, out var actor) && actor.GeneralAsync)
@@ -712,6 +728,13 @@ public static partial class OresStructuredParser
                     {
                         try { return await body(); }
                         catch (Ores.Net.Runtime.GuestThrowSignal failure) { return GuestResult<T, Ores.Net.Runtime.GuestError>.Err(failure.Error); }
+                    }
+                    internal static GuestResult<T, Ores.Net.Runtime.GuestError> Present<T>(GuestResult<GuestOption<T>, Ores.Net.Runtime.GuestError> settled)
+                    {
+                        if (settled.IsErr()) return GuestResult<T, Ores.Net.Runtime.GuestError>.Err(settled.UnwrapErr());
+                        GuestOption<T> value = settled.Unwrap();
+                        return value.IsSome() ? GuestResult<T, Ores.Net.Runtime.GuestError>.Ok(value.Unwrap())
+                            : GuestResult<T, Ores.Net.Runtime.GuestError>.Err(Ores.Net.Runtime.GuestResults.CreateError("value is None", "NoneError"));
                     }
                 }
                 """);

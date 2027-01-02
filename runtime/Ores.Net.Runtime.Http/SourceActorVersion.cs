@@ -10,7 +10,7 @@ public sealed class SourceActorMessage
     internal SourceMessageCodec? Codec { get; }
     private SourceActorMessage(string definition, SourceMessageCodec? codec) { Definition = definition; Codec = codec; }
 
-    public static SourceActorMessage Scalar(string name) => new(name, name == "String" ? SourceTextCodec.Instance : null);
+    public static SourceActorMessage Scalar(string name) => new(name, name switch { "String" => SourceTextCodec.Instance, "double" => SourceDoubleCodec.Instance, _ => null });
     public static SourceActorMessage Tag<T>() where T : ISourceFrameTag<T> => new(T.Definition, SourceTagCodec<T>.Instance);
     public static SourceActorMessage Cells<T>() where T : ISourceFrameCells<T> => new(T.Definition, SourceCellsCodec<T>.Instance);
 }
@@ -51,12 +51,14 @@ public sealed record SourceActorVersion(string Name, ActorKind Kind, bool Serial
     /// <summary><c>customer:String,count:int</c>, or <c>none</c>. A rollout can use an <c>int</c> or a <c>String</c>.</summary>
     internal string InitialText => InitialNames is null ? "" : Initial.Count == 0 ? "none" :
         string.Join(',', InitialNames.Zip(Initial, (name, type) => $"{name}:{(type is "int" or "String" ? type : "other")}"));
+    /// <summary>Declared <c>durable</c>: it runs only where a host stores it, in an <see cref="AttoDurableKeyedActorsV1"/>.</summary>
+    public bool Durable { get; init; }
     /// <summary>Null unless a canary watches this version, so that other receives count nothing.</summary>
     internal volatile SourceActorTally? Tally;
 
     /// <summary>Whether an actor that this version was going to start can start as <paramref name="other"/>.</summary>
     internal bool StartsAs(SourceActorVersion other) => other.Create is not null && other.Name == Name && other.Kind == Kind &&
-        other.Serial == Serial && other.Initial.SequenceEqual(Initial);
+        other.Serial == Serial && other.Durable == Durable && other.Initial.SequenceEqual(Initial);
 
     /// <summary>What a rollout by start argument chooses an actor by.</summary>
     public static ulong? Key(long value) => (ulong)value;
@@ -123,6 +125,10 @@ public sealed record SourceActorVersion(string Name, ActorKind Kind, bool Serial
         return Contract.RefusalsTo(next.Contract);
     }
 
+    /// <summary>The same for an actor that nothing stores.</summary>
+    internal IReadOnlyList<string> RefusalsInMemoryTo(SourceActorVersion next) =>
+        next.Durable ? [$"E_PERSISTENCE_IO: actor {Name}: the new version is durable, but this actor has no storage", .. RefusalsTo(next)] : RefusalsTo(next);
+
     /// <summary>The stored values of this version's fields, as
     /// <paramref name="next"/> needs them. Runs guest arithmetic, so it can fail.</summary>
     internal object?[] Migrate(SourceActorVersion next, object?[] values)
@@ -142,7 +148,22 @@ public sealed record SourceActorVersion(string Name, ActorKind Kind, bool Serial
 }
 
 /// <summary>The version that a rollout chose for a new actor.</summary>
-internal sealed record SourceActorStart(Func<SourceLocalActorContext, Task<SourceMailActorBehavior>> Factory, SourceActorVersion Version, TimeSpan Drain);
+internal sealed record SourceActorStart(Func<SourceLocalActorContext, Task<SourceMailActorBehavior>> Factory, SourceActorVersion Version, SourceActorDrain Drain);
+
+/// <summary>What actors gave up to change their code in time.</summary>
+internal sealed class SourceActorLosses
+{
+    private long _receives, _messages;
+    internal long Receives => Interlocked.Read(ref _receives);
+    internal long Messages => Interlocked.Read(ref _messages);
+    internal void Add(int receives, int messages) { Interlocked.Add(ref _receives, receives); Interlocked.Add(ref _messages, messages); }
+    internal void Clear() { Interlocked.Exchange(ref _receives, 0); Interlocked.Exchange(ref _messages, 0); }
+}
+
+/// <summary>What an actor may take to finish its old work.</summary>
+/// <param name="Cancel">Null if it keeps its code when the time is over. Otherwise
+/// it gives up what is left, which is counted here.</param>
+internal readonly record struct SourceActorDrain(TimeSpan Time, SourceActorLosses? Cancel = null);
 
 public enum SourceActorUpgradeOutcome
 {
@@ -151,8 +172,8 @@ public enum SourceActorUpgradeOutcome
     Refused,
     /// <summary>The actor changed since the operator last looked.</summary>
     StaleGeneration,
-    /// <summary>A suspended receive, or mail that only the old code can read, did
-    /// not finish in time. The old code stays and keeps its mail.</summary>
+    /// <summary>A suspended receive or its cleanup, or mail that only the old code can
+    /// read, did not finish in time. The old code stays and keeps its mail.</summary>
     DrainTimeout,
     /// <summary>The block failed on this actor's values. Code and state are the old ones.</summary>
     MigrationFailed,
@@ -203,11 +224,14 @@ public sealed class SourceActorOperator
     /// message up to the last one that the other code cannot read.</summary>
     /// <param name="generation">What <see cref="Actors"/> last showed for it.</param>
     /// <param name="drain">How long suspended receives and old mail may take.</param>
-    public Task<SourceActorUpgradeResult> UpgradeAsync(long actor, SourceActorVersion version, long generation, TimeSpan drain)
+    /// <param name="cancel">What happens then. False: the actor keeps its code. True: its
+    /// receives are cancelled, and mail that only the old code can read is lost. Their
+    /// cleanup has the same time once more.</param>
+    public Task<SourceActorUpgradeResult> UpgradeAsync(long actor, SourceActorVersion version, long generation, TimeSpan drain, bool cancel = false)
     {
         ArgumentNullException.ThrowIfNull(version);
         SourceMailActorRef? target = Volatile.Read(ref _environment)?.MailActors().FirstOrDefault(known => known.Id == actor);
-        return target?.UpgradeAsync(version, generation, drain) ??
+        return target?.UpgradeAsync(version, generation, new(drain, cancel ? new() : null)) ??
             Task.FromResult(new SourceActorUpgradeResult(SourceActorUpgradeOutcome.ActorEnded, generation, []));
     }
 }

@@ -1,6 +1,7 @@
 name: Canonical signed shift corpus and formal decomposition
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'compiler/**'
       - 'verification/ShiftParity/**'

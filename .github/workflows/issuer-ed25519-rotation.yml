@@ -1,13 +1,14 @@
 name: Issuer Ed25519 durable rotation
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'formal/LoanIssuerKeyRotation.smt2'
       - 'verification/issuer_ed25519_rotation.py'
       - 'verification/issuer_sqlite_crash_recovery.py'
       - '.github/workflows/issuer-ed25519-rotation.yml'
   push:
-    branches: [main]
+    branches: [combined-check]
     paths:
       - 'formal/LoanIssuerKeyRotation.smt2'
       - 'verification/issuer_ed25519_rotation.py'

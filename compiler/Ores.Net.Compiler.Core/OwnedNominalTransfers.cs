@@ -72,10 +72,10 @@ public static partial class OresStructuredParser
                         continue;
                     }
                     if (Checks(declaration, [])) continue;
-                    bool needsOwner = refusal.Contains("is only lent here", StringComparison.Ordinal);
+                    bool needsOwner = NeedsOwner();
                     if (!Checks(declaration, open))
                     {
-                        if (needsOwner && !refusal.Contains("is only lent here", StringComparison.Ordinal))
+                        if (needsOwner && !NeedsOwner())
                             keptParameters.UnionWith(open.Select(at => declaration.Parameters[at].Transfer!));
                         continue;
                     }
@@ -119,6 +119,9 @@ public static partial class OresStructuredParser
             catch (FormatException failure) { refusal = failure.Message; return false; }
             return true;
         }
+
+        private bool NeedsOwner() => refusal.Contains("is only lent here", StringComparison.Ordinal) ||
+            refusal.Contains("take! requires an owning local place", StringComparison.Ordinal);
 
         private string refusal = "";
     }

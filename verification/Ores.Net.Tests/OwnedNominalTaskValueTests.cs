@@ -44,7 +44,7 @@ internal static class OwnedNominalTaskValueTests
         Reject(Body("val t = task { if true do return 1; fi return false; }; return await t;"), "TYPE");
 
         // A function that starts tasks ends them, unless it returns a Future.
-        const string scope = "OpenTaskScope();";
+        const string scope = "OpenMainScope();";
         string later = Emit("fnc later(): Future<int> { return task { return 1; }; } " + Body("return await later();"));
         Require(later.Split("var __task_scope").Length == 2, "the caller of a function that returns a task owns the task");
         Require(!Emit("susp fnc later(): Future<int> { return task { return 1; }; } pub fnc main(): int { return 0; }")
@@ -59,7 +59,7 @@ internal static class OwnedNominalTaskValueTests
         Reject(Body("val b = new Box(1); val t = task { return b.n; }; return b.n + await t;"), "MOVED", "b has already moved");
         Reject(Body("val b = new Box(1); val t = task { return b.n; }; val u = task { return b.n; }; return await u;"), "MOVED");
         Reject(Body("val b = new Box(1); if true do val t = task { return b.n; }; val int x = await t; fi return b.n;"), "MOVED");
-        Reject(Body("val b = new Box(1); let int i = 0; while (i < 2) do val t = task { return b.n; }; set i <- i + await t; done return i;"), "OWNERSHIP", "inside a repeating loop");
+        Reject(Body("val b = new Box(1); let int i = 0; while (i < 2) do val t = task { return b.n; }; set i <- i + await t; done return i;"), "MOVED", "inside a repeating loop");
         Reject("fnc f(Box b): Future<int> { return task { return b.n; }; } " + Body("val b = new Box(1); return await f(b);"), "OWNERSHIP", "`b` is only lent here");
         Reject(Body("val b = new Box(1); val view = borrow! b; val t = task { return b.n; }; return view.n;"), "EFFECT");
 

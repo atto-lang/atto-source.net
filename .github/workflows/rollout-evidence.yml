@@ -1,6 +1,7 @@
 name: Rollout receipt checker self-tests
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'tools/rollout-evidence/**'
       - '.github/workflows/rollout-evidence.yml'

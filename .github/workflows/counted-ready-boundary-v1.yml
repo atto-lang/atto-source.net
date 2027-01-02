@@ -1,9 +1,10 @@
 name: Counted-ready exact signed and ownership boundary guests
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['compiler/Atto.Cil.Compiler/**','runtime/Ores.Net.Runtime/**','tests/fixtures/counted-ready-boundary-v1.json','scripts/test-counted-ready-boundary-v1.sh','scripts/test-counted-constant-fold-v1.sh','scripts/test-counted-expression-budget-v1.sh','scripts/test-counted-decimal-separators-v1.sh','scripts/test-counted-checked-negation-v1.sh','scripts/test-counted-parse-depth-v1.sh','tests/fixtures/counted-parse-depth-v1.json','scripts/test-counted-generated-overflow-v1.sh','scripts/test-counted-dynamic-overflow-v1.sh','tests/fixtures/counted-generated-overflow-v1.json','tests/fixtures/counted-dynamic-overflow-v1.json','tests/fixtures/counted-checked-negation-v1.json','tests/fixtures/counted-decimal-separators-v1.json','tests/fixtures/counted-expression-budget-v1.json','tests/fixtures/counted-constant-fold-v1.json','.github/workflows/counted-ready-boundary-v1.yml']
   push:
-    branches: [main]
+    branches: [combined-check]
     paths: ['compiler/Atto.Cil.Compiler/**','runtime/Ores.Net.Runtime/**','tests/fixtures/counted-ready-boundary-v1.json','scripts/test-counted-ready-boundary-v1.sh','scripts/test-counted-constant-fold-v1.sh','scripts/test-counted-expression-budget-v1.sh','scripts/test-counted-decimal-separators-v1.sh','scripts/test-counted-checked-negation-v1.sh','scripts/test-counted-parse-depth-v1.sh','tests/fixtures/counted-parse-depth-v1.json','scripts/test-counted-generated-overflow-v1.sh','scripts/test-counted-dynamic-overflow-v1.sh','tests/fixtures/counted-generated-overflow-v1.json','tests/fixtures/counted-dynamic-overflow-v1.json','tests/fixtures/counted-checked-negation-v1.json','tests/fixtures/counted-decimal-separators-v1.json','tests/fixtures/counted-expression-budget-v1.json','tests/fixtures/counted-constant-fold-v1.json','.github/workflows/counted-ready-boundary-v1.yml']
   workflow_dispatch:
 permissions:

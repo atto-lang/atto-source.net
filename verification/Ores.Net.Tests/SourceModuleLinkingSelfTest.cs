@@ -664,6 +664,7 @@ internal static class SourceModuleLinkingSelfTest
                     "canonical numeric guest result mismatch: " + expression);
             }
             foreach (string alias in new[] {
+                "core.numeric",
                 "atto.core/numeric", "atto.core/numeric.atto",
                 "atto.core/numeric.ores", "ores.core/numeric",
                 "ores.core/numeric.atto", "ores.core/numeric.ores"
@@ -695,6 +696,7 @@ internal static class SourceModuleLinkingSelfTest
             foreach (string invalid in new[] {
                 "atto.core/numeric/", "atto.core/../numeric",
                 "atto.core/numeric//", "atto.core/unknown",
+                "core..numeric", "core.unknown", "core.numeric.", "core/numeric.x",
                 "atto.alloc/numeric", "atto.std/numeric",
                 "atto.runtime.actor/numeric"
             })

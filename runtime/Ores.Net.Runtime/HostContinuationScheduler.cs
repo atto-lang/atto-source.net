@@ -17,6 +17,8 @@ public sealed class HostContinuationScheduler : TaskScheduler, IDisposable
     private int _pending;
     private volatile bool _disposed;
     private int _overflowing; // how many wait
+    private int _accepted; // how many wait or run, each until its chain of awaits ended
+    private TaskCompletionSource? _idle;
 
     internal HostContinuationScheduler(int reservation, Func<Action, bool> submit, Action release,
         SharedReactorPool.IReactor? reactor)
@@ -51,10 +53,12 @@ public sealed class HostContinuationScheduler : TaskScheduler, IDisposable
     {
         if (!_disposed)
         {
+            Interlocked.Increment(ref _accepted);
             if (Interlocked.Increment(ref _pending) <= _reservation)
             {
                 if (_submit(() => Execute(task))) return;
                 Interlocked.Decrement(ref _pending);
+                End();
                 throw new InvalidOperationException("Host continuation scheduler closed");
             }
             lock (_gate)
@@ -76,6 +80,34 @@ public sealed class HostContinuationScheduler : TaskScheduler, IDisposable
         Interlocked.Decrement(ref _pending);
         FillPlaces();
         RunChain(task);
+        End();
+    }
+
+    /// <summary>Completes when no continuation waits or runs here. The last one
+    /// of a cancelled task can still be queued when its owner has ended.</summary>
+    public Task WhenIdle()
+    {
+        Task idle;
+        lock (_gate) idle = (_idle ??= new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).Task;
+        // One of the two sees the other: this the last end, or that end this wait.
+        Interlocked.MemoryBarrier();
+        SignalIdle();
+        return idle;
+    }
+
+    private void End()
+    {
+        if (Interlocked.Decrement(ref _accepted) == 0 && Volatile.Read(ref _idle) is not null) SignalIdle();
+    }
+
+    private void SignalIdle()
+    {
+        lock (_gate)
+        {
+            if (Volatile.Read(ref _accepted) != 0) return;
+            _idle?.TrySetResult();
+            _idle = null;
+        }
     }
 
     // Hands free places to the oldest waiting continuations.

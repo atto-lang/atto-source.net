@@ -23,6 +23,7 @@ on:
       - 'ci/test-general-actor-upgrade.sh'
       - 'verification/Ores.Net.ActorUpgradeProbe/**'
       - 'verification/fixtures/general-actor-upgrade-v1/**'
+      - 'contracts/atto-hot-deploy-v1/**'
       - '.github/workflows/actor-image.yml'
   workflow_dispatch:
 permissions:

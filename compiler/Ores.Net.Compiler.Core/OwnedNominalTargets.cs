@@ -21,7 +21,7 @@ public static partial class OresStructuredParser
             if (!usesTargets) return;
             EnumDeclaration Plain(string name, params string[] variants)
             {
-                var declared = new EnumDeclaration(name, "", true);
+                var declared = new EnumDeclaration(name, "", true) { Read = true };
                 declared.Variants.AddRange(variants.Select(variant => new EnumVariant(variant, [])));
                 return declared;
             }
@@ -53,9 +53,9 @@ public static partial class OresStructuredParser
             else
             {
                 NominalType message = ReadType();
-                bool Copyable(NominalType part) => part == Int || part == Bool || part.Enum &&
+                bool Copyable(NominalType part) => part == Int || part == Double || part == Bool || part.Enum &&
                     EnumOf(part).Variants.All(variant => variant.Fields.All(field => Copyable(field.Type)));
-                if (!Copyable(message)) throw Error("TYPE", "ActorTargets messages are int, bool or an enum of those");
+                if (!Copyable(message)) throw Error("TYPE", "ActorTargets messages are int, double, bool or an enum of those");
                 type = new NominalType(name, message);
             }
             Expect(">");
@@ -136,6 +136,7 @@ public static partial class OresStructuredParser
                 case ("ActorSlot", "spawn"):
                 {
                     LocalActor actor = localActors[type.Argument!.Name["ActorRef:".Length..]];
+                    RequireNotDurable(actor);
                     RequireNoOutput(actor);
                     spawnArguments = true;
                     string args = Arguments(actor.Init?.Parameters ?? []);

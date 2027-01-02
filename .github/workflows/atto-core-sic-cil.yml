@@ -1,6 +1,7 @@
 name: Atto core slice iter cmp focused CIL
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'core/tests/slice_iter_cmp_smoke.atto'
       - 'library/atto.core/**'

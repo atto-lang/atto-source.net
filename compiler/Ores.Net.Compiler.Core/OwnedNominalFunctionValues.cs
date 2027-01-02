@@ -177,7 +177,7 @@ public static partial class OresStructuredParser
                 // The call borrows the function until it finishes, so it has to be awaited here.
                 string started = $"{function.Code}({arguments})";
                 return new Value(new NominalType("Future", result), Access.Owned, result.Void ? started : FutureExpression(result, started),
-                    Writable: true, RequiresImmediateAwait: true);
+                    Writable: true, RequiresImmediateAwait: true, StartedCall: true);
             }
             return new Value(result, result.Owned ? Access.Owned : Access.Value, $"{function.Code}({arguments})",
                 Writable: result.Owned && !result.Shared);
@@ -501,6 +501,8 @@ public static partial class OresStructuredParser
             if (type.Sendable) return false;
             if (type.Argument is { } argument && ContainsFunction(argument, visited) ||
                 type.Error is { } error && ContainsFunction(error, visited)) return true;
+            if (type.OwningEnum)
+                return (visited ??= new HashSet<string>(StringComparer.Ordinal)).Add(type.Name) && EnumFields(type).Any(field => ContainsFunction(field, visited));
             if (!classes.TryGetValue(type.Name, out Class? declaration)) return false;
             visited ??= new HashSet<string>(StringComparer.Ordinal);
             if (!visited.Add(type.Name)) return false;

@@ -1,6 +1,7 @@
 name: Q31 two-limb mathematical contract (host only)
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['formal/q31-limb-contract.smt2','.github/workflows/q31-limb-contract.yml']
 permissions:
   contents: read

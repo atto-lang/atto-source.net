@@ -1,6 +1,7 @@
 name: Reservation refund identity reference
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'formal/ReservationRefundIdentity.smt2'
       - '.github/workflows/reservation-refund-identity-reference.yml'

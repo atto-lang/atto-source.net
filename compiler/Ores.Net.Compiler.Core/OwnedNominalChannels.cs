@@ -18,7 +18,7 @@ public static partial class OresStructuredParser
             NominalType payload = channel.Type.Argument!;
             Value value = CheckArgument(Expression(expected: payload), payload,
                 payload.Copy ? ParameterMode.Value : ParameterMode.ImplicitTake);
-            ValidateActorTransfer(payload);
+            RequireOneTask(payload);
             return new Value(TryWriteType(payload), Access.Owned,
                 $"{channel.Code}.TryWriteImmediate({value.Code})", Writable: true);
         }

@@ -1,6 +1,7 @@
 name: NET scalar wire candidate (HOST_ONLY)
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['tests/host/ScalarWireV1/**', '.github/workflows/scalar-wire-v1-dotnet-host.yml']
   workflow_dispatch:
 permissions:

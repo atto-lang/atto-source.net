@@ -212,7 +212,7 @@ public abstract class SourceActorState
             for (int field = 0; field < _count; ++field)
                 if (values[field] is string text) WriteText(field, text);
                 else if (values[field] is long value) WriteInt(field, value);
-                else if (values[field] is long[][] columns) LoadArray(field, columns);
+                else if (values[field] is Array[] columns) LoadArray(field, columns);
             Commit();
         }
         finally { Exit(); }
@@ -233,10 +233,10 @@ public abstract class SourceActorState
 
     protected abstract bool IsText(int field);
 
-    /// <summary>The elements of an array field as numbers, one array per column.
+    /// <summary>The elements of an array field as numbers or text, one array per column.
     /// A new version of the program has array types of its own.</summary>
-    protected virtual long[][] StoreArray(int field) => throw new InvalidOperationException("The field is no array");
-    protected virtual void LoadArray(int field, long[][] columns) => throw new InvalidOperationException("The field is no array");
+    protected virtual Array[] StoreArray(int field) => throw new InvalidOperationException("The field is no array");
+    protected virtual void LoadArray(int field, Array[] columns) => throw new InvalidOperationException("The field is no array");
 
     private ActorContext Turn => _turn ??
         throw new InvalidOperationException("Actor state is accessible only inside its owning state guard");

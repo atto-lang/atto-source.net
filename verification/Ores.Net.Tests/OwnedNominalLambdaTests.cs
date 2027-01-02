@@ -39,7 +39,7 @@ internal static class OwnedNominalLambdaTests
         // A lambda that stays takes the object. The old name is an error, also on one branch only.
         Reject("val f = |int n| -> b.get() + n; return b.get() + f(1);", "MOVED", "`b` moved into a lambda");
         Reject("if b.get() > 0 do val f = |int n| -> b.get() + n; stdio.println(f(1)); fi return b.get();", "MOVED", "`b` moved into a lambda");
-        Reject("let mut int i = 0; while i < 2 do val f = |int n| -> b.get() + n; set i = i + f(1); done return i;", "OWNERSHIP", "repeating loop");
+        Reject("let mut int i = 0; while i < 2 do val f = |int n| -> b.get() + n; set i = i + f(1); done return i;", "MOVED", "repeating loop");
         Reject("val f = |int n| -> n; val g = |int n| -> f(n); return f(1) + g(1);", "MOVED", "`f` moved into a lambda");
         Reject("return 0;", "OWNERSHIP", "`c` is only lent here", "fnc k(Box c): fnc(int) => int { return |int n| -> c.get() + n; }");
         Reject("return 0;", "OWNERSHIP", "`f` is only lent here", "fnc k((fnc(int) => int) f): fnc(int) => int { return |int n| -> f(n); }");
@@ -98,8 +98,29 @@ internal static class OwnedNominalLambdaTests
         Reject("val f = made(); val s = await Future.settle(f); return (await f).get();", "MOVED", "", made);
         Reject("return await Future.settle(3);", "TYPE", "takes a Future, not int");
         Reject("return await Future.all(3);", "TYPE", "takes a list of Futures");
-        Reject("return await Future.any(3);", "TASK", "std/future has the others");
+        Reject("return await Future.any(3);", "TASK", "std.future has the others");
         Reject("val Future<int> f = task { return 1; }; return await f.map(|bool n| -> 1);", "TYPE", "map takes a fnc(int) => U");
+
+        Reject("val Future<int> f = task { return 1; }; return await f.flat_map(|int n| -> 1);", "TYPE", "returns a Future, not int");
+
+        // A suspending call gives its value, so it is not a Future.
+        Reject("val int n = slow(1); return await n;", "EFFECT", "typed Future");
+        Reject("return await Future.settle(slow(1));", "TYPE", "takes a Future, not int");
+
+        // A Result can be compared with what it may hold.
+        const string started = "fnc started(): Future<int> { return task { return 1; }; }";
+        Reject("val r = await Future.settle(started()); if r == Err(new Error(\"x\")) { return 1; } return 0;", "EQUALITY", "only Err(#cancelled)", started);
+        Reject("val r = await Future.settle(started()); if r == Ok(true) { return 1; } return 0;", "TYPE", "expected int, found bool", started);
+        Reject("val r = await Future.settle(made()); if r == Ok(new Box(1)) { return 1; } return 0;", "EQUALITY", "has no equality", made);
+
+        // The number of arguments chooses between generic functions of one name.
+        const string pick = "fnc pick<T>(T a): int { return 1; } fnc pick<T>(T a, int n): int { return n; }";
+        Reject("return pick(1, 2, 3);", "CALL", "no function pick takes 3 arguments", pick);
+        Reject("return apply(pick<int>);", "CALL", "several functions are called pick", pick);
+        Reject("return 0;", "DUPLICATE", "", pick + " fnc pick<U>(U only): int { return 2; }");
+
+        Reject("val List<int> fixed_list = [1]; const List<int> none = [1]; none[0] = 2; return 1;", "BORROW", "writable");
+        Reject("let mut List<Box> all = [new Box(1)]; all[0] = b; return 1;", "OWNERSHIP");
 
         // A List is not an Array.
         Reject("let mut List<int> many = [1]; many.add(2); return 1;", "ARRAY", "List operation add");

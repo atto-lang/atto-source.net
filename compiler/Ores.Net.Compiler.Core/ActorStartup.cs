@@ -135,6 +135,12 @@ public static partial class OresActorDeclarationParser
                 body.AppendLine($"long {local}={Expr(Scalar)};");
                 locals.Add(name,local);
             }
+            else if (Take("set"))
+            {
+                if (!locals.TryGetValue(Next(),out var local)) throw Error("E_INIT_IDENTIFIER");
+                i++; Sequence("< -");
+                body.AppendLine($"{local}={Expr(Scalar)};");
+            }
             else if (locals.TryGetValue(Next(),out var local))
             {
                 i++; Need("=");

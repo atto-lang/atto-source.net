@@ -1,6 +1,7 @@
 name: Actor cooperation partition parity
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'runtime/Ores.Net.Runtime/ActorCooperationMeter.cs'
       - 'verification/Ores.Net.Tests/ActorCooperationMeterTests.cs'

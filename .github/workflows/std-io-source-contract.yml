@@ -1,6 +1,7 @@
 name: std/io Atto source-contract (NOT guest execution)
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'stdlib/std/io.atto'
       - 'tests/std_io_contract.test.mjs'

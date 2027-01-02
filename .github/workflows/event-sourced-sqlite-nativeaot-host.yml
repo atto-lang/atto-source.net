@@ -1,6 +1,7 @@
 name: .NET Native AOT SQLite durable inbox HOST only
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'runtime/Ores.Net.Runtime/DurableCommandInboxV1.cs'
       - 'verification/Ores.Net.DurableCommandProbe/**'

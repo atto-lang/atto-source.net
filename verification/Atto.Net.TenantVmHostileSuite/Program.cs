@@ -214,11 +214,12 @@ internal sealed class Suite
         {
             HeapBytes = 64 << 20, MaxQueuedBytes = 16 << 20, CpuBudgetMs = 0, MaxActors = 4096, MailboxCapacity = 64, MaxInflight = 65536,
             MaxParallelTurns = 4, MaxPayloadBytes = 65536, MaxReplyBytes = 65536, TurnDeadlineMs = 1000, RestartBudget = 3,
-            RestartWindowMs = 10000, RestartBackoffMs = 10
+            RestartWindowMs = 10000, RestartBackoffMs = 10, ActorStackBytes = 0
         };
         if (defaults != want) Fail($"the default limits are {defaults}");
         Refused(TenantVMStatus.InvalidArgument, () => _host.Open("a", _guest, default(TenantLimits)));
-        using TenantVM vm = _host.Open("limited", _guest, defaults with { MaxActors = 1, MaxPayloadBytes = 24 });
+        Refused(TenantVMStatus.InvalidArgument, () => _host.Open("a", _guest, defaults with { ActorStackBytes = 1000 }));
+        using TenantVM vm = _host.Open("limited", _guest, defaults with { ActorStackBytes = 320 << 10, MaxActors = 1, MaxPayloadBytes = 24 });
         using TenantActor actor = vm.Spawn(0);
         Refused(TenantVMStatus.ActorQuota, () => vm.Spawn(0));
         for (int i = 0; i < 3; ++i) Turn(actor, 0, 1, 0, out _);

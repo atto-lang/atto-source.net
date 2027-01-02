@@ -6,7 +6,7 @@ namespace Atto.Net.Tenancy;
 /// What one tenant may use. Start from <see cref="TenantVMHost.DefaultLimits"/>. A tenant at a limit gets the status that is
 /// named with it. Zero is refused, except where it has a meaning below.
 /// </summary>
-[StructLayout(LayoutKind.Sequential)] // OresVmCLimits
+[StructLayout(LayoutKind.Sequential)] // AttoVmCOpenOptions
 public readonly record struct TenantLimits
 {
     /// <summary>Memory of all its actors: <see cref="TenantVMStatus.HeapBudget"/>.</summary>
@@ -34,6 +34,16 @@ public readonly record struct TenantLimits
     public uint RestartWindowMs { get; init; }
     /// <summary>The wait before its next turn, which doubles with each failure in the window. 0 for none.</summary>
     public uint RestartBackoffMs { get; init; }
+    /// <summary>
+    /// Stack of one turn, so that an actor runs out at the same depth on every host. Then the turn fails and the actor
+    /// restarts. Calls into the host are included and reserve 256 KiB. From 320 KiB to somewhat less than 8 MiB, or 0 for
+    /// all that a thread has.
+    /// </summary>
+    public uint ActorStackBytes { get; init; }
+#pragma warning disable CS0169, CS0414, IDE0051 // the core reads these, and refuses anything but 0
+    private readonly uint _reserved0;
+    private readonly ulong _reserved1, _reserved2, _reserved3;
+#pragma warning restore CS0169, CS0414, IDE0051
 }
 
 /// <summary>
