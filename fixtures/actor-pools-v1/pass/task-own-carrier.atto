@@ -1,7 +1,9 @@
 // flags: --carriers 1
-// order: task computing | shared | task computed
-// order: task computing | isolated 2 | task computed
-// order: isolated 1 | task computing | task 7 | task computed
+// order: task computing | task computed
+// order: shared | task computed
+// order: isolated 1 | task computed
+// order: isolated 2 | task computed
+// order: task 7 | task computed
 // threads: own:Busy=2
 // Run with one carrier in the shared pool. A task of an isolated actor waits,
 // and computes for a while once it is woken. It still runs on that actor's own

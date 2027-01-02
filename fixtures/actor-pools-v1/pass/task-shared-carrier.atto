@@ -14,7 +14,7 @@ define actor Busy as
     val t = task<int> {
       await process.sleep_async(5);
       stdio.println("task computing");
-      val int x = spin(600000000);
+      val int x = spin(1200000000);
       stdio.println("task computed");
       return x;
     };
@@ -33,7 +33,7 @@ define isolated actor Ticker as
   susp receive(ActorMail<int> mail): void using state.read {
     for (let int i = 0; i < 5; set i <- i + 1) {
       val int n = i;
-      val t = task<int> { await process.sleep_async(50); return n; };
+      val t = task<int> { await process.sleep_async(100); return n; };
       val int ticked = await t;
       stdio.println("tick " + to_string(ticked));
     }
