@@ -664,7 +664,19 @@ public sealed class ActorHttpServer : IAsyncDisposable
                 if (_retirementFailure is not null)
                     throw new InvalidOperationException("HTTP retirement failed", _retirementFailure);
             }
-            finally { _stopping.Dispose(); _admission.Dispose(); _retirementWaitSlots.Dispose(); _connections.Dispose(); _rejections.Dispose(); _scheduler.Dispose(); }
+            finally
+            {
+                // Session completion can be published before its final carrier
+                // continuation returns. Keep the reservation and synchronization
+                // objects alive until every accepted host segment has returned.
+                await _scheduler.WhenIdle().ConfigureAwait(false);
+                _stopping.Dispose();
+                _admission.Dispose();
+                _retirementWaitSlots.Dispose();
+                _connections.Dispose();
+                _rejections.Dispose();
+                _scheduler.Dispose();
+            }
         }
     }
 }

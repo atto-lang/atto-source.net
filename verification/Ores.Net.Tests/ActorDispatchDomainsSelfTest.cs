@@ -13,6 +13,7 @@ internal static class ActorDispatchDomainsSelfTest
         RealTcpAcceptReadWriteUseTheSameCarrier();
         SplitControlSharedAndIsolatedCarriers();
         AnIdleHostSchedulerCanClose();
+        HostSchedulerIdleWaitsForRunningSegment();
         TopologyAvailabilityAndWakeOwnership();
         var options = new ActorDispatcherOptions
         {
@@ -239,6 +240,35 @@ internal static class ActorDispatchDomainsSelfTest
             Require(Volatile.Read(ref steps) == 60, "an idle host scheduler has run every continuation");
             host.Dispose();
         }
+    }
+
+    private static void HostSchedulerIdleWaitsForRunningSegment()
+    {
+        using var runtime = new ActorRuntime(new ActorRuntimeOptions());
+        using var host = runtime.CreateHostContinuationScheduler(1);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var queued = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task running = host.Run(() =>
+        {
+            entered.TrySetResult();
+            release.Task.WaitAsync(TimeSpan.FromSeconds(10)).GetAwaiter().GetResult();
+            return Task.CompletedTask;
+        });
+        try
+        {
+            Require(entered.Task.Wait(TimeSpan.FromSeconds(10)), "host segment entered");
+            Task first = host.WhenIdle(), second = host.WhenIdle();
+            Require(!first.IsCompleted && !second.IsCompleted, "idle observers wait for physical carrier exit");
+            Task followUp = host.Run(() => { queued.TrySetResult(); return Task.CompletedTask; });
+            release.TrySetResult();
+            Require(Task.WhenAll(running, followUp, first, second).Wait(TimeSpan.FromSeconds(10)),
+                "all idle observers wait through accepted follow-up work");
+            Require(queued.Task.IsCompletedSuccessfully, "queued host continuation completed before idle");
+            Require(host.WhenIdle().IsCompletedSuccessfully, "quiesced host reports idle immediately");
+        }
+        finally { release.TrySetResult(); }
+        Console.WriteLine("NET_HOST_CONTINUATION_IDLE_PHYSICAL_EXIT_PASS");
     }
 
     private static void SplitControlSharedAndIsolatedCarriers()
