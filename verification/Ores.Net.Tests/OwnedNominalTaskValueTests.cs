@@ -39,6 +39,7 @@ internal static class OwnedNominalTaskValueTests
             .Contains("StartTask<GuestOption<long>>", StringComparison.Ordinal), "expected task type");
         Emit(Body("val t = task { return 1; }; val Future<int> r = t; return await r;").Replace("r = t;", "r = take! t;"));
         Emit(Body("val Future<void> t = task { }; t.cancel(); return 0;"));
+        ResultAndControl();
         Reject(Body("val Future<int> t = task { }; return await t;"), "TASK");
         Reject(Body("val Future<int> t = task { return true; }; return await t;"), "TYPE");
         Reject(Body("val t = task { if true do return 1; fi return false; }; return await t;"), "TYPE");
@@ -73,5 +74,33 @@ internal static class OwnedNominalTaskValueTests
         Reject(Body("val Future<int> f = nb readch 3; return await f;"), "TYPE");
         Reject(Body("val ch = Channel<int>.bounded(1); val f = nb writech ch, true; await f; return 0;"), "TYPE");
         Console.WriteLine($"ATTO_NET_TASK_VALUES_PASS refused={refused}");
+    }
+
+    private static void ResultAndControl()
+    {
+        const string Start = "let t = task<int> { return 42; }; ";
+        const string Split = Start + "val r = t.get_ready(); ";
+        const string Move = "val next = take! t; ";
+        const string Spent = "E_TASK_RESULT_CONSUMED";
+        Emit(Body(Split + Move + "next.cancel_task(); return await r;"));
+        Emit(Body(Start + Move + "next.cancel_task(); return await next;"));
+        Emit(Body(Start + "val n = await t; t.cancel_task(); return n;"));
+        Emit(Body(Start + "val n = await t; " + Move + "next.cancel_task(); return n;"));
+        Emit(Body(Split + "set t <- task<int> { return 7; }; return await t;"));
+        Reject(Body(Split + "return await t;"), "TASK", Spent);
+        Reject(Body(Split + "val again = t.get_ready(); return await again;"), "TASK", Spent);
+        Reject(Body(Split + Move + "val n = await r; return await next;"), "TASK", Spent);
+        Reject(Body(Split + Move + "val again = next.get_ready(); return await again;"), "TASK", Spent);
+        Reject(Body(Split + "val Future<int> f = take! t; return await f;"), "TASK", Spent);
+        Reject(Body(Start + "val n = await t; " + Move + "return await next;"), "TASK", Spent);
+        Reject(Body(Start + "if true do val r = t.get_ready(); fi return await t;"), "TASK", Spent);
+        Reject(Body(Split + "val q = true ? take! t : task<int> { return 7; }; return await q;"), "TASK", Spent);
+        Reject(Body(Split + "val q = if true then task<int> { return 7; } else take! t fi; return await q;"), "TASK", Spent);
+        Reject(Body(Split + "let q = task<int> { return 7; }; set q <- take! t; return await q;"), "TASK", Spent);
+        Reject(Body(Start + "try { val r = t.get_ready(); throw! new Error(\"stop\"); } catch (e) { return await t; }"), "TASK", Spent);
+        Reject(Body(Start + "while (true) do val r = t.get_ready(); done return 0;"), "OWNERSHIP", "repeating loop");
+        Reject(Body(Start + Move + "t.cancel_task(); return await next;"), "MOVED");
+        Reject(Body("let Future<int> t = task { return 42; }; " + Move + "next.cancel_task(); return await next;"),
+            "TASK", "unknown Future operation");
     }
 }

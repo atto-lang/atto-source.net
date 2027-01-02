@@ -43,10 +43,36 @@ public static partial class OresStructuredParser
             declaration is { MutableReceiver: true, Owner: { } owner } && ContainsFuture(new NominalType(owner)) ||
             declaration.Parameters.Any(parameter => parameter.Mode == ParameterMode.MutBorrow && ContainsFuture(parameter.Type));
 
+        private void RequireTaskResult(Value value)
+        {
+            if (value.Type.Name == "TaskFuture" && (value.TaskControlOnly || value.Binding is { TaskResultLive: false }))
+                throw Error("TASK", "E_TASK_RESULT_CONSUMED: this task has already given up its result");
+        }
+
+        // get_ready() and await consume the same result right. Control survives
+        // on a local owner. A borrowed handle or an untracked path cannot split.
+        private void ClaimTaskResult(Value task)
+        {
+            RequireTaskResult(task);
+            if (task.Mode == Access.Owned) return;
+            if (task.Mode != Access.Place || task.Path.Length != 0 || task.Binding is not { Owns: true } owner ||
+                HasConflictingLoan(task, mutable: true))
+                throw Error("OWNERSHIP", "a task result requires an unborrowed local task owner");
+            owner.TaskResultLive = false;
+            foreach (var exceptional in exceptionalFlows)
+                if (exceptional.TryGetValue(owner, out var previous))
+                    exceptional[owner] = previous with { TaskResultLive = false };
+            borrowObserver?.Unavailable("task result and control require distinct ownership paths");
+        }
+
         // A task used as a Future gives up its handle and keeps its result and `cancel()`.
-        private Value TaskReceipt(Value value, NominalType type) =>
-            value.Mode == Access.Owned && value.Type.Name == "TaskFuture" && type.Name == "Future" && type.Argument == value.Type.Argument
-                ? value with { Type = type, Code = ReceiptCode(value.Code, type.Argument!) } : value;
+        private Value TaskReceipt(Value value, NominalType type)
+        {
+            if (value.Mode != Access.Owned || value.Type.Name != "TaskFuture" ||
+                type.Name != "Future" || type.Argument != value.Type.Argument) return value;
+            RequireTaskResult(value);
+            return value with { Type = type, Code = ReceiptCode(value.Code, type.Argument!) };
+        }
 
         private static string ReceiptCode(string handle, NominalType payload) => payload.Void
             ? $"new Ores.Net.Runtime.Http.SourceVoidReady({handle}.GetReady())" : handle + ".GetReady()";
@@ -419,10 +445,15 @@ public static partial class OresStructuredParser
             if (receiver.Type.Name == "TaskFuture")
             {
                 if (member is "map" or "flat_map") return MapFuture(receiver, member == "flat_map");
+                EnsureReadable(receiver);
                 Expect("("); Expect(")");
                 if (member is "cancel_task" or "cancel") return new Value(Void, Access.Value, receiver.Code + ".Cancel()");
-                if (member == "get_ready") return new Value(new NominalType("Future", receiver.Type.Argument), Access.Owned,
-                    ReceiptCode(receiver.Code, receiver.Type.Argument!), Writable: true);
+                if (member == "get_ready")
+                {
+                    ClaimTaskResult(receiver);
+                    return new Value(new NominalType("Future", receiver.Type.Argument), Access.Owned,
+                        ReceiptCode(receiver.Code, receiver.Type.Argument!), Writable: true);
+                }
                 throw Error("TASK", "unknown TaskFuture operation " + member);
             }
             if (receiver.Type == ActorSelf && InMailActor) return MailActorSelfMember(member);
