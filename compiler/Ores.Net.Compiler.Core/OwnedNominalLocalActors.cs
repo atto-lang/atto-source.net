@@ -755,35 +755,38 @@ public static partial class OresStructuredParser
             output.AppendLine("""
                 internal static class GuestTrap
                 {
+                    // What a `catch` without a type takes: a throw and a failed check of arithmetic, but no panic or raise.
+                    private static bool Catchable(Exception failure) =>
+                        failure is Ores.Net.Runtime.GuestThrowSignal or OverflowException or DivideByZeroException;
                     internal static GuestResult<GuestUnit, Ores.Net.Runtime.GuestError> CreateVoid(Action body)
                     {
                         try { body(); return GuestResult<GuestUnit, Ores.Net.Runtime.GuestError>.Ok(default); }
-                        catch (Ores.Net.Runtime.GuestThrowSignal failure) { return GuestResult<GuestUnit, Ores.Net.Runtime.GuestError>.Err(failure.Error); }
+                        catch (Exception failure) when (Catchable(failure)) { return GuestResult<GuestUnit, Ores.Net.Runtime.GuestError>.Err(Ores.Net.Runtime.GuestResults.Caught(failure)); }
                     }
                     internal static async Task<GuestResult<GuestUnit, Ores.Net.Runtime.GuestError>> CreateVoidAsync(Func<Task> body)
                     {
                         try { await body(); return GuestResult<GuestUnit, Ores.Net.Runtime.GuestError>.Ok(default); }
-                        catch (Ores.Net.Runtime.GuestThrowSignal failure) { return GuestResult<GuestUnit, Ores.Net.Runtime.GuestError>.Err(failure.Error); }
+                        catch (Exception failure) when (Catchable(failure)) { return GuestResult<GuestUnit, Ores.Net.Runtime.GuestError>.Err(Ores.Net.Runtime.GuestResults.Caught(failure)); }
                     }
                     internal static GuestResult<T, Ores.Net.Runtime.GuestError> Create<T>(Func<T> body)
                     {
                         try { return GuestResult<T, Ores.Net.Runtime.GuestError>.Ok(body()); }
-                        catch (Ores.Net.Runtime.GuestThrowSignal failure) { return GuestResult<T, Ores.Net.Runtime.GuestError>.Err(failure.Error); }
+                        catch (Exception failure) when (Catchable(failure)) { return GuestResult<T, Ores.Net.Runtime.GuestError>.Err(Ores.Net.Runtime.GuestResults.Caught(failure)); }
                     }
                     internal static async Task<GuestResult<T, Ores.Net.Runtime.GuestError>> CreateAsync<T>(Func<Task<T>> body)
                     {
                         try { return GuestResult<T, Ores.Net.Runtime.GuestError>.Ok(await body()); }
-                        catch (Ores.Net.Runtime.GuestThrowSignal failure) { return GuestResult<T, Ores.Net.Runtime.GuestError>.Err(failure.Error); }
+                        catch (Exception failure) when (Catchable(failure)) { return GuestResult<T, Ores.Net.Runtime.GuestError>.Err(Ores.Net.Runtime.GuestResults.Caught(failure)); }
                     }
                     internal static GuestResult<T, Ores.Net.Runtime.GuestError> Preserve<T>(Func<GuestResult<T, Ores.Net.Runtime.GuestError>> body)
                     {
                         try { return body(); }
-                        catch (Ores.Net.Runtime.GuestThrowSignal failure) { return GuestResult<T, Ores.Net.Runtime.GuestError>.Err(failure.Error); }
+                        catch (Exception failure) when (Catchable(failure)) { return GuestResult<T, Ores.Net.Runtime.GuestError>.Err(Ores.Net.Runtime.GuestResults.Caught(failure)); }
                     }
                     internal static async Task<GuestResult<T, Ores.Net.Runtime.GuestError>> PreserveAsync<T>(Func<Task<GuestResult<T, Ores.Net.Runtime.GuestError>>> body)
                     {
                         try { return await body(); }
-                        catch (Ores.Net.Runtime.GuestThrowSignal failure) { return GuestResult<T, Ores.Net.Runtime.GuestError>.Err(failure.Error); }
+                        catch (Exception failure) when (Catchable(failure)) { return GuestResult<T, Ores.Net.Runtime.GuestError>.Err(Ores.Net.Runtime.GuestResults.Caught(failure)); }
                     }
                     internal static GuestResult<T, Ores.Net.Runtime.GuestError> Present<T>(GuestResult<GuestOption<T>, Ores.Net.Runtime.GuestError> settled)
                     {
