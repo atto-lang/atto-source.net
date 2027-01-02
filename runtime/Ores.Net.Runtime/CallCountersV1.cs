@@ -33,7 +33,7 @@ public static class CallCountersV1
 
     /// <summary>
     /// The frame that atto-profiler reads (docs/CALL_COUNTS_V1.md there): "ATTOCC01", the number of
-    /// rows, 0, the ordinal of the snapshot, then for each function its number, the three counts and
+    /// rows, 0, the ordinal of the snapshot, then for each function its number from 1, the three counts and
     /// whether one of them is too large to count. Little-endian.
     /// </summary>
     public static byte[] Snapshot(int count, long ordinal)
@@ -49,7 +49,7 @@ public static class CallCountersV1
         {
             Span<byte> row = frame.AsSpan(24 + 20 * at, 20);
             var (entered, returned, failed) = Read(at);
-            BinaryPrimitives.WriteInt32LittleEndian(row, at);
+            BinaryPrimitives.WriteInt32LittleEndian(row, at + 1);
             BinaryPrimitives.WriteUInt32LittleEndian(row[4..], (uint)Math.Min(entered, uint.MaxValue));
             BinaryPrimitives.WriteUInt32LittleEndian(row[8..], (uint)Math.Min(returned, uint.MaxValue));
             BinaryPrimitives.WriteUInt32LittleEndian(row[12..], (uint)Math.Min(failed, uint.MaxValue));

@@ -24,6 +24,6 @@ for name in calls members guest; do
   # Rows of five 32-bit values follow a header of 24 bytes.
   od -An -v -t u4 -j 24 "$work/$name.counts" | tr -s ' ' '\n' | sed '/^$/d' | paste -d ' ' - - - - - > "$work/rows"
   jq -r '.sites[].symbol' "$work/$name.map.json" | paste -d ' ' - "$work/rows" |
-    awk '{ print $1, $3, $4, $5 }' | diff "$work/$name.expected" -
+    awk '$2 != NR { print "row", $2, "is number", NR } { print $1, $3, $4, $5 }' | diff "$work/$name.expected" -
   echo "PASS call counts of $name: $functions functions, exit $status"
 done

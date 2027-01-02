@@ -65,7 +65,7 @@ internal static class OwnedNominalCoverageTests
         CallCountersV1.Failed(CallCountersV1.MaxFunctions - 1);
         byte[] frame = CallCountersV1.Snapshot(CallCountersV1.MaxFunctions, 7);
         Require(frame.Length == 24 + 20 * 512 && Convert.ToHexString(frame, 0, 24) == "4154544F43433031" + "00020000" + "00000000" + "0700000000000000", "frame header");
-        Require(Convert.ToHexString(frame, frame.Length - 20, 20) == "FF010000" + "02000000" + "01000000" + "01000000" + "00000000", "frame row");
+        Require(Convert.ToHexString(frame, frame.Length - 20, 20) == "00020000" + "02000000" + "01000000" + "01000000" + "00000000", "frame row");
     }
 
     private static void Refusals()
