@@ -470,13 +470,20 @@ public static partial class OresStructuredParser
         private string Name()
         {
             string word = Current.Text;
+            // `shared` and `untrusted` are words of an actor header only. After a dot, the reader
+            // of the member reports a name that nothing can have.
+            bool allowed = word is "shared" or "untrusted" ||
+                (word is "do" or "done") && (tokens[index + 1].Text is "(" or "<") ||
+                index > 0 && tokens[index - 1].Text == ".";
+            if (ModuleKeywords.Contains(word) && !allowed)
+                throw Error("NAME", "E_RESERVED: expected an unreserved source identifier, and '" + word + "' is a reserved word");
             if (word.Length is < 1 or > 128 ||
                 !(char.IsAsciiLetter(word[0]) || word[0] == '_') ||
                 word.Any(c => !(char.IsAsciiLetterOrDigit(c) || c is '_' or Mark)) ||
                 PrimitiveSpelling.IsSized(word) ||
                 word is "self" or "new" or "val" or "let" or "const" or "int" or "bool" or "void" or "String" or "string" or
                     "define" or "class" or "pub" or "private" or "return" or "fnc" or "mtd" or "as" or
-                    "end" or "mut" or "if" or "then" or "else" or "do" or "fi" or "true" or "false" or
+                    "end" or "mut" or "if" or "then" or "else" or "fi" or "true" or "false" or
                     "Shared" or "Array" or "Option" or "Result" or "Some" or "None" or "Ok" or "Err" or "is" or "eq" or "neq" or "set")
                 throw Error("NAME", "expected an unreserved source identifier");
             index++;

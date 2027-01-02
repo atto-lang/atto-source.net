@@ -32,6 +32,8 @@ internal sealed class SourceHttpActorPool : IAsyncDisposable
         /// <summary>Gets no new requests, so that it can change to this version.</summary>
         internal SourceHttpVersion? Next;
         internal long DrainSince, NotBefore;
+        /// <summary>The carrier that gave it its last request, or -1.</summary>
+        internal int Lane = -1;
         internal HashSet<Invocation> Active { get; } = [];
         internal Dictionary<Guid, Delivery> Tokens { get; } = [];
         internal bool Retiring;
@@ -46,8 +48,8 @@ internal sealed class SourceHttpActorPool : IAsyncDisposable
         /// <summary>The worker keeps its code for as long as it has a request.</summary>
         internal ActorHttpEndpoint Code { get; } = slot.Code;
         internal HttpExchangeTicket Ticket { get; } = ticket;
-        internal Guid Initial { get; } = Guid.NewGuid();
-        internal Guid Response { get; } = Guid.NewGuid();
+        internal Guid Initial { get; } = HostTokens.Next();
+        internal Guid Response { get; } = HostTokens.Next();
         internal TaskCompletionSource Finished { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal ActorHttpExchange? Claimed;
         internal bool Delivered, Resumed, Revoked;
@@ -78,7 +80,7 @@ internal sealed class SourceHttpActorPool : IAsyncDisposable
     private sealed class TimerSuspension(Action<ActorContext> continuation, SocketReadinessReactor reactor)
     {
         internal SocketReadinessReactor Reactor { get; } = reactor;
-        internal Guid Token { get; } = Guid.NewGuid();
+        internal Guid Token { get; } = HostTokens.Next();
         internal Action<ActorContext> Continuation { get; } = continuation;
         internal SocketReadinessReactor.Watch? Watch;
         internal TaskCompletionSource Retired { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -86,12 +88,13 @@ internal sealed class SourceHttpActorPool : IAsyncDisposable
 
     private sealed class AwaitSuspension(Action<ActorContext> continuation)
     {
-        internal Guid Token { get; } = Guid.NewGuid();
+        internal Guid Token { get; } = HostTokens.Next();
         internal Action<ActorContext> Continuation { get; } = continuation;
         internal TaskCompletionSource Retired { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
 
     private readonly object _gate = new();
+    private volatile bool _someEnded;
     private readonly ActorRuntime _runtime;
     private readonly HostContinuationScheduler _scheduler;
     private const int RetryMilliseconds = 1000;
@@ -103,6 +106,7 @@ internal sealed class SourceHttpActorPool : IAsyncDisposable
     private readonly SemaphoreSlim _permits;
     private readonly int _size, _logicalLimit;
     private int _nextSlot;
+    private bool _severalLanes;
     private readonly List<Slot> _slots = [];
     private TaskCompletionSource _changed = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private bool _closed;
@@ -134,17 +138,17 @@ internal sealed class SourceHttpActorPool : IAsyncDisposable
         {
             invocation = await AcquireAsync(lease, cancellation);
             _runtime.PostHostMessage(invocation.Slot.Actor, invocation.Initial.ToByteArray());
-            await lease.Completion.WaitAsync(cancellation);
+            await lease.Completion.Until(cancellation);
             if (invocation.Code.SourceGeneralAsync)
             {
-                await invocation.Finished.Task.WaitAsync(cancellation);
+                await invocation.Finished.Task.Until(cancellation);
                 bool ended = invocation.Mail?.EndRequested ?? false;
                 // A fresh receive which explicitly returns without self.end
                 // retains its admission through its configured deadline.
                 if (_ephemeral && !ended)
                 {
                     lease.RetainAdmissionAfterResponse();
-                    await invocation.Slot.Termination.WaitAsync(cancellation);
+                    await invocation.Slot.Termination.Until(cancellation);
                 }
                 retain = !_ephemeral && !ended;
             }
@@ -156,7 +160,7 @@ internal sealed class SourceHttpActorPool : IAsyncDisposable
                     invocation.Slot.Tokens.Add(invocation.Response, new Delivery(invocation, Phase.Response));
                 }
                 _runtime.PostHostMessage(invocation.Slot.Actor, invocation.Response.ToByteArray());
-                await invocation.Finished.Task.WaitAsync(cancellation);
+                await invocation.Finished.Task.Until(cancellation);
                 retain = !invocation.Code.SourceEndsAfterResponse;
             }
         }
@@ -182,7 +186,13 @@ internal sealed class SourceHttpActorPool : IAsyncDisposable
             lock (_gate)
             {
                 if (_closed) throw new ObjectDisposedException(nameof(SourceHttpActorPool));
-                _slots.RemoveAll(slot => !slot.Retiring && slot.Active.Count == 0 && slot.Termination.IsCompleted);
+                if (_someEnded)
+                {
+                    _someEnded = false;
+                    _slots.RemoveAll(slot => !slot.Retiring && slot.Active.Count == 0 && slot.Termination.IsCompleted);
+                    // One that still has requests goes another time.
+                    _someEnded |= _slots.Exists(slot => slot.Termination.IsCompleted);
+                }
                 Slot? slot = SelectSlot();
                 if (slot is not null)
                 {
@@ -196,7 +206,7 @@ internal sealed class SourceHttpActorPool : IAsyncDisposable
                 }
                 changed = _changed.Task;
             }
-            await changed.WaitAsync(cancellation);
+            await changed.Until(cancellation);
         }
     }
 
@@ -204,21 +214,37 @@ internal sealed class SourceHttpActorPool : IAsyncDisposable
     // among its available logical permits, including for sequential traffic.
     private Slot? SelectSlot()
     {
+        int lane = ActorDispatchDomains.CurrentLane;
+        Slot? selected = SelectSlot(lane);
+        if (selected is null || selected.Lane == lane) return selected;
+        _severalLanes |= selected.Lane >= 0;
+        selected.Lane = lane;
+        return selected;
+    }
+
+    private Slot? SelectSlot(int lane)
+    {
         if (_slots.Count < _size)
         {
             SourceHttpVersion? version = _cohort is null ? _version : ChooseNew(_cohort);
             var slot = new Slot { Code = version?.Endpoint ?? _handler.Endpoint, Version = version };
             slot.Actor = _runtime.Spawn(slot.Code.Kind, (context, bytes) => Receive(slot, context, bytes));
             slot.Termination = _runtime.ObserveTermination(slot.Actor);
+            slot.Termination.ContinueWith(_ => _someEnded = true, CancellationToken.None,
+                TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
             _slots.Add(slot);
             _handler.RecordCreation();
             return slot;
         }
+        // With several carriers, an idle worker that this one used last comes
+        // first: its turns then need no other carrier, which may be busy.
+        for (int pass = _severalLanes && lane >= 0 ? 0 : 1; pass < 2; pass++)
         for (int offset = 0; offset < _slots.Count; offset++)
         {
             int index = (_nextSlot + offset) % _slots.Count;
             Slot slot = _slots[index];
             if (slot.Retiring || slot.Next is not null || slot.Active.Count >= _logicalLimit) continue;
+            if (pass == 0 && (slot.Lane != lane || slot.Active.Count != 0)) continue;
             _nextSlot = (index + 1) % _slots.Count;
             _handler.RecordReuse();
             return slot;
@@ -414,12 +440,8 @@ internal sealed class SourceHttpActorPool : IAsyncDisposable
         AwaitSuspension suspension = RegisterAwait(invocation, actor, continuation);
         try
         {
-            _ = _scheduler.Run(async () =>
-            {
-                try { await task.WaitAsync(invocation.Lease.SourceCancellation); }
-                catch (Exception) { /* Resume delivers the actual typed terminal outcome. */ }
-                PublishAwait(invocation, suspension);
-            });
+            // Resume delivers the actual typed terminal outcome.
+            task.Until(invocation.Lease.SourceCancellation).Start(_scheduler, () => PublishAwait(invocation, suspension));
         }
         catch
         {
