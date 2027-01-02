@@ -37,6 +37,7 @@ internal static class OwnedNominalInvertedTests
         ("whole_inserts", 6514321L),
         ("sort_name", 7436521L),
         ("sort_weight", 4217536L),
+        ("generic_structs", 34922L),
         ("sort_gone", 2561347L),
         ("sort_distance", 3241567L),
         ("sort_function", 1234567L),
@@ -230,7 +231,12 @@ internal static class OwnedNominalInvertedTests
         Reject(Main(S, "val s = S{x: 1, y: 2}; val t = s; return t.x;"), "OWNERSHIP");
         Reject(Main(S + " define struct L as S a; S b; end", "val s = S{x: 1, y: 2}; val l = L{a: take! s, b: take! s}; return 0;"), "MOVED");
         Reject(Main("define class C as pub val int n; end", "val c = C{n: 1}; return 0;"), "STRUCT");
-        Reject("define struct Cell<T> as let value: T; end" + Nothing, "GENERIC");
+        const string Two = "define struct Two<T> as let T a; let T b; end";
+        Reject(Main(Two, "val s = Two{a: 1, b: 2}; return 0;"), "GENERIC");
+        Reject(Main(Two, "val s = Two<int, int>{a: 1, b: 2}; return 0;"), "TYPE");
+        Reject(Main(Two, "val s = Two<int>{a: 1, b: true}; return 0;"), "TYPE");
+        Reject(Main(Two, "val s = Two<int>{a: 1}; return 0;"), "STRUCT");
+        Reject(Main(Two, "val s = new Two<int>(1, 2); return 0;"), "STRUCT");
         Reject("define struct S as int x; int x; end" + Nothing, "DUPLICATE");
         Reject("define struct S as int x = 1; end" + Nothing, "STRUCT");
         Reject("define struct S as int x; twice(): int { return 2; } end" + Nothing, "STRUCT");

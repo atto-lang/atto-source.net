@@ -20,9 +20,29 @@ public static partial class OresStructuredParser
         {
             Expect("struct");
             string name = currentScope.Canonical(Name());
-            if (Current.Text == "<") throw Error("GENERIC", "a struct has no type parameters yet; use a class");
+            if (IsTemplate(name, TemplateKind.Class)) { SkipStruct(name); return; }
             var owner = new Class(name, currentScope.Unit.Identity, isPublic) { Struct = true };
             if (errorClasses.ContainsKey(name) || !classes.TryAdd(name, owner)) throw Error("DUPLICATE", "struct " + name);
+            ReadStructBody(owner);
+        }
+
+        // A generic struct, whose instances read it: `<T> as { ... }` or `<T> as ... end`.
+        private void SkipStruct(string name)
+        {
+            while (Current.Text is not ("as" or "")) index++;
+            Expect("as");
+            if (Current.Text != "{") { SkipTypeDeclaration(name); return; }
+            while (!Take("}"))
+            {
+                if (Current.Text.Length == 0) throw Error("SYNTAX", "unterminated declaration " + name);
+                index++;
+            }
+            Take("end");
+        }
+
+        private void ReadStructBody(Class owner)
+        {
+            string name = owner.Name;
             if (Take("implements"))
             {
                 do { owner.Interfaces.Add(ReadType()); } while (Take(","));
@@ -121,6 +141,20 @@ public static partial class OresStructuredParser
                 else AddMember(owner, ReadMethod(owner.Name, publicMethod, suspend: suspend));
             }
             CheckGenericOverloads(owner);
+        }
+
+        // Whether the name at `at` starts `Pair<int, String>{...}`.
+        private bool StructLiteralAt(int at) => TypeListEnd(tokens, at + 1, signature: false) is > 0 and var end && tokens[end + 1].Text == "{";
+
+        // `Point{...}` or `Pair<int, String>{...}`, after the name; null if something else follows it.
+        private Value? StructLiteralOf(string key)
+        {
+            if (templates.GetValueOrDefault(key) is not { Kind: TemplateKind.Class } template)
+                return Current.Text == "{" && classes.ContainsKey(key) ? StructLiteral(key) : null;
+            if (Current.Text == "{")
+                throw Error("GENERIC", $"write the type arguments, as in {PlainName(key)}<{string.Join(", ", template.Parameters)}> {{ field: value }}");
+            if (!StructLiteralAt(index - 1)) return null;
+            return StructLiteral(InstantiateType(key, template).Name);
         }
 
         // `Point{y: 2, x: 1}`, after the name. C# evaluates named arguments in the order they
