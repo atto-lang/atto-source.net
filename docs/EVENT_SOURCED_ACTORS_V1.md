@@ -152,6 +152,9 @@ wrote. If another one wrote it, the owner computes the state again from the even
 
 - Actors written in AttoLang cannot call these actors yet. Only C# can.
 - Actors in different files, or in different groups of computers, cannot change together.
+  Programs from atto-source.llvm can do that. A file that they use as one of several journals
+  does not open here, and `Code` is `ONE_OF_SEVERAL_JOURNALS`. A group of computers cannot
+  refuse, so do not share one with a program that uses several groups.
 - Linux and macOS only. Build everything on the same system and processor type.
 
 ## Tests

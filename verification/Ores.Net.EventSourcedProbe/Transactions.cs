@@ -1,4 +1,5 @@
 // Runs transactions over several accounts for ci/event-sourced-transactions.mjs.
+//   host open                           opens the store in each line of its input, and prints "ok" or why not
 //   host steps DATABASE VECTORS         does the steps of transaction-vectors-v1.json
 //   host move DATABASE ACCOUNTS RUN     opens the accounts, and prints "open ACCOUNT BALANCE" for each.
 //                                       Then it moves money between them until it is killed, and prints
@@ -9,6 +10,21 @@ using Ores.Net.Runtime.EventSourcing;
 using static Atto.Generated.EventSourced_BankAccount;
 using Bank = Ores.Net.Runtime.EventSourcing.EventSourcedAsyncActorV1<
     Atto.Generated.EventSourced_BankAccount.Account, Atto.Generated.EventSourced_BankAccount.AccountCommand>;
+
+if (args[0] == "open")
+{
+    Console.WriteLine("ready");
+    while (Console.ReadLine() is { } file)
+    {
+        try
+        {
+            using var opened = new EventSourcedStoreV1(file, "tenant-a");
+            Console.WriteLine("ok");
+        }
+        catch (EventSourcedExceptionV1 error) { Console.WriteLine(error.Code); }
+    }
+    return 0;
+}
 
 await using var runtime = new ActorRuntime(new() { Dispatcher = new() { SharedWorkers = 2, PrivateWorkers = 1, UntrustedWorkers = 1 } });
 using var store = new EventSourcedStoreV1(args[1], "tenant-a");
