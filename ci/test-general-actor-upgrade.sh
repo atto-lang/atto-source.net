@@ -59,6 +59,11 @@ start desk-variants-state desk "${variants[@]}" "$more"
 start free desk "$free"
 start free-variants desk "${variants[@]}" "$free"
 start free-variants-state desk "${variants[@]}" "$free" "$more"
+# A migration from the desk with one more field that fails.
+start desk-variants-fails desk "${variants[@]}" 's/^  val ActorRef<Till> till;/&\n  let int other = 1;\n  upgrade from (ActorRef<Till> till, int extra) as |old, s| -> { s.till = old.till; s.other = Integer.div_trunc(old.extra, old.extra - old.extra); }/'
+# A desk whose slow receive has a cleanup. It waits if the receive was to take very long.
+start desk-careful desk "$more" 's/^        stdio\.println("desk1 waits");/        susp defer {\n          stdio.println("desk1 closing");\n          if ms > 5000 do await process.sleep_async(2500); fi\n          stdio.println("desk1 closed");\n        };\n&/' \
+  's/^    elif text eq "add"/    elif text eq "longer" do desk.send(Step.Wait { ms: 9000 });\n&/'
 start desk-payload desk "$next" 's/Add { by: int, note: String }/Add { by: int, note: bool }/' 's/to_string(by) + note/to_string(by) + (note ? "yes" : "no")/' 's/note: "!"/note: true/'
 start desk-name desk "$next" 's/Step/Phase/g'
 start till-field desk "$next" 's/int scale;/int digits;/' 's/cost\.scale/cost.digits/'
@@ -181,12 +186,12 @@ actor Till: Entry messages are refused until it has switched, so upgrade it befo
 actor Desk: can be upgraded while it runs
 END
 # The shared rules, compiled by this compiler, give the published answers.
-vectors=contracts/atto-hot-deploy-v1/upgrade-wait-vectors-v1.txt
-cp "$vectors" "$work/"
+vectors=(contracts/atto-hot-deploy-v1/upgrade-{wait,cleanup}-vectors-v1.txt)
+cp "${vectors[@]}" "$work/"
 mkdir -p "$work/source/rules"
 cat contracts/atto-hot-deploy-v1/deploy_upgrade.atto "$fixtures/wait-rules.atto" > "$work/source/rules/program.atto"
 sh scripts/compile-shared-program.sh "$work/compiler" "$work/probe" "$work/source/rules/program.atto" "$work/rules"
 "$work/rules" > "$work/rules.answers"
-{ grep -v "^#" "$vectors"; echo 0; } | diff - "$work/rules.answers" > /dev/null ||
-  { echo "the compiled upgrade rules differ from $vectors" >&2; exit 1; }
+{ grep -hv "^#" "${vectors[@]}"; echo 0; } | diff - "$work/rules.answers" > /dev/null ||
+  { echo "the compiled upgrade rules differ from ${vectors[*]}" >&2; exit 1; }
 dotnet "$work/probe/Ores.Net.ActorUpgradeProbe.dll" "$work"

@@ -7,11 +7,14 @@ using System.Text.RegularExpressions;
 internal static class DrainScenarios
 {
     private const string Kept = "actor Store kept its code: it did not finish its receives and old mail in time";
-    private static string Late(string actor, int receives, int messages) => $"actor {actor} changes its code late: receives cancelled={receives} messages lost={messages}";
+    internal const string DeskKept = "actor Desk kept its code: it did not finish its receives and old mail in time";
+    /// <summary>Cancelled receives are reported at once, and lost messages when the actor has switched.</summary>
+    internal static string Late(string actor, int receives, int messages) => $"actor {actor} changes its code late: receives cancelled={receives} messages lost={messages}";
     private static void Same<T>(T actual, T expected, string what) => Scenarios.Same(actual, expected, what);
     // BrokenTarget reports once in every program with a control socket.
     private static void Errors(App app, params string[] expected) =>
         Same(string.Join('|', app.Errors.Where(line => line != "the rollout of Broken failed: broken")), string.Join('|', expected), "reports");
+    private static string Desk(App app) => string.Join('|', app.Lines.Where(line => line.StartsWith("desk", StringComparison.Ordinal)));
     private static int Count(App app, string line) => app.Lines.Count(seen => seen == line);
     private static async Task<(string Next, long Store)> Begin(App app, Func<string, string> image, string next = "store2", string actor = "Store") =>
         (await app.Load(image(next)), (await app.Actor(actor)).Id);
@@ -122,11 +125,39 @@ internal static class DrainScenarios
             app.Send("long", "gone", "add", "gone too"); await app.Queued("Desk", 3);
             Same(await app.Publish(desk, next, 0, 200, cancel: true), "Committed 1", "upgrade");
             await app.Line("desk2 add 7!");
-            Same(string.Join('|', app.Lines.Where(line => line.StartsWith("desk", StringComparison.Ordinal))), "desk1 waits|desk2 add 7!", "order");
+            Same(Desk(app), "desk1 waits|desk2 add 7!", "order");
             await app.Finish();
-            Errors(app, Late("Desk", 1, 2));
+            Errors(app, Late("Desk", 1, 0), Late("Desk", 0, 2));
         }),
-        // The sender's turn ends after the till gave up what it had.
+        // An actor that stays on the code that can read a message keeps the message.
+        ("a cleanup that takes too long loses no old mail", "desk-careful", async (app, image) =>
+        {
+            var (next, desk) = await Begin(app, image, "desk-variants-state", "Desk");
+            app.Send("longer"); await app.Line("desk1 waits");
+            app.Send("gone", "add", "gone too"); await app.Queued("Desk", 3);
+            Same(await app.Publish(desk, next, 0, 300, cancel: true), "DrainTimeout 0", "upgrade");
+            await app.Line("desk1 old gone too");
+            Same(Desk(app), "desk1 waits|desk1 closing|desk1 closed|desk1 old gone|desk1 add 7!|desk1 old gone too", "order");
+            Same(await app.Publish(desk, next, 0, cancel: true), "Committed 1", "second upgrade");
+            app.Send("add"); await app.Line("desk2 add 7!");
+            await app.Finish();
+            Errors(app, Late("Desk", 1, 0), DeskKept);
+        }),
+        ("a migration that fails after a cancel loses no old mail", "desk-careful", async (app, image) =>
+        {
+            var (next, desk) = await Begin(app, image, "desk-variants-fails", "Desk");
+            app.Send("long"); await app.Line("desk1 waits");
+            app.Send("gone", "add", "gone too"); await app.Queued("Desk", 3);
+            string answer = await app.Publish(desk, next, 0, 300, cancel: true);
+            if (!answer.StartsWith("MigrationFailed 0", StringComparison.Ordinal)) throw new Failed("upgrade: " + answer);
+            await app.Line("desk1 old gone too");
+            Same(Desk(app), "desk1 waits|desk1 closing|desk1 closed|desk1 old gone|desk1 add 7!|desk1 old gone too", "order");
+            await app.Finish();
+            string[] errors = [.. app.Errors.Where(line => line != "the rollout of Broken failed: broken")];
+            if (errors.Length != 2 || errors[0] != Late("Desk", 1, 0) || !errors[1].StartsWith("actor Desk kept its code after a failed upgrade: ", StringComparison.Ordinal))
+                throw new Failed("reports: " + string.Join('|', errors));
+        }),
+        // The sender's turn ends after the till cancelled its receive.
         ("old mail of a running turn is given up when it arrives", "desk", async (app, image) =>
         {
             var (next, till) = await Begin(app, image, "till-field", "Till");
@@ -212,7 +243,8 @@ internal static class DrainScenarios
             app.App.Send("new"); await app.App.Line("v1 worker 8 job 1"); // everything before it has been sent
             await Stage(app, 0, "slow-mail");
             await app.Traffic(0, "100");
-            await Reported(app, Late("Worker", 64, 6));
+            await Reported(app, Late("Worker", 64, 0));
+            await Reported(app, Late("Worker", 0, 6));
             Same(await Drained(app), "64 6", "given up");
             await app.Worker(0, "promote");
             Same((await app.Inspect())["messages_lost"], "6", "a promotion keeps the count");

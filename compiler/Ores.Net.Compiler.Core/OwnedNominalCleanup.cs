@@ -33,13 +33,14 @@ public static partial class OresStructuredParser
         /// <summary>Writes the `finally` after a `try { ... }`. It runs once on every way out of
         /// the block, after the value of a `return` is known.</summary>
         /// <param name="interrupted">What may have moved wherever the block was left.</param>
-        /// <param name="deferred">An error that leaves a `defer` is a panic.</param>
+        /// <param name="first">Keeps the error that left the block of a `finally`. Null for a
+        /// `defer`, where an error that leaves the cleanup is always a panic.</param>
         /// <param name="emit">Reads the cleanup. True if it never ends normally.</param>
-        private bool Cleanup(int indentation, string? guard, Dictionary<Binding, BindingLiveness> interrupted, bool bodyLeaves, bool deferred, Func<int, bool> emit)
+        private bool Cleanup(int indentation, string? guard, Dictionary<Binding, BindingLiveness> interrupted, bool bodyLeaves, string? first, Func<int, bool> emit)
         {
             Dictionary<Binding, BindingLiveness> normal = LiveBindings();
             Restore(interrupted);
-            if (guard is not null) Line(indentation, $"catch (Exception exit_{guard}) when ({guard}.Note(exit_{guard})) {{ throw; }}");
+            if ((guard ?? first) is { } noted) Line(indentation, $"catch (Exception exit_{noted}) when ({noted}.Note(exit_{noted})) {{ throw; }}");
             Line(indentation, "finally");
             Line(indentation, "{");
             int at = indentation + 1;
@@ -49,19 +50,17 @@ public static partial class OresStructuredParser
                 Line(at++, "{");
                 Line(at, $"{guard}.Enter();");
             }
-            if (guard is not null || deferred)
-            {
-                Line(at, "try");
-                Line(at++, "{");
-            }
+            Line(at, "try");
+            Line(at++, "{");
             (int priorFloor, bool priorFinally) = (loopBreakFloor, inFinally);
             (loopBreakFloor, inFinally) = (loops.Count, true);
             bool leaves = emit(at);
             (loopBreakFloor, inFinally) = (priorFloor, priorFinally);
-            if (guard is not null || deferred) Line(--at, "}");
+            Line(--at, "}");
             string failed = "failed_" + (guard ?? "cleanup_" + cleanups++);
             if (guard is not null) Line(at, $"catch (Exception {failed}) when ({guard}.Hides({failed})) {{ {guard}.Report({failed}); }}");
-            if (deferred)
+            if (first is not null) Line(at, $"catch (Exception {failed}) when ({first}.Changes({failed})) {{ throw {first}.Outcome({failed}); }}");
+            else
                 Line(at, $"catch (Exception {failed}) when (Ores.Net.Runtime.GuestResults.IsOrdinary({failed})) {{ throw Ores.Net.Runtime.GuestResults.Escaped({failed}); }}");
             if (guard is not null)
             {
@@ -84,13 +83,11 @@ public static partial class OresStructuredParser
             borrowObserver?.Unavailable("finally requires a graph of every exit");
             RequireCleanupPlace("finally");
             string? guard = CleanupGuard();
-            if (guard is not null)
-            {
-                // Also sees what the catch clauses throw.
-                output.Insert(start, $"var {guard} = new SourceCleanup();\n" + (caught ? "try {\n" : ""));
-                if (caught) Line(indentation, "}");
-            }
-            return Cleanup(indentation, guard, interrupted, bodyLeaves, deferred: false, at =>
+            string first = guard ?? "cleanup_" + cleanups++;
+            // Also sees what the catch clauses throw.
+            output.Insert(start, $"var {first} = new {(guard is null ? "Ores.Net.Runtime.GuestFinally" : "SourceCleanup")}();\n" + (caught ? "try {\n" : ""));
+            if (caught) Line(indentation, "}");
+            return Cleanup(indentation, guard, interrupted, bodyLeaves, first, at =>
             {
                 Expect("{");
                 scopes.Add(new Dictionary<string, Binding>(StringComparer.Ordinal));
@@ -177,7 +174,7 @@ public static partial class OresStructuredParser
             LeaveScope();
             Line(indentation, "}");
             int after = index;
-            bool leaves = Cleanup(indentation, guard, interrupted, returns, deferred: true, at =>
+            bool leaves = Cleanup(indentation, guard, interrupted, returns, first: null, at =>
             {
                 (bool priorSuspends, int priorEnd) = (cleanupSuspends, statementEnd);
                 (cleanupSuspends, statementEnd, index) = (suspends && priorSuspends, braced ? -1 : end, body);
