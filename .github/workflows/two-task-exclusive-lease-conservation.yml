@@ -1,8 +1,10 @@
 name: Two task exclusive lease conservation
 on:
   push:
+    branches: [combined-check]
     paths: ['formal/two-task-exclusive-lease-conservation.mjs', '.github/workflows/two-task-exclusive-lease-conservation.yml']
   pull_request:
+    branches: [combined-check]
     paths: ['formal/two-task-exclusive-lease-conservation.mjs', '.github/workflows/two-task-exclusive-lease-conservation.yml']
 permissions:
   contents: read

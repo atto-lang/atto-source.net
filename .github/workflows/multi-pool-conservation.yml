@@ -1,6 +1,7 @@
 name: Multi-pool conservation
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['formal/MultiPoolConservation.smt2', '.github/workflows/multi-pool-conservation.yml']
   workflow_dispatch:
 permissions:

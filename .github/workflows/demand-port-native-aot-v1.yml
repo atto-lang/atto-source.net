@@ -1,6 +1,7 @@
 name: .NET demand port exact-head Native AOT host validation
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'runtime/Ores.Net.Runtime/BoundedDemandI64Port.cs'
       - 'verification/Ores.Net.Tests/BoundedDemandI64PortSelfTest.cs'

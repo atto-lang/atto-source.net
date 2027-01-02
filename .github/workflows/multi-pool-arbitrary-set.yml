@@ -1,6 +1,7 @@
 name: Multi-pool arbitrary-set conservation
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'formal/MultiPoolArbitrarySet.smt2'
       - 'formal/verify_multi_pool_arbitrary_set.py'

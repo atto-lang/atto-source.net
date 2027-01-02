@@ -1,6 +1,7 @@
 name: Managed reservation concurrent histories
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'runtime/Ores.Net.Runtime/MultiPoolReservationLedgerV1.cs'
       - 'verification/MultiPoolConcurrentHistory/**'

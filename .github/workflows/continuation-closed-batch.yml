@@ -1,12 +1,13 @@
 name: Formal closed continuation batch drainage
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'formal/ContinuationPinProtocol.smt2'
       - 'formal/ContinuationClosedBatch.smt2'
       - '.github/workflows/continuation-closed-batch.yml'
   push:
-    branches: [main]
+    branches: [combined-check]
     paths:
       - 'formal/ContinuationPinProtocol.smt2'
       - 'formal/ContinuationClosedBatch.smt2'

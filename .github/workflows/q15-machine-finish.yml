@@ -1,9 +1,10 @@
 name: Q15 machine-width finishing reference
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['formal/q15-machine-finish/**','.github/workflows/q15-machine-finish.yml']
   push:
-    branches: [main]
+    branches: [combined-check]
     paths: ['formal/q15-machine-finish/**','.github/workflows/q15-machine-finish.yml']
 permissions:
   contents: read

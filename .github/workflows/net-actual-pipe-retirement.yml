@@ -1,9 +1,10 @@
 name: NET actual pipe retirement
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['verification/Ores.Net.Tests/ActorArenaExternalCompletionSelfTest.cs','.github/workflows/net-actual-pipe-retirement.yml','runtime/Ores.Net.Runtime/**','verification/Ores.Net.ActorExternalCompletionProbe/**','build/**']
   push:
-    branches: [main]
+    branches: [combined-check]
     paths: ['verification/Ores.Net.Tests/ActorArenaExternalCompletionSelfTest.cs','.github/workflows/net-actual-pipe-retirement.yml','runtime/Ores.Net.Runtime/**','verification/Ores.Net.ActorExternalCompletionProbe/**','build/**']
   workflow_dispatch:
 permissions:

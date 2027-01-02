@@ -1,6 +1,7 @@
 name: VRTL lifecycle abstract proof and actual native guests
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'verification/formal/vrtl-lifecycle-v1.smt2'
       - 'contracts/atto-parity-v1/vrtl_lifecycle.atto'

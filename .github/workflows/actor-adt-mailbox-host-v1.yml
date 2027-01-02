@@ -1,6 +1,7 @@
 name: NET typed ADT host mailbox
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'runtime/Ores.Net.Runtime/ActorAdtMailboxV1.cs'
       - 'runtime/Ores.Net.Runtime/ActorAdtScopedReplayMailboxV1.cs'

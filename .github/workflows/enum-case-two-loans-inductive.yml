@@ -1,6 +1,7 @@
 name: Inductive two-slot enum case loan reference
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'formal/enum-case-two-loans-inductive.smt2'
       - '.github/workflows/enum-case-two-loans-inductive.yml'

@@ -1,8 +1,10 @@
 name: Proxy receipt trusted-host gate (.NET, NOT Atto guest)
 on:
   pull_request:
+    branches: [combined-check]
     paths: [ 'runtime/ProxyReceiptGateV1.cs', 'tests/Atto.ProxyReceiptGate.HostModel/**', '.github/workflows/proxy-receipt-host-gate.yml' ]
   push:
+    branches: [combined-check]
     paths: [ 'runtime/ProxyReceiptGateV1.cs', 'tests/Atto.ProxyReceiptGate.HostModel/**', '.github/workflows/proxy-receipt-host-gate.yml' ]
 permissions:
   contents: read

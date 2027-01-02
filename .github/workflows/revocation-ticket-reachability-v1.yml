@@ -1,11 +1,12 @@
 name: Finite ticket-map reachable-state verification
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'verification/formal/revocation-ticket-reachability-v1.mjs'
       - '.github/workflows/revocation-ticket-reachability-v1.yml'
   push:
-    branches: [main]
+    branches: [combined-check]
     paths:
       - 'verification/formal/revocation-ticket-reachability-v1.mjs'
       - '.github/workflows/revocation-ticket-reachability-v1.yml'

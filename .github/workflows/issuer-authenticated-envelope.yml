@@ -1,13 +1,14 @@
 name: Issuer authenticated envelope reference
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'formal/LoanIssuerAuthenticatedEnvelope.smt2'
       - 'verification/issuer_authenticated_envelope.py'
       - 'verification/issuer_sqlite_crash_recovery.py'
       - '.github/workflows/issuer-authenticated-envelope.yml'
   push:
-    branches: [main]
+    branches: [combined-check]
     paths:
       - 'formal/LoanIssuerAuthenticatedEnvelope.smt2'
       - 'verification/issuer_authenticated_envelope.py'

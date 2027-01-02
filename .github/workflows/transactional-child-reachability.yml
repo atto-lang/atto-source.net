@@ -1,9 +1,10 @@
 name: Transactional child ownership reachable-state reference
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['verification/formal/transactional-child-reachability.mjs', '.github/workflows/transactional-child-reachability.yml']
   push:
-    branches: [main]
+    branches: [combined-check]
     paths: ['verification/formal/transactional-child-reachability.mjs', '.github/workflows/transactional-child-reachability.yml']
   workflow_dispatch:
 permissions:

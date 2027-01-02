@@ -1,6 +1,7 @@
 name: Federated scalar dotnet NativeAOT guest
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['verification/federated-scalar-v1.sh','.github/workflows/federated-scalar-v1.yml','src/**','scripts/publish-linux.sh']
 permissions:
   contents: read

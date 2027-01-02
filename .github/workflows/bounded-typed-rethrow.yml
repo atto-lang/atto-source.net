@@ -1,6 +1,7 @@
 name: Bounded typed rethrow native qualification
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'compiler/**'
       - 'host/**'
@@ -37,10 +38,10 @@ jobs:
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           fixture="$RUNNER_TEMP/recovery-corpus"
           git init -q "$fixture"
-          git -C "$fixture" -c credential.helper= fetch --depth=1 https://github.com/atto-lang/atto-platform-conformance.git 9b092f4281961405e9e1a872f73b35101ca471c8
+          git -C "$fixture" -c credential.helper= fetch --depth=1 https://github.com/atto-lang/atto-platform-conformance.git d48261082e95f1ca21c3a60913ea5e42bb24fe8f
           git -C "$fixture" checkout -q --detach FETCH_HEAD
-          test "$(git -C "$fixture" rev-parse HEAD)" = 9b092f4281961405e9e1a872f73b35101ca471c8
-          test "$(git -C "$fixture" rev-parse HEAD^{tree})" = 8aa11452d3605f98fa9153cb20237f71034b8357
+          test "$(git -C "$fixture" rev-parse HEAD)" = d48261082e95f1ca21c3a60913ea5e42bb24fe8f
+          test "$(git -C "$fixture" rev-parse HEAD^{tree})" = ef484f733fddd2d6395c36fe94877b29487c3a79
           git -C "$fixture" fsck --full
           dir="$fixture/fixtures/nested-typed-recovery/v3"
           test "$(git hash-object "$dir/expected.tsv")" = 83ee26c95723a519f9d4a1a2e6c7cd779624da8d

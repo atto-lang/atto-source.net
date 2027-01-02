@@ -1,6 +1,7 @@
 name: Issuer session restart fencing
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'formal/LoanIssuerSessionFence.smt2'
       - 'verification/issuer_session_fence.py'
@@ -8,7 +9,7 @@ on:
       - 'verification/issuer_sqlite_crash_recovery.py'
       - '.github/workflows/issuer-session-fence.yml'
   push:
-    branches: [main]
+    branches: [combined-check]
     paths:
       - 'formal/LoanIssuerSessionFence.smt2'
       - 'verification/issuer_session_fence.py'

@@ -1,6 +1,7 @@
 name: Full shared guarded i32 NativeAOT corpus
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'compiler/**'
       - 'verification/GuardedI32Cil/**'

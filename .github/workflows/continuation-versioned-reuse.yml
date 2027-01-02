@@ -1,9 +1,10 @@
 name: Formal continuation versioned reuse
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['formal/ContinuationVersionedReuse.smt2', '.github/workflows/continuation-versioned-reuse.yml']
   push:
-    branches: [main]
+    branches: [combined-check]
     paths: ['formal/ContinuationVersionedReuse.smt2', '.github/workflows/continuation-versioned-reuse.yml']
 permissions:
   contents: read

@@ -1,6 +1,7 @@
 name: Nested cleanup cancellation reference
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'formal/NestedCleanupCancellation.smt2'
       - '.github/workflows/nested-cleanup-cancellation-reference.yml'

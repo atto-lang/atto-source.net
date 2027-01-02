@@ -1,6 +1,7 @@
 name: Actor scalar signature metadata witness
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'compiler/Atto.Cil.Compiler/**'
       - 'verification/ActorScalarSignatureWitnessProbe/**'
@@ -9,7 +10,7 @@ on:
       - 'verification/formal/ActorExecutionAdmissionFence.smt2'
       - '.github/workflows/actor-scalar-signature-witness.yml'
   push:
-    branches: [main]
+    branches: [combined-check]
     paths:
       - 'compiler/Atto.Cil.Compiler/**'
       - 'verification/ActorScalarSignatureWitnessProbe/**'

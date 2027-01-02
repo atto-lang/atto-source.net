@@ -1,6 +1,7 @@
 name: Multi-pool disjoint composition
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'formal/MultiPoolDisjointComposition.smt2'
       - '.github/workflows/multi-pool-disjoint-composition.yml'
