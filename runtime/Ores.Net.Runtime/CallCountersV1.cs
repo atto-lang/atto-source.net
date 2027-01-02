@@ -26,8 +26,12 @@ public static class CallCountersV1
     public static void Returned(int function) => Add(3 * function + 1);
     public static void Failed(int function) => Add(3 * function + 2);
 
-    public static (long Entered, long Returned, long Failed) Read(int function) =>
-        (Get(3 * function), Get(3 * function + 1), Get(3 * function + 2));
+    // The ends are read first: a call that starts and ends in between must not look like an end without a start.
+    public static (long Entered, long Returned, long Failed) Read(int function)
+    {
+        long failed = Get(3 * function + 2), returned = Get(3 * function + 1);
+        return (Get(3 * function), returned, failed);
+    }
 
     private static long Get(int counter) => Math.Min(Volatile.Read(ref Counters[counter]), Saturated);
 
