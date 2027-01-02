@@ -509,7 +509,7 @@ public static partial class OresStructuredParser
             if (member == "handle_state") return StateGuard();
             if (actor.Helpers.TryGetValue(member, out Method? helper)) return CallLocalActorHelper(helper);
             if (member == "send") return SendOutput();
-            if (member is "send_after" or "send_every" or "set_timer" or "set_receive_timeout" or "cancel_timer")
+            if (member is "send_after" or "send_every" or "set_timer" or "set_receive_timeout" or "cancel_timer" or "pipe_to_self")
                 return ActorTimer(actor, member);
             if (actor.State?.Fields.Find(field => field.Name == member) is { } sealedField)
             {
@@ -526,6 +526,35 @@ public static partial class OresStructuredParser
                 throw Error("ACTOR", "E_ACTOR_TIMER: expected a local serial receive");
             Expect("(");
             evaluatedEffects++;
+            if (member == "pipe_to_self")
+            {
+                // A non-suspending handler may subscribe without awaiting the timer.
+                string task;
+                bool sleep = Current.Text == "process";
+                if (sleep)
+                {
+                    Expect("process"); Expect("."); Expect("sleep_async");
+                    string delay = Arguments([new Parameter("milliseconds", Int, ParameterMode.Value)]);
+                    task = delay;
+                }
+                else
+                {
+                    Value future = Expression();
+                    if (future.Type != ResponseFuture || future.BorrowedResponseFuture || future.RequiresImmediateAwait)
+                        throw Error("TYPE", "E_ACTOR_PIPE: expected a void future");
+                    task = ConsumeIntrinsicReceiver(future).Code;
+                }
+                Expect(",");
+                Value success = Expression();
+                RequireType(success, Int);
+                Expect(",");
+                Value failure = Expression();
+                RequireType(failure, Int);
+                Expect(")");
+                if (!actor.Contracts.ContainsKey(Int)) throw Error("TYPE", "E_ACTOR_PIPE: expected int mail");
+                string operation = sleep ? "PipeSleep" : "PipeToSelf";
+                return new Value(Int, Access.Value, $"SourceMailActorRef.{operation}({task}, {success.Code}, {failure.Code})");
+            }
             Value first = Expression();
             if (member == "cancel_timer")
             {

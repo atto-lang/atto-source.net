@@ -41,6 +41,44 @@ public sealed partial class SourceMailActorRef
         }
     }
 
+    // The receive frame may retire immediately after subscribing. A direct
+    // sleep belongs to the actor and must not resume on that frame's scheduler.
+    public static long PipeSleep(long delay, long success, long failure) =>
+        delay is >= 0 and <= 86_400_000
+            ? ScheduleMail(null, delay, success, false, false)
+            : ScheduleMail(null, 0, failure, false, false);
+
+    public static long PipeToSelf(Task task, long success, long failure)
+    {
+        var owner = TimerOwner();
+        lock (owner._gate)
+        {
+            if (owner._ended || owner._stopping) throw new InvalidOperationException("Actor is retiring");
+            owner._alarms ??= [];
+            if (owner._alarms.Count >= 64) throw new InvalidOperationException("E_ACTOR_PIPE: quota exhausted");
+            long id = checked(++owner._lastAlarm);
+            var pending = new Alarm(id, id, 0, success, false);
+            owner._alarms.Add(id, pending);
+            var weak = new WeakReference<SourceMailActorRef>(owner);
+            var flow = ExecutionContext.IsFlowSuppressed() ? default : ExecutionContext.SuppressFlow();
+            try
+            {
+                _ = task.ContinueWith(done =>
+                {
+                    _ = done.Exception;
+                    if (!weak.TryGetTarget(out var target)) return;
+                    lock (target._gate)
+                    {
+                        if (target._alarms?.GetValueOrDefault(id) != pending) return;
+                        target.InstallAlarm(new Alarm(id, id, 0, done.IsCompletedSuccessfully ? success : failure, false));
+                    }
+                }, CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
+            }
+            finally { flow.Dispose(); }
+            return id;
+        }
+    }
+
     public static bool CancelMailTimer(object key)
     {
         var owner = TimerOwner();
