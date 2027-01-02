@@ -799,7 +799,7 @@ public static partial class OresStructuredParser
             bool suspends = entry.Suspend || parksForOutput.Contains(entry);
             string call = $"{(suspends ? "await " : "")}{CallableCode(entry)}({(parksForOutput.Contains(entry) ? "null" : "")})";
             string run = usesProcessIo ? "RunProcessAsync" : "RunActorProgramAsync";
-            string options = !usesProcessIo ? "" : (usesOutboundHttp ? ", outboundHttp: true" : "") + (usesNetwork ? ", tcpNetwork: true" : "");
+            string options = usesProcessIo ? ProcessOptions : "";
             Line(1, $"public static async Task<long> RunAsync() => await SourceHttpEnvironment.{run}(async () =>");
             Line(1, "{");
             Line(2, $"var outcome = {call};");
