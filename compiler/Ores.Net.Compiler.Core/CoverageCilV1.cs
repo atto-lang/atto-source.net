@@ -41,8 +41,8 @@ public static class CoverageCilV1
     private static string Digest(ReadOnlySpan<byte> bytes) =>
         Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
 
-    private static string Map(string source, string unit, string compiler, byte[] assembly,
-        IReadOnlyList<CoverageSiteV1> sites)
+    internal static string Map(string source, string unit, string compiler, byte[] assembly,
+        IReadOnlyList<CoverageSiteV1> sites, string target = "cil-net10.0")
     {
         using var stream = new MemoryStream();
         using (var json = new Utf8JsonWriter(stream))
@@ -54,10 +54,10 @@ public static class CoverageCilV1
             json.WriteString("artifact_sha256", Digest(assembly));
             json.WriteString("compiler_sha256", compiler);
             json.WriteString("config_sha256", Digest(Encoding.UTF8.GetBytes(
-                "atto-coverage-config-v1;mode=full;backend=atto-source.net;target=cil-net10.0;" +
+                $"atto-coverage-config-v1;mode=full;backend=atto-source.net;target={target};" +
                 "site-keys=checked-ordinal-v1;counter-abi=Ores.Net.Runtime.CoverageCountersV1")));
             json.WriteString("backend", "atto-source.net");
-            json.WriteString("target", "cil-net10.0");
+            json.WriteString("target", target);
             json.WriteEndObject();
             json.WriteStartArray("sites");
             foreach (var site in sites)

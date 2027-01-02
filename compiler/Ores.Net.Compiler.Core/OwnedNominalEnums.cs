@@ -383,7 +383,7 @@ public static partial class OresStructuredParser
                 nested += Current.Text == "{" ? 1 : Current.Text == "}" ? -1 : 0;
         }
 
-        // `Msg.Stop`, `Msg.Stop()`, `Msg.Count(7)` or `Msg.Run { id: 7 }`, after the enum name.
+        // `Msg.Stop`, `Msg.Stop()`, `Msg.Count(7)`, `Msg.Run { id: 7 }` or `Msg.Run({ id: 7 })`, after the enum name.
         // A constant is a state initializer: its fields are literals.
         // A variant takes a field that has an owner, as `Some(...)` does.
         private Value EnumLiteral(EnumDeclaration declared, bool constant = false, bool returned = false)
@@ -408,6 +408,7 @@ public static partial class OresStructuredParser
             else if (fields.Count == 0) { if (Take("(")) Expect(")"); }
             else
             {
+                bool enclosed = Take("(");
                 Expect("{");
                 while (!Take("}"))
                 {
@@ -421,6 +422,7 @@ public static partial class OresStructuredParser
                     values.Add(EnumField(variant, at) + " = " + Field(at));
                     if (!Take(",") && Current.Text != "}") throw Error("SYNTAX", "enum fields are separated by commas");
                 }
+                if (enclosed) Expect(")");
             }
             if (supplied.Count != fields.Count) throw Error("TYPE", $"enum variant {name} field count");
             if (Current.Text == "with" && clauses.TryGetValue((currentScope, index), out int afterClause)) index = afterClause;
@@ -953,6 +955,8 @@ public static partial class OresStructuredParser
             NominalType? result = expectedExpression;
             int matched = index - 1;
             if (Take("<")) { result = ReadType(); Expect(">"); }
+            int declared = indexObserver?.Declares ?? -1;
+            bool binds = indexObserver?.Binds(matched, tokens[matched - 1].Text) == true;
             indexObserver?.MatchStart(matched, index);
             Value subject = Expression();
             indexObserver?.MatchSubject(index);
@@ -983,7 +987,7 @@ public static partial class OresStructuredParser
                 RequireType(value, result);
                 if (value.Type.Owned && value.Mode != Access.Owned) throw Error("OWNERSHIP", "a match arm must give a copy or a new value");
                 shape ??= value;
-                arms.Append(CultureInfo.InvariantCulture, $"{condition} ? {value.Code} : ");
+                arms.Append(CultureInfo.InvariantCulture, $"{Inserted("(")}{condition}{Inserted($") && {Count('s', answer)}")} ? {value.Code} : ");
                 LeaveScope();
                 Take(",");
                 var after = LiveBindings();
@@ -992,12 +996,13 @@ public static partial class OresStructuredParser
             }
             conditionalDepth--;
             indexObserver?.MatchEnd(index);
+            if (binds) indexObserver!.Bound(index, declared);
             Expect("end");
             RequireExhaustive(subject.Type, coverage);
             Restore(merged ?? before);
             if (shape!.Type.Void) throw Error("TYPE", "a match expression needs a value; use `do match` for effects");
             return new Value(result!, result!.Owned ? Access.Owned : Access.Value,
-                $"({subject.Code} is var {local} ? {arms}{UnreachedArm} : {UnreachedArm})", Writable: result.Owned && !result.Shared);
+                $"({(binds ? Inserted(Count('s', matched) + " && ") : "")}{subject.Code} is var {local} ? {arms}{UnreachedArm} : {UnreachedArm})", Writable: result.Owned && !result.Shared);
         }
 
         // `if a then x elif b then y else z fi` as a value.

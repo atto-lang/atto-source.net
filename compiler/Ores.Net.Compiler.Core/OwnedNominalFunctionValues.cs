@@ -449,6 +449,7 @@ public static partial class OresStructuredParser
                 else
                 {
                     indexObserver?.Statement(index);
+                    int given = index;
                     Value value = Expression(expected: result);
                     result ??= value.Type;
                     if (sendable && value.Type.Future && value.Type.Argument == result)
@@ -457,6 +458,7 @@ public static partial class OresStructuredParser
                         value = AwaitValue(value);
                     }
                     code = CheckArgument(value, result, result.Copy || result.Void ? ParameterMode.Value : ParameterMode.ImplicitTake).Code;
+                    code = Inserted($"{{ {Hit('s', given)}; {(result.Void ? "" : "return ")}") + code + Inserted("; }");
                 }
             }
             finally

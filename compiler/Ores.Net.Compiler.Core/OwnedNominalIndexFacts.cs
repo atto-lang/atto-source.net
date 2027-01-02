@@ -360,9 +360,10 @@ public static partial class OresStructuredParser
         }
 
         /// <summary>One record a line for everything that was read in the entry file.</summary>
-        internal string IndexRecords(string source, string unit, string root)
+        internal string IndexRecords(string source, string unit, string root) => IndexRecords(new IndexWriter(source, unit));
+
+        private string IndexRecords(IndexWriter writer)
         {
-            var writer = new IndexWriter(source, unit);
             foreach (IndexObserver.Body body in indexObserver!.Bodies.OrderBy(body => sourceByIdentity[((Method)body.Method).Unit].Tokens[body.At].Offset))
             {
                 var method = (Method)body.Method;
@@ -386,6 +387,10 @@ public static partial class OresStructuredParser
             private readonly int[] lines;
             private readonly string source;
             internal string Text => output.ToString();
+            /// <summary>What counts in each function, by the marker of its counter.</summary>
+            internal List<(string Marker, CoverageSiteV1 Site)> Counters { get; } = [];
+            /// <summary>The first declaration whose statements are not known.</summary>
+            internal string? Unread { get; private set; }
 
             internal IndexWriter(string source, string unit)
             {
@@ -426,6 +431,7 @@ public static partial class OresStructuredParser
                         if (tokens[open].Text == "{") depth++;
                         else if (tokens[open].Text == "}" && --depth == 0) { last = open - 1; break; }
                 string id = $"{name}/{parameters.Count}";
+                Unread ??= id;
                 Record(new JsonObject
                 {
                     ["kind"] = "function", ["id"] = id, ["qname"] = name, ["arity"] = parameters.Count, ["owner"] = owner, ["ret"] = result, ["suspends"] = suspends,
@@ -667,12 +673,15 @@ public static partial class OresStructuredParser
                 int Shown(IndexObserver.Site site)
                 {
                     if (site.Shown != site.At) return site.Shown;
+                    if (body.Given.TryGetValue(site.At, out int given)) return Name(site.At) == "stdio" ? site.At : Condition(site.At, given);
                     if (Name(site.At) == "do" && Name(site.At + 1) is "match" or "if" or "select") return site.At + 1;
                     int end = site.At;
                     while (end < body.End && Name(end) is not (";" or "}" or "")) end = Name(end) is "(" or "[" or "{" ? Close(end) + 1 : end + 1;
                     return Name(end) == ";" && Name(end - 1) == ")" && calls.Find(call => Close(call.OpenAt) == end - 1 && call.From == site.At) is { OpenAt: > 0 } member &&
                         Name(member.At) == "." && Name(site.At) != "stdio" ? member.At : site.At;
                 }
+                int GuardAt(IndexObserver.Guard guard) => guard.Form == "match" ? Match(guard.At)
+                    : guard.From == guard.To || guard.Form == "for-in" ? guard.At : Condition(guard.From, guard.To);
                 var sites = body.Sites.Values.OrderBy(site => site.Order).ThenBy(site => site.At).ToList();
                 (int line, int column) = Position(tokens[body.At].Offset);
                 int end = sites.Select(site => Position(tokens[site.At].Offset).Line).Append(line).Max();
@@ -703,7 +712,7 @@ public static partial class OresStructuredParser
                         ["kind"] = "guard", ["id"] = $"{id}/g{number}", ["fn"] = id,
                         ["parent"] = Innermost(guard.Body, number) is { } parent ? $"{id}/g{parent}" : null, ["form"] = guard.Form, ["arm"] = guard.Arm,
                     };
-                    At(record, guard.Form == "match" ? Match(guard.At) : guard.From == guard.To || guard.Form == "for-in" ? guard.At : Condition(guard.From, guard.To));
+                    At(record, GuardAt(guard));
                     record["text"] = guard.From == guard.To ? "else" : source[tokens[guard.From].Offset..(tokens[guard.To - 1].Offset + tokens[guard.To - 1].Text.Length)];
                     record["reads"] = List(Names(guard.From, guard.To));
                     record["negates"] = List(guard.Negates.Select(one => $"{id}/g{numbers[one]}"));
@@ -789,6 +798,26 @@ public static partial class OresStructuredParser
                     At(record, Shown(sites[number]));
                     record["guard"] = Guard(sites[number].At);
                     Record(record);
+                }
+
+                // The counters. A block comes after what is in it, and a missing else after every arm.
+                void Counter(char kind, int token, string key, string what, int at)
+                {
+                    (int shownLine, int shownColumn) = Position(tokens[at].Offset);
+                    Counters.Add((Marker(kind, token), new CoverageSiteV1(id + key, what, id, shownLine, shownColumn)));
+                }
+                Counter('f', body.Start, "", "function", body.At);
+                int events = 1, statements = 0;
+                foreach (var (_, _, count) in sites.Select(site => (site.Order, Tie: 0, Count: (Action)(() => Counter('s', site.At, $"/site/{statements++}",
+                        Name(Shown(site)) is "throw" or "throw!" or "raise" or "raise!" ? "error" : "region", Shown(site)))))
+                    .Concat(guards.Where(guard => guard.Form is "if" or "elif" or "else").Select(guard => (guard.End, 1,
+                        (Action)(() => Counter('a', guard.Body, $"/g{numbers[guard.Body]}", "branch", GuardAt(guard))))))
+                    .Concat(body.Events.Select(one => (one.Value.Order, 2, (Action)(() => Counter(one.Key.Kind, one.Key.Token, $"/coverage/{events}",
+                        one.Key.Kind switch { 'e' => "branch", 'c' => "error", _ => "cleanup" }, one.Value.At)))))
+                    .OrderBy(one => one.Item1).ThenBy(one => one.Item2))
+                {
+                    count();
+                    events++;
                 }
             }
 

@@ -35,15 +35,34 @@ public static class EventSourcedActorEmitter
     /// </summary>
     public static string EmitHostCSharp(EventSourcedActor actor) => Emit(actor, forHost: true);
 
+    /// <summary>
+    /// The same functions inside the C# of a whole Atto program, as the class <paramref name="name"/>
+    /// whose <c>Program</c> is for the runtime. The file imports the runtime and System.Runtime.InteropServices.
+    /// </summary>
+    internal static string EmitProgramPart(EventSourcedActor actor, string name) => $$"""
+        #pragma warning disable CS0162, CS0168, CS0219, CS1718 // All of these are legal in AttoLang.
+        #nullable disable
+        internal static unsafe class {{name}}
+        {
+            internal static readonly EventSourcedProgramV1 Program = new(
+                ({{Literal(actor.Namespace)}}, {{Literal(actor.StoredType)}}, {{Literal(actor.Types[actor.State].Text)}}, {{Literal(actor.Types[actor.Command].Text)}}, {{Literal(actor.Types[actor.Event].Text)}}, null),
+                [{{Rules(actor)}}],
+                ((nint)(delegate* unmanaged<Cell*, int>)&Initial,
+                    (nint)(delegate* unmanaged<Cell*, Cell*, Cell*, long*, int>)&Decide,
+                    (nint)(delegate* unmanaged<Cell*, Cell*, Cell*, int>)&ApplyEvent, 0));
+        {{Members(actor, forHost: true)}}
+        }
+        #nullable enable
+        #pragma warning restore CS0162, CS0168, CS0219, CS1718
+
+        """.Replace("\r\n", "\n", StringComparison.Ordinal);
+
+    private static string Rules(EventSourcedActor actor) =>
+        string.Join(", ", ReplayRules(actor).Select(octet => octet.ToString(CultureInfo.InvariantCulture)));
+
     private static string Emit(EventSourcedActor actor, bool forHost)
     {
         ArgumentNullException.ThrowIfNull(actor);
-        var body = new StringBuilder();
-        new Method(actor, body, actor.State, forHost).Initial();
-        Define("decide", "Decide", "Cell* state, Cell* command, Cell* to, long* count", actor.Command, actor.Event, actor.Decide);
-        Define("apply_event", "ApplyEvent", "Cell* state, Cell* change, Cell* to", actor.Event, actor.State, actor.ApplyEvent);
-        if (actor.Effect is { } effect)
-            Define("effects", "Effects", "Cell* state, Cell* change, Cell* to, long* count", actor.Event, effect, actor.Effects!);
         return $$"""
             // Generated from a checked .atto actor by oresnet. Do not edit.
             #pragma warning disable CS0162, CS0168, CS0219, CS1718 // All of these are legal in AttoLang.
@@ -51,6 +70,22 @@ public static class EventSourcedActorEmitter
             using System.Runtime.InteropServices;
             {{(forHost ? HostClass(actor) : $"public static unsafe class EventSourced_{actor.Name}")}}
             {
+            {{Members(actor, forHost)}}
+            }
+
+            """.Replace("\r\n", "\n", StringComparison.Ordinal);
+    }
+
+    /// <summary>The actor's functions and what they use.</summary>
+    private static string Members(EventSourcedActor actor, bool forHost)
+    {
+        var body = new StringBuilder();
+        new Method(actor, body, actor.State, forHost).Initial();
+        Define("decide", "Decide", "Cell* state, Cell* command, Cell* to, long* count", actor.Command, actor.Event, actor.Decide);
+        Define("apply_event", "ApplyEvent", "Cell* state, Cell* change, Cell* to", actor.Event, actor.State, actor.ApplyEvent);
+        if (actor.Effect is { } effect)
+            Define("effects", "Effects", "Cell* state, Cell* change, Cell* to, long* count", actor.Event, effect, actor.Effects!);
+        return $$"""
                 public struct Cell
                 {
                     public long Number;
@@ -95,8 +130,6 @@ public static class EventSourcedActorEmitter
                     fixed (byte* text = zeroEnded) cell.Text = text;
                     return cell;
                 }
-            }
-
             """.Replace("\r\n", "\n", StringComparison.Ordinal);
 
         void Define(string symbol, string name, string parameters, int second, int result, IReadOnlyList<Stmt> stmts) =>
@@ -108,7 +141,7 @@ public static class EventSourcedActorEmitter
         string name = "EventSourced_" + actor.Name, functions = "EventSourcedFunctions_" + actor.Name;
         string Text(int type) => Literal(actor.Types[type].Text);
         string Converts(int type, string role) => $"new({Text(type)}, Write{role}, Read{role})";
-        var rules = string.Join(", ", ReplayRules(actor).Select(octet => octet.ToString(CultureInfo.InvariantCulture)));
+        var rules = Rules(actor);
         var (effect, effects) = actor.Effect is { } type
             ? (Converts(type, "Effect"), $"(nint)(delegate* unmanaged<{functions}.Cell*, {functions}.Cell*, {functions}.Cell*, long*, int>)&{functions}.Effects") : ("null", "0");
         // This class is unsafe only for the addresses here.
@@ -143,7 +176,7 @@ public static class EventSourcedActorEmitter
             actor.Namespace, actor.StoredType, actor.Types[actor.State].Text, actor.Types[actor.Command].Text,
             actor.Types[actor.Event].Text, actor.Effect is { } effect ? actor.Types[effect].Text : null,
         ];
-        var rules = string.Join(", ", ReplayRules(actor).Select(octet => octet.ToString(CultureInfo.InvariantCulture)));
+        var rules = Rules(actor);
         // Names are ASCII letters, digits and underscores, so only line ends need an escape.
         var strings = string.Join(",\n    ", texts.Select(text => text is null ? "0" : $"\"{text.Replace("\n", "\\n", StringComparison.Ordinal)}\""));
         var effects = actor.Effect is null ? "0" : "atto_event_sourced_effects";

@@ -20,6 +20,7 @@ public static partial class OresStructuredParser
             /// <summary>The number of scopes where a last expression is the value.</summary>
             internal int Depth { get; set; } = -1;
             internal bool Gave { get; set; }
+            internal int Start { get; init; }
         }
         private TryValue? tryValue;
 
@@ -79,7 +80,7 @@ public static partial class OresStructuredParser
             if (conditionalDepth != 0 || evaluatedEffects != hoistedEffects || ReadsBefore(start))
                 throw TryError("bind the value of this try to a local first");
             TryValue? outer = tryValue;
-            var value = new TryValue(expectedExpression, "__try_" + nextBinding++, returned);
+            var value = new TryValue(expectedExpression, "__try_" + nextBinding++, returned) { Start = start };
             var statement = (conditionalDepth, statementIndentation, statementStart);
             int floor = loopBreakFloor, at = output.Length, indentation = statementIndentation;
             loopBreakFloor = loops.Count;
@@ -101,8 +102,10 @@ public static partial class OresStructuredParser
         private void GiveTryValue(TryValue given, int indentation)
         {
             // `return p` gives up what the local owns, wherever the value goes.
+            int start = index;
             if (Take("return") || given.Returned) returnedAt = index;
             Value value = Expression(expected: given.Type);
+            if (tokens[start].Text is not ("return" or "match" or "if" or "ifnot" or "unless" or "try")) indexObserver?.Given(start, index);
             Take(";");
             RequireRetainableValue(value);
             if (value.Type.Void) throw Error("TYPE", "a body of a try value gives void; write 'do try … end' for the statement");
