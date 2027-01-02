@@ -695,7 +695,9 @@ public sealed class SourceHttpEnvironment
         bool conversation = false)
     {
         SourceHttpEnvironment environment = CurrentProcess();
-        ActorRuntime.ActorWorkersSupervisor? workers = environment.SelectWorkers(supervised, mailboxCapacity, stage: false);
+        // A general actor may start one from its own running turn.
+        SourceMailActorRef? parent = SourceMailActorRef.Current;
+        ActorRuntime.ActorWorkersSupervisor? workers = environment.SelectWorkers(supervised, mailboxCapacity, stage: false, parent);
         SourceLocalActorRef actor;
         try
         {
@@ -704,7 +706,7 @@ public sealed class SourceHttpEnvironment
                 SourceLocalActorBehavior behavior = environment.InProcessContext(() => factory(context));
                 return new SourceLocalActorBehavior(mail => environment.InProcessContext(() => { behavior.RunReceive(mail); return true; }),
                     behavior.TearDown is null ? null : teardown => environment.InProcessContext(() => { behavior.TearDown(teardown); return true; }));
-            }, workers, mailboxCapacity, conversation);
+            }, workers, mailboxCapacity, conversation, nested: parent is not null);
         }
         catch (InvalidOperationException failure) when (failure.Message.StartsWith("E_SPAWN_", StringComparison.Ordinal) ||
             failure.Message.StartsWith("E_SUPERVISOR_", StringComparison.Ordinal))

@@ -18,6 +18,10 @@ internal static class GeneralActorMigrationBlockTests
           pub let int id; pub let String name;
           pub constructor(int id) { self.id = id; self.name = ""; }
         end
+        define class Spot as
+          pub let int x; pub let String name;
+          constructor(int x) { self.x = x; self.name = ""; }
+        end
         define actor Sink as
           receive(ActorMail<int> mail): void { return; }
         end
@@ -150,6 +154,13 @@ internal static class GeneralActorMigrationBlockTests
         Accepted("let int total = 0;", """
             upgrade from (Option<int> held) as |old, s| -> { s.total = match old.held over on Some(v) -> v, on None -> 0 end; }
             """);
+
+        // An object is carried as it is, gets another name, and is read field by field.
+        const string At = "let Spot at = new Spot(1); let int total = 0;";
+        Writes(Accepted(At, "upgrade from (int count, Spot at) as |old, s| -> { s.total = old.count; }"), "built[0] = values[1];");
+        Accepted(At, "upgrade from (Spot place) as |old, s| -> { s.at = old.place; }");
+        Accepted("let int total = 0;", "upgrade from (Spot at) as |old, s| -> { s.total = old.at.x + old.at.x; }");
+        Refused("let int total = 0;", "upgrade from (Spot at) as |old, s| -> { s.total = 1; }", "E_UPGRADE_FIELD_UNDISPOSED");
 
         // No literal names an actor, and only a general actor has a number to store.
         Refused("let Link link = Link.To { sink: 1, tries: 1 };", "", "NET_NOMINAL_INIT");

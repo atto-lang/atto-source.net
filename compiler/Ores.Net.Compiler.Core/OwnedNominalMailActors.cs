@@ -257,28 +257,31 @@ public static partial class OresStructuredParser
         {
             bool mutable = Take("let");
             if (!mutable) Expect("val");
+            int typeAt = index;
             NominalType type = ReadType();
-            bool array = StateArrayType(type);
+            int typeEnd = index;
+            bool array = StateArrayType(type), kept = ClassName(type);
             if (!array && (type.Array || type.Inverted))
                 throw Error("STATE", "an array in actor state holds int, double, bool, String or a plain enum, or is an InvertedArray of such fields");
-            if (!array && !MailStateType(type))
-                throw Error("STATE", "actor state supports int, double, bool, String, enum, ActorRef, an Option of these, ActorTargets, Array and InvertedArray fields in this version");
+            if (!array && !kept && !MailStateType(type)) throw Error("STATE", StateTypes);
             if (type.Targets && mutable) throw Error("STATE", "an ActorTargets field is val");
             string field = Name();
             string initial;
             if (Take("=") || Take(":"))
             {
                 if (type.ActorReference || type.Targets) throw Error("STATE", "actor reference state is assigned in init or on_start");
-                initial = FieldDefault(type);
+                initial = kept ? StateObjectDefault(typeAt, typeEnd) : FieldDefault(type);
             }
             else initial = "default!";
             Expect(";");
             if (state.Fields.Any(existing => existing.Name == field)) throw Error("DUPLICATE", "state field " + field);
-            state.Fields.Add(new Field(field, type, true, mutable, array && mutable, initial));
+            state.Fields.Add(new Field(field, type, true, mutable, (array || kept) && mutable, initial));
             storesOptions |= type.Option;
             if (type.Inverted) stateStores.Add(type.Argument!.Name);
             else stateArrays |= array;
         }
+
+        private const string StateTypes = "actor state supports int, double, bool, String, enum, ActorRef, an Option of these, objects with such fields, ActorTargets, Array and InvertedArray fields in this version";
 
         private bool IsMailActorReference(NominalType type) =>
             type.ActorReference && mailActorKeys.Contains(type.Name["ActorRef:".Length..]);
@@ -425,11 +428,12 @@ public static partial class OresStructuredParser
                 }
                 if (actor.Durable && actor.State is null)
                     throw Error("ACTOR", "a durable actor needs a state block: state { let int count = 0; }");
-                if (actor.Durable && actor.State!.Fields.FirstOrDefault(field => field.Type.ActorReference || field.Type.Targets) is { } live)
+                if (actor.Durable && actor.State!.Fields.FirstOrDefault(field => HoldsActor(field.Type)) is { } live)
                     throw Error("STATE", "E_NON_PERSISTABLE_STATE: an ActorRef cannot be stored, because the actor it names may be gone: " + live.Name);
                 if (actor.State is { } state)
                 {
                     if (!classes.TryAdd(state.Name, state)) throw Error("DUPLICATE", "actor state " + state.Name);
+                    RequireStateObjects(state.Fields);
                     localActors[actor.Key] = actor = actor with { InitAssigned = AssignedFields(actor.Init, state) };
                     foreach (Field field in state.Fields.Where(field => field.Default == "default!" && !actor.InitAssigned!.Contains(field.Name)))
                         if (actor.Start is null || !AssignedFields(actor.Start, state).Contains(field.Name))
@@ -637,7 +641,7 @@ public static partial class OresStructuredParser
             Line(1, $"internal {type}(SourceLocalActorContext context) : base(context, {state.Fields.Count})");
             Line(1, "{");
             foreach (Field field in state.Fields.Where(field => field.Default != "default!"))
-                Line(2, $"{FieldIdentifier(field.Name)} = {field.Default};");
+                Line(2, $"{(ClassName(field.Type) ? "if (!Restarted) " : "")}{FieldIdentifier(field.Name)} = {field.Default};");
             Line(2, "EndConstruction();");
             Line(1, "}");
             string text = string.Join(" or ", state.Fields.Select((field, at) => (field, at))
@@ -659,6 +663,7 @@ public static partial class OresStructuredParser
                     Line(1, $"internal {TypeCode(fieldType)} {FieldIdentifier(state.Fields[at].Name)} {{ get => ({TypeCode(fieldType)})ReadArray({at}); set => WriteArray({at}, value); }}");
                     continue;
                 }
+                if (ClassName(fieldType)) { EmitStateObject(state.Fields[at], at); continue; }
                 if (fieldType.Option)
                 {
                     Line(1, $"internal {TypeCode(fieldType)} {FieldIdentifier(state.Fields[at].Name)} {{ get => {DecodeOption(fieldType, $"ReadText({at})")}; set => WriteText({at}, {EncodeOption(fieldType, "value")}); }}");
@@ -673,10 +678,11 @@ public static partial class OresStructuredParser
                 Line(1, $"internal {TypeCode(fieldType)} {FieldIdentifier(state.Fields[at].Name)} {{ get => Read{kind}({at}); set => Write{kind}({at}, value); }}");
             }
             EmitStateArrayCopies(state);
+            EmitStateObjectsClose(state);
             Line(0, "}");
         }
 
-        private bool StoredAsText(NominalType type) => type == Text || type.Targets || type.Option || type.Enum && !EnumOf(type).Plain;
+        private bool StoredAsText(NominalType type) => type == Text || type.Targets || type.Option || ClassName(type) || type.Enum && !EnumOf(type).Plain;
 
         private static string FactoryIdentifier(string key) => "Factory_" + key;
         private static string ReserveIdentifier(string key) => "Reserve_" + key;

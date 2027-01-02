@@ -51,7 +51,7 @@ public static partial class OresStructuredParser
             do
             {
                 NominalType type = ReadType();
-                if (!MailStateType(type) && !StateArrayType(type)) throw Error("STATE", title + ": this type cannot be actor state");
+                if (!MailStateType(type) && !StateArrayType(type) && !ClassName(type)) throw Error("STATE", title + ": this type cannot be actor state");
                 storesOptions |= type.Option;
                 string field = Name();
                 if (header.Any(known => known.Name == field)) throw Error("DUPLICATE", $"{title}: duplicate field '{field}'");
@@ -85,6 +85,7 @@ public static partial class OresStructuredParser
             {
                 MailMigration block = blocks[at];
                 SwitchScope(sourceByIdentity[block.Unit], block.Start);
+                RequireStateObjects(block.Header);
                 if (SameFields(block.Header, own))
                     throw Error("MIGRATION", block.Title + ": these are the actor's own fields, so there is nothing to migrate");
                 if (blocks.Take(at).Any(known => known.Reverse == block.Reverse && SameFields(known.Header, block.Header)))
@@ -118,7 +119,7 @@ public static partial class OresStructuredParser
                 if (StateArrayType(field.Type)) continue; // a block only carries it whole, as its stored values
                 string number = $"(long)values[{at}]!", text = $"(string)values[{at}]!";
                 string read = field.Type == Int ? number : field.Type == Double ? DoubleOfBits(number) : field.Type == Bool ? number + " != 0" : field.Type == Text ? text :
-                    field.Type.Option ? DecodeOption(field.Type, text) : field.Type.Targets ? text : field.Type.ActorReference ? $"SourceMailActorRef.OfId({number})" :
+                    field.Type.Option ? DecodeOption(field.Type, text) : ClassName(field.Type) ? $"{TypeCode(field.Type)}.Decode({text})" : field.Type.Targets ? text : field.Type.ActorReference ? $"SourceMailActorRef.OfId({number})" :
                     EnumOf(field.Type).Plain ? $"new({number})" : $"{TypeCode(field.Type)}.Decode({text})";
                 Line(1, $"internal {(field.Type.Targets ? "string" : TypeCode(field.Type))} {FieldIdentifier(field.Name)} => {read};");
             }
@@ -129,7 +130,7 @@ public static partial class OresStructuredParser
         private string EncodeOption(NominalType type, string code) => $"GuestStateCells.Encode<{TypeCode(type)}>({code}, {CellWriter(type)})";
 
         private string StoredCode(NominalType type, string code) => type == Int || type == Text ? code : type == Double ? DoubleBits(code) : type == Bool ? $"({code} ? 1L : 0L)" :
-            type.Option ? EncodeOption(type, code) : type.ActorReference ? code + ".Id" : EnumOf(type).Plain ? code + ".Tag" : code + ".Encode()";
+            type.Option ? EncodeOption(type, code) : ClassName(type) ? code + ".Encode()" : type.ActorReference ? code + ".Id" : EnumOf(type).Plain ? code + ".Tag" : code + ".Encode()";
 
         // A start hook or a method it calls may replace a field's literal, or give an
         // array elements. An upgrade runs neither, so the field does not start from that.
@@ -323,10 +324,10 @@ public static partial class OresStructuredParser
                     if (word == block.From || word == block.To) throw Error("NAME", "a pattern cannot rename a migration binder");
                 }
                 else if (word == block.From && next == "." && tokens[at + 2].Text is { } field &&
-                    tokens[at + 3].Text is not ("." or "(" or "["))
+                    LastMember(at + 2) is var member && tokens[member + 1].Text is not ("(" or "["))
                 {
                     reads.Add(field);
-                    at += 2;
+                    at = member;
                 }
                 else if (word == "Integer" && next == "." && tokens[at + 3].Text == "(" && !currentScope.Imports.ContainsKey(word)) at += 2;
                 else if (word == "Some" && next == "(") { }
@@ -339,6 +340,12 @@ public static partial class OresStructuredParser
             }
             return reads;
 
+            // `old.at.x` reads a field of an object in the old state.
+            int LastMember(int at)
+            {
+                while (tokens[at + 1].Text == "." && tokens[at + 2].Text.Length != 0) at += 2;
+                return at;
+            }
             void Deny(int at)
             {
                 index = at;
