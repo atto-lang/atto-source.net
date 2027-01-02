@@ -140,6 +140,7 @@ public static partial class OresStructuredParser
                     .Select(import => import.Import.Binding), plainNames: false);
                 all = QualifyImportedTypes(all, header, unit.Imports);
                 WriteBracedModulesWithEnd(all, header);
+                GroupFunctionMethods(all);
                 var modules = new List<(string Name, int Start, int End)>();
                 int at = header;
                 while (unit.Entry && ModuleEnd(all, at, out string name) is int end)
@@ -1455,7 +1456,11 @@ public static partial class OresStructuredParser
                     if (!owner.Methods.TryGetValue(required.Name, out List<Method>? candidates) ||
                         !candidates.Any(candidate => candidate.Public && !candidate.Static && candidate.FieldLoan is null &&
                             Conforms(candidate, required)))
-                        throw Error("TYPE", KeptButLent(candidates, required) is { } kept
+                        throw Error("TYPE", DiffersInWaiting(candidates, required)
+                            ? required.Suspend
+                                ? $"E_INTERFACE: {owner.Name}.{required.Name} never waits, but the interface declares it with susp; declare the method with susp too"
+                                : $"E_INTERFACE: {owner.Name}.{required.Name} waits, but the interface does not declare it with susp"
+                            : KeptButLent(candidates, required) is { } kept
                             ? $"{owner.Name}.{required.Name} keeps parameter {kept}, but the interface lets a caller lend it; declare it rebind in the interface"
                             : "missing conforming interface method " + required.Name);
                 }
@@ -1860,6 +1865,7 @@ public static partial class OresStructuredParser
             if (mailActorKeys.Count != 0) EmitMailActorCoreTypes();
             EmitEnums();
             EmitTargetCoreTypes();
+            if (sourceScopes.Any(scope => scope.Unit.Identity == "@atto.std/env.atto")) EmitEnvironmentCoreTypes();
             if (sourceScopes.Any(scope => scope.Tokens.Any(token => token.Text == "trap!"))) EmitTrapCoreTypes();
         }
 
@@ -1876,7 +1882,8 @@ public static partial class OresStructuredParser
                 {
                     string arguments = string.Join(", ", member.Parameters.Select(parameter =>
                         $"{TypeCode(parameter.Type)} {BindingIdentifier(parameter.Name)}"));
-                    Line(1, $"{TypeCode(member.Result)} {CallableCode(member)}({arguments});");
+                    string result = !member.Suspend ? TypeCode(member.Result) : member.Result.Void ? "Task" : $"Task<{TypeCode(member.Result)}>";
+                    Line(1, $"{result} {CallableCode(member)}({arguments});");
                 }
                 Line(0, "}");
                 return;
@@ -2280,6 +2287,13 @@ public static partial class OresStructuredParser
                 if (++emittedStatements > 32768) throw Error("LIMIT", "statement budget");
                 EndUnusedReturnedReadLoans();
                 conditionalDepth = 0; hoistedEffects = evaluatedEffects; statementIndentation = indentation; statementStart = index;
+                if (tryValue is { } given && given.Depth == scopes.Count && AtTryResult(terminators))
+                {
+                    GiveTryValue(given, indentation);
+                    continue;
+                }
+                // `do readch ch;` waits and drops the message, and `do writech ch, v;` waits.
+                if (Current.Text == "do" && tokens[index + 1].Text is "readch" or "writech") index++;
                 if (method!.ActorKey is not null && actorTerminalAwait && Current.Text is not ("return" or "self"))
                     throw Error("ACTOR", "instructions after a response suspension require a separate logical frame");
                 if (method.ActorKey is not null && lambdas.Count == 0 && Current.Text == "self" &&
@@ -2316,6 +2330,8 @@ public static partial class OresStructuredParser
                         returns = true;
                         continue;
                     }
+                    if (tryValue is not null && !inFinally)
+                        throw TryError("'return' may only stand at the end of a try value; write 'do try … end' to leave the function");
                     if (inFinally) throw Error("FINALLY", "E_CLEANUP_CONTROL: a cleanup cannot return: the function may already be returning a value or failing");
                     if (method!.Constructor) RequireCompleteConstructor();
                     RequireLocalActorInitialization();
@@ -2372,6 +2388,13 @@ public static partial class OresStructuredParser
                         localActorInitConditionalDepth++;
                         try { returns = IfStatement(indentation, negated, prefixDo: true); }
                         finally { localActorInitConditionalDepth--; }
+                        continue;
+                    }
+                    if (Take("try"))
+                    {
+                        RequireTryBody();
+                        returns = TryStatementAsPart(indentation);
+                        Take(";");
                         continue;
                     }
                     Expect("match");
@@ -2508,7 +2531,9 @@ public static partial class OresStructuredParser
                 }
                 else if (Take("break"))
                 {
-                    if (loops.Count <= loopBreakFloor) throw Error("FLOW", "break requires a local loop");
+                    if (loops.Count <= loopBreakFloor)
+                        throw tryValue is null ? Error("FLOW", "break requires a local loop")
+                            : TryError("break and continue cannot leave a try value; write 'do try … end'");
                     RequireUsedInLoop(loops[^1]);
                     RecordLoopBreak(loops[^1]);
                     borrowObserver?.LoopExit(scopes, Current.Offset, breaks: true);
@@ -2518,7 +2543,9 @@ public static partial class OresStructuredParser
                 }
                 else if (Take("continue"))
                 {
-                    if (loops.Count <= loopBreakFloor) throw Error("FLOW", "continue requires a local loop");
+                    if (loops.Count <= loopBreakFloor)
+                        throw tryValue is null ? Error("FLOW", "continue requires a local loop")
+                            : TryError("break and continue cannot leave a try value; write 'do try … end'");
                     RequireUsedInLoop(loops[^1]);
                     RequireLoopOwnersPreserved(loops[^1]);
                     borrowObserver?.LoopExit(scopes, Current.Offset, breaks: false);
@@ -2554,14 +2581,13 @@ public static partial class OresStructuredParser
                     Expect(";");
                     Line(indentation, actor.Code + ".Stop();");
                 }
-                else if (Take("try"))
+                else if (AtTryBlock)
                 {
-                    localActorInitConditionalDepth++;
-                    nonRetiringFlowDepth++;
-                    var initialized = new HashSet<string>(localActorInitialized, StringComparer.Ordinal);
-                    try { returns = TryStatement(indentation); }
-                    finally { localActorInitConditionalDepth--; nonRetiringFlowDepth--; }
-                    if (InMailActor) SetInitialized(initialized);
+                    // Without `do` or braces this is the older spelling of the statement.
+                    Expect("try");
+                    bool keywords = Current.Text != "{";
+                    returns = TryStatementAsPart(indentation);
+                    if (keywords) Take(";");
                 }
                 else if (Take("panic") || Take("panic!"))
                 {
@@ -2630,6 +2656,8 @@ public static partial class OresStructuredParser
                     Value call = Expression();
                     Expect(";");
                     if (call.Type == DeliveryReportType) throw Error("UNUSED", "a DeliveryReport must be read");
+                    if (call.Type.Name == "TryWriteResult")
+                        throw Error("UNUSED", "E_UNUSED: an attempt gives what came of it; use it, as in 'do match try writech ch, v over'");
                     if (MustUse(call.Type) is { } unused) throw Unused(unused);
                     // An error that nobody looks at is a bug (atto-spec pipeline-effect-proof-v1,
                     // "Static must-handle policy"). The answer to a send or a reply may go unused.
@@ -2647,6 +2675,18 @@ public static partial class OresStructuredParser
         {
             initializedFields.Clear();
             initializedFields.UnionWith(fields);
+        }
+
+        private bool TryStatementAsPart(int indentation, TryValue? value = null)
+        {
+            localActorInitConditionalDepth++;
+            nonRetiringFlowDepth++;
+            var initialized = new HashSet<string>(localActorInitialized, StringComparer.Ordinal);
+            bool returns;
+            try { returns = TryStatement(indentation, value); }
+            finally { localActorInitConditionalDepth--; nonRetiringFlowDepth--; }
+            if (InMailActor) SetInitialized(initialized);
+            return returns;
         }
 
         private bool AtNegatedIf() => Current.Text is "ifnot" or "unless" &&
@@ -2697,7 +2737,7 @@ public static partial class OresStructuredParser
                 if (braced) Expect("{");
                 // `else do if` starts a nested statement; any other `else do` is one marker.
                 else if (suffixDo && Current.Text == "do" && tokens[index + 1].Text is
-                    not ("if" or "ifnot" or "unless" or "match" or "task")) index++;
+                    not ("if" or "ifnot" or "unless" or "match" or "task" or "try" or "readch" or "writech")) index++;
                 Line(indentation, "else");
                 Line(indentation, "{");
                 scopes.Add(new Dictionary<string, Binding>(StringComparer.Ordinal));
@@ -3152,8 +3192,9 @@ public static partial class OresStructuredParser
                 borrowObserver?.Unavailable("trapped result requires checked success and exception edges");
                 return ReadTrapExpression(keepOption: Take("?"));
             }
-            if (Take("try"))
+            if (Current.Text == "try" && !AtTryBlock)
             {
+                Expect("try");
                 if (Take("writech")) return ReadImmediateChannelWrite();
                 Expect("readch");
                 if (Current.Text != "stdio") return ReadImmediateChannelRead();
@@ -3372,6 +3413,7 @@ public static partial class OresStructuredParser
                 return TaggedConstructor(returned);
             if (Take("spawn")) return ReadLocalSpawn(awaitOperand);
             if (Take("match")) return ReadMatchExpression(returned);
+            if (Take("try")) return ReadTryValue(index - 1, returned);
             if (AtLambda(tokens, index)) return ReadLambda();
             if (Take("if")) return ReadConditionalValue(returned: returned);
             if (Current.Text is "ifnot" or "unless" && tokens[index + 1].Text is not ("." or "," or ")" or ";"))
@@ -3730,9 +3772,14 @@ public static partial class OresStructuredParser
 
         private Value Postfix(Value receiver)
         {
-            while (Current.Text is "." or "[" || Current.Text == "(" && receiver.Type.Callable)
+            while (Current.Text is "." or "[" || Current.Text == "(" && receiver.Type.Callable || AtFunctionMethod(tokens, index))
             {
                 receiver = WaitForCall(receiver);
+                if (Take("::"))
+                {
+                    receiver = SharedMember(receiver, Name());
+                    continue;
+                }
                 if (Current.Text == "(")
                 {
                     receiver = CallFunctionValue(receiver);
@@ -3877,6 +3924,9 @@ public static partial class OresStructuredParser
                     Method? target = overloads.Find(candidate => !candidate.Static && candidate.Parameters.Count == arity);
                     if (target is null) throw Error("CALL", "no matching method arity for " + member);
                     if (!target.Public && !sameOwner) throw Error("VISIBILITY", "private method " + member);
+                    // A loan that changes an object cannot cross a wait (atto-spec decisions/2026-12-22-suspension.md).
+                    if (owner.Interface && target is { Suspend: true, MutableReceiver: true })
+                        throw Error("BORROW", $"E_LOAN_SUSPEND: interface method {member} waits and changes its object, and that loan cannot cross a wait");
                     if (target.MutableReceiver) EnsureWritable(receiver);
                     else EnsureReadable(receiver);
                     if (owner.RowOf is not null) RequireRowReceiver(target);
@@ -3971,6 +4021,8 @@ public static partial class OresStructuredParser
                     Expect("("); Expect(")");
                     return new Value(new NominalType("Option", receiver.Type.Argument), Access.Owned,
                         receiver.Code + ".Pop()", Writable: true);
+                case "map" or "filter" or "reduce" when receiver.Type.Name == "Array":
+                    return SharedMember(receiver, member);
                 default:
                     throw Error("ARRAY", $"unsupported checked {receiver.Type.Name} operation {member}");
             }
@@ -4034,6 +4086,15 @@ public static partial class OresStructuredParser
                 if (receiver.Binding is null && MustUse(receiver.Type) is { } unused) throw Unused(unused);
                 EnsureReadable(receiver);
                 return new Value(Bool, Access.Value, receiver.Code + "." + query + "()");
+            }
+            // Copyable values are read where they are, so the variable can be used again.
+            if (CopyableSum(receiver.Type) && receiver.Mode != Access.Owned &&
+                (member == "unwrap" || member == "unwrap_err" && receiver.Type.Result))
+            {
+                EnsureReadable(receiver);
+                return member == "unwrap"
+                    ? new Value(receiver.Type.Argument!, Access.Value, receiver.Code + ".Peek()")
+                    : new Value(receiver.Type.Error!, Access.Value, receiver.Code + ".PeekErr()");
             }
             if (member == "unwrap_err" && receiver.Type.Result)
             {

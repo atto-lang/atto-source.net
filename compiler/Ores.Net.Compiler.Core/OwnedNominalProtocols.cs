@@ -400,19 +400,14 @@ public static partial class OresStructuredParser
         // The code after the catch sees what is outside.
         private readonly List<(int Scope, HashSet<Binding> Replaced)> tryScopes = [];
 
-        private bool CatchesErrors(int body)
+        private bool CatchesErrors(int body, bool braced)
         {
-            int After(int at)
+            int After(int at) => EndOfCode(at, statement: false) + (braced ? 1 : 0);
+            for (int at = After(body); tokens[at].Text == "catch" && (!braced || AtBracedHandler(at));)
             {
-                for (int nested = 1; nested != 0 && tokens[at].Text.Length != 0; at++)
-                    nested += tokens[at].Text switch { "{" => 1, "}" => -1, _ => 0 };
-                return at;
-            }
-            for (int at = After(body); tokens[at].Text == "catch";)
-            {
-                if (tokens[++at].Text != "(" || tokens[at + 2].Text == ")" || tokens[at + 1].Text == "Error") return true;
-                while (tokens[at].Text is not ("{" or "")) at++;
-                at = After(at + 1);
+                if (tokens[++at].Text != "(" || tokens[at + 1].Text is ")" or "Error" || tokens[at + 2].Text == ")") return true;
+                while (tokens[at].Text is not (")" or "")) at++;
+                at = After(at + (braced ? 2 : 1));
             }
             return false;
         }

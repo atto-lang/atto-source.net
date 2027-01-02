@@ -1,0 +1,11 @@
+// `env` is an ordinary name in a program, here of a parameter and a variable.
+define class Settings as
+  pub let int n;
+  pub constructor(int n) { self.n = n; }
+  pub mtd get(int more): int { return self.n + more; }
+end
+fnc read(Settings env): int { return env.get(1); }
+pub fnc main(): int {
+  val env = new Settings(20);
+  return read(env) + env.get(1);
+}

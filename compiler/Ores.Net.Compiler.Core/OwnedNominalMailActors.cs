@@ -443,6 +443,7 @@ public static partial class OresStructuredParser
                 SwitchScope(sourceByIdentity[actor.Unit], actor.Receive.BodyStart);
                 foreach (NominalType message in actor.Contracts.Keys)
                 {
+                    RefuseKeptHandles(new NominalType("ActorMail", message));
                     ValidateType(message);
                     ValidateActorTransfer(message);
                 }

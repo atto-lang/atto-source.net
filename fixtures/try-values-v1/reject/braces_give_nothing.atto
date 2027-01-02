@@ -1,0 +1,11 @@
+// expect: is a statement and gives no value
+fnc risky(int n): int { if n > 2 do throw! new Error("big"); fi return n * 10; }
+define class C as
+  let int x;
+  constructor(int x) { self.x = x; }
+  grow(mut self)(): int { set self.x <- self.x + 1; return self.x; }
+end
+pub fnc main(): int {
+  let int n = 1;
+  return try { risky(n); } catch (e) { 7; };
+}
