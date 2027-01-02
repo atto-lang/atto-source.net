@@ -20,7 +20,12 @@ functions, the limit of one snapshot, fail with `E_PROFILE_UNSUPPORTED`.
 | failed | ended in an error, a checked failure or a panic |
 
 - A call that was cancelled, or had not ended when the counts were read, has entered and neither
-  returned nor failed.
+  returned nor failed. A handler counts as cancelled when a task of its `task scope` panics and so
+  stops it. atto-source.cranelift counts that as a failure.
+- A handler fails when a task that it started and did not await fails, also after its last statement.
+  atto-source.cranelift counts it as returned.
+- A call starts when it is made. atto-source.cranelift starts a call that is not awaited at once only
+  where its result is needed, so a call that nobody awaits can be missing there.
 - All copies of a generic function share one row. A function that is never called has zeros.
 - Actor handlers, members, class methods and suspending functions are counted like any other
   function. A suspending call counts once, however often it waits.
@@ -38,4 +43,4 @@ ATTO_CALLS_UNIT=src/p.atto scripts/compile-shared-program.sh COMPILER_DIR RUNTIM
 ATTO_CALL_COUNTS=/abs/new-file ATTO_CALL_FUNCTIONS=$(jq '.sites | length' p.map.json) ./p
 ```
 
-`ci/test-nominal-calls.sh` runs two programs and compares their counts.
+`ci/test-nominal-calls.sh` runs three programs and compares their counts.
