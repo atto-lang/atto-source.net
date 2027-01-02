@@ -606,7 +606,7 @@ internal static class StructuredCfgLoweringTests
             "let int x=40; set x++; set ++x; return x;",
             "let int x=44; set x--; set --x; return x;",
             "let int x=20; set x+=2; set x-=1; set x*=2; return x;",
-            "let int x=40; set x=x+2; return x;",
+            "let int x=40; set x <- x+2; return x;",
             "let int x=0; while x<42 { set x++; } return x;"})
             Check("fnc main():int{"+body+"}",42,"explicit update "+body);
         foreach (var body in new[]{
@@ -1064,7 +1064,7 @@ internal static class StructuredCfgLoweringTests
             "const Tuple t=(1,2);const (a,b) as Array r=t;return 0;",
             "const Tuple t=(1,2);const (a,let b) as r=t;return 0;",
             "const Tuple t=(1,2);const [a,b] as r=t;return 0;",
-            "const Tuple t=(1,2);const (a,b) as r=t;a=3;return a;"
+            "const Tuple t=(1,2);const (a,b) as r=t;set a <- 3;return a;"
         }) Reject("fnc main():int{"+body+"}", "scalar destructure safety: "+body);
         foreach (string body in new[] {
             "const r={foo:=40\nbar:=2};return r.foo+r.bar;",

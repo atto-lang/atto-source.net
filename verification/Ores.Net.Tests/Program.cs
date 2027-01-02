@@ -115,6 +115,7 @@ if (args is ["--owned-nominal-arrows"])
 if (args is ["--owned-nominal-received-mail"])
 {
     OwnedNominalReceivedMailTests.Run();
+    OwnedNominalUnusedResultTests.Run();
     Console.WriteLine("NET_OWNED_NOMINAL_RECEIVED_MAIL_PASS");
     return;
 }
@@ -147,6 +148,12 @@ if (args.Length == 2 && args[0] == "--frozen-cil-cache-guests")
 {
     FrozenDependencyGraphSelfTest.EmitCilCacheGuests(args[1]);
     Console.WriteLine("NET_FROZEN_CIL_CACHE_EQUIVALENCE_PASS");
+    return;
+}
+
+if (args is ["--reserved-names"])
+{
+    OwnedNominalReservedNameTests.Run();
     return;
 }
 
@@ -1905,6 +1912,7 @@ SuiteLedger.Run("OwnedNominalControlMoveTests.Run", () => OwnedNominalControlMov
 SuiteLedger.Run("OwnedNominalLocalAuthorityTests.Run", () => OwnedNominalLocalAuthorityTests.Run());
 SuiteLedger.Run("OwnedNominalInterfaceTests.Run", () => OwnedNominalInterfaceTests.Run());
 SuiteLedger.Run("OwnedNominalParameterOrderTests.Run", () => OwnedNominalParameterOrderTests.Run());
+SuiteLedger.Run("OwnedNominalReservedNameTests.Run", () => OwnedNominalReservedNameTests.Run());
 SuiteLedger.Run("OwnedNominalGenericTests.Run", () => OwnedNominalGenericTests.Run());
 SuiteLedger.Run("OwnedNominalPairTests.Run", () => OwnedNominalPairTests.Run());
 SuiteLedger.Run("OwnedNominalInvertedTests.Run", () => OwnedNominalInvertedTests.Run());
@@ -1913,6 +1921,7 @@ SuiteLedger.Run("OwnedNominalErrorClassTests.Run", () => OwnedNominalErrorClassT
 SuiteLedger.Run("OwnedNominalArrowTests.Run", () => OwnedNominalArrowTests.Run());
 SuiteLedger.Run("OwnedNominalCallSiteOwnershipTests.Run", () => OwnedNominalCallSiteOwnershipTests.Run());
 SuiteLedger.Run("OwnedNominalReceivedMailTests.Run", () => OwnedNominalReceivedMailTests.Run());
+SuiteLedger.Run("OwnedNominalUnusedResultTests.Run", () => OwnedNominalUnusedResultTests.Run());
 SuiteLedger.Run("OwnedNominalNamespaceImportTests.Run", () => OwnedNominalNamespaceImportTests.Run());
 SuiteLedger.Run("SharedLibraryImportTests.Run", () => SharedLibraryImportTests.Run());
 SuiteLedger.Run("OwnedNominalLifetimeTests.Run", () => OwnedNominalLifetimeTests.Run());

@@ -39,7 +39,7 @@ internal static partial class AttoDurableKeyedActorsChecks
     /// <summary>Fails or watches chosen calls of the real store.</summary>
     private sealed class Faults(IAttoDurableActorStoreV1 real) : IAttoDurableActorStoreV1
     {
-        public bool BeforeCommit, AfterCommit, Acknowledging, Reading;
+        public bool BeforeCommit, AfterCommit, Acknowledging, Reading, Removing;
         public int Commits;
 
         private static void Fail(ref bool armed, string how)
@@ -62,7 +62,11 @@ internal static partial class AttoDurableKeyedActorsChecks
             Commits++;
             Fail(ref AfterCommit, "connection lost");
         }
-        public AttoDurableReceiptPassV1 BeginReceiptPass(long now, long acceptedUntil) => real.BeginReceiptPass(now, acceptedUntil);
+        public AttoDurableReceiptPassV1 BeginReceiptPass(long now, long acceptedUntil)
+        {
+            Fail(ref Removing, "no such table");
+            return real.BeginReceiptPass(now, acceptedUntil);
+        }
         public AttoDurableReceiptPassV1? ForgetReceipts(string t, string d, string a, AttoDurableReceiptPassV1 pass, int limit) =>
             real.ForgetReceipts(t, d, a, pass, limit);
         public IReadOnlyList<string> SavedByOthers(string t, string d, string a, string schema, string after, int limit) =>
@@ -77,6 +81,7 @@ internal static partial class AttoDurableKeyedActorsChecks
             Fail(ref Reading, "cannot read");
             return real.SavedStates(t, d, a);
         }
+        public AttoDurableBacklogV1 Backlog(string t, string d, string a) => real.Backlog(t, d, a);
         public IReadOnlyList<AttoDurableWaitingMessagesV1> WaitingMessages(string t, string d, string a) => real.WaitingMessages(t, d, a);
         public void Acknowledge(AttoDurableAddressV1 a, long epoch, string outputId)
         {
@@ -174,6 +179,40 @@ internal static partial class AttoDurableKeyedActorsChecks
             Equal(Durable.Closed, h.Table.Tell("k", "m5"), "closed");
             Equal(Durable.Closed, h.Table.DispatchNext(0).Status, "closed to turns");
         }
+    }
+
+    private static void TheReportShowsWhatWaitsAndWhatStopped()
+    {
+        using var h = new Host(NewFile());
+        h.Store.Removing = true; // the first turn looks for old ids
+        foreach (var key in (string[])["a", "b", "c"]) h.Table.Tell(key, "m1", 1);
+        h.RunAll();
+        Equal("no such table", h.Table.Report(0).RemovalProblem, "why ids stay");
+        h.Store.BeforeCommit = true;
+        h.Table.Tell("b", "m2", 2);
+        h.RunAll();
+        h.Table.Tell("b", "m3", 3);
+        h.Store.Acknowledging = true;
+        h.Table.Tell("c", "m2", 2);
+        h.RunAll();
+        h.Table.Tell("a", "m2", 2);
+        h.RunAll();
+        var all = h.Table.Report(9);
+        Require(all.StoppedKeys.Select(one => one.Key).Order().SequenceEqual(["b", "c"]), "who stopped");
+        foreach (var one in all.StoppedKeys) {
+            Equal(h.Table.ShardOf(one.Key), one.Shard, "its shard");
+            Equal(h.Table.KeyStatus(one.Key).Reason, one.Reason, "why");
+        }
+        Equal(1, h.Table.Report(1).StoppedKeys.Count, "no more than asked for");
+        Equal((4, 1L, 2L, 2L, 1L), (all.Shards, all.Active, all.Stopped, all.WaitingMessages, all.WaitingOutputs), "the numbers");
+        // 7 accepted, 6 run and one of them in vain, 5 delivered and one of them in vain
+        Equal((7L + 6 + 5, 2L), (all.Saves.Count, all.Saves.Failed), "saves");
+        Require(all.Saves.Nanoseconds > 0, "they took time");
+        h.Table.Resume("b", AttoDurableResumeV1.Retry);
+        h.Table.Resume("c", AttoDurableResumeV1.Retry);
+        h.RunAll();
+        all = h.Table.Report(9);
+        Equal((0L, 0L, 0L), (all.Stopped, all.WaitingMessages, all.WaitingOutputs), "nothing waits");
     }
 
     private static void AMoveKeepsStateAndOrder()
@@ -1248,6 +1287,7 @@ internal static partial class AttoDurableKeyedActorsChecks
         _folder = Directory.CreateTempSubdirectory("atto-durable-").FullName;
         try {
             StateAndUnreadMessagesSurviveARestart();
+            TheReportShowsWhatWaitsAndWhatStopped();
             AMoveKeepsStateAndOrder();
             ATakeoverRunsTheUnfinishedMessageAgain();
             AReplacedProcessCannotSaveOrSend();
