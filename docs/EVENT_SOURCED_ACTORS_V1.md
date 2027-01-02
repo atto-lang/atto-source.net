@@ -103,6 +103,28 @@ var reply = await service.CommitAsync("transfer-17",
 - The actors can have different types. There are at most 64, and all of them belong to this
   service. The actors of `Open`, without a service, have no transactions.
 
+### In several files
+
+If one disk is not enough, the accounts can be spread over several files:
+
+```csharp
+using var store = EventSourcedStoreV1.OpenSeveral(["/disk1/bank.db", "/disk2/bank.db"], "tenant-a");
+```
+
+Everything else stays the same, and `CommitAsync` can have accounts in different files.
+
+- **Always give the same files in the same order.** The name of an actor decides where it lives.
+  Another order is refused with `JOURNAL_ORDER`. You cannot add a file later, and a file that
+  already has actors cannot become one of several.
+- None of these files opens alone. The code is then `ONE_OF_SEVERAL_JOURNALS`.
+- For a moment, one account has changed and another one has not.
+- If the program stops in the middle, the other accounts wait. They go on when somebody opens
+  them. Otherwise any service with these files finishes the transfer after 3 to 6 seconds.
+- After `Unavailable`, open the accounts again before you retry. An account can need that after
+  `Committed` too, if it could not be told. The transfer is stored then, and the next command
+  for that account gets `Unavailable`.
+- All disk work still happens in one actor, so several files are not faster yet.
+
 ## On several computers
 
 The actors can also live on the nodes of
@@ -151,10 +173,8 @@ wrote. If another one wrote it, the owner computes the state again from the even
 ## Limits
 
 - Actors written in AttoLang cannot call these actors yet. Only C# can.
-- Actors in different files, or in different groups of computers, cannot change together.
-  Programs from atto-source.llvm can do that. A file that they use as one of several journals
-  does not open here, and `Code` is `ONE_OF_SEVERAL_JOURNALS`. A group of computers cannot
-  refuse, so do not share one with a program that uses several groups.
+- Actors in different groups of computers cannot change together. Do not share a group with a
+  program that uses several groups: a group cannot refuse, and an actor could be started twice.
 - Linux and macOS only. Build everything on the same system and processor type.
 
 ## Tests

@@ -257,7 +257,7 @@ public static partial class OresStructuredParser
                     .SelectMany(type => type.Methods.GetValueOrDefault(target.Name) ?? [])
                     .Where(method => !method.Static && method.Parameters.Count == target.Parameters.Count && !Library(method)).Select(IndexTarget).Distinct()];
                 // What it reaches is in files that this program does not have.
-                if (any.Length == 0) return;
+                if (any.Length == 0) { indexObserver!.Target(index, reached with { Kind = IndexObserver.Unresolved }); return; }
                 reached = any.Length == 1 ? reached with { Target = any[0] } : reached with { Any = any };
             }
             indexObserver!.Target(index, reached);
@@ -280,7 +280,20 @@ public static partial class OresStructuredParser
             string Joined(int from, int to)
             {
                 while (from < to && source[from].Text is "rebind" or "mut" or "borrow!" or "take!") from++;
-                return string.Concat(source[from..to].Select(token => token.Text is "susp" ? "susp " : token.Text));
+                // A function type may stand in parentheses; with a comma it is a tuple.
+                if (to - from > 2 && source[from].Text == "(" && source[from + 1].Text is "fnc" or "susp")
+                {
+                    int depth = 0, at = from;
+                    for (; at < to; at++)
+                    {
+                        depth += source[at].Text is "(" or "<" ? 1 : source[at].Text is ")" or ">" ? -1 : 0;
+                        if (depth == 0 || depth == 1 && source[at].Text == ",") break;
+                    }
+                    if (at == to - 1) (from, to) = (from + 1, to - 1);
+                }
+                // `shapes.Square` is `Square`, as for every other type.
+                return string.Concat(Enumerable.Range(from, Math.Max(to - from, 0)).Where(at => source[at].Text != "." && source[at + 1].Text != ".")
+                    .Select(at => source[at].Text is "susp" ? "susp " : source[at].Text));
             }
             int open = name + 1;
             if (source[open].Text == "<")
@@ -555,6 +568,7 @@ public static partial class OresStructuredParser
                     int at = dotted ? name - 1 : Name(name - 1) is "new" or "spawn" ? name - 1 : name;
                     int from = dotted ? First(name - 2) : at, to = Close(open) + 1;
                     body.Calls.TryGetValue(open, out IndexObserver.Call? call);
+                    if (call?.Kind == IndexObserver.Unresolved) { body.Gaps.Add(IndexObserver.Unresolved); continue; }
                     IndexObserver.Place? changed = null;
                     if (call is null or { Library: true })
                     {
