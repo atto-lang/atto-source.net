@@ -2613,6 +2613,10 @@ public static partial class OresStructuredParser
                     Expect(";");
                     if (call.Type == DeliveryReportType) throw Error("UNUSED", "a DeliveryReport must be read");
                     if (MustUse(call.Type) is { } unused) throw Unused(unused);
+                    // An error that nobody looks at is a bug (atto-spec pipeline-effect-proof-v1,
+                    // "Static must-handle policy"). The answer to a send may go unused.
+                    if (call.Type.Result && call.Type.Error != SendErrorType)
+                        throw Error("UNUSED", "E_UNUSED: a Result must be used: match it, return it, or call unwrap or is_err");
                     Line(indentation, call.Type.Void ? call.Code + ";" : "_ = " + call.Code + ";");
                 }
             }
