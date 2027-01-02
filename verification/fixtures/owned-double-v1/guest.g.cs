@@ -38,7 +38,14 @@ internal sealed partial class GuestArray<T>
     }
 }
 
-internal sealed partial class GuestOption<T>
+/// <summary>An Option or Result inside another one, which a copy copies too.</summary>
+internal interface IGuestSum<T> { T Copy(); }
+internal static class GuestSum
+{
+    internal static T Copy<T>(T value) => value is IGuestSum<T> inner ? inner.Copy() : value;
+}
+
+internal sealed partial class GuestOption<T> : IGuestSum<GuestOption<T>>
 {
     private bool present;
     private T value;
@@ -53,7 +60,7 @@ internal sealed partial class GuestOption<T>
     internal bool IsSome() => present;
     internal bool SomeIs(T other) => present && Ores.Net.Runtime.AttoDouble.Same(value, other);
     /// <summary>The value, left in place; only copyable values are read this way.</summary>
-    internal GuestOption<T> Copy() => new(present, value);
+    public GuestOption<T> Copy() => new(present, GuestSum.Copy(value));
     internal T Peek() => present ? value : throw new InvalidOperationException("None");
     internal T UnwrapOr(T fallback) => present ? value : fallback;
     internal T Unwrap()
@@ -68,7 +75,7 @@ internal sealed partial class GuestOption<T>
 
 internal readonly struct GuestUnit { }
 
-internal sealed partial class GuestResult<T, E>
+internal sealed partial class GuestResult<T, E> : IGuestSum<GuestResult<T, E>>
 {
     private int tag;
     private T value;
@@ -85,7 +92,7 @@ internal sealed partial class GuestResult<T, E>
     internal bool IsOk() => tag == 1;
     internal bool OkIs(T other) => tag == 1 && Ores.Net.Runtime.AttoDouble.Same(value, other);
     internal bool ErrIs(Func<E, bool> test) => tag == 2 && test(error);
-    internal GuestResult<T, E> Copy() => new(tag, value, error);
+    public GuestResult<T, E> Copy() => new(tag, GuestSum.Copy(value), GuestSum.Copy(error));
     internal T Peek() => tag == 1 ? value : throw new InvalidOperationException("Err or consumed Result");
     internal E PeekErr() => tag == 2 ? error : throw new InvalidOperationException("Ok or consumed Result");
     internal T Unwrap()

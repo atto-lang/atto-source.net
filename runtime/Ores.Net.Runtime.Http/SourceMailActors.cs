@@ -13,7 +13,7 @@ public sealed record SourceSendError(long Code, string Message);
 public sealed record SourceMailActorBehavior(Func<SourceMail, Task> RunReceive, SourceActorState? State,
     Func<SourceLocalActorContext, Task>? TearDown = null);
 
-public sealed class SourceActorFailureException(string message, Exception inner) : Exception(message, inner);
+public sealed class SourceActorFailureException(string message, Exception? inner = null) : Exception(message, inner);
 
 /// <summary>One admitted message. Its receive may suspend: every resumed
 /// segment runs as a separate physical turn of the owning actor.</summary>
@@ -331,7 +331,7 @@ public sealed partial class SourceMailActorRef
     internal static SourceMailActorRef Released()
     {
         var actor = new SourceMailActorRef(null!, "released", 1, 1, new(), _ => { }, null!, null!) { _ended = true, _stopping = true };
-        actor._ready.TrySetException(new InvalidOperationException("Actor has ended"));
+        actor._ready.TrySetException(new SourceActorFailureException("the actor has ended"));
         _ = actor._ready.Task.Exception;
         actor._done.TrySetResult();
         return actor;
@@ -482,8 +482,21 @@ public sealed partial class SourceMailActorRef
     private const int MaximumOutputs = 4096;
 
     /// <summary>What source code awaits. It stops waiting when its task or the program is stopped.</summary>
-    public Task GetReady() => SourceHttpEnvironment.UntilStopped(_ready.Task);
-    public Task GetDone() => SourceHttpEnvironment.UntilStopped(_done.Task);
+    public Task GetReady() => Observe(_ready.Task);
+    public Task GetDone() => Observe(_done.Task);
+
+    // For source code the failure of an actor is an error that the await throws,
+    // so that `trap!` and `catch` see it like any other.
+    private static Task Observe(Task outcome)
+    {
+        return outcome.IsCompletedSuccessfully ? outcome : Watch(outcome);
+        static async Task Watch(Task outcome)
+        {
+            try { await SourceHttpEnvironment.UntilStopped(outcome).ConfigureAwait(false); }
+            catch (SourceActorFailureException failure) { throw GuestResults.Throw(GuestResults.CreateError(failure.Message)); }
+        }
+    }
+
     internal Task Ready => _ready.Task;
     internal Task Done => _done.Task;
 
@@ -1461,13 +1474,14 @@ public sealed partial class SourceMailActorRef
         _quiet.TrySetResult();
         DiscardOutbox();
         fault ??= _failure;
+        bool starts = !_ready.Task.IsCompletedSuccessfully;
         _onEnd?.Invoke(this);
-        _ready.TrySetException(fault ?? new InvalidOperationException("Actor " + _name + " ended before it was ready"));
+        _ready.TrySetException(fault ?? new SourceActorFailureException("actor " + _name + " stopped before it was ready"));
         _ = _ready.Task.Exception;
         if (fault is null) _done.TrySetResult();
         else
         {
-            _done.TrySetException(new SourceActorFailureException("actor " + _name + " failed: " + fault.Message, fault));
+            _done.TrySetException(new SourceActorFailureException("actor " + _name + (starts ? " failed to start: " : " failed: ") + fault.Message, fault));
             _ = _done.Task.Exception;
         }
         _behavior = null;
