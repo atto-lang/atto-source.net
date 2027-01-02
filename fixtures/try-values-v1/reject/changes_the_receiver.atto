@@ -1,0 +1,14 @@
+// expect: mutation conflicts with an existing loan
+define class Box as
+  pub let int n;
+  constructor(int n) { self.n = n; }
+  pub plus(int k): int { return self.n + k; }
+  pub put(mut self, int k): int { set self.n <- self.n + k; return self.n; }
+end
+fnc beside(Box b, int k): int { return b.n + k; }
+fnc eat(Array<Box> bs): int { return bs[0].n; }
+fnc risky(int n): int { if n > 2 do throw! new Error("big"); fi return n; }
+pub susp fnc main(): int {
+  let mut Box a = new Box(40);
+  return a.plus(try a.put(1); 2 catch (Error e) 1 end);
+}

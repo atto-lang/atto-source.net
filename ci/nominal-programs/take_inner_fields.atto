@@ -1,0 +1,29 @@
+// take! reaches a field of a field, and the emptied fields can be set again.
+define class Box as
+  pub let int n;
+  constructor(int n) { self.n = n; }
+end
+define class Step as
+  pub let Option<Box> item;
+  constructor(int n) { self.item = Some(new Box(n)); }
+end
+define class Outer as
+  pub let Step step;
+  pub let Step other;
+  constructor(int n) { self.step = new Step(n); self.other = new Step(n + 1); }
+end
+fnc keep(rebind Box b): int { return b.n; }
+fnc taken(rebind Outer o): int {
+  return match take! o.step.item over on Some(b) -> keep(take! b), on None -> 0 end;
+}
+fnc size(Option<Box> o): int { return match o over on Some(b) -> b.n, on None -> 0 end; }
+pub fnc main(): int {
+  val Outer o = new Outer(10);
+  do match take! o.step.item over on Some(b) -> { stdio.println(to_string(keep(take! b))); } on None -> { return 1; } end
+  val Option<Box> left = take! o.other.item;
+  stdio.println(to_string(size(left)));
+  set o.step <- new Step(20);
+  set o.other <- new Step(21);
+  stdio.println(to_string(size(o.step.item) + size(o.other.item)));
+  return taken(new Outer(42));
+}
