@@ -45,6 +45,7 @@ public abstract class SourceStateArray
 
     internal void Detach() => _owner = null;
     internal void Commit() => _saved = false;
+    internal bool Written => _saved;
 
     internal void Rollback()
     {

@@ -143,6 +143,70 @@ change together. If the block fails, for example on an overflow, the answer is
 suspended receives and old mail take longer than the given time, it is `DrainTimeout`, and
 nothing changed either. The host can try again.
 
+## Until the new code has proven itself
+
+A block can compute a wrong state without failing, and new code can fail on a correct
+one. So at the switch an actor keeps a copy of its state, and the code it had. The
+upgrade is *on trial*, and the actor can go back to exactly that state and that code
+(atto-spec chapter 27, section 3.5).
+
+| What happens during the trial | What the actor gets |
+| --- | --- |
+| It goes back before its state has changed | Its old code and its old state, exactly. No block runs, and none has to be declared. |
+| It goes back later | Its old code. The present state is carried back by a block or by field names, so the work since the upgrade is not lost. |
+| That fails, after `UpgradeAsync` or `atto-deploy rollback` | It keeps the newer code. `RestoreAsync` or `rollback --lose-changes` goes back anyway. |
+| That fails, in a canary with more failures than allowed | Its old code and its old state. What is lost is reported. |
+| The new code fails for the fourth time in ten seconds, or its `on_start` fails | It goes back by itself instead of ending, in the same two steps. |
+| The same, but you have published a third version by then | It takes up that version with its present state, and the trial goes on. Mail that this version cannot read is lost, and the loss is reported. If its state cannot migrate to it, the actor goes back. |
+
+A line on standard error says that an actor went back because its code failed, or that
+changes of its state are lost by going back:
+
+```text
+actor Store went back to its code and state from before the upgrade, and 7 later changes of its state are lost: bad state
+```
+
+A change is a turn that left another state behind: a receive, or its part up to a
+suspension. Messages that were sent in the meantime are not called back.
+
+To give all actors of a type the state from before the upgrade, say how many changes
+each of them may lose:
+
+```sh
+atto-deploy rollback --cohort Counter --lose-changes 20
+```
+
+- If one actor has changed its state more often, none goes back (`ROLLBACK_UNAVAILABLE`).
+  The same holds if one without an earlier state, such as an actor that was created after
+  the upgrade, cannot carry its present state back.
+- `BUSY` means that a canary runs. End it with a plain `rollback` first.
+- It also works after a plain `rollback`, until the old code has proven itself.
+- An actor can make more changes between the check and its next message. It then goes back
+  with its present state, or stays on the newer code if that fails.
+
+`SourceActorStatus` has `Kept` and `Changes` while a state is kept. The trial ends, and
+the state is released, when one of these is true:
+
+- The code has completed `SourceActorOperator.TrialReceives` receives (100 if not given)
+  since it last failed, and `TrialTime` (60 seconds) has passed. An actor without mail
+  stays on trial. With 0 for both, nothing is kept.
+- The operator calls `AcceptUpgrade`, or promotes the version. From then on going back only
+  works if the new version declares a way back.
+- Any actor needs memory and there is no other. The oldest kept states go first, and only
+  if that is enough.
+- There was no room for the copy in the first place. The upgrade goes on without it.
+
+The last two are reported on standard error. A second upgrade during a trial does not
+replace what is kept: that stays the state of the last code that had proven itself. An
+actor whose changes were carried back also keeps it until the old code has proven itself
+again, because a block can carry a wrong state back as well.
+
+The kept state counts as native memory of the program, and its image stays loaded.
+An actor that goes back by itself loses the mail that its old code cannot read. That
+is reported too. If the old code then fails for good as well, the actor ends.
+
+Workers of HTTP actors and saved (`durable`) actors have no trial.
+
 ## When the time is over
 
 Whoever upgrades chooses what happens to an actor that has not finished its old
@@ -191,7 +255,7 @@ SourceActorUpgradeResult result = await actors.UpgradeAsync(
 - `ProgramActors.Versions` has the program's own versions, to go back to.
 - `LoadAsync` loads exactly the bytes with the given SHA-256. An image is
   trusted code: the digest proves which one it is, not that it is safe.
-- `next.Unload()` frees the image once no actor or suspended receive uses it.
+- `next.Unload()` frees the image once no actor, suspended receive or kept state uses it.
 - Guest code has no way to reach an operator.
 
 ## Deploying to all actors of a type
@@ -265,7 +329,7 @@ Every actor type of the program is a cohort with its name. The protocol is
 - `inspect` shows `draining`, the actors that have not switched yet, and what was given
   up since the last `stage`: `receives_cancelled` and `messages_lost`.
 - An operation runs once. A repeated request gets the first answer again.
-- A replaced image is unloaded once no actor or suspended receive uses it.
+- A replaced image is unloaded once no actor, suspended receive or kept state uses it.
 
 ### By service name
 

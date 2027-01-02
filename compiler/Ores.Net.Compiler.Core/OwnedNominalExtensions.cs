@@ -126,7 +126,8 @@ public static partial class OresStructuredParser
         }
 
         // The word that imports a declaration, if the file has it.
-        private string? KindOf(string key) =>
+        private string? KindOf(string key, bool withConstants = true) =>
+            withConstants && constants.ContainsKey(key) ? "const" :
             functions.ContainsKey(key) ? "fnc" : enums.ContainsKey(key) ? "enum" :
             classes.TryGetValue(key, out Class? type) ? type.Interface ? "interface" : type.Struct ? "struct" : "class" :
             templates.TryGetValue(key, out Template? template) ? template.Kind == TemplateKind.Function ? "fnc" : template.Kind.ToString().ToLowerInvariant() : null;

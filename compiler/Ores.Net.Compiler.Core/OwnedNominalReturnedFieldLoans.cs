@@ -92,13 +92,13 @@ public static partial class OresStructuredParser
                 Writable: false, Path: "." + loan.Field, ReturnedReadBorrow: true);
         }
 
-        private static Loan ReturnedOrLexicalLoan(Value value, Binding root, bool writable)
+        private static Loan ReturnedOrLexicalLoan(Value value, Binding root, bool writable, bool arm = false)
         {
             // A reborrow of an existing returned view must keep the original
             // parent root, even if the first alias reaches its last use.
             if (root.Loan is { ReturnedRead: true } inherited)
                 return new Loan(inherited.Root, inherited.Path + value.Path, false, returnedRead: true);
-            return new Loan(root, value.Path, writable, returnedRead: value.ReturnedReadBorrow);
+            return new Loan(root, value.Path, writable, returnedRead: value.ReturnedReadBorrow) { Arm = arm && !value.ReturnedReadBorrow };
         }
 
         private void EndUnusedReturnedReadLoans()

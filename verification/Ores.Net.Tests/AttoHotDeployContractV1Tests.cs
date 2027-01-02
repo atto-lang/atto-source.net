@@ -39,11 +39,12 @@ internal static class AttoHotDeployContractV1Tests
         int canaries = CheckCanaryDecisions(dir);
         CheckCanaryStepsAndAdmission();
         int receipts = CheckReceipts(dir);
+        int restores = CheckRestores(dir);
         CheckCohortScenario();
         CheckEdges();
         CheckMigratingCandidate();
         CheckMigrationBudgetPassThrough();
-        Console.WriteLine($"ATTO_HOT_DEPLOY_CONTRACT_V1_PASS buckets={buckets} lease_cases={cases} lease_steps={steps} canary_cases={canaries} receipt_cases={receipts} signatures={signatures}");
+        Console.WriteLine($"ATTO_HOT_DEPLOY_CONTRACT_V1_PASS buckets={buckets} lease_cases={cases} lease_steps={steps} canary_cases={canaries} receipt_cases={receipts} restore_cases={restores} signatures={signatures}");
     }
 
     private static void CheckProvenance(string dir)
@@ -57,7 +58,7 @@ internal static class AttoHotDeployContractV1Tests
             Require(actual == m.Groups[1].Value, m.Groups[2].Value + " was edited; re-vendor from atto-common-source");
             checkedFiles++;
         }
-        Eq(9, checkedFiles, "provenance entries");
+        Eq(10, checkedFiles, "provenance entries");
     }
 
     private static int CheckBuckets(string dir)
@@ -130,6 +131,21 @@ internal static class AttoHotDeployContractV1Tests
         Eq(4608, byAction.Sum(), "canary vector rows");
         Require(byAction.All(count => count > 0), "every canary action occurs");
         return byAction.Sum();
+    }
+
+    private static int CheckRestores(string dir)
+    {
+        var byAnswer = new int[5];
+        foreach (string raw in File.ReadAllLines(Path.Combine(dir, "upgrade-restore-vectors-v1.txt")))
+        {
+            if (!raw.StartsWith("restore ", StringComparison.Ordinal)) continue;
+            long[] f = [.. raw.Split(' ')[1..].Select(long.Parse)];
+            Eq(f[6], AttoUpgradeRestoreV1.Decide(f[0] != 0, f[1], f[2], f[3] != 0, f[4] != 0, f[5] != 0), raw);
+            byAnswer[f[6]]++;
+        }
+        Eq(256, byAnswer.Sum(), "restore vector rows");
+        Require(byAnswer.All(count => count > 0), "every restore answer occurs");
+        return byAnswer.Sum();
     }
 
     private static int CheckReceipts(string dir)

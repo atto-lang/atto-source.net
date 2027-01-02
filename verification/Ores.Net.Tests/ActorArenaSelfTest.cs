@@ -21,6 +21,8 @@ internal static class ActorArenaSelfTest
         RepeatedQuotaDenialPreservesTailAndSibling();
         RuntimeBudgetsAlsoChargeProcessLimit();
         PairedReservationReceiptRaces();
+        SparesGiveWayBeforeAReservationFails();
+        SparesAreRefundedOnce();
         PersistentRootWithTailTempsDoesNotExhaustArena();
         RetirementSealsAdmissionButAllowsTurnCleanup();
         CancellationSealsTurnAdmissionWithoutRevokingPins();
@@ -99,6 +101,70 @@ internal static class ActorArenaSelfTest
             Require(process.ReservedBytes == 7 && alias.AcknowledgeReclaim() && !alias.AcknowledgeReclaim() && process.ReservedBytes == 0, "process alias charged once");
         }
         Console.WriteLine("PAIRED_ARENA_RECEIPT_PASS rounds=128 reserve_and_refund_races=256");
+    }
+
+    private static void Expect(bool holds, string what)
+    {
+        if (!holds) throw new InvalidOperationException("FAILED: " + what);
+    }
+
+    private static bool Refuses(Action reserve)
+    {
+        try { reserve(); return false; }
+        catch (InvalidOperationException) { return true; }
+    }
+
+    private static void SparesGiveWayBeforeAReservationFails()
+    {
+        var process = new ActorArenaBudget(100);
+        ActorArenaBudget one = new(60), two = new(90);
+        ActorArenaBudget.Reservation Take(ActorArenaBudget tenant, int bytes) => ActorArenaBudget.Reservation.Acquire(tenant, process, bytes);
+        var taken = new List<string>();
+        ActorArenaBudget.Spare Keep(ActorArenaBudget tenant, int bytes, string name) => new(Take(tenant, bytes), name, () => taken.Add(name));
+
+        ActorArenaBudget.Spare a = Keep(one, 20, "a"), b = Keep(two, 20, "b"), c = Keep(one, 20, "c");
+        Expect((one.ReservedBytes, two.ReservedBytes, process.ReservedBytes) == (40, 20, 60), "spares are charged to both");
+        // There is room, so nothing is taken.
+        ActorArenaBudget.Reservation first = Take(one, 20);
+        Expect(taken.Count == 0, "taken too early");
+        // No spare of this tenant is large enough together with the others, so they stay.
+        Expect(Refuses(() => Take(one, 41)) && taken.Count == 0 && a.Value is "a", "taken for nothing");
+        // Its tenant is full, so the other tenant's spare does not help. The oldest goes.
+        ActorArenaBudget.Reservation second = Take(one, 10);
+        Expect(string.Join("", taken) == "a" && a.Value is null && b.Value is "b" && c.Value is "c", "the oldest of the full tenant");
+        Expect((one.ReservedBytes, process.ReservedBytes) == (50, 70), "the charge of a taken spare is gone");
+        // The process is full: a spare of any tenant helps.
+        ActorArenaBudget.Reservation third = Take(two, 50);
+        Expect(string.Join("", taken) == "ab" && process.ReservedBytes == 100, "the oldest of the process");
+        Expect(Refuses(() => Take(two, 30)) && c.Value is "c", "20 bytes are too few");
+        // A charge without a process, as the buffer pools make it.
+        one.Reserve(20);
+        Expect(string.Join("", taken) == "abc" && one.ReservedBytes == 50, "a charge to the tenant alone");
+        Expect(!a.Release() && !b.Release() && !c.Release(), "a taken spare is gone");
+        foreach (ActorArenaBudget.Reservation each in new[] { first, second, third }) each.AcknowledgeReclaim();
+        one.Refund(20);
+        Expect((one.ReservedBytes, two.ReservedBytes, process.ReservedBytes) == (0, 0, 0), "everything is refunded");
+    }
+
+    // Its owner lets go of it while another actor needs the room.
+    private static void SparesAreRefundedOnce()
+    {
+        for (int round = 0; round < 2000; round++)
+        {
+            var process = new ActorArenaBudget(10);
+            var tenant = new ActorArenaBudget(10);
+            int taken = 0;
+            var spare = new ActorArenaBudget.Spare(ActorArenaBudget.Reservation.Acquire(tenant, process, 6), "state", () => Interlocked.Increment(ref taken));
+            ActorArenaBudget.Reservation? other = null;
+            bool released = false;
+            using var start = new Barrier(2);
+            Task owner = Task.Run(() => { start.SignalAndWait(); released = spare.Release(); });
+            Task needs = Task.Run(() => { start.SignalAndWait(); other = ActorArenaBudget.Reservation.Acquire(tenant, process, 6); });
+            Task.WaitAll(owner, needs);
+            Expect(released == (taken == 0), "either its owner or the budget");
+            Expect((tenant.ReservedBytes, process.ReservedBytes) == (6, 6), "one refund");
+            other!.AcknowledgeReclaim();
+        }
     }
 
     private static void RepeatedQuotaDenialPreservesTailAndSibling()

@@ -1,4 +1,4 @@
-// expect: tagged constructor requires an expected
+// expect: E_THREAD: a created thread and its handle stay in the function that made them
 fnc id(int n): int {
   return n;
 }

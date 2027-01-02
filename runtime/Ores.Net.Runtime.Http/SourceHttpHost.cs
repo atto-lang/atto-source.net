@@ -34,6 +34,7 @@ public sealed class SourceHttpEnvironment
     private readonly List<SourceStageActorRef> _stageActors = [];
     private readonly List<SourceMailActorRef> _mailActors = [];
     private SourceActorDeploy? _deploy;
+    private SourceActorTrialLimits _trial = SourceActorTrialLimits.Default;
     private volatile bool _succeeded; // main returned 0
     internal List<SourceMailActorRef> MailActorList => _mailActors;
     /// <summary>The cohort of a compiled HTTP actor of the current program, if it can be deployed to.</summary>
@@ -44,7 +45,7 @@ public sealed class SourceHttpEnvironment
     {
         bool Uses(SourceActorVersion? version) => version is not null && image.Versions.Any(known => ReferenceEquals(known, version));
         lock (_mailActors)
-            return _mailActors.Any(actor => actor.Observe() is { } state && (Uses(state.Version) || Uses(state.Next)));
+            return _mailActors.Any(actor => actor.Observe() is { } state && (Uses(state.Version) || Uses(state.Next) || Uses(state.Kept)));
     }
     private readonly SourceMailQuiescence _mailQuiescence = new();
     private long _nextMailActor;
@@ -325,6 +326,7 @@ public sealed class SourceHttpEnvironment
             SourceActorOperator.Installing.Value = null;
             actorOperator.Attach(environment);
             environment._deploy = actorOperator.Deploy;
+            environment._trial = new(actorOperator.TrialReceives, actorOperator.TrialTime);
         }
         // Retires before the schedulers and the output that it uses.
         using var deployScheduler = environment._deploy is null ? null : runtime.CreateHostContinuationScheduler(16);
@@ -782,7 +784,7 @@ public sealed class SourceHttpEnvironment
                 var actor = SourceMailActorRef.Spawn(id, environment._runtime, environment._scheduler,
                     kind, name, serial, environment._mailQuiescence,
                     message => _ = environment._stderr?.WriteLineAsync(message, default),
-                    environment.InProcessContext, factory, workers, mailboxCapacity, nested: parent is not null, version, type, key);
+                    environment.InProcessContext, factory, workers, mailboxCapacity, nested: parent is not null, version, type, key, environment._trial);
                 environment._mailActors.Add(actor);
                 return actor;
             }
