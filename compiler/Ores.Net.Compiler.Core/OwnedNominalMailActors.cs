@@ -387,6 +387,7 @@ public static partial class OresStructuredParser
         {
             if (!declaration.Suspend) throw Error("ACTOR", "E_SUPERVISOR: expected suspending main");
             int restore = index;
+            Line(2, "var __restartBudget = new SourceMailActorRef.RestartBudget();");
             foreach (var (name, spec) in supervisedChildren)
             {
                 index = spec.Arguments;
@@ -399,7 +400,7 @@ public static partial class OresStructuredParser
                 if (args.Length != 0) args += ", ";
                 int capacity = declaredMailboxes.GetValueOrDefault(actor.Key);
                 Line(2, $"var {spec.Local} = await SourceHttpEnvironment.ReadyAsync(NominalProgram.{SpawnIdentifier(actor.Key)}({args}supervised: true, mailboxCapacity: {capacity}));");
-                Line(2, $"{spec.Local}.ConfigureSupervision({spec.Limit}, {supervisorWindow}L);");
+                Line(2, $"{spec.Local}.ConfigureSupervision(__restartBudget, {spec.Limit}, {supervisorWindow}L);");
             }
             index = restore;
         }
