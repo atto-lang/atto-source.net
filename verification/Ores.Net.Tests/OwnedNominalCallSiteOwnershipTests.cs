@@ -59,7 +59,7 @@ internal static class OwnedNominalCallSiteOwnershipTests
         Suspension();
         Modules();
         Generics();
-        SameAsTheOldSpelling();
+        OwnershipOperatorsBelongAtCalls();
         ReturnedOwners();
         TakenValues();
     }
@@ -302,8 +302,7 @@ internal static class OwnedNominalCallSiteOwnershipTests
         }
     }
 
-    // The parameter's spelling changes what the checker allows, not the code.
-    private static void SameAsTheOldSpelling()
+    private static void OwnershipOperatorsBelongAtCalls()
     {
         static string Give(string parameter) => $$"""
             define class Item as pub let int x; end
@@ -311,8 +310,37 @@ internal static class OwnedNominalCallSiteOwnershipTests
             fnc read({{parameter}} item): int { return item.x; }
             pub fnc main(): int { val a = new Item(5); val b = give(take! a); return read(take! b); }
             """;
-        string old = Emit(Give("take! Item"));
-        foreach (string parameter in new[] { "rebind Item", "mut Item", "rebind mut Item" })
-            if (Emit(Give(parameter)) != old) throw new Exception("Parameter spelling changed the emitted code: " + parameter);
+        string canonical = Emit(Give("rebind Item"));
+        foreach (string parameter in new[] { "mut Item", "rebind mut Item" })
+            if (Emit(Give(parameter)) != canonical) throw new Exception("Parameter spelling changed the emitted code: " + parameter);
+        if (Emit(Give("rebind mut Item").Replace("rebind mut Item item", "rebind item: mut Item", StringComparison.Ordinal)) != canonical)
+            throw new Exception("A name-first transfer changed the emitted code");
+
+        const string Entry = "pub fnc main(): int { return 0; }";
+        const string Item = "define class Item as pub let int x; end ";
+        foreach (var (prefix, advice) in new[]
+        {
+            ("take!", "rebind T x"), ("move!", "rebind T x"), ("borrow!", "T x"),
+            ("borrow! mut", "mut T x"), ("share!", "Shared<T> x"), ("copy!", "T x"), ("copy!!", "T x")
+        })
+        {
+            Reject(Give(prefix + " Item"), "SIGNATURE", advice);
+            Reject(Item + $"fnc f(x: {prefix} Item): int {{ return x.x; }}" + Entry, "SIGNATURE", advice);
+            Reject(Item + $"define class Owner as val {prefix} Item x; end " + Entry, "SIGNATURE", advice);
+            Reject(Item + $"fnc f(): {prefix} Item {{ return new Item(1); }}" + Entry, "SIGNATURE", advice);
+            Reject(Item + $"fnc f(fnc({prefix} Item) => int callback): int {{ return 1; }}" + Entry, "SIGNATURE", advice);
+            Reject($"fnc unused<T>({prefix} T x): T {{ return x; }}" + Entry, "SIGNATURE", advice);
+            Reject($"define class Unused<T> as pub val {prefix} T x; end " + Entry, "SIGNATURE", advice);
+            Reject($"define interface Unused<T> as read({prefix} T x): int; end " + Entry, "SIGNATURE", advice);
+        }
+        Emit("fnc give<T>(rebind T x): T -> take! x; " + Entry);
+        Emit("define class Owner<T> as pub give(rebind T x) -> T -> take! x; end " + Entry);
+        Reject(Item + "define interface Reader as read(take! Item x): int; end " + Entry, "SIGNATURE");
+        Reject(Item + "define class Owner as pub constructor(borrow! Item x) {} end " + Entry, "SIGNATURE");
+        Reject(Item + "define class Owner as pub read(copy! Item x): int { return x.x; } end " + Entry, "SIGNATURE");
+        Reject(Item + "pub fnc main(): int { val f = |take! Item x| -> x.x; return 0; }", "SIGNATURE");
+        const string Read = Item + "fnc read(byval Item x): int { return x.x; } ";
+        Emit(Read + "pub fnc main(): int { val x = new Item(21); return read(x) + read(borrow! x); }");
+        Reject(Read + "pub fnc main(): int { val x = new Item(21); return read(take! x); }", "BORROW");
     }
 }

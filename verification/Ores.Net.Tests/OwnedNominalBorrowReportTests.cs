@@ -45,7 +45,7 @@ internal static class OwnedNominalBorrowReportTests
 
         // The callee holds this loan while its caller is parked. A graph that
         // ends it before Suspend would let the verifier certify a hidden loan.
-        JsonElement retained = Report(Item + "susp fnc later(borrow! Item x) -> int { await process.sleep_async(1); return x.value; }\n" +
+        JsonElement retained = Report(Item + "susp fnc later(Item x) -> int { await process.sleep_async(1); return x.value; }\n" +
             "pub susp fnc main() -> int { val p = new Item(21); return await later(p); }")
             .Single(row => row.GetProperty("function").GetString()!.Contains("main", StringComparison.Ordinal));
         RequireVerdict(retained, "accept");
@@ -101,7 +101,7 @@ internal static class OwnedNominalBorrowReportTests
         RequireVerdict(unsupported, "accept");
         if (!unsupported.TryGetProperty("mirUnavailable", out _) || unsupported.TryGetProperty("mir", out _))
             throw new Exception("Unexported ownership reinitialization must not produce partial affirmative MIR");
-        JsonElement[] deferred = Report(Item + "susp fnc read_later(borrow! Item x) -> int { await process.sleep_async(1); return x.value; } " +
+        JsonElement[] deferred = Report(Item + "susp fnc read_later(Item x) -> int { await process.sleep_async(1); return x.value; } " +
             "pub susp fnc main() -> int { val p = new Item(21); val pending = read_later(p); return await pending; }");
         RequireVerdict(deferred[^1], "reject", "E_BORROW");
         if (deferred.Any(row => !row.TryGetProperty("mirUnavailable", out _)))
@@ -110,10 +110,11 @@ internal static class OwnedNominalBorrowReportTests
     private static void ArgumentUnwind()
     {
         const string program = Item + """
-            fnc inspect(take! Item first, Item second, int third): int {
-                return first.value + second.value + third;
+            fnc inspect(rebind Item first, Item second, int third): int {
+                val owned = take! first;
+                return owned.value + second.value + third;
             }
-            fnc fail(take! Item other): int { throw! new Error("expected"); }
+            fnc fail(rebind Item other): int { val owned = take! other; throw! new Error("expected"); }
             pub fnc main(): int {
                 val x = new Item(21);
                 val y = new Item(21);

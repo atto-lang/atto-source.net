@@ -68,7 +68,7 @@ public static partial class OresStructuredParser
             void Argument(int formal, int from, int to)
             {
                 List<Token> types = template.Scope.Tokens;
-                while (types[formal].Text is "take!" or "borrow!" or "share!" or "copy!" or "mut" or "rebind") formal++;
+                while (types[formal].Text is "mut" or "rebind" or "byval") formal++;
                 if (tokens[from].Text == "[" && types[formal].Text is "List" or "Array" && types[formal + 1].Text == "<")
                 {
                     // The elements of a list say what its element type is.
@@ -135,7 +135,7 @@ public static partial class OresStructuredParser
                     Unify(signature.Result, actual.Argument!);
                     return;
                 }
-                while (types[at].Text is "take!" or "borrow!" or "share!" or "copy!" or "mut" or "rebind") at++;
+                while (types[at].Text is "mut" or "rebind" or "byval") at++;
                 string word = types[at].Text;
                 if (template.Parameters.Contains(word) && types[at + 1].Text != "<")
                 {

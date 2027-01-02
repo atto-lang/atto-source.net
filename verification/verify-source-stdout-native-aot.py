@@ -34,7 +34,7 @@ define actor Loud as
   }
 end
 define class ReplyCounter as pub let int count = 0; end
-fnc quiet_reply(mut ReplyCounter counter, take! HttpExchange mut exchange): Future<void> {
+fnc quiet_reply(mut ReplyCounter counter, rebind mut HttpExchange exchange): Future<void> {
   set counter.count <- counter.count + 1;
   val String body = counter.count == 1 ? "quiet" : "unexpected";
   return exchange.respond(200, "text/plain", body);

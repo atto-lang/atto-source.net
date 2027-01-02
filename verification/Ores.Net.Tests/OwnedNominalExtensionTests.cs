@@ -100,7 +100,7 @@ internal static class OwnedNominalExtensionTests
         ("use namespace shapes; import class Crate from \"./shapes.atto\"; extension mtd (Crate self) f(): int { return 1; }" + Main + "return 42; }", "E_EXTENSION_OWNED"),
         ("import class Point from \"./shapes.atto\";" + Main + "return 42; }", "does not select a public class Point"),
         // The receiver of a call is lent, so a value that moved is gone.
-        ("import class Crate from \"./shapes.atto\"; extension mtd (Crate self) f(): int { return 1; } fnc keep(take! Crate b): int { return b.side; }" +
+        ("import class Crate from \"./shapes.atto\"; extension mtd (Crate self) f(): int { return 1; } fnc keep(rebind Crate b): int { return b.side; }" +
             Main + "val Crate b = new Crate(1); val int n = keep(take! b); return b.f() + n; }", "NET_NOMINAL_MOVED"),
     ];
 

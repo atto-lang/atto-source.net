@@ -13,10 +13,10 @@ const writer = formal => 'fnc change(' + formal + '): void {\n  cell.value = 42;
 const main = body => 'pub fnc main(): int {\n  let mut ParityCell cell = new ParityCell();\n  ' + body + '\n}\n';
 function cases(profile) {
   const target = profile === 'borrow-default-v1';
-  const ro = target ? 'borrow! ParityCell cell' : 'borrow ParityCell cell';
-  const rw = target ? 'borrow! mut ParityCell cell' : 'borrow mut ParityCell cell';
+  const ro = target ? 'ParityCell cell' : 'borrow ParityCell cell';
+  const rw = target ? 'mut ParityCell cell' : 'borrow mut ParityCell cell';
   const readArg = target ? 'borrow! cell' : 'rt borrow cell';
-  const writeArg = target ? 'borrow! mut cell' : 'rt borrow mut cell';
+  const writeArg = target ? 'borrow! cell' : 'rt borrow mut cell';
   const result = [
     { id: 'explicit-readonly-write', source: cell + writer(ro) + main('change(' + readArg + '); return cell.value;'), reject: true },
     { id: 'explicit-exclusive-write', source: cell + writer(rw) + main('change(' + writeArg + '); return cell.value;'), exit: 42 },
@@ -24,7 +24,7 @@ function cases(profile) {
   ];
   if (target) result.push(
     { id: 'inferred-writer-bare-call', source: cell + writer('ParityCell cell') + main('change(cell); return cell.value;'), reject: true },
-    { id: 'inferred-writer-mut-call', source: cell + writer('ParityCell cell') + main('change(mut cell); return cell.value;'), exit: 42 },
+    { id: 'callsite-mut', source: cell + writer(rw) + main('change(mut cell); return cell.value;'), reject: true, error: /\bE_CALLSITE_MUT_REQUIRES_BORROW\b/ },
     { id: 'implicit-read-retains-owner', source: cell + 'fnc inspect(ParityCell cell): int { return cell.value; }\n' + main('cell.value = 21; val first: int = inspect(cell); return first + cell.value;'), exit: 42 },
   );
   return result;
@@ -35,14 +35,17 @@ const unrelated = /(?:expected expression|expected non-keyword|NATIVE_OWNERSHIP_
 function cleanProcess(r) {
   return !r.error && !r.signal && Number.isInteger(r.status) && typeof r.stdout === 'string' && typeof r.stderr === 'string';
 }
-function rejection(r) {
-  return cleanProcess(r) && r.status === 1 && r.stdout === '' && denied.test(r.stderr) && !unrelated.test(r.stderr);
+function rejection(r, expected = denied) {
+  return cleanProcess(r) && r.status === 1 && r.stdout === '' && expected.test(r.stderr) && !unrelated.test(r.stderr);
 }
 function compiled(r) { return cleanProcess(r) && r.status === 0 && r.stderr.trim() === ''; }
 function guestPassed(r, exit) { return cleanProcess(r) && r.status === exit && r.stdout === '' && r.stderr === ''; }
 function selfTest() {
   const r = (status, stdout = '', stderr = '', extras = {}) => ({ status, stdout, stderr, signal: null, ...extras });
   assert(rejection(r(1, '', 'E_MUTABILITY: cannot mutate read-only binding')));
+  const callsite = cases('borrow-default-v1').find(c => c.id === 'callsite-mut');
+  assert(rejection(r(1, '', 'E_CALLSITE_MUT_REQUIRES_BORROW'), callsite.error));
+  assert(!rejection(r(1, '', 'E_MUTABILITY'), callsite.error));
   assert(rejection(r(1, '', 'oreslang-llvmc: ownership violation: cannot mutate through shared class borrow [file: explicit-readonly-write.ores]')));
   for (const bad of [
     r(0, '', 'E_MUTABILITY'), r(2, '', 'E_MUTABILITY'), r(1, 'partial IR', 'E_MUTABILITY'), r(1, ' ', 'E_MUTABILITY'),
@@ -103,7 +106,7 @@ function run(profile, adapter, synthetic = false) {
       let pass=false, detail='';
       if(c.reject) {
         const clean=rejectedOutputClean(caseDir,path,c.source,originalDirectory,originalSource);
-        pass=rejection(build) && clean;
+        pass=rejection(build,c.error) && clean;
         if(!pass) detail=!clean?'rejected compile changed source or left case-local output':'expected semantic rejection; status='+build.status+' stderr='+String(build.stderr).slice(0,500);
       } else if(compiled(build)) {
         const intact=()=>sourceIntact(caseDir,path,c.source,originalDirectory,originalSource);

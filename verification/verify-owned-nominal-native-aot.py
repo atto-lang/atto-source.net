@@ -22,7 +22,7 @@ POSITIVE = {
         define class Pair as
             pub val mut Cell left;
             pub val mut Cell right;
-            pub constructor(take! Cell left, take! Cell right) {
+            pub constructor(rebind Cell left, rebind Cell right) {
                 self.left = take! left;
                 self.right = take! right;
             }
@@ -53,7 +53,7 @@ POSITIVE = {
         }
     """,
     "identity": WITNESS + """
-        fnc same(borrow! Shared<Witness> a, borrow! Shared<Witness> b): bool {
+        fnc same(Shared<Witness> a, Shared<Witness> b): bool {
             return a is b;
         }
         pub fnc main(): int {
@@ -67,7 +67,7 @@ POSITIVE = {
     "field-identity": WITNESS + """
         define class Decision as
             val Shared<Witness> witness;
-            pub same(borrow! Shared<Witness> expected): bool {
+            pub same(Shared<Witness> expected): bool {
                 return self.witness is expected;
             }
         end
@@ -100,7 +100,7 @@ POSITIVE = {
         define class Node as pub let int value = 0; end
         define class Builder as
             val mut Array<Node> nodes = new Array<Node>();
-            pub add(mut self)(take! Node node): void {
+            pub add(mut self)(rebind Node node): void {
                 self.nodes.add(take! node);
             }
             pub set_value(mut self)(int index, int value): void {
@@ -211,7 +211,7 @@ NEGATIVE = {
         "val Shared<Witness> c = copy! a; return 42;}", "COPY"),
     "mutable-payload": ("define class Witness as let int marker=0; end\n"
         "pub fnc main(): int {" + TWO + "return 42;}", "SHARE"),
-    "mutable-loan": (WITNESS + "fnc bad(borrow! mut Shared<Witness> a): int {return 42;}"
+    "mutable-loan": (WITNESS + "fnc bad(mut Shared<Witness> a): int {return 42;}"
         "pub fnc main(): int {return 0;}", "BORROW"),
     "nominal-mismatch": (WITNESS + "define class Other as final int marker=0; end\n"
         "pub fnc main(): int {" + TWO + "val Shared<Other> c = share! new Other();"
@@ -276,7 +276,7 @@ NEGATIVE = {
         }
     """, "OWNERSHIP"),
     "move-during-call-loan": (WITNESS +
-        "fnc bad(borrow! Shared<Witness> a, take! Shared<Witness> b): int {return 0;}"
+        "fnc bad(Shared<Witness> a, rebind Shared<Witness> b): int {return 0;}"
         "pub fnc main(): int {val Shared<Witness> a = share! new Witness();"
         "return bad(borrow! a, take! a);}", "BORROW"),
 }
@@ -424,7 +424,7 @@ define pub module witness as
     pub define class Witness as final int marker = 0; end
     define class PrivateWitness as final int marker = 0; end
     pub fnc make_witness(): Shared<Witness> { return share! new Witness(); }
-    pub fnc same(borrow! Shared<Witness> a, borrow! Shared<Witness> b): bool { return a is b; }
+    pub fnc same(Shared<Witness> a, Shared<Witness> b): bool { return a is b; }
 end
 """)
         entry = package / "src/main.atto"

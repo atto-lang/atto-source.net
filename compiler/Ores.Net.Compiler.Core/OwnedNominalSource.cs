@@ -486,8 +486,25 @@ public static partial class OresStructuredParser
             return type;
         }
 
+        // Ownership operators apply to expressions. This check belongs at a type
+        // boundary so it also covers name-first formals and nested function types.
+        private void RejectOwnershipInSignature()
+        {
+            string? replacement = Current.Text switch
+            {
+                "take!" or "move!" => "rebind T x, mut T x or rebind mut T x",
+                "borrow!" when index + 1 < tokens.Count && tokens[index + 1].Text == "mut" => "mut T x",
+                "borrow!" or "copy!" or "copy!!" => "T x",
+                "share!" => "Shared<T> x",
+                _ => null
+            };
+            if (replacement is not null)
+                throw Error("SIGNATURE", $"{Current.Text} belongs at the call. Use {replacement} for a parameter");
+        }
+
         private NominalType ReadSingleType()
         {
+            RejectOwnershipInSignature();
             bool resultPosition = afterResult;
             afterResult = false;
             if (typeArguments is not null && typeArguments.TryGetValue(Current.Text, out NominalType? argument))
@@ -922,24 +939,25 @@ public static partial class OresStructuredParser
             {
                 do
                 {
-                    // `rebind` is a type name when only a formal name follows it,
-                    // and a formal name when a `:` does.
-                    bool rebind = Current.Text == "rebind" && !NameFirst(tokens, index) && index + 2 < tokens.Count &&
-                        tokens[index + 2].Text is not ("," or ")");
-                    if (rebind)
-                    {
-                        index++;
-                        if (Current.Text is "take!" or "borrow!" or "share!" or "copy!")
-                            throw Error("SIGNATURE", "an ownership operator belongs at the call, not in a rebind formal");
-                    }
-                    bool take = Take("take!");
-                    bool borrow = !take && Take("borrow!");
+                    // Both modifiers remain available as a type name before a
+                    // bare parameter name, or as a parameter name before ':'.
+                    bool Modifier(string word) => Current.Text == word && !NameFirst(tokens, index) &&
+                        index + 2 < tokens.Count && tokens[index + 2].Text is not ("," or ")") && Take(word);
+                    // CLR arguments are already passed by value. This specifies
+                    // the calling convention without granting ownership.
+                    bool byValue = Modifier("byval");
+                    bool rebind = Modifier("rebind");
+                    if (!byValue) Modifier("byval");
                     bool mutable = Take("mut");
-                    // `mut Cell c` and `mut c: Cell` are the same formal.
+                    // `mut Cell c`, `mut c: Cell` and `c: mut Cell` are the same formal.
                     int nameAt = index;
                     bool nameFirst = NameFirst(tokens, index);
                     string parameterName = nameFirst ? Name() : "";
-                    if (nameFirst) Expect(":");
+                    if (nameFirst)
+                    {
+                        Expect(":");
+                        if (!mutable) mutable = Take("mut");
+                    }
                     NominalType type = ReadType();
                     if (!nameFirst)
                     {
@@ -948,9 +966,7 @@ public static partial class OresStructuredParser
                     }
                     if (mutable && (type.Scalar || type.Shared))
                         throw Error("BORROW", "mutable loan requires an exclusively owned mutable referent");
-                    if (type.Copy && (take || borrow) && typeArguments is null)
-                        throw Error("BORROW", "scalar formals take value copies");
-                    string? transfer = !type.Copy && !take && !borrow && (mutable || rebind) ? TransferKey(nameAt) : null;
+                    string? transfer = !type.Copy && (mutable || rebind) ? TransferKey(nameAt) : null;
                     if (!nameFirst) parameterName = Name();
                     if (parameters.Any(parameter => parameter.Name == parameterName))
                         throw Error("DUPLICATE", "parameter " + parameterName);
@@ -960,11 +976,11 @@ public static partial class OresStructuredParser
                         : suspend && mutable ? $"a loan to mut parameter {parameterName} cannot cross a suspension"
                         : suspend && actorKey is not null ? $"a loan to parameter {parameterName} of an actor method cannot cross a suspension"
                         : null;
-                    bool keeps = take || alwaysGiven is not null || transfer is not null && keptParameters.Contains(transfer);
+                    bool keeps = alwaysGiven is not null || transfer is not null && keptParameters.Contains(transfer);
                     parameters.Add(new Parameter(parameterName, type,
                         type.Copy ? ParameterMode.Value : keeps ? ParameterMode.Take :
                             mutable ? ParameterMode.MutBorrow : ParameterMode.Borrow,
-                        Transfer: transfer, Rebind: rebind, Writable: take || mutable, AlwaysGiven: alwaysGiven));
+                        Transfer: transfer, Rebind: rebind, Writable: mutable, AlwaysGiven: alwaysGiven));
                 } while (Take(","));
                 Expect(")");
             }
