@@ -9,6 +9,11 @@ end
 define class Note extends Error as end
 fnc early(): void { throw! new Later("x"); }
 define class Later extends Error as end
+define class Refused extends Error as
+  pub val Why why;
+  pub val Why other = Why.late;
+end
+define enum Why { early, late, never }
 fnc get(int n): int {
   if n == 1 do throw! new HttpError("not found", 404, "/a", false); fi
   if n == 2 do throw! new HttpError("gone", 410, "/" + "b", true); fi
@@ -52,5 +57,7 @@ pub fnc main(): int {
   try { do match t over on Ok(v) -> { stdio.println("WRONG"); } on Err(e) -> { throw! e; } end }
   catch (HttpError e) { stdio.println("after trap " + e.url); }
   try { early(); } catch (Later e) { stdio.println("later " + e.name); }
+  try { throw! new Refused("no", Why.never); }
+  catch (Refused e) { stdio.println(e.why == Why.never && e.other == Why.late ? "refused never" : "WRONG"); }
   return 0;
 }
