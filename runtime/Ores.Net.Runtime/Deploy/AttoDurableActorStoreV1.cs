@@ -330,51 +330,42 @@ public sealed unsafe partial class AttoSqliteActorStoreV1 : IAttoDurableActorSto
     {
         public readonly Action Run = run;
         public Exception? Failure;
-        public bool Done;
-        public readonly SemaphoreSlim Turn = new(0); // it is done, or it has to run the next group
     }
 
     private const int MostWorksAtOnce = 64;
-    private readonly Queue<Work> _works = new();
-    private bool _working;
+    private readonly object _joining = new();
+    private List<Work>? _open; // others may still join it
 
     /// <summary>
     /// Runs the operation in a transaction and returns when the drive has it. Callers that wait for each
     /// other share one transaction, since each commit takes as long as the drive needs, whatever is in
-    /// it: while one thread commits, others queue here, and then the first of them runs all. An operation
+    /// it: while one thread commits, others gather here, and then the first of them runs all. An operation
     /// that fails is undone without the others. If the commit fails, all of them fail.
     /// </summary>
     private T Transaction<T>(Func<T> operation)
     {
         T value = default!;
         var mine = new Work(() => value = operation());
+        List<Work> group;
         bool first;
-        lock (_works) {
-            _works.Enqueue(mine);
-            first = !_working;
-            _working = true;
+        lock (_joining) {
+            first = _open is not { Count: < MostWorksAtOnce };
+            if (first) Monitor.Enter(_open = []); // the first has its lock until all are saved
+            group = _open!;
+            group.Add(mine);
         }
-        if (!first) mine.Turn.Wait();
-        if (!mine.Done) RunWaiting();
+        if (first) {
+            try {
+                lock (_gate) {
+                    lock (_joining) if (_open == group) _open = null;
+                    Run(group);
+                }
+            }
+            finally { Monitor.Exit(group); }
+        }
+        else lock (group) { }
         if (mine.Failure is { } failure) ExceptionDispatchInfo.Throw(failure);
         return value;
-    }
-
-    private void RunWaiting()
-    {
-        var group = new List<Work>();
-        lock (_works) while (group.Count < MostWorksAtOnce && _works.TryDequeue(out var work)) group.Add(work);
-        try { lock (_gate) Run(group); }
-        finally {
-            foreach (var work in group) {
-                work.Done = true;
-                work.Turn.Release();
-            }
-            lock (_works) {
-                if (_works.TryPeek(out var next)) next.Turn.Release();
-                else _working = false;
-            }
-        }
     }
 
     private void Run(List<Work> group)
