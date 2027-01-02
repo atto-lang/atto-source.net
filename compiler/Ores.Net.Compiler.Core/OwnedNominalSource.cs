@@ -138,6 +138,7 @@ public static partial class OresStructuredParser
                     .Select(import => import.Import.Binding), plainNames: false);
                 all = QualifyImportedTypes(all, header, unit.Imports);
                 WriteBracedModulesWithEnd(all, header);
+                GroupFunctionMethods(all);
                 var modules = new List<(string Name, int Start, int End)>();
                 int at = header;
                 while (unit.Entry && ModuleEnd(all, at, out string name) is int end)
@@ -3728,9 +3729,14 @@ public static partial class OresStructuredParser
 
         private Value Postfix(Value receiver)
         {
-            while (Current.Text is "." or "[" || Current.Text == "(" && receiver.Type.Callable)
+            while (Current.Text is "." or "[" || Current.Text == "(" && receiver.Type.Callable || AtFunctionMethod(tokens, index))
             {
                 receiver = WaitForCall(receiver);
+                if (Take("::"))
+                {
+                    receiver = SharedMember(receiver, Name());
+                    continue;
+                }
                 if (Current.Text == "(")
                 {
                     receiver = CallFunctionValue(receiver);

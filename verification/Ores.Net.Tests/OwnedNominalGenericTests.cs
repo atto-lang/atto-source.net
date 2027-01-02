@@ -195,6 +195,9 @@ internal static class OwnedNominalGenericTests
         Emit(Entry("val Option<int> o = None; return o.or_else(|| -> Some(7)).unwrap();"));
         Reject(Entry("val Array<int> a = [1]; return a.reduce(0);"), "GENERIC");
         Reject(Entry("val Array<int> a = [1]; return a.ok().size;"), "ARRAY");
+        const string inc = "fnc inc(int n): int { return n + 1; } ";
+        Has(inc + Entry("val f = inc::compose inc; val g = f::and_then |int n| -> n > 1; return g(1) ? 1 : 0;"), "and_then_of_int_int_bool(");
+        Reject(inc + Entry("val f = inc::and_then; return f(1);"), "INTRINSIC");
         // A program without a member compiles to the same code as before.
         if (Emit(Entry("val Option<int> o = Some(1); return o.unwrap();")).Contains("u1_", StringComparison.Ordinal))
             Failures.Add("the shared members are compiled without being used");
