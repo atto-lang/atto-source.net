@@ -19,10 +19,19 @@ def check(command, expected=None, **kwargs):
 
 def qualify(compiler, fixtures, root):
     sys.path.insert(0, str(Path(fixtures).resolve(strict=True)))
-    from qualify_structs import cases
-    entries = list(cases())
-    if len(entries) != 128 or len({key for key, _, _ in entries}) != 128:
-        raise ValueError('incomplete or duplicate cases')
+    if '--expanded' in sys.argv[3:]:
+        from static_overloads import expanded
+        entries = list(expanded())
+    else:
+        from qualify_structs import cases
+        entries = list(cases())
+        if len(entries) != 128 or len({key for key, _, _ in entries}) != 128:
+            raise ValueError('incomplete or duplicate cases')
+    for n in (12, 129, 512, 513):
+        expr = '+'.join(['1'] * n)
+        program = ('define struct A {int x;} fnc main():int {const A a=A::make{' +
+                   expr + '};return a.x;}')
+        entries.append((f'locals/{2*n-1}', program.encode(), n if n <= 512 else 'E_SOURCE_LIMIT'))
     aliases, calls, refs, results, failures = [], [], [], [], []
     denied = 0
     for i, (key, source, expected) in enumerate(entries):
