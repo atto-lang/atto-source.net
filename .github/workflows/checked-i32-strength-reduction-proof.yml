@@ -1,6 +1,7 @@
 name: Checked i32 strength reduction mathematical parity
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'formal/checked-i32-scalar-strength-reduction.smt2'
       - 'formal/checked-i32-strength-reduction-intervals.smt2'

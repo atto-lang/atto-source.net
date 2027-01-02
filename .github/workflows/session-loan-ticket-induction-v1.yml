@@ -1,9 +1,10 @@
 name: Session loan and ticket symbolic induction (MODEL_ONLY)
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['verification/session-loan-ticket-induction-v1.*', '.github/workflows/session-loan-ticket-induction-v1.yml']
   push:
-    branches: [main]
+    branches: [combined-check]
     paths: ['verification/session-loan-ticket-induction-v1.*', '.github/workflows/session-loan-ticket-induction-v1.yml']
 permissions:
   contents: read

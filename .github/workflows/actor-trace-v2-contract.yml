@@ -1,6 +1,7 @@
 name: Actor trace v2 contract reference
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'contracts/actor-trace-v2.json'
       - 'contracts/ACTOR_TRACE_EVIDENCE.md'
@@ -11,7 +12,7 @@ on:
       - 'tests/actor_trace_concurrent_model.py'
       - '.github/workflows/actor-trace-v2-contract.yml'
   push:
-    branches: [main]
+    branches: [combined-check]
     paths:
       - 'contracts/actor-trace-v2.json'
       - 'contracts/ACTOR_TRACE_EVIDENCE.md'

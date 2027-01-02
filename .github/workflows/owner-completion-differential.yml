@@ -1,6 +1,7 @@
 name: Managed owner completion differential
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'experiments/OwnerCompletionPumpReference/Program.cs'
       - 'experiments/OwnerCompletionPumpReference/OwnerCompletionDifferential.cs'

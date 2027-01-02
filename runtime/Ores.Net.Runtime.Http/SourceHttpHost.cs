@@ -405,6 +405,14 @@ public sealed class SourceHttpEnvironment
             try { await monitor.ConfigureAwait(false); }
             finally
             {
+                // A cancelled task ends before its last continuation has run,
+                // and a scheduler cannot close before that.
+                foreach (HostContinuationScheduler? used in new[] { scheduler, clientScheduler, tcpScheduler })
+                {
+                    if (used?.WhenIdle() is not { IsCompleted: false } idle) continue;
+                    environment.LimitCleanup();
+                    await idle.WaitAsync(environment._cleanup.Token).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+                }
                 if (environment._cleanupLimit is { } limit) reactor.Cancel(limit);
                 await environment._files.DisposeAsync().ConfigureAwait(false);
                 ExceptionDispatchInfo? failure = null;

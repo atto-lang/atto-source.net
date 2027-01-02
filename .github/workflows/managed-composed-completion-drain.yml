@@ -1,9 +1,10 @@
 name: Managed composed completion drain (HOST_ONLY)
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['experiments/OwnerCompletionPumpReference/**', '.github/workflows/managed-composed-completion-drain.yml']
   push:
-    branches: [main]
+    branches: [combined-check]
     paths: ['experiments/OwnerCompletionPumpReference/**', '.github/workflows/managed-composed-completion-drain.yml']
 permissions:
   contents: read

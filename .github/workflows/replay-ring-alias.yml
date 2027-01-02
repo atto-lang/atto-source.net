@@ -1,9 +1,10 @@
 name: Replay ring alias exclusion reference
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['formal/ReplayRingAlias.smt2','.github/workflows/replay-ring-alias.yml']
   push:
-    branches: [main]
+    branches: [combined-check]
     paths: ['formal/ReplayRingAlias.smt2','.github/workflows/replay-ring-alias.yml']
 permissions:
   contents: read

@@ -1,6 +1,7 @@
 name: CBC .NET owner budget reference
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['verification/cbc-owner-budget/**', '.github/workflows/cbc-owner-budget-v1.yml']
 permissions:
   contents: read

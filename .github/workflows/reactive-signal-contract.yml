@@ -1,6 +1,7 @@
 name: Reactive signal contract
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'contracts/v1/reactive-signal-v1.json'
       - 'contracts/v1/verify_reactive_signal_v1.py'

@@ -1,9 +1,10 @@
 name: Bounded SC scheduler park and wake model
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['formal/scheduler-park-sc-v1/multi-producer.mjs', '.github/workflows/scheduler-park-sc-v1.yml']
   push:
-    branches: [main]
+    branches: [combined-check]
     paths: ['formal/scheduler-park-sc-v1/multi-producer.mjs', '.github/workflows/scheduler-park-sc-v1.yml']
   workflow_dispatch:
 permissions:

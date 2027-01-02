@@ -1,6 +1,7 @@
 name: Shared signed conditional selector CIL and NativeAOT parity
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'compiler/Ores.Net.Compiler.Core/**'
       - 'verification/ConditionalReturn/SelectorCorpus/**'

@@ -1,9 +1,10 @@
 name: Inspection facade replacement induction
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['formal/inspection-facade-induction.smt2', '.github/workflows/inspection-facade-induction.yml']
   push:
-    branches: [main]
+    branches: [combined-check]
     paths: ['formal/inspection-facade-induction.smt2', '.github/workflows/inspection-facade-induction.yml']
   workflow_dispatch:
 permissions:

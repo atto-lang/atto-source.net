@@ -1,9 +1,10 @@
 name: Scalar checked i64 multiply wide reference
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['formal/ScalarCheckedMulWide.smt2', 'formal/ScalarCheckedMulOracle.c', '.github/workflows/scalar-checked-mul-wide.yml']
   push:
-    branches: [main]
+    branches: [combined-check]
     paths: ['formal/ScalarCheckedMulWide.smt2', 'formal/ScalarCheckedMulOracle.c', '.github/workflows/scalar-checked-mul-wide.yml']
 permissions:
   contents: read

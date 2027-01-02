@@ -75,20 +75,20 @@ internal static class Checks
         public readonly ConcurrentQueue<(string Key, string Output)> Out = new();
         public Action<string, string>? OnOutput;
 
-        private Host(string file, AttoDurableActorRuntimeV1 actors, int shards, SourceActorVersion[] nodes, SourceActorVersion? newer, TimeSpan? remember, AttoDurableShareV1? share)
+        private Host(string file, AttoDurableActorRuntimeV1 actors, int shards, SourceActorVersion[] nodes, SourceActorVersion? newer, TimeSpan? remember, AttoDurableShareV1? share, int idleKeys)
         {
             (_store, _actors) = (new(file), actors);
             Table = new(_store, "tenant", "test", nodes[0].Name, shards, nodes.Select((code, i) => actors.Node("ab"[i].ToString(), code)).ToArray(),
                 (key, id, value) => {
                     Out.Enqueue((key, $"{id}={value}"));
                     OnOutput?.Invoke(key, $"{id}={value}");
-                }, TimeSpan.FromSeconds(10), newer, remember, share);
+                }, TimeSpan.FromSeconds(10), newer, remember, share, idleKeys);
         }
 
-        public static async Task<Host> OpenAsync(string file, SourceActorVersion a, SourceActorVersion? b = null, SourceActorVersion? newer = null, int shards = 4, TimeSpan? remember = null, AttoDurableShareV1? share = null)
+        public static async Task<Host> OpenAsync(string file, SourceActorVersion a, SourceActorVersion? b = null, SourceActorVersion? newer = null, int shards = 4, TimeSpan? remember = null, AttoDurableShareV1? share = null, int idleKeys = 256)
         {
             var actors = await AttoDurableActorRuntimeV1.StartAsync();
-            try { return new(file, actors, shards, b is null ? [a] : [a, b], newer, remember, share); }
+            try { return new(file, actors, shards, b is null ? [a] : [a, b], newer, remember, share, idleKeys); }
             catch { await actors.DisposeAsync(); throw; }
         }
 
@@ -151,6 +151,27 @@ internal static class Checks
             Same(Outputs(texts)[6..], h.Of("x"), "after"); // on_start did not run again
             Equal(new AttoDurableNodeStatsV1(2, 0, 0), h.Table.Stats("a"), "stats");
         }
+    }
+
+    private static async Task KeysThatWereIdleForLongestAreDroppedAsync()
+    {
+        await using var h = await Host.OpenAsync(NewFile(), V1, shards: 1, idleKeys: 2);
+        string[] keys = ["a", "b", "c", "d", "e", "f"], texts = ["one", "two", "three"];
+        string[] InMemory() => [.. keys.Where(key => h.Table.KeyStatus(key).State == Key.Active)];
+        for (var round = 0; round < 3; round++)
+            foreach (var key in keys) {
+                await h.TellAsync(key, round, texts[round]);
+                Require(await h.RunAllAsync() is null, "nothing stops");
+            }
+        Same(["e", "f"], InMemory(), "the last two");
+        foreach (var key in keys) Same(Outputs(texts), h.Of(key), key);
+        foreach (var key in (string[])["e", "a"]) {
+            await h.TellAsync(key, 3, "four");
+            Require(await h.RunAllAsync() is null, "nothing stops");
+        }
+        Same(["a", "e"], InMemory(), "f was idle for longest");
+        Same(Outputs([.. texts, "four"]), h.Of("a"), "a goes on");
+        Same(Outputs([.. texts, "four"]), h.Of("e"), "and e");
     }
 
     private static async Task OldReceiptsAreRemovedAsync()
@@ -818,7 +839,7 @@ internal static class Checks
     {
         _folder = Directory.CreateTempSubdirectory("atto-durable-").FullName;
         try {
-            foreach (var check in new Func<Task>[] { StateAndUnreadMessagesSurviveARestartAsync, OldReceiptsAreRemovedAsync, ProcessesShareTheShardsAsync, AFailureStopsOnlyItsKeyAndNothingOfItLeavesAsync,
+            foreach (var check in new Func<Task>[] { StateAndUnreadMessagesSurviveARestartAsync, OldReceiptsAreRemovedAsync, KeysThatWereIdleForLongestAreDroppedAsync, ProcessesShareTheShardsAsync, AFailureStopsOnlyItsKeyAndNothingOfItLeavesAsync,
                 ATakeoverDoesNotWaitForAReceiveThatWaitsAsync, AWaitingReceiveHoldsNoThreadAsync, OnStartRunsOnceForSeveralFirstMessagesAsync, ABlockConvertsSavedStateAndAnotherGoesBackAsync, AFailedBlockStopsTheKeyAndChangesNothingAsync,
                 TwoVersionsRunSideBySideAsync, OneKeyReceivesEveryTypeAsync, AVersionIsCheckedBeforeItRunsAsync, CodeThatCannotBeSavedIsRefusedAsync, SavedStateIsTheSameAsJavasAsync, EnumsAreTheSameAsJavasAsync, EnumsAreConvertedAsync, ArraysAreSavedAndCarriedAsync, ADurableActorRunsOnlyWhereItIsStoredAsync, StateWithoutADescriptionIsConvertedIfItsBytesSayEnoughAsync,
                 ManyKeysRunAsync, NothingIsLostRepeatedOrReorderedWhileShardsMoveAsync }) {

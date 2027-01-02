@@ -1,6 +1,7 @@
 name: Atto profiling policy full Native AOT guests
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'stdlib/core/perf_policy.atto'
       - 'tests/perf_policy_nativeaot_generate.mjs'

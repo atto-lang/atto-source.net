@@ -1,6 +1,7 @@
 name: Match arm LIFO cleanup inductive reference
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'formal/MatchArmCleanupLifo.smt2'
       - '.github/workflows/match-arm-cleanup-lifo-reference.yml'

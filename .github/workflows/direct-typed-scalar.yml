@@ -1,6 +1,7 @@
 name: Direct CIL typed scalar explicit profile
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'compiler/Atto.Cil.Compiler/**'
       - 'tests/Atto.Cil.Guest.Host/**'

@@ -54,6 +54,12 @@
       "output_sha256": "b22e42b9ccbc705b91f2415964f3ad37dbc5f542d9103337ab542b1dd86060e4"
     },
     {
+      "source": "stdlib/alloc/bigint.atto",
+      "output": "stdlib/alloc/bigint.atto",
+      "source_sha256": "fd4086300293bccf709c741f15065cea65b76d5e4fae1b17ddb26172423ed5be",
+      "output_sha256": "fd4086300293bccf709c741f15065cea65b76d5e4fae1b17ddb26172423ed5be"
+    },
+    {
       "source": "stdlib/alloc/bitset.atto",
       "output": "stdlib/alloc/bitset.atto",
       "source_sha256": "091d001d6b84ee36c902a03128e2b86d27af22dd6fc03a66ab6d621bb7257bec",
@@ -106,6 +112,12 @@
       "output": "stdlib/alloc/db_pool.atto",
       "source_sha256": "e12f7a2df15673c7503b989ed1fdf201f79c0ca254609c9dcbac60d4dcd5fd43",
       "output_sha256": "e12f7a2df15673c7503b989ed1fdf201f79c0ca254609c9dcbac60d4dcd5fd43"
+    },
+    {
+      "source": "stdlib/alloc/decimal.atto",
+      "output": "stdlib/alloc/decimal.atto",
+      "source_sha256": "352e49ff3ae85fd31f0a9a44b2b569562937cdb673dfd0395167c41ceebd27a0",
+      "output_sha256": "352e49ff3ae85fd31f0a9a44b2b569562937cdb673dfd0395167c41ceebd27a0"
     },
     {
       "source": "stdlib/alloc/dense_index.atto",
@@ -448,6 +460,12 @@
       "output": "stdlib/core/deploy_upgrade.atto",
       "source_sha256": "87c2c70b1356606a228fdd536e4954402936538009bb8f96f19cfb4c72c20a25",
       "output_sha256": "87c2c70b1356606a228fdd536e4954402936538009bb8f96f19cfb4c72c20a25"
+    },
+    {
+      "source": "stdlib/core/distributed/delivery.atto",
+      "output": "stdlib/core/distributed/delivery.atto",
+      "source_sha256": "55ea068691fb017a0323bd35f507d3fec72f6f1e510a76ceee472f260ec1eaaf",
+      "output_sha256": "55ea068691fb017a0323bd35f507d3fec72f6f1e510a76ceee472f260ec1eaaf"
     },
     {
       "source": "stdlib/core/error.atto",

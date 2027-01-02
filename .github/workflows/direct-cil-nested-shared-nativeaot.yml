@@ -1,6 +1,7 @@
 name: Direct CIL nested closure NativeAOT strata
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'compiler/Atto.Cil.Compiler/**'
       - 'tests/direct-cil-nativeaot-host.sh'

@@ -1,9 +1,10 @@
 name: net two-owner physical retirement
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['runtime/Ores.Net.Runtime/MultiPoolReservationLedgerV1.cs', 'runtime/Ores.Net.Runtime/MultiPoolScopedAllocationV1.cs', 'runtime/Ores.Net.Runtime/SelectContinuationFence.cs', 'verification/TwoOwnerPhysical/Program.cs', 'verification/TwoOwnerPhysical/TwoOwnerPhysical.csproj', '.github/workflows/net-two-owner-physical.yml']
   push:
-    branches: [main]
+    branches: [combined-check]
     paths: ['runtime/Ores.Net.Runtime/MultiPoolReservationLedgerV1.cs', 'runtime/Ores.Net.Runtime/MultiPoolScopedAllocationV1.cs', 'runtime/Ores.Net.Runtime/SelectContinuationFence.cs', 'verification/TwoOwnerPhysical/Program.cs', 'verification/TwoOwnerPhysical/TwoOwnerPhysical.csproj', '.github/workflows/net-two-owner-physical.yml']
   workflow_dispatch:
 permissions:

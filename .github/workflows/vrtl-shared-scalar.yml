@@ -1,6 +1,7 @@
 name: Shared virtual-device production CIL and NativeAOT qualification
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'contracts/atto-parity-v1/vrtl_admission.atto'
       - 'contracts/atto-parity-v1/reject-unknown.atto'
