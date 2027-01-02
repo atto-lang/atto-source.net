@@ -312,6 +312,7 @@ public static partial class OresStructuredParser
         private string? supervisorName;
         private readonly Dictionary<string, (int Arguments, int Limit, string Local)> supervisedChildren = new(StringComparer.Ordinal);
         private long supervisorWindow;
+        private int supervisorStrategy;
 
         private long PolicyBound(long min, long max)
         {
@@ -334,7 +335,12 @@ public static partial class OresStructuredParser
             {
                 if (!strategy && Take("strategy"))
                 {
-                    Expect(":"); Expect("#"); Expect("one_for_one");
+                    Expect(":"); Expect("#");
+                    supervisorStrategy = Name() switch
+                    {
+                        "one_for_one" => 0, "one_for_all" => 1, "rest_for_one" => 2,
+                        _ => throw Error("ACTOR", "E_SUPERVISOR: unknown strategy")
+                    };
                     strategy = true;
                 }
                 else if (limit < 0 && Take("max_restarts")) { Expect(":"); limit = (int)PolicyBound(0, 4096); }
@@ -387,7 +393,7 @@ public static partial class OresStructuredParser
         {
             if (!declaration.Suspend) throw Error("ACTOR", "E_SUPERVISOR: expected suspending main");
             int restore = index;
-            Line(2, "var __restartBudget = new SourceMailActorRef.RestartBudget();");
+            Line(2, $"var __restartBudget = new SourceMailActorRef.RestartBudget({supervisorStrategy});");
             foreach (var (name, spec) in supervisedChildren)
             {
                 index = spec.Arguments;
