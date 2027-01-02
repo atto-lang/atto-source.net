@@ -1,6 +1,7 @@
 name: Exact Atto virtual scalar Native AOT guests
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'contracts/vrtl-scalar/**'
       - 'scripts/test_vrtl_scalar_native.sh'

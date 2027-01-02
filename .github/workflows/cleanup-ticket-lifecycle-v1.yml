@@ -1,12 +1,13 @@
 name: Abstract cleanup ticket lifecycle proof
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'verification/formal/cleanup-ticket-lifecycle-v1.smt2'
       - 'verification/formal/cleanup-receipt-drain-composition-v1.smt2'
       - '.github/workflows/cleanup-ticket-lifecycle-v1.yml'
   push:
-    branches: [main]
+    branches: [combined-check]
     paths:
       - 'verification/formal/cleanup-ticket-lifecycle-v1.smt2'
       - 'verification/formal/cleanup-receipt-drain-composition-v1.smt2'

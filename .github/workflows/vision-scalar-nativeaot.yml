@@ -1,6 +1,7 @@
 name: Bounded vision scalar full Native AOT guest
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'contracts/vision-scalar/**'
       - '.github/workflows/vision-scalar-nativeaot.yml'

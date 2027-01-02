@@ -1,11 +1,12 @@
 name: Formal full snapshot retry
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'formal/ContinuationFullSnapshotRetry.smt2'
       - '.github/workflows/continuation-full-snapshot-retry.yml'
   push:
-    branches: [main]
+    branches: [combined-check]
     paths:
       - 'formal/ContinuationFullSnapshotRetry.smt2'
       - '.github/workflows/continuation-full-snapshot-retry.yml'

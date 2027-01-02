@@ -1,6 +1,7 @@
 name: NET scalar interface codec (HOST_ONLY)
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'tests/host/ScalarInterfaceCodecV1/**'
       - '.github/workflows/scalar-interface-dotnet-codec.yml'

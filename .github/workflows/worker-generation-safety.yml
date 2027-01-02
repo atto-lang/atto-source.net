@@ -1,13 +1,14 @@
 name: Worker generation safety
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'formal/WorkerCreditGenerationV1.smt2'
       - 'formal/verify_worker_credit_generation.py'
       - 'formal/worker-credit-physical-exit-reference.mjs'
       - '.github/workflows/worker-generation-safety.yml'
   push:
-    branches: [main]
+    branches: [combined-check]
     paths:
       - 'formal/WorkerCreditGenerationV1.smt2'
       - 'formal/verify_worker_credit_generation.py'

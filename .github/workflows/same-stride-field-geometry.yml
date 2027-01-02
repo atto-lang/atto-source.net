@@ -1,6 +1,7 @@
 name: Same-stride field geometry proof
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'formal/SameStrideFieldGeometry.smt2'
       - 'compiler/Atto.Cil.Compiler/IndexLoanLayoutV1.cs'

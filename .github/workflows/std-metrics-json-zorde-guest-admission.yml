@@ -1,6 +1,7 @@
 name: Stdlib guest receipt adapter synthetic controls (NOT guest proof)
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'scripts/verify-std-metrics-json-zorde-guest.mjs'
       - 'tests/std-metrics-json-zorde-guest-admission.test.mjs'

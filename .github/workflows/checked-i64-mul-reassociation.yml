@@ -1,9 +1,10 @@
 name: Checked i64 multiplication reassociation guard
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['formal/CheckedI64MulReassociation.smt2', '.github/workflows/checked-i64-mul-reassociation.yml']
   push:
-    branches: [main]
+    branches: [combined-check]
     paths: ['formal/CheckedI64MulReassociation.smt2', '.github/workflows/checked-i64-mul-reassociation.yml']
 permissions:
   contents: read

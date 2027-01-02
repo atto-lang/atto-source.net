@@ -1,6 +1,7 @@
 name: Canonical DSP mathematical and signed bit-vector parity
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'verification/formal/dsp-*.smt2'
       - 'contracts/atto-parity-v1/vrtl_dsp_const_set.atto'

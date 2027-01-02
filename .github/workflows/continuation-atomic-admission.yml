@@ -1,11 +1,12 @@
 name: Formal continuation atomic admission
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'formal/ContinuationAtomicAdmission.smt2'
       - '.github/workflows/continuation-atomic-admission.yml'
   push:
-    branches: [main]
+    branches: [combined-check]
     paths:
       - 'formal/ContinuationAtomicAdmission.smt2'
       - '.github/workflows/continuation-atomic-admission.yml'

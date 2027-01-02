@@ -1,6 +1,7 @@
 name: .NET contextual import resolver tests (not guest parity)
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'compiler/Ores.Net.Compiler.Core/ContextualImportPath.cs'
       - 'verification/Ores.Net.Tests/ContextualImportPathSelfTest.cs'

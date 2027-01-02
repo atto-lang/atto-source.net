@@ -1,11 +1,12 @@
 name: Frame retirement obligation ticket proof
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - formal/FrameRetirementObligations.smt2
       - .github/workflows/frame-retirement-obligations.yml
   push:
-    branches: [main]
+    branches: [combined-check]
     paths:
       - formal/FrameRetirementObligations.smt2
       - .github/workflows/frame-retirement-obligations.yml

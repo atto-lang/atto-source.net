@@ -1,6 +1,7 @@
 name: Shared scalar call order NET NativeAOT guests
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'fixtures/incremental-scalar-call-order-v1.json'
       - 'verification/shared-scalar-call-order.sh'

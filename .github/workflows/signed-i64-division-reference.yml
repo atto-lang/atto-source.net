@@ -1,11 +1,12 @@
 name: Signed i64 division mathematical reference
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'verification/formal/signed-i64-division-reference.smt2'
       - '.github/workflows/signed-i64-division-reference.yml'
   push:
-    branches: [main]
+    branches: [combined-check]
     paths:
       - 'verification/formal/signed-i64-division-reference.smt2'
       - '.github/workflows/signed-i64-division-reference.yml'

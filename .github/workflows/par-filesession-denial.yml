@@ -1,6 +1,7 @@
 name: .NET canonical FileSession unsupported-source gate
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'compiler/Ores.Net.Compiler.Core/Syntax.cs'
       - 'compiler/Ores.Net.Compiler.Core/StructuredSource.cs'

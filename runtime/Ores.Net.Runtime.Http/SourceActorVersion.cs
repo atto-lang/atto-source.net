@@ -10,7 +10,7 @@ public sealed class SourceActorMessage
     internal SourceMessageCodec? Codec { get; }
     private SourceActorMessage(string definition, SourceMessageCodec? codec) { Definition = definition; Codec = codec; }
 
-    public static SourceActorMessage Scalar(string name) => new(name, name == "String" ? SourceTextCodec.Instance : null);
+    public static SourceActorMessage Scalar(string name) => new(name, name switch { "String" => SourceTextCodec.Instance, "double" => SourceDoubleCodec.Instance, _ => null });
     public static SourceActorMessage Tag<T>() where T : ISourceFrameTag<T> => new(T.Definition, SourceTagCodec<T>.Instance);
     public static SourceActorMessage Cells<T>() where T : ISourceFrameCells<T> => new(T.Definition, SourceCellsCodec<T>.Instance);
 }

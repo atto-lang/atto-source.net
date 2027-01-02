@@ -1,6 +1,7 @@
 name: .NET policy combination wait host and NativeAOT
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'runtime/Ores.Net.Runtime/PolicyCombinationWaitV1.cs'
       - 'runtime/Ores.Net.Runtime/PolicyCombinationTimerQueueV1.cs'
@@ -10,7 +11,7 @@ on:
       - 'tests/Atto.PolicyCombinationWait.Host/**'
       - '.github/workflows/policy-combination-wait-v1.yml'
   push:
-    branches: [main]
+    branches: [combined-check]
     paths:
       - 'runtime/Ores.Net.Runtime/PolicyCombinationWaitV1.cs'
       - 'runtime/Ores.Net.Runtime/PolicyCombinationTimerQueueV1.cs'

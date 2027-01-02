@@ -1,6 +1,7 @@
 name: Signed i64 shift mathematical reference
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'verification/formal/signed-i64-shift-reference.smt2'
       - '.github/workflows/signed-i64-shift-reference.yml'

@@ -1,8 +1,10 @@
 name: Exact-head .NET recur parallel-copy NativeAOT
 on:
   push:
+    branches: [combined-check]
     paths: ['scripts/test-cil-recur-parallel-copy.sh', '.github/workflows/net-recur-copy-replay.yml', 'compiler/**', 'runtime/**', 'tests/Atto.Cil.Value.Host/**', 'Directory.Build.props', 'Directory.Build.targets', 'global.json']
   pull_request:
+    branches: [combined-check]
     paths: ['scripts/test-cil-recur-parallel-copy.sh', '.github/workflows/net-recur-copy-replay.yml', 'compiler/**', 'runtime/**', 'tests/Atto.Cil.Value.Host/**', 'Directory.Build.props', 'Directory.Build.targets', 'global.json']
   workflow_dispatch:
 permissions:

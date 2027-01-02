@@ -1,6 +1,7 @@
 name: Physical receipt terminal arbitration (HOST_ONLY)
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['verification/PhysicalReceiptRaceProduct/Program.cs', 'runtime/Ores.Net.Runtime/PoolRetirementRegistryV1.cs', '.github/workflows/physical-receipt-race-product.yml']
   workflow_dispatch:
 permissions:

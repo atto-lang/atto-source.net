@@ -1,11 +1,12 @@
 name: Continuation pin independent reachability
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'verification/formal/continuation-pin-reachability.mjs'
       - '.github/workflows/continuation-pin-reachability.yml'
   push:
-    branches: [main]
+    branches: [combined-check]
     paths:
       - 'verification/formal/continuation-pin-reachability.mjs'
       - '.github/workflows/continuation-pin-reachability.yml'

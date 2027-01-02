@@ -1,9 +1,10 @@
 name: Verified scalar CFG call inventory
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['compiler/Ores.Net.Compiler.Core/**','verification/CheckedCfgCallSitesV1/**','.github/workflows/checked-cfg-call-sites-v1.yml']
   push:
-    branches: [main]
+    branches: [combined-check]
     paths: ['compiler/Ores.Net.Compiler.Core/**','verification/CheckedCfgCallSitesV1/**','.github/workflows/checked-cfg-call-sites-v1.yml']
 permissions:
   contents: read

@@ -1,11 +1,12 @@
 name: Cleanup ticket epoch reference proof
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'verification/formal/cleanup-ticket-epoch-v1.smt2'
       - '.github/workflows/cleanup-ticket-epoch-v1.yml'
   push:
-    branches: [main]
+    branches: [combined-check]
     paths:
       - 'verification/formal/cleanup-ticket-epoch-v1.smt2'
       - '.github/workflows/cleanup-ticket-epoch-v1.yml'

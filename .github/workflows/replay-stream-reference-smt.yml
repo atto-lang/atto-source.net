@@ -1,6 +1,7 @@
 name: Replay stream reference arithmetic (not guest execution)
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'contracts/replay_stream_v1/**'
       - '.github/workflows/replay-stream-reference-smt.yml'

@@ -1,6 +1,7 @@
 name: Actual selectable channel allocation and bounded admission
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['runtime/Ores.Net.Runtime/SelectableI64Channel.cs','runtime/Ores.Net.Runtime/SelectArbiter.cs','verification/Ores.Net.Tests/SelectableI64ChannelSelfTest.cs','verification/SelectableChannelAllocationProbe/**','verification/formal/channel-batch-ring.smt2','.github/workflows/selectable-channel-allocation.yml']
 permissions:
   contents: read

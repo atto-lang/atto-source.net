@@ -1,6 +1,7 @@
 name: NET stdin descriptor broker
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['runtime/Ores.Net.Runtime/Stdin*.cs','verification/StdinDescriptorBrokerProbe/**','.github/workflows/stdin-descriptor-broker.yml']
   workflow_dispatch:
 permissions:

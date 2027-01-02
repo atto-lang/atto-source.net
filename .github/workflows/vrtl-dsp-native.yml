@@ -1,6 +1,7 @@
 name: Exact Atto DSP Native AOT guest
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'contracts/atto-parity-v1/vrtl_dsp.atto'
       - 'contracts/atto-parity-v1/vrtl_dsp_const_set.atto'

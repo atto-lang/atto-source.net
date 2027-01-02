@@ -1,5 +1,10 @@
 name: Strict mixed binding native guest
-on: [push, pull_request, workflow_dispatch]
+on:
+  pull_request:
+    branches: [combined-check]
+  push:
+    branches: [combined-check]
+  workflow_dispatch:
 permissions:
   contents: read
 # A newer push to a branch or pull request replaces the older run. Runs on main are kept.

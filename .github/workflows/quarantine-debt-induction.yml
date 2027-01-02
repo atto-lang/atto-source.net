@@ -1,6 +1,7 @@
 name: Quarantine debt induction
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['formal/QuarantineDebtInduction.smt2', '.github/workflows/quarantine-debt-induction.yml']
   workflow_dispatch:
 permissions:

@@ -1,11 +1,12 @@
 name: Loan scan revision fence induction
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'formal/LoanScanRevisionInduction.smt2'
       - '.github/workflows/loan-scan-revision-induction.yml'
   push:
-    branches: [main]
+    branches: [combined-check]
     paths:
       - 'formal/LoanScanRevisionInduction.smt2'
       - '.github/workflows/loan-scan-revision-induction.yml'

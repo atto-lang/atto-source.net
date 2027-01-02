@@ -405,7 +405,16 @@ public sealed class SourceHttpEnvironment
             try { await monitor.ConfigureAwait(false); }
             finally
             {
+                // A cancelled task ends before its last continuation has run,
+                // and a scheduler cannot close before that.
+                foreach (HostContinuationScheduler? used in new[] { scheduler, clientScheduler, tcpScheduler })
+                {
+                    if (used?.WhenIdle() is not { IsCompleted: false } idle) continue;
+                    environment.LimitCleanup();
+                    await idle.WaitAsync(environment._cleanup.Token).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+                }
                 if (environment._cleanupLimit is { } limit) reactor.Cancel(limit);
+                await environment._files.DisposeAsync().ConfigureAwait(false);
                 ExceptionDispatchInfo? failure = null;
                 IDisposable[] resources;
                 lock (environment._processResources)
@@ -634,6 +643,15 @@ public sealed class SourceHttpEnvironment
         if (result.Error is null) lock (environment._processResources) environment._processResources.Add(result.Value);
         return result;
     }
+
+    private readonly SourceFiles _files = new();
+
+    /// <summary>host_fs of the library file std.fs. A failure is an Error with the name of an FsErrorKind as its message.</summary>
+    public static Task<string> ReadTextAsync(string path) =>
+        CurrentProcess()._files.RunAsync(files => files.ReadText(path), CurrentSourceCancellation());
+
+    public static Task WriteTextAsync(string path, string text) =>
+        CurrentProcess()._files.RunAsync(files => { files.WriteText(path, text); return ""; }, CurrentSourceCancellation());
 
     public static SourceOperation<SourceSqliteConnection, SourceDbError> OpenSqliteReadonly(string path)
     {
