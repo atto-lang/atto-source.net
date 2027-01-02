@@ -3194,7 +3194,7 @@ public static partial class OresStructuredParser
                 Value divisor = Expression();
                 Expect(")");
                 RequireType(dividend, Int); RequireType(divisor, Int);
-                return new Value(Int, Access.Value, $"checked({dividend.Code} / {divisor.Code})");
+                return new Value(Int, Access.Value, CheckedInt(dividend.Code, "/", divisor.Code));
             }
             if (Take("trap!"))
             {
@@ -4527,7 +4527,17 @@ public static partial class OresStructuredParser
                     $"({left.Code} {shift} GuestShift.Count({right.Code}))");
             }
             if (op == "^^") op = "^";
-            return new Value(Int, Access.Value, $"checked({left.Code} {op} {right.Code})");
+            return new Value(Int, Access.Value, CheckedInt(left.Code, op, right.Code));
         }
+
+        // C# works constants out while it compiles, and refuses `1 / 0` or a sum
+        // that does not fit. In Atto both build, and panic when they run.
+        private static string CheckedInt(string left, string op, string right) =>
+            Constant(right) && (op is "/" or "%" ? !(right.TrimEnd('L').All(char.IsAsciiDigit) && right.Any(digit => digit is > '0' and <= '9')) : Constant(left))
+                ? $"checked({left} {op} long.CreateChecked({right}))"
+                : $"checked({left} {op} {right})";
+
+        private static bool Constant(string code) =>
+            code.Replace("checked", "").Replace("long.MinValue", "").All(letter => "0123456789L()+-*/%&|^~ ".Contains(letter));
     }
 }

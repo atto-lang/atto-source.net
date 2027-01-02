@@ -162,6 +162,11 @@ if (args is ["--reserved-names"])
     return;
 }
 
+if (args.Length == 1 && args[0] == "--migration-blocks")
+{
+    GeneralActorMigrationBlockTests.Run();
+    return;
+}
 if (args.Length == 1 && args[0] == "--protocol-actors")
 {
     OwnedNominalProtocolTests.Run();
