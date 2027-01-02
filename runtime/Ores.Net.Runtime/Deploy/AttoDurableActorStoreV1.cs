@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
@@ -104,7 +105,7 @@ public sealed unsafe partial class AttoSqliteActorStoreV1 : IAttoDurableActorSto
         var status = Native.Open(Path.GetFullPath(file), out _db, ReadWriteCreate | FullMutex, IntPtr.Zero);
         try {
             if (status != 0) throw Failure("open");
-            Execute("PRAGMA busy_timeout=5000");
+            _ = Native.BusyHandler(_db, &Wait, IntPtr.Zero);
             Execute("PRAGMA journal_mode=WAL");
             Execute("PRAGMA synchronous=FULL");
             Execute("PRAGMA fullfsync=ON"); // macOS: a plain fsync may stay in the drive's cache
@@ -141,6 +142,7 @@ public sealed unsafe partial class AttoSqliteActorStoreV1 : IAttoDurableActorSto
                 + "ON durable_outbox(tenant, workflow, run, node, sequence) WHERE receipt_id IS NULL");
             // At this time the newest message had this number. So numbers tell how old a message is.
             Execute("CREATE TABLE IF NOT EXISTS durable_inbox_times ( at_ms INTEGER PRIMARY KEY, sequence INTEGER NOT NULL)");
+            CreateShardTables();
             Execute("CREATE TABLE IF NOT EXISTS durable_state_schemas ( "
                 + "code_generation TEXT PRIMARY KEY, descriptor TEXT NOT NULL)");
         }
@@ -148,6 +150,19 @@ public sealed unsafe partial class AttoSqliteActorStoreV1 : IAttoDurableActorSto
             Dispose();
             throw;
         }
+    }
+
+    /// <summary>
+    /// Another connection is writing. SQLite's own waits grow to 100 ms. A process that saves one message
+    /// after the other leaves the file free for much less than that in between, so the others would hardly
+    /// ever get it. This gives up after about 30 seconds.
+    /// </summary>
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static int Wait(IntPtr _, int times)
+    {
+        if (times >= 25_000) return 0;
+        _ = Native.Sleep(1);
+        return 1;
     }
 
     public bool Exists(AttoDurableAddressV1 a)
@@ -183,7 +198,11 @@ public sealed unsafe partial class AttoSqliteActorStoreV1 : IAttoDurableActorSto
             : throw new ArgumentException("delivery id reused with other contents: " + message.Id);
     });
 
-    public AttoDurableActivationV1 Activate(AttoDurableAddressV1 a) => Transaction(() => {
+    public AttoDurableActivationV1 Activate(AttoDurableAddressV1 a) => Transaction(() => ActivateNow(a));
+
+    /// <summary>In a transaction.</summary>
+    private AttoDurableActivationV1 ActivateNow(AttoDurableAddressV1 a)
+    {
         if (Change($"UPDATE durable_actors SET active=1, epoch=epoch+1 WHERE {Key} AND epoch < 9223372036854775807", At(a)) != 1)
             throw new InvalidOperationException("actor not provisioned or epoch exhausted");
         var (epoch, format, snapshot, digest) = Query(
@@ -195,7 +214,7 @@ public sealed unsafe partial class AttoSqliteActorStoreV1 : IAttoDurableActorSto
         return new AttoDurableActivationV1(epoch, snapshot, Inbox(a, -1),
             Query($"SELECT intent_id,payload FROM durable_outbox WHERE {Key} AND receipt_id IS NULL ORDER BY sequence",
                 At(a), row => new AttoDurableRecordV1(row.Text(0), row.Blob(1))));
-    });
+    }
 
     private List<AttoDurableRecordV1> Inbox(AttoDurableAddressV1 a, long limit) =>
         Query($"SELECT delivery_id,payload FROM durable_inbox WHERE {Key} AND consumed=0 ORDER BY sequence LIMIT ?5",
@@ -390,6 +409,10 @@ public sealed unsafe partial class AttoSqliteActorStoreV1 : IAttoDurableActorSto
         internal static partial int Close(IntPtr database);
         [LibraryImport(Library, EntryPoint = "sqlite3_errmsg")]
         internal static partial IntPtr ErrorMessage(IntPtr database);
+        [LibraryImport(Library, EntryPoint = "sqlite3_busy_handler")]
+        internal static partial int BusyHandler(IntPtr database, delegate* unmanaged[Cdecl]<IntPtr, int, int> handler, IntPtr context);
+        [LibraryImport(Library, EntryPoint = "sqlite3_sleep")]
+        internal static partial int Sleep(int milliseconds);
         [LibraryImport(Library, EntryPoint = "sqlite3_get_autocommit")]
         internal static partial int Autocommit(IntPtr database);
         [LibraryImport(Library, EntryPoint = "sqlite3_changes")]
