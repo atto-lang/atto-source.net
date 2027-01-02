@@ -25,30 +25,40 @@ internal sealed class AttoDeployTrustV1
     /// <exception cref="InvalidOperationException">It cannot be used. The program must not go on without the check.</exception>
     internal static async Task<AttoDeployTrustV1> ReadAsync(string path)
     {
-        InvalidOperationException Unusable(string why, Exception? inner = null) =>
-            new($"the file with the trusted deploy keys needs 1 to {MaximumKeys} lines \"p256 KEY NAME\": {path}{why}", inner);
+        // Nothing here can tell who may write a file on Windows. The endpoint does not open there either.
+        if (OperatingSystem.IsWindows()) throw Unusable(path, " cannot be checked on Windows");
         var text = new byte[MaximumFile + 1];
         int used = 0;
         try
         {
             // A pipe would make the open wait for its writer.
-            if (AttoDeployEndpointV1.FileOf(path, follow: true) is not (AttoDeployEndpointV1.FileKind.Regular, _, var access)) throw Unusable(" is not a file");
-            if ((access & 0x12) != 0) throw Unusable(" can be written by its group or others");
+            if (AttoDeployEndpointV1.FileOf(path, follow: true) is not (AttoDeployEndpointV1.FileKind.Regular, _, var access)) throw Unusable(path, " is not a file");
+            if ((access & 0x12) != 0) throw Unusable(path, " can be written by its group or others");
             using var file = File.OpenHandle(path, options: FileOptions.Asynchronous);
             for (int count; used < text.Length && (count = await RandomAccess.ReadAsync(file, text.AsMemory(used), used).ConfigureAwait(false)) != 0;) used += count;
         }
-        catch (Exception failure) when (failure is IOException or UnauthorizedAccessException or ArgumentException) { throw Unusable(" cannot be read", failure); }
-        if (used == text.Length) throw Unusable(" is too large");
+        catch (Exception failure) when (failure is IOException or UnauthorizedAccessException or ArgumentException) { throw Unusable(path, " cannot be read", failure); }
+        if (used == text.Length) throw Unusable(path, " is too large");
+        return Parse(Encoding.Latin1.GetString(text, 0, used), path);
+    }
+
+    private static InvalidOperationException Unusable(string path, string why, Exception? inner = null) =>
+        new($"the file with the trusted deploy keys needs 1 to {MaximumKeys} lines \"p256 KEY NAME\": {path}{why}", inner);
+
+    /// <summary>Takes the keys from the text of such a file. It does not check who could have written it.</summary>
+    /// <exception cref="InvalidOperationException">It cannot be used.</exception>
+    internal static AttoDeployTrustV1 Parse(string text, string path)
+    {
         var trust = new AttoDeployTrustV1();
-        string[] lines = Encoding.Latin1.GetString(text, 0, used).Split('\n');
+        string[] lines = text.Split('\n');
         for (int at = 0; at < lines.Length; at++)
         {
             if (lines[at].Length == 0 || lines[at][0] == '#') continue;
-            if (Key(lines[at]) is not { } key) throw Unusable($", line {at + 1} is not one");
-            if (trust.Count == MaximumKeys) throw Unusable($", line {at + 1} is one too many");
+            if (Key(lines[at]) is not { } key) throw Unusable(path, $", line {at + 1} is not one");
+            if (trust.Count == MaximumKeys) throw Unusable(path, $", line {at + 1} is one too many");
             trust._keys.Add(key);
         }
-        return trust.Count == 0 ? throw Unusable(" has no key") : trust;
+        return trust.Count == 0 ? throw Unusable(path, " has no key") : trust;
     }
 
     private static ECParameters? Key(string line)
