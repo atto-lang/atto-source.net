@@ -66,6 +66,20 @@ internal static class OwnedNominalCoverageTests
         byte[] frame = CallCountersV1.Snapshot(CallCountersV1.MaxFunctions, 7);
         Require(frame.Length == 24 + 20 * 512 && Convert.ToHexString(frame, 0, 24) == "4154544F43433031" + "00020000" + "00000000" + "0700000000000000", "frame header");
         Require(Convert.ToHexString(frame, frame.Length - 20, 20) == "00020000" + "02000000" + "01000000" + "01000000" + "00000000", "frame row");
+
+        // Other threads can still run when a program exits. Each end has its start, also in a snapshot taken then.
+        const int Busy = CallCountersV1.MaxFunctions - 2;
+        using var stop = new CancellationTokenSource();
+        var calls = Task.Run(() => { while (!stop.IsCancellationRequested) { CallCountersV1.Entered(Busy); CallCountersV1.Returned(Busy); } });
+        bool ordered = true;
+        for (int at = 0; at < 200_000 && ordered; at++)
+        {
+            var (entered, returned, failed) = CallCountersV1.Read(Busy);
+            ordered = entered >= returned + failed;
+        }
+        stop.Cancel();
+        calls.Wait();
+        Require(ordered, "a call ended before it started");
     }
 
     private static void Refusals()
