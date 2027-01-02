@@ -1258,6 +1258,7 @@ public static partial class OresStructuredParser
                     else if (Take("define"))
                     {
                         if (!isPublic) isPublic = Take("pub");
+                        if (Take("supervisor")) { ReadSupervisor(); continue; }
                         if (AtEnumDeclaration(index)) { SkipEnumDeclaration(); continue; }
                         if (AtAlias(index, "as")) { SkipAlias(); continue; }
                         if (Current.Text is "actor" or "isolated" or "shared" or "serial" or "unary" or "durable" or "persistent")
@@ -1986,6 +1987,7 @@ public static partial class OresStructuredParser
             statementStart = index;
             Line(1, declarationText);
             Line(1, "{");
+            if (supervisorName != null && IsSupervisorMain(declaration)) EmitChildren(declaration);
             if (MayRecurse(declaration))
                 Line(2, "System.Runtime.CompilerServices.RuntimeHelpers.EnsureSufficientExecutionStack();");
             int scopeOutput = output.Length;
@@ -3515,6 +3517,8 @@ public static partial class OresStructuredParser
                 return new Value(ResponseFuture, Access.Owned, $"SourceHttpEnvironment.SleepAsync({delay})",
                     IndependentScalarTimer: true, ReportOwner: borrowObserver?.InitializeTemporary(ResponseFuture, Current.Offset) ?? 0);
             }
+            if (identifier == supervisorName && Current.Text == "." && !scopes.Any(scope => scope.ContainsKey(identifier)))
+                return SupervisorChild();
             if (AtThreadOperation(identifier)) return ThreadOperation();
             if (AtHostOperation(identifier)) return HostOperationCall(identifier);
             if (identifier == "process" && Current.Text == "." && !currentScope.Imports.ContainsKey(identifier))
