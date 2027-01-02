@@ -6,5 +6,6 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../Ores.Net.Compiler.Core/PrimitiveSpelling.cs" Link="PrimitiveSpelling.cs" />
+    <Compile Include="../Ores.Net.Compiler/PthreadsOption.cs" Link="PthreadsOption.cs" />
   </ItemGroup>
 </Project>
