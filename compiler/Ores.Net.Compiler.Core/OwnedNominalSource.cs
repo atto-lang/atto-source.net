@@ -400,6 +400,8 @@ public static partial class OresStructuredParser
             // Synthetic iteration and temporary call loans have no lexical
             // borrower. Their authority cannot expire via local liveness.
             internal Binding? Borrower { get; set; }
+            /// <summary>An arm of a match reads the value through it.</summary>
+            internal bool Arm { get; init; }
             internal bool Active => Borrower?.Live != false;
         }
 
@@ -419,7 +421,12 @@ public static partial class OresStructuredParser
         private readonly List<CallTemporary> callTemporaries = [];
         private readonly List<Loan> localLoans = [];
         private IEnumerable<Loan> ActiveLocalLoans => localLoans.Where(loan => loan.Active).Concat(ArrowLoans);
-        private bool HasActiveLocalLoans => ActiveLocalLoans.Any(loan => !hiddenLoans.Contains(loan));
+        private bool HasActiveLocalLoans => ActiveLocalLoans.Any(loan => !hiddenLoans.Contains(loan) && !WaitsWithFrame(loan));
+
+        // A function can wait inside an arm that reads one of its own locals. The
+        // local waits with it, and the loan still keeps it from being changed or moved.
+        private static bool WaitsWithFrame(Loan loan) => loan is { Arm: true, Mutable: false } &&
+            (loan.Root.Owns || loan.Root.Loan is { } outer && WaitsWithFrame(outer));
         private bool HasCallLoans => callLoans.Any(loan => !hiddenLoans.Contains(loan));
         private int nonRetiringFlowDepth;
         private readonly List<LoopFlow> loops = [];

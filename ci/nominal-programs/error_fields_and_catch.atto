@@ -54,7 +54,7 @@ pub fnc main(): int {
   stdio.println(to_string(inner()));
   stdio.println(to_string(falls(3)) + " " + to_string(falls(1)) + " " + to_string(falls(5)) + " " + to_string(falls(7)));
   val t = trap! get(2);
-  try { do match t over on Ok(v) -> { stdio.println("WRONG"); } on Err(e) -> { throw! e; } end }
+  try { do match take! t over on Ok(v) -> { stdio.println("WRONG"); } on Err(e) -> { throw! e; } end }
   catch (HttpError e) { stdio.println("after trap " + e.url); }
   try { early(); } catch (Later e) { stdio.println("later " + e.name); }
   try { throw! new Refused("no", Why.never); }
