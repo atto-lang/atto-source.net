@@ -1753,7 +1753,7 @@ public static partial class OresStructuredParser
 
                 """);
             // An array that actor state may own says so before it changes.
-            string writing = stateArrays ? " { Writing();" : " =>", growing = stateArrays ? " { Growing(items.Count);" : " =>", end = stateArrays ? " }" : "";
+            string writing = stateArrays ? " { KeepingElement(value); Writing();" : " =>", growing = stateArrays ? " { KeepingElement(value); Growing(items.Count);" : " =>", end = stateArrays ? " }" : "";
             output.AppendLine($$"""
                 internal sealed partial class GuestArray<T>
                 {
