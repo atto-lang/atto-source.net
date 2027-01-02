@@ -80,7 +80,7 @@ public static partial class OresStructuredParser
         {
             var result = new Dictionary<string, ResolvedSourceImport>(StringComparer.Ordinal);
             foreach (var import in imports)
-                if (!result.TryAdd(import.Import.Name, import))
+                if (import.Import.Kind != "extension" && !result.TryAdd(import.Import.Name, import))
                     throw new FormatException("NET_NOMINAL_IMPORT: duplicate import " + import.Import.Name);
             return result;
         }
@@ -193,7 +193,7 @@ public static partial class OresStructuredParser
         private bool HasPublicType(string kind, string name) =>
             templates.TryGetValue(name, out Template? template) ? template.Public && template.Kind.ToString().Equals(kind, StringComparison.OrdinalIgnoreCase)
             : enums.TryGetValue(name, out EnumDeclaration? choice) ? choice.Public && kind == "enum"
-            : classes.TryGetValue(name, out Class? type) && type.Public && type.Interface == (kind == "interface") && kind != "enum";
+            : classes.TryGetValue(name, out Class? type) && type.Public && type.Interface == (kind == "interface") && type.Struct == (kind == "struct") && kind != "enum";
 
         // `define module M { ... }` means the same as `define module M as ... end`,
         // so every later pass sees only the second form.
@@ -505,7 +505,7 @@ public static partial class OresStructuredParser
                 return ProductType(elements);
             }
             if (Take("int")) return Int;
-            if (Take("bool")) return Bool;
+            if (Take("bool") || Take("boolean")) return Bool;
             if (Take("void")) return Void;
             if (Take("String") || Take("string")) return Text;
             if (Take("Error")) return ErrorValue;
@@ -885,7 +885,8 @@ public static partial class OresStructuredParser
 
         private Method ReadMethod(string? owner, bool isPublic, bool routine = false,
             bool constructor = false, bool staticMethod = false, bool suspend = false,
-            string? actorKey = null, bool signatureOnly = false, bool actorHook = false, string? named = null)
+            string? actorKey = null, bool signatureOnly = false, bool actorHook = false, string? named = null,
+            Parameter? receiver = null)
         {
             string name;
             if (constructor) { Expect("constructor"); name = "constructor"; }
@@ -913,7 +914,7 @@ public static partial class OresStructuredParser
                 }
                 else Expect(",");
             }
-            var parameters = new List<Parameter>();
+            List<Parameter> parameters = receiver is null ? [] : [receiver];
             if (!receiverOnly && !Take(")"))
             {
                 do
@@ -1065,7 +1066,11 @@ public static partial class OresStructuredParser
                     .Concat(actor.OnStart is { } hook ? [hook] : Array.Empty<Method>())))
                 .Concat(MailActorMethods())
                 .Where(declaration => !declaration.SignatureOnly).ToArray();
-            IEnumerable<Method> ResolveCandidates(Method declaration, int at)
+            IEnumerable<Method> ResolveCandidates(Method declaration, int at) =>
+                at > declaration.BodyStart && sourceByIdentity[declaration.Unit].Tokens[at - 1].Text == "."
+                    ? Members(declaration, at).Concat(ExtensionsNamed(declaration.Unit, sourceByIdentity[declaration.Unit].Tokens[at].Text))
+                    : Members(declaration, at);
+            IEnumerable<Method> Members(Method declaration, int at)
             {
                 SourceScope scope = sourceByIdentity[declaration.Unit];
                 string symbol = scope.Tokens[at].Text;
@@ -1075,7 +1080,8 @@ public static partial class OresStructuredParser
                     if (scope.Imports.TryGetValue(receiver, out var imported) && imported.Import.Qualifies)
                     {
                         SourceScope target = sourceByIdentity[imported.TargetIdentity];
-                        if (functions.TryGetValue(target.Canonical(symbol), out Method? importedFunction))
+                        if (functions.TryGetValue(target.Canonical(symbol), out Method? importedFunction) ||
+                            functions.TryGetValue(target.Canonical(ExtensionPrefix + symbol), out importedFunction))
                             return [importedFunction];
                         return [];
                     }
@@ -1158,7 +1164,7 @@ public static partial class OresStructuredParser
                     .Concat(classes.Values.SelectMany(owner => owner.Constructors))
                     .Concat(httpActors.Values.SelectMany(actor => actor.Helpers.Values)).Concat(MailActorMethods())
                     .Where(candidate => !candidate.SignatureOnly).Distinct().ToArray();
-                ILookup<string, Method> named = all.Select(candidate => (Name: PlainName(candidate.Constructor ? candidate.Owner! : candidate.Name), candidate))
+                ILookup<string, Method> named = all.Select(candidate => (Name: Written(PlainName(candidate.Constructor ? candidate.Owner! : candidate.Name)), candidate))
                     .Concat(httpActors.Values.SelectMany(actor => actor.Helpers).Concat(localActors.Values.SelectMany(actor => actor.Helpers))
                         .Where(helper => all.Contains(helper.Value)).Select(helper => (Name: helper.Key, candidate: helper.Value)))
                     .ToLookup(entry => entry.Name, entry => entry.candidate);
@@ -1209,8 +1215,7 @@ public static partial class OresStructuredParser
                 int importCount = 0;
                 while (Current.Text == "import")
                 {
-                    SkipHeaderDeclaration();
-                    importCount++;
+                    importCount += SkipImport();
                 }
                 if (importCount != scope.Unit.Imports.Count)
                     throw Error("IMPORT", "source header does not match resolved import graph");
@@ -1234,6 +1239,7 @@ public static partial class OresStructuredParser
                 {
                     bool isPublic = Take("pub");
                     if (AtAlias(index, "=")) SkipAlias();
+                    else if (AtExtension()) ReadExtension(isPublic);
                     else if (!isPublic && Take("impl")) SkipImplementation();
                     else if (Take("declare")) ReadForwardActor();
                     else if (Current.Text is "mtd" || Current.Text is "susp" or "suspends" && tokens[index + 1].Text == "mtd")
@@ -1305,12 +1311,13 @@ public static partial class OresStructuredParser
                     else if (import.Kind == "fnc")
                     {
                         if (!functions.TryGetValue(target.Canonical(exported), out Method? function) || !function.Public)
-                            throw Error("VISIBILITY", "import does not select a public function " + exported);
+                            throw Error("VISIBILITY", $"{ImportRefusal(target, exported, "fnc")}: import does not select a public function {exported}");
                     }
+                    else if (import.Kind == "extension") continue;
                     else if (!import.SelectsType)
                         throw Error("IMPORT", "unsupported nominal import selector " + import.Kind);
                     else if (!HasPublicType(import.Kind, target.Canonical(exported)))
-                        throw Error("VISIBILITY", $"import does not select a public {import.Kind} {exported}");
+                        throw Error("VISIBILITY", $"{ImportRefusal(target, exported, import.Kind)}: import does not select a public {import.Kind} {exported}");
                 }
             }
             foreach (var (name, template) in templates)
@@ -1318,6 +1325,7 @@ public static partial class OresStructuredParser
                     throw Error("DUPLICATE", "type name " + PlainName(name));
             FinishMailActors();
             CheckAliases();
+            ActivateExtensions();
             InferReceivers();
             ValidateErrorClasses();
             foreach (Class owner in classes.Values.ToArray()) ValidateClass(owner);
@@ -1362,6 +1370,14 @@ public static partial class OresStructuredParser
             else if (main.Result != Int && main.Result != Void && !(mailActorKeys.Count != 0 && main.Result.Result &&
                 (main.Result.Argument == Int || main.Result.Argument!.Void)) || main.Parameters.Count != 0)
                 throw Error("ENTRY", "expected main(): int or void");
+        }
+
+        // `import extension f, g as h from "./x.atto"` counts as two.
+        private int SkipImport()
+        {
+            int start = index;
+            SkipHeaderDeclaration();
+            return 1 + tokens.Skip(start).Take(index - start).Count(token => token.Text == ",");
         }
 
         private void SkipHeaderDeclaration()
@@ -1449,7 +1465,8 @@ public static partial class OresStructuredParser
             InferKeptParameters(allowLibrary);
             Prepare(allowLibrary);
             EmitProgram();
-            return output.ToString();
+            // The same text on every host: AppendLine and raw strings follow Windows line endings.
+            return output.Replace("\r\n", "\n").ToString();
         }
 
         // Everything that has to be known before a body is read.
@@ -1886,7 +1903,7 @@ public static partial class OresStructuredParser
             actorTimerAwait = false;
             actorClaimUsed = false;
             SwitchScope(sourceByIdentity[declaration.Unit], declaration.BodyStart);
-            borrowObserver?.Begin(declaration.Name, Current.Offset, declaration.Owner is null && declaration.ActorKey is null &&
+            borrowObserver?.Begin(Written(declaration.Name), Current.Offset, declaration.Owner is null && declaration.ActorKey is null &&
                 !declaration.Routine && (declaration.Result.Scalar || declaration.Result.Void || declaration.NamedLifetime is not null) &&
                 !declaration.Parameters.Any(parameter => parameter.Mode == ParameterMode.MutBorrow ||
                     declaration.Suspend && parameter.Mode == ParameterMode.Borrow));
@@ -3434,6 +3451,7 @@ public static partial class OresStructuredParser
                 if (inActorTask) throw Error("STATE", "a task cannot use `self` or the state of its actor; take what it needs into a `val` before it starts");
                 if (method!.ActorKey is not null)
                     return new Value(ActorSelf, Access.Borrow, CurrentActorMail().Code);
+                if (IsExtension(method)) return BindingPlace(Lookup("self"));
                 if (method.Owner is null || method.Static)
                     throw Error("RECEIVER", "self requires an instance method");
                 return new Value(new NominalType(method.Owner), Access.Borrow, "this", selfBinding,
@@ -3596,9 +3614,10 @@ public static partial class OresStructuredParser
                 Method? importedFunction;
                 if (templates.TryGetValue(targetScope.Canonical(member), out Template? importedTemplate) && importedTemplate.Kind == TemplateKind.Function)
                     importedFunction = InstantiateFunction(targetScope.Canonical(member), importedTemplate);
-                else functions.TryGetValue(targetScope.Canonical(member), out importedFunction);
+                else if (!functions.TryGetValue(targetScope.Canonical(member), out importedFunction) && imported.Import.Qualifies)
+                    functions.TryGetValue(targetScope.Canonical(ExtensionPrefix + member), out importedFunction);
                 if (importedFunction is null || !importedFunction.Public)
-                    throw Error("VISIBILITY", "unknown or private imported function " + member);
+                    throw Error("VISIBILITY", $"{(importedFunction is null ? "E_UNBOUND" : "E_PRIVATE")}: unknown or private imported function {member}");
                 if (Current.Text != "(") return FunctionReference(importedFunction);
                 return Call(importedFunction, "NominalProgram.", null);
             }
@@ -3619,6 +3638,8 @@ public static partial class OresStructuredParser
                 return target.NamedLifetime is not null ? CallLifetimeProjection(target) : Call(target, "NominalProgram.", null);
             if (Current.Text == "(" && InLocalActor && localActors[method!.ActorKey!].Helpers.TryGetValue(identifier, out Method? localHelper))
                 return CallLocalActorHelper(localHelper);
+            if (!isLocal && Current.Text == "(" && OnlyAnExtension(identifier))
+                throw Error("NAME", $"E_UNBOUND: {identifier} is an extension; call it on a value, like `value.{identifier}(...)`");
             return BindingPlace(Lookup(identifier));
         }
 
@@ -3696,6 +3717,13 @@ public static partial class OresStructuredParser
                 string member;
                 if (Take("set")) member = "set";
                 else member = Name();
+                if (Current.Text == "(" && FindExtension(receiver.Type, member) is { } extension)
+                {
+                    receiver = CallExtension(extension, receiver);
+                    continue;
+                }
+                if (Current.Text != "(" && FindExtension(receiver.Type, member) is not null)
+                    throw Error("EXTENSION", $"E_UNSUPPORTED: {member} is an extension, which can only be called");
                 if (receiver.Type.EnumCase)
                 {
                     receiver = EnumCaseMember(receiver, member);
@@ -3987,9 +4015,20 @@ public static partial class OresStructuredParser
                 : target.Owner is { } declaring && classes[declaring].Interface
                     ? CallLabelKind.Declaration : CallLabelKind.Ordinal;
             var rows = new List<int>();
-            string arguments = Arguments(target.Parameters, out bool scopedLoan,
-                receiverValue, target.MutableReceiver, stageArguments,
-                retainsTemporaryLoan: target.Suspend || parking, requireReceiverProof: true, labels: labels, rows: rows);
+            bool extension = receiverValue is not null && IsExtension(target);
+            IReadOnlyList<Parameter> formals = extension ? [.. target.Parameters.Skip(1)] : target.Parameters;
+            if (extension && receiverValue!.Type.Row) RowFormal(target.Parameters[0], rows, 0);
+            if (extension) borrowObserver?.Unavailable("extension call outside the reported call graph");
+            string arguments = Arguments(formals, out bool scopedLoan,
+                extension && !receiverValue!.Type.Owned ? null : receiverValue,
+                target.MutableReceiver || extension && target.Parameters[0].Mode == ParameterMode.MutBorrow, stageArguments,
+                retainsTemporaryLoan: target.Suspend || parking, requireReceiverProof: true, labels: labels, rows: rows,
+                offset: target.Parameters.Count - formals.Count);
+            if (extension)
+            {
+                arguments = receiverValue!.Code + (arguments.Length == 0 ? "" : ", " + arguments);
+                stageArguments?.Insert(0, receiverValue.Code);
+            }
             if (rows.Count != 0) UseRowVariant(target, rows);
             // Arguments() records these loans as ended, but a suspending callee
             // holds them while the caller is parked. Do not export a graph that
@@ -4066,7 +4105,7 @@ public static partial class OresStructuredParser
         private string Arguments(IReadOnlyList<Parameter> formal, out bool scopedLoan,
             Value? receiver = null, bool mutableReceiver = false, List<string>? stageArguments = null,
             bool retainsTemporaryLoan = false, bool requireReceiverProof = false,
-            CallLabelKind labels = CallLabelKind.None, List<int>? rows = null)
+            CallLabelKind labels = CallLabelKind.None, List<int>? rows = null, int offset = 0)
         {
             bool spawning = spawnArguments;
             spawnArguments = false;
@@ -4155,7 +4194,7 @@ public static partial class OresStructuredParser
                             loans.Add(loan);
                             callLoans.Add(loan);
                         }
-                        if (value.Type.Row && ElementOf(value.Type) == parameter.Type) parameter = RowFormal(parameter, rows, slot);
+                        if (value.Type.Row && ElementOf(value.Type) == parameter.Type) parameter = RowFormal(parameter, rows, slot + offset);
                         if (spawning && parameter.Type.Targets && value.Binding is not null)
                             throw Error("OWNERSHIP", "a new actor keeps this list; pass it with copy! or take!: " + value.Binding.Name);
                         if (parameter is { Transfer: not null, Mode: ParameterMode.Take } && value.Mode != Access.Owned)
@@ -4180,7 +4219,7 @@ public static partial class OresStructuredParser
                         if (named)
                         {
                             string labelCode = labels == CallLabelKind.Declaration
-                                ? BindingIdentifier(parameter.Name) : BindingIdentifier(parameter.Name, slot);
+                                ? BindingIdentifier(parameter.Name) : BindingIdentifier(parameter.Name, slot + offset);
                             actual.Add(labelCode + ": " + value.Code);
                         }
                         else actual.Add(value.Code);

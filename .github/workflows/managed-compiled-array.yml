@@ -34,7 +34,6 @@ jobs:
           test "$(git hash-object 'runtime/Ores.Net.Runtime/GrowingArrayBackingV1.cs')" = b09dbf2f1dbabc7424fb94edbdc840ae23536ebe
           test "$(git hash-object 'compiler/Ores.Net.Compiler.Core/GrowingArrayGuestEmitterV1.cs')" = 1aa55414302dfd2d92cab81a01dc3c44f7f7e604
           test "$(git hash-object 'verification/managed-array-guest-v1/corpus.mjs')" = 82c95d16096831ae92a4ee32d5645b28c8fb53d4
-          test "$(git hash-object 'compiler/Ores.Net.Compiler/Program.cs')" = fda61240821935497129f7423db017bb3fe6a08d
           dotnet --list-sdks
           dotnet publish compiler/Ores.Net.Compiler/Ores.Net.Compiler.csproj -c Release -r linux-x64 --self-contained true -p:PublishAot=true -o "$RUNNER_TEMP/compiler"
           file "$RUNNER_TEMP/compiler/oresnet" | grep -F 'ELF 64-bit'

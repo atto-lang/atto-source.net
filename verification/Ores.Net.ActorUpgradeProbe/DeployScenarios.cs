@@ -61,11 +61,11 @@ internal sealed class Operator(App app, string socket, Func<string, string> imag
     internal string Image(string name) => image(name);
     internal string Digests(string name) => Digest(image(name));
 
-    internal static async Task<Operator> StartAsync(string program, Func<string, string> image, int drain = 30000, string? store = null, int confirm = 0, string[]? under = null, string? trust = null)
+    internal static async Task<Operator> StartAsync(string program, Func<string, string> image, int drain = 30000, string? store = null, int confirm = 0, string[]? under = null, string? trust = null, string? policy = null)
     {
         // A socket path may have 103 bytes, and its directory must be private.
         string socket = Path.Combine(Directory.CreateTempSubdirectory("atto-dep-").FullName, "ctl");
-        return new Operator(await App.StartAsync(image(program), socket, drain, store, confirm, under, trust), socket, image);
+        return new Operator(await App.StartAsync(image(program), socket, drain, store, confirm, under, trust, policy), socket, image);
     }
 
     public async ValueTask DisposeAsync()
@@ -142,7 +142,8 @@ internal sealed class Operator(App app, string socket, Func<string, string> imag
             argument => argument.StartsWith(name + ":", StringComparison.Ordinal)) + 1).ToString());
         object[] request = verb switch
         {
-            "stage" => [space, sequence, epoch, Option("sha256")!, Option("image")!, .. Option("key-argument") is { } argument ? new[] { Key(argument) } : []],
+            "stage" => [space, sequence, epoch, Option("sha256")!, Option("image")!, .. Option("key-argument") is { } argument ? new[] { Key(argument) } : [],
+                .. Option("drain-policy") is { } policy ? new[] { "drain:" + policy } : []],
             "traffic" => [space, sequence, epoch, Bps(Option("percent")!)],
             "rollback" when before.GetValueOrDefault("canary") == "running" => [space, sequence],
             "rollback" => [space, sequence, epoch, "0"],
