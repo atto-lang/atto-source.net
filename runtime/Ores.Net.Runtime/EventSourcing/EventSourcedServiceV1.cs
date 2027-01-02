@@ -49,9 +49,9 @@ public sealed class EventSourcedServiceV1 : IAsyncDisposable
         _ = runtime.ObserveTermination(_storage).ContinueWith(_ => Stopped(), CancellationToken.None,
             TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
         // It returns at its first await, so this does not wait.
-        _repeating = store.OnNodes ? RepeatAsync(Store.Renew, TimeSpan.FromMilliseconds(50)) // The native library knows when a lease needs it.
-            : store.Several ? RepeatAsync(() => Store.FinishOpen(), TimeSpan.FromSeconds(3))
-            : Task.CompletedTask;
+        _repeating = Task.WhenAll(
+            store.OnNodes ? RepeatAsync(Store.Renew, TimeSpan.FromMilliseconds(50)) : Task.CompletedTask, // The native library knows when a lease needs it.
+            store.Several ? RepeatAsync(() => Store.FinishOpen(), TimeSpan.FromSeconds(3)) : Task.CompletedTask);
     }
 
     private async Task RepeatAsync(Action work, TimeSpan period)
@@ -107,7 +107,7 @@ public sealed class EventSourcedServiceV1 : IAsyncDisposable
     ///
     /// <para>To retry, use the same operation ID with the same actors and commands, in any order.
     /// It is stored once. After <c>OutcomeUnknown</c>, open all of the actors again first. If the
-    /// actors are in different files, do that after <c>Unavailable</c> too.</para>
+    /// actors are in different files or groups, do that after <c>Unavailable</c> too.</para>
     /// </summary>
     /// <param name="operation">Names the transaction, with at most 128 printable ASCII characters.</param>
     /// <param name="commands">From <see cref="EventSourcedAsyncActorV1{TState, TCommand}.Command"/> of different actors of this service, at most 64.</param>
