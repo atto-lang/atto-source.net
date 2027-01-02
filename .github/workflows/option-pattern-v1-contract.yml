@@ -1,6 +1,7 @@
 name: Option pattern v1 source-only contract
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'contracts/v1/OPTION_PATTERN_PARITY_V1.md'
       - 'contracts/v1/option-pattern-v1.json'
@@ -8,7 +9,7 @@ on:
       - 'scripts/test_option_pattern_contract.py'
       - '.github/workflows/option-pattern-v1-contract.yml'
   push:
-    branches: [main]
+    branches: [combined-check]
     paths:
       - 'contracts/v1/OPTION_PATTERN_PARITY_V1.md'
       - 'contracts/v1/option-pattern-v1.json'

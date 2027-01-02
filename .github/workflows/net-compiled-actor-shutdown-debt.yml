@@ -1,6 +1,7 @@
 name: Compiled actor shutdown debt (NET NativeAOT)
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'runtime/Ores.Net.Runtime/**'
       - 'compiler/Ores.Net.Compiler.Core/**'

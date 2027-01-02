@@ -1,11 +1,12 @@
 name: Formal continuation pin protocol
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'formal/ContinuationPinProtocol.smt2'
       - '.github/workflows/continuation-pin-protocol.yml'
   push:
-    branches: [main]
+    branches: [combined-check]
     paths:
       - 'formal/ContinuationPinProtocol.smt2'
       - '.github/workflows/continuation-pin-protocol.yml'

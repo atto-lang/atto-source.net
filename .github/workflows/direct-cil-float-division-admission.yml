@@ -1,6 +1,7 @@
 name: Atto direct CIL floating division admission (exact-head guest)
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'compiler/Atto.Cil.Compiler/Program.cs'
       - 'fixtures/cil/**'

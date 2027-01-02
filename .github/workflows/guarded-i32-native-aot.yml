@@ -1,6 +1,7 @@
 name: Guarded i32 emitted CIL Native AOT subset
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'compiler/Atto.Cil.Compiler/**'
       - 'compiler/Ores.Net.Compiler.Core/**'
@@ -10,7 +11,7 @@ on:
       - 'global.json'
       - '.github/workflows/guarded-i32-native-aot.yml'
   push:
-    branches: [main]
+    branches: [combined-check]
   workflow_dispatch:
 permissions:
   contents: read

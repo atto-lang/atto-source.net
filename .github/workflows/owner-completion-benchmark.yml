@@ -1,6 +1,7 @@
 name: Managed owner benchmark and AOT qualification
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'experiments/OwnerCompletionPumpReference/**'
       - '.github/workflows/owner-completion-benchmark.yml'

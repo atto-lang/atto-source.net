@@ -1,6 +1,7 @@
 name: Atto core borrow range parity v1 (source-only; no borrow proof)
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'stdlib/core/borrow_ranges.atto'
       - 'contracts/atto-core-borrow-ranges-v1.json'

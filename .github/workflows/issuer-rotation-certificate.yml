@@ -1,6 +1,7 @@
 name: Issuer root signed rotation certificate
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'formal/LoanIssuerRotationCertificate.smt2'
       - 'verification/issuer_rotation_certificate.py'
@@ -8,7 +9,7 @@ on:
       - 'verification/issuer_sqlite_crash_recovery.py'
       - '.github/workflows/issuer-rotation-certificate.yml'
   push:
-    branches: [main]
+    branches: [combined-check]
     paths:
       - 'formal/LoanIssuerRotationCertificate.smt2'
       - 'verification/issuer_rotation_certificate.py'

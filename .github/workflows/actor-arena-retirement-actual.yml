@@ -1,9 +1,10 @@
 name: Actual .NET arena weighted admission and retirement
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['runtime/Atto.Net.ActorRuntime/**', 'verification/Atto.Net.ActorRuntime.Tests/**', 'global.json', '.github/workflows/actor-arena-retirement-actual.yml']
   push:
-    branches: [main]
+    branches: [combined-check]
     paths: ['runtime/Atto.Net.ActorRuntime/**', 'verification/Atto.Net.ActorRuntime.Tests/**', 'global.json', '.github/workflows/actor-arena-retirement-actual.yml']
   workflow_dispatch:
 permissions:

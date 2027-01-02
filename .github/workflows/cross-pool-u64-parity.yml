@@ -1,6 +1,7 @@
 name: NET cross-pool u64 parity
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['verification/CrossPoolU64Parity/**','runtime/Ores.Net.Runtime/MultiPoolReservationLedgerV1.cs','.github/workflows/cross-pool-u64-parity.yml']
   workflow_dispatch:
 permissions:

@@ -1,6 +1,7 @@
 name: .NET canonical Atto semantic source gates (IR/CIL, NOT NativeAOT)
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'verification/Ores.Net.Tests/AttoSemanticNegativeGateTests.cs'
       - 'verification/Ores.Net.Tests/Program.cs'

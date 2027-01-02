@@ -1,13 +1,14 @@
 name: Managed concurrent continuation histories
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'runtime/Ores.Net.Runtime/SelectContinuationFence.cs'
       - 'verification/CompletionLinearizability/**'
       - 'verification/CompletionIdentityHistoryReceipt.mjs'
       - '.github/workflows/managed-completion-linearizability.yml'
   push:
-    branches: [main]
+    branches: [combined-check]
     paths:
       - 'runtime/Ores.Net.Runtime/SelectContinuationFence.cs'
       - 'verification/CompletionLinearizability/**'

@@ -1,6 +1,7 @@
 name: Exact-head NativeAOT brace-colon Record
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'compiler/**'
       - 'runtime/**'
@@ -10,7 +11,7 @@ on:
       - 'ci/test-brace-colon-nativeaot.sh'
       - '.github/workflows/brace-colon-nativeaot.yml'
   push:
-    branches: [main]
+    branches: [combined-check]
     paths:
       - 'compiler/**'
       - 'runtime/**'

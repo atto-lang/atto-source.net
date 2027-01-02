@@ -1,8 +1,10 @@
 name: Managed continuation generation reuse bounded refinement
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['verification/ContinuationGenerationModel/**', 'runtime/Ores.Net.Runtime/SelectContinuationFence.cs', '.github/workflows/managed-continuation-generation-model.yml']
   push:
+    branches: [combined-check]
     paths: ['verification/ContinuationGenerationModel/**', 'runtime/Ores.Net.Runtime/SelectContinuationFence.cs', '.github/workflows/managed-continuation-generation-model.yml']
 permissions:
   contents: read

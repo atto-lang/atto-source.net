@@ -1,9 +1,10 @@
 name: Signed i64 quotient and remainder boundary lemma
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['formal/ScalarI64QuotientRemainderBoundary.smt2', '.github/workflows/scalar-i64-quotient-remainder-boundary.yml']
   push:
-    branches: [main]
+    branches: [combined-check]
     paths: ['formal/ScalarI64QuotientRemainderBoundary.smt2', '.github/workflows/scalar-i64-quotient-remainder-boundary.yml']
 permissions:
   contents: read

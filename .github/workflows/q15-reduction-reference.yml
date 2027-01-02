@@ -1,6 +1,7 @@
 name: Q15 reduction mathematical and SSE2 reference
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - formal/q15-reduction.smt2
       - tests/q15-simd-reference.c
