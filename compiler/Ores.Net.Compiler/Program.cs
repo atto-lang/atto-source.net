@@ -448,6 +448,7 @@ try
                 throw new ArgumentException("Nominal module source output must have .cs extension");
             var nominal = OresStructuredParser.EmitOwnedNominalModules(args[1],
                 new[] { root }.Concat(dependencies).ToArray(), allowLibrary: nominalModuleCheck);
+            foreach (string warning in nominal.Warnings) Console.Error.WriteLine(warning);
             if (nominalModuleCommand) WriteAtomicSource(output!, nominal.CSharp);
             WriteModuleReceipt(nominalModuleCheck ? "typed-nominal-source-check" : "typed-nominal-static-source",
                 nominal.GraphSha256, nominal.Sources);
@@ -456,6 +457,7 @@ try
         if (output is not null && Path.GetFileName(output) != "OresGenerated.dll")
             throw new ArgumentException("Generated assembly must be named OresGenerated.dll");
         var compilation = OresSourceModuleCompiler.Compile(args[1], new[] { root }.Concat(dependencies).ToArray());
+        foreach (string warning in compilation.Warnings) Console.Error.WriteLine(warning);
         if (output is not null) CilEmitter.EmitLibrary(compilation.Module, output);
         bool usesText = compilation.Module.Helpers.Append(compilation.Module.Main).Any(method =>
             method.ResultType == IrValueType.GuestText || method.Parameters.Contains(IrValueType.GuestText) ||

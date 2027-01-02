@@ -27,6 +27,8 @@ public static partial class OresStructuredParser
     {
         /// <summary>The general actors of the program, as a live upgrade compares them.</summary>
         public IReadOnlyList<SourceActorContract> Actors { get; init; } = [];
+        /// <summary>One line each, for the user.</summary>
+        public IReadOnlyList<string> Warnings { get; init; } = [];
     }
 
     public static OwnedNominalModuleCompilation EmitOwnedNominalModules(string entrypoint,
@@ -37,7 +39,7 @@ public static partial class OresStructuredParser
         {
             var reader = new NominalSourceReader(graph.Units) { KnownLoopLoans = loans };
             return new OwnedNominalModuleCompilation(reader.Emit(allowLibrary), graph.Witnesses, graph.GraphSha256)
-                { Actors = reader.ActorContracts };
+                { Actors = reader.ActorContracts, Warnings = graph.Warnings };
         });
     }
 

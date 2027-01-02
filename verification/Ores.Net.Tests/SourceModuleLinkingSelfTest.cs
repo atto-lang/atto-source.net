@@ -848,8 +848,16 @@ internal static class SourceModuleLinkingSelfTest
             File.WriteAllText(providerFile, providerSource.Replace("namespace routing.api", "namespace routing.other"));
             Reject(CompilePackage, "namespace ownership mismatch", "E_PACKAGE_NAMESPACE");
             File.WriteAllText(providerFile, providerSource);
-            File.WriteAllText(Path.Combine(packageProvider, ".atto.pkg.toml"), providerManifest + "\n[dependencies]\n\"@acme.demo.app\" = { path = \"../declared-app\" }\n");
-            Reject(CompilePackage, "cyclic declared package graph", "E_PACKAGE_CYCLE");
+            Require(packageCompiled.Warnings.Count == 0, "packages without a cycle give no warning");
+            void Depend(string name, string folder) => File.WriteAllText(Path.Combine(packageProvider, ".atto.pkg.toml"),
+                providerManifest + $"\n[dependencies]\n\"{name}\" = {{ path = \"../{folder}\" }}\n");
+            Depend("@acme.demo.app", "declared-app");
+            const string wayRound = "warning: W_PACKAGE_CYCLE: @acme.demo.app -> @acme.demo.provider -> @acme.demo.app; packages that depend on each other cannot be published";
+            Require(CompilePackage().Warnings.SequenceEqual([wayRound]), "packages that depend on each other compile with one warning");
+            Require(OresStructuredParser.EmitOwnedNominalModules(packageEntry, [packageApp]).Warnings.SequenceEqual([wayRound]),
+                "the nominal profile gives the same warning");
+            Depend("@acme.demo.provider", "declared-provider");
+            Reject(CompilePackage, "package that depends on itself", "E_PACKAGE_CYCLE");
             Console.WriteLine("PASS declared path package exports, CIL result and negative graph boundaries");
             Console.WriteLine("PASS compiler-emitted canonical numeric CIL: 30000 parameterized signed-i64 differential results");
             Console.WriteLine("PASS canonical numeric.atto compiler-owned 12 CIL results, six aliases, shadowing and negative imports");

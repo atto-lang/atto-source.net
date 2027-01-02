@@ -21,11 +21,17 @@ internal sealed class DeclaredPathPackageGraph
 
     private DeclaredPathPackageGraph(Package root)
     {
-        Visit(root, new HashSet<string>(StringComparer.Ordinal), 0);
+        Visit(root, []);
         Root = root;
     }
 
+    private readonly List<string> cycles = [];
+
     internal Package Root { get; }
+    /// <summary>One line for each dependency that leads back to a package above
+    /// it. Such packages compile, but the registry refuses them.</summary>
+    internal IReadOnlyList<string> Warnings => cycles.Select(way => "warning: W_PACKAGE_CYCLE: " + way +
+        "; packages that depend on each other cannot be published").ToArray();
     internal IEnumerable<string> DependencyRoots => packages.Values
         .Where(package => package != Root).OrderBy(package => package.Name, StringComparer.Ordinal)
         .Select(package => package.Directory);
@@ -65,20 +71,25 @@ internal sealed class DeclaredPathPackageGraph
         return null;
     }
 
-    private void Visit(Package package, HashSet<string> active, int depth)
+    /// <summary><paramref name="active"/> holds the packages that the walk is in, from the root down.</summary>
+    private void Visit(Package package, List<string> active)
     {
-        if (depth > MaxDepth || !active.Add(package.Name))
-            throw new FormatException("E_PACKAGE_CYCLE: cyclic or over-deep path dependency graph");
+        if (active.Count > MaxDepth)
+            throw new FormatException("E_PACKAGE_LIMIT: path dependency graph is too deep");
         if (packages.TryGetValue(package.Name, out var existing))
         {
             if (!pathComparer.Equals(existing.Directory, package.Directory))
                 throw new FormatException("E_PACKAGE_DUPLICATE: package name resolves to multiple roots");
-            active.Remove(package.Name);
+            int from = active.IndexOf(package.Name);
+            if (from >= 0 && from == active.Count - 1)
+                throw new FormatException($"E_PACKAGE_CYCLE: '{package.Name}' depends on itself");
+            if (from >= 0) cycles.Add(string.Join(" -> ", active.Skip(from).Append(package.Name)));
             return;
         }
         if (packages.Count >= MaxPackages)
             throw new FormatException("E_PACKAGE_LIMIT: too many declared packages");
         packages.Add(package.Name, package);
+        active.Add(package.Name);
         foreach (var dependency in package.Dependencies.OrderBy(pair => pair.Key, StringComparer.Ordinal))
         {
             string directory = ResolveDirectory(package.Directory, dependency.Value);
@@ -86,9 +97,9 @@ internal sealed class DeclaredPathPackageGraph
             Package target = ParsePackage(directory, bytes, ReadTables(Utf8.GetString(bytes)));
             if (target.Name != dependency.Key)
                 throw new FormatException("E_PACKAGE_NAME: dependency identity differs from declared package name");
-            Visit(target, active, depth + 1);
+            Visit(target, active);
         }
-        active.Remove(package.Name);
+        active.RemoveAt(active.Count - 1);
     }
 
     internal Package? Owner(string source) => packages.Values
