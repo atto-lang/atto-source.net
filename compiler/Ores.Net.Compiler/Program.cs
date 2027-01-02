@@ -413,15 +413,20 @@ try
     }
     if (validActorCode)
     {
-        Console.Write(OresStructuredParser.EmitOwnedNominalModules(args[1], [Path.GetDirectoryName(Path.GetFullPath(args[1]))!]).ActorCode);
+        var program = OresStructuredParser.EmitOwnedNominalModules(args[1], [Path.GetDirectoryName(Path.GetFullPath(args[1]))!]);
+        foreach (string warning in program.Warnings) Console.Error.WriteLine(warning);
+        Console.Write(program.ActorCode);
         return 0;
     }
     if (validActorUpgradeCheck)
     {
         // Imports are looked up next to each program.
-        IReadOnlyList<SourceActorContract> Actors(string path) => OresStructuredParser.EmitOwnedNominalModules(path,
-            [Path.GetDirectoryName(Path.GetFullPath(path))!], allowLibrary: true).Actors;
-        IReadOnlyList<SourceActorContract> older = Actors(args[1]), newer = Actors(args[2]);
+        OresStructuredParser.OwnedNominalModuleCompilation Compile(string path) => OresStructuredParser.EmitOwnedNominalModules(path,
+            [Path.GetDirectoryName(Path.GetFullPath(path))!], allowLibrary: true);
+        var (before, after) = (Compile(args[1]), Compile(args[2]));
+        // Two versions of one program mostly have the same warnings.
+        foreach (string warning in before.Warnings.Union(after.Warnings)) Console.Error.WriteLine(warning);
+        IReadOnlyList<SourceActorContract> older = before.Actors, newer = after.Actors;
         if (older.Count == 0) throw new FormatException("E_UPGRADE_NO_ACTORS: " + args[1] + " has no actors with receive(ActorMail<T>)");
         int refused = 0;
         foreach (SourceActorContract old in older)

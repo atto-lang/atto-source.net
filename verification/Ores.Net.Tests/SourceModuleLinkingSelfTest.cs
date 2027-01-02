@@ -880,21 +880,23 @@ internal static class SourceModuleLinkingSelfTest
             Depend("@acme.demo.provider", "declared-provider");
             Reject(CompilePackage, "package that depends on itself", "E_PACKAGE_CYCLE");
             // The language asks for 64 packages; 128 is the limit here, also in one long ring.
-            foreach (int count in new[] { 64, 128, 129 })
+            // In "all", each of them depends on every other one.
+            foreach (var (count, all) in new[] { (64, false), (128, false), (129, false), (64, true) })
             {
-                string ring = Path.Combine(root, "ring" + count);
+                string ring = Path.Combine(root, (all ? "all" : "ring") + count);
                 for (int at = 0; at < count; at++)
                 {
-                    int next = (at + 1) % count;
+                    string needs = string.Concat((all ? Enumerable.Range(0, count).Where(other => other != at) : [(at + 1) % count])
+                        .Select(other => $"\"@acme.demo.p{other}\" = {{ path = \"../p{other}\" }}\n"));
                     Directory.CreateDirectory(Path.Combine(ring, "p" + at));
                     File.WriteAllText(Path.Combine(ring, "p" + at, ".atto.pkg.toml"),
-                        $"[package]\nname = \"@acme.demo.p{at}\"\nversion = \"1.0.0\"\n[dependencies]\n\"@acme.demo.p{next}\" = {{ path = \"../p{next}\" }}\n");
+                        $"[package]\nname = \"@acme.demo.p{at}\"\nversion = \"1.0.0\"\n[dependencies]\n{needs}");
                 }
                 string ringEntry = Path.Combine(ring, "p0", "main.atto");
                 File.WriteAllText(ringEntry, "pub fnc main(): int { return 42; }");
                 SourceModuleCompilation CompileRing() => OresSourceModuleCompiler.Compile(ringEntry, new[] { Path.Combine(ring, "p0") });
                 if (count > 128) Reject(CompileRing, "more packages than the limit", "E_PACKAGE_LIMIT");
-                else Require(CompileRing().Warnings.Count == 1, $"a ring of {count} packages compiles with one warning");
+                else Require(CompileRing().Warnings.Count == (all ? count * (count - 1) / 2 : 1), $"a cycle of {count} packages compiles with one warning for each way back");
             }
             Console.WriteLine("PASS declared path package exports, CIL result and negative graph boundaries");
             Console.WriteLine("PASS compiler-emitted canonical numeric CIL: 30000 parameterized signed-i64 differential results");

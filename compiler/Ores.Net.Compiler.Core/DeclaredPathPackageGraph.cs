@@ -26,6 +26,8 @@ internal sealed class DeclaredPathPackageGraph
     }
 
     private readonly List<string> cycles = [];
+    /// <summary>Every package by the folder it was read from, so that no manifest is read for each dependency on it.</summary>
+    private readonly Dictionary<string, Package> read = new(StringComparer.Ordinal);
 
     internal Package Root { get; }
     /// <summary>One line for each dependency that leads back to a package above
@@ -91,8 +93,12 @@ internal sealed class DeclaredPathPackageGraph
         foreach (var dependency in package.Dependencies.OrderBy(pair => pair.Key, StringComparer.Ordinal))
         {
             string directory = ResolveDirectory(package.Directory, dependency.Value);
-            byte[] bytes = ReadManifest(Path.Combine(directory, ".atto.pkg.toml"));
-            Package target = ParsePackage(directory, bytes, ReadTables(Utf8.GetString(bytes)));
+            if (!read.TryGetValue(directory, out Package? target))
+            {
+                byte[] bytes = ReadManifest(Path.Combine(directory, ".atto.pkg.toml"));
+                target = ParsePackage(directory, bytes, ReadTables(Utf8.GetString(bytes)));
+                read.Add(directory, target);
+            }
             if (target.Name != dependency.Key)
                 throw new FormatException("E_PACKAGE_NAME: dependency identity differs from declared package name");
             Visit(target, active);
