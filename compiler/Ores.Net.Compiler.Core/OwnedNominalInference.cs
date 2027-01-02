@@ -53,6 +53,8 @@ public static partial class OresStructuredParser
             // A lambda can leave out the parameter types that the other arguments give.
             foreach (var (formal, from) in functions)
             {
+                // With nothing left to find, its body can say `Some(7)`: the formal gives the type.
+                if (template.Parameters.All(found.ContainsKey)) break;
                 if (FunctionFormal(formal) is not { } signature) continue;
                 lambdaParameters = [.. signature.Parameters.Select(at => TypeInTemplate(at))];
                 index = from;

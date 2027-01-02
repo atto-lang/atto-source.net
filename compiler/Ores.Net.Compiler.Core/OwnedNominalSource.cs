@@ -3969,6 +3969,8 @@ public static partial class OresStructuredParser
                     Expect("("); Expect(")");
                     return new Value(new NominalType("Option", receiver.Type.Argument), Access.Owned,
                         receiver.Code + ".Pop()", Writable: true);
+                case "map" or "filter" or "reduce" when receiver.Type.Name == "Array":
+                    return SharedMember(receiver, member);
                 default:
                     throw Error("ARRAY", $"unsupported checked {receiver.Type.Name} operation {member}");
             }
