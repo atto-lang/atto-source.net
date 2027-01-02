@@ -152,6 +152,41 @@ internal static partial class AttoDurableKeyedActorsChecks
         throw new Exception("durable: not refused: " + label);
     }
 
+    private static void ShardClaimFencesBeforeActivation()
+    {
+        var file = NewFile();
+        using var writer = new AttoSqliteActorStoreV1(file);
+        using var mover = new AttoSqliteActorStoreV1(file);
+        var key = new AttoDurableAddressV1("tenant", "domain", "counter", "k");
+        var lease = TimeSpan.FromMinutes(1);
+        var first = writer.Share("tenant", "domain", "counter", "A", 1, lease, []).Claims.Single();
+        Require(writer.Bootstrap(key, "counter", [0]), "provision");
+        var active = writer.Activate(key, first);
+        Require(writer.Enqueue(key, new("one", [1])) && writer.Enqueue(key, new("two", [2])), "inputs");
+        Equal(first, mover.Share("tenant", "domain", "counter", "A", 1, lease, []).Claims.Single(), "renew");
+        writer.Commit(key, active.Epoch, "one", new("counter", 1, [1]), [new("one/0", [1])]);
+        void Commit(long epoch) => writer.Commit(key, epoch, "two", new("counter", 2, [2]), []);
+
+        var again = mover.Share("tenant", "domain", "counter", "A", 1, lease, [0]).Claims.Single();
+        Require(again.Epoch > first.Epoch, "new epoch");
+        Refused<InvalidOperationException>(() => Commit(active.Epoch), "same owner, newer shard");
+        Refused<InvalidOperationException>(() => writer.Acknowledge(key, active.Epoch, "one/0"), "old ack");
+        Refused<InvalidOperationException>(() => writer.Activate(key, first), "old activation");
+        var renewed = writer.Activate(key, again);
+        mover.Leave("tenant", "domain", "counter", "A");
+        Refused<InvalidOperationException>(() => Commit(renewed.Epoch), "owner left");
+        var replacement = mover.Share("tenant", "domain", "counter", "B", 1, lease, []).Claims.Single();
+        Refused<InvalidOperationException>(() => Commit(renewed.Epoch), "transfer before activation");
+        var next = mover.Activate(key, replacement);
+        Require(next.Snapshot.State is [1] && next.Inbox is [{ Id: "two" }] && next.Outbox is [{ Id: "one/0" }],
+            "committed state, pending input and output preserved");
+        mover.Acknowledge(key, next.Epoch, "one/0");
+        mover.Commit(key, next.Epoch, "two", new("counter", 2, [2]), []);
+        mover.Leave("tenant", "domain", "counter", "B");
+        var local = writer.Activate(key);
+        Require(local.Snapshot.State is [2] && local.Inbox.Count == 0 && local.Outbox.Count == 0, "settled once");
+    }
+
     private static void StateAndUnreadMessagesSurviveARestart()
     {
         var file = NewFile();
@@ -1276,6 +1311,7 @@ internal static partial class AttoDurableKeyedActorsChecks
     {
         _folder = Directory.CreateTempSubdirectory("atto-durable-").FullName;
         try {
+            ShardClaimFencesBeforeActivation();
             StateAndUnreadMessagesSurviveARestart();
             TheReportShowsWhatWaitsAndWhatStopped();
             AMoveKeepsStateAndOrder();
