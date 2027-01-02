@@ -307,38 +307,45 @@ internal static class AttoKeyedActorShardsV1Tests
     /// <summary>
     /// Senders, two carriers and a mover race. Every accepted message is
     /// answered once, in order: a key's replies are 1, 2, 3, ... with no gap.
+    /// The senders go on until the shards have moved often enough, so a slow
+    /// mover has time for it.
     /// </summary>
     private static void NothingIsLostRepeatedOrReorderedWhileShardsMove()
     {
         using var c = new Cluster(V1, shards: 4, parked: 100_000);
         var keys = Enumerable.Range(0, 24).Select(i => "key-" + i).ToArray();
         var accepted = new long[keys.Length];
-        const int each = 400;
-        var sending = 2;
+        const int each = 400, enoughMoves = 11;
+        var (sending, moves) = (2, 0);
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        int Unanswered() => Enumerable.Range(0, 4).Sum(s => c.Table.Pending(s));
+        bool MoreMoves() => Volatile.Read(ref moves) < enoughMoves && clock.Elapsed < TimeSpan.FromSeconds(40);
         var senders = Enumerable.Range(0, 2).Select(half => Task.Run(() => {
-            for (var n = 0; n < each; n++)
+            for (var n = 0; n < each || MoreMoves(); n++) {
+                // Enough to keep the actors busy, and not more than they can answer.
+                while (n >= each && Unanswered() > 2 * keys.Length && MoreMoves()) Thread.Yield();
                 for (var k = half; k < keys.Length; k += 2) {
                     while (c.Table.Tell(keys[k]) is not Shard.Ok) Thread.Yield();
                     accepted[k]++;
                 }
+            }
             Interlocked.Decrement(ref sending);
         })).ToArray();
-        bool Done() => Volatile.Read(ref sending) == 0 && Enumerable.Range(0, 4).All(s => c.Table.Pending(s) == 0);
+        bool Done() => Volatile.Read(ref sending) == 0 && Unanswered() == 0;
         var carriers = Enumerable.Range(0, 2).Select(_ => Task.Run(() => {
             while (!Done()) for (var s = 0; s < 4; s++) c.Table.DispatchNext(s);
         })).ToArray();
-        var moves = 0;
         for (var i = 0; !Done(); i++) {
             var move = c.Move(i % 4, "abc"[i % 3].ToString());
             Require(move.Status is Shard.Ok or Shard.Busy, move.ToString());
-            if (move is { Status: Shard.Ok, Detail: "" }) moves++;
+            if (move is { Status: Shard.Ok, Detail: "" }) Interlocked.Increment(ref moves);
         }
         Require(Task.WaitAll([.. senders, .. carriers], 60_000), "finished");
         for (var k = 0; k < keys.Length; k++) {
-            Equal((long)each, accepted[k], keys[k] + " accepted");
-            Require(c.Values(keys[k]).SequenceEqual(Enumerable.Range(1, each).Select(n => (long)n)), keys[k] + " replies");
+            Require(accepted[k] >= each, $"{keys[k]} accepted: {accepted[k]}");
+            Require(c.Values(keys[k]).SequenceEqual(Enumerable.Range(1, (int)accepted[k]).Select(n => (long)n)), keys[k] + " replies");
         }
-        Require(moves > 10, $"shards moved while busy: {moves}");
+        Require(moves >= enoughMoves, $"shards moved while busy: {moves}");
         Equal(keys.Length, c.Actors(), "no actor left behind");
         Equal(0L, c.Table.StaleOutputs + c.Table.Undeliverable, "nothing discarded");
     }
