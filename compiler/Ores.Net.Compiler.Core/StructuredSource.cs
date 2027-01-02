@@ -3983,7 +3983,7 @@ public static partial class OresStructuredParser
             }
             if (!increment && compound is null && Take("^^=")) compound = StructuredOperator.BitXor;
             bool transfer = !increment && compound is null && TakeBindingArrow();
-            if (transfer && (!explicitSet || bang || forHeader))
+            if (transfer && (!explicitSet || bang))
                 throw Error("E_OWNERSHIP: transfer arrow requires plain set statement");
             if (compound is null && !transfer) Expect("=");
             if (compound is not null && binding.Type != IrValueType.I64)
@@ -3994,10 +3994,11 @@ public static partial class OresStructuredParser
             if (forHeader && binding.Type is not (IrValueType.I64 or IrValueType.Bool))
                 throw Error("E_FOR_SCALAR_ONLY: expected scalar update");
             StructuredExpr assigned = increment ? new StructuredInt(variableAt, 1) :
-                forHeader ? Expr(depth + 1) : ReadStatementValue(depth + 1, binding.Type, allowWriteback: !transfer && compound is null);
+                forHeader ? Expr(depth + 1) : ReadStatementValue(depth + 1, binding.Type, allowWriteback: compound is null);
             if (transfer)
             {
-                RequireBindingTransferScalar(assigned);
+                // An Option<int> local is a pair of scalars, so `set` copies it too.
+                if (assigned.Type != IrValueType.OptionI64) RequireBindingTransferScalar(assigned);
                 // Reads carry the resolved storage identity, including scalar let shadows.
                 if (assigned is StructuredRead read && read.Name == (binding.StorageName ?? variable))
                     throw Error("E_OWNERSHIP: cannot transfer a binding into itself");
