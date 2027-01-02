@@ -35,9 +35,9 @@ const WITHOUT_FACTS: [&str; 2] = [
 ];
 
 const REJECTED: [&str; 4] = [
-    "pub fnc main(): int { const int x = 1; set x = 42; return x; }",
+    "pub fnc main(): int { const int x = 1; set x <- 42; return x; }",
     "pub fnc main(): int { let int x = x; return x; }",
-    "pub fnc main(): int { let int x = 1; set missing = 42; return x; }",
+    "pub fnc main(): int { let int x = 1; set missing <- 42; return x; }",
     "pub fnc main(): int { const int x = 1; const int x = 2; return x; }",
 ];
 
@@ -90,7 +90,7 @@ fn programs() -> Vec<(String, String, Vec<Value>)> {
             rows.push(reference("x", "write"));
             rows.extend(value_facts("return", result_reads, result_direct));
             programs.push((
-                format!("pub fnc main(): int {{ let int x = 11; let int y = 7; set x = {init}; return {result}; }}\n"),
+                format!("pub fnc main(): int {{ let int x = 11; let int y = 7; set x <- {init}; return {result}; }}\n"),
                 format!("src/日本😀/lineage-{}.atto", programs.len()),
                 rows,
             ));

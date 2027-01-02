@@ -120,6 +120,10 @@ public sealed record StructuredProgram(string Name, IReadOnlyList<StructuredStmt
 /// </summary>
 public static partial class OresStructuredParser
 {
+    /// <summary>A variable gets a new value only with `set a &lt;- b`.</summary>
+    internal static string AssignNeedsArrow(string name) =>
+        $"E_ASSIGN_NEEDS_ARROW: write `set {name} <- value` to give a variable a new value";
+
     private const int MaxChars = 1_048_576;
     private const int MaxTokens = 100_000;
     private const int MaxStatements = 16_384;
@@ -4044,7 +4048,6 @@ public static partial class OresStructuredParser
         private StructuredSet ReadLocalUpdate(int depth, int at, bool forHeader)
         {
             // Contextual explicit update, using existing typed local authority.
-            // A local actually named set followed by '=' remains compatible.
             bool Pair(string a, string b)
             {
                 if (index + 1 >= tokens.Count || Current.Text != a ||
@@ -4099,7 +4102,11 @@ public static partial class OresStructuredParser
             bool transfer = !increment && compound is null && TakeBindingArrow();
             if (transfer && (!explicitSet || bang))
                 throw Error("E_OWNERSHIP: transfer arrow requires plain set statement");
-            if (compound is null && !transfer) Expect("=");
+            if (compound is null && !transfer)
+            {
+                if (!bang && Current.Text == "=") throw Error(AssignNeedsArrow(variable));
+                Expect("=");
+            }
             if (compound is not null && binding.Type != IrValueType.I64)
                 throw Error(compound == StructuredOperator.BitXor
                     ? "Compound XOR requires a mutable int local"
