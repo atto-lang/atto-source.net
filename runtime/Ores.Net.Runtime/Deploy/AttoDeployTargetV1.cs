@@ -50,7 +50,7 @@ public enum AttoDeployDrainV1
     Default,
     /// <summary>It keeps its old code, its receives and its mail.</summary>
     RollBack,
-    /// <summary>Its receives are cancelled, mail that only the old code can read is lost, and then it changes.</summary>
+    /// <summary>Its receives are cancelled, and then it changes. Mail that only the old code can read is lost with the change.</summary>
     Cancel
 }
 
