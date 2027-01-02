@@ -124,8 +124,8 @@ internal static class OwnedNominalInterfaceTests
         Has("fnc same(Option<int> o): Option<int> { return o; }" + Entry("return same(Some(1)).unwrap_or(0);"), ".Copy()");
         Reject(chunk + "fnc same(Option<Chunk> o): Option<Chunk> { return o; }" + Entry("return 0;"), "OWNERSHIP");
         // A field of a field can be taken once, from an owner.
-        const string nested = chunk + "define class Step as pub let Option<Chunk> item = Some(new Chunk()); pub let int n = 1; end\n" +
-            "define class Outer as pub let Step step = new Step(); pub let Step other = new Step(); end\n";
+        const string nested = chunk + "define class Step as pub let Option<Chunk> item; pub let int n = 1; constructor() { self.item = Some(new Chunk()); } end\n" +
+            "define class Outer as pub let Step step; pub let Step other; constructor() { self.step = new Step(); self.other = new Step(); } end\n";
         Has(nested + Entry("let Outer o = new Outer(); do match take! o.step.item over on Some(c) -> { return c.size + o.other.n; } on None -> { return 0; } end"), "OwnedMove.Take(ref ");
         foreach ((string body, string code) in new[]
         {
