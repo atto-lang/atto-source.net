@@ -1735,7 +1735,14 @@ public static partial class OresStructuredParser
                 """);
             if (stateArrays) EmitStateArrayClass();
             output.AppendLine("""
-                internal sealed partial class GuestOption<T>
+                /// <summary>An Option or Result inside another one, which a copy copies too.</summary>
+                internal interface IGuestSum<T> { T Copy(); }
+                internal static class GuestSum
+                {
+                    internal static T Copy<T>(T value) => value is IGuestSum<T> inner ? inner.Copy() : value;
+                }
+
+                internal sealed partial class GuestOption<T> : IGuestSum<GuestOption<T>>
                 {
                     private bool present;
                     private T value;
@@ -1750,7 +1757,7 @@ public static partial class OresStructuredParser
                     internal bool IsSome() => present;
                     internal bool SomeIs(T other) => present && Ores.Net.Runtime.AttoDouble.Same(value, other);
                     /// <summary>The value, left in place; only copyable values are read this way.</summary>
-                    internal GuestOption<T> Copy() => new(present, value);
+                    public GuestOption<T> Copy() => new(present, GuestSum.Copy(value));
                     internal T Peek() => present ? value : throw new InvalidOperationException("None");
                     internal T UnwrapOr(T fallback) => present ? value : fallback;
                     internal T Unwrap()
@@ -1765,7 +1772,7 @@ public static partial class OresStructuredParser
 
                 internal readonly struct GuestUnit { }
 
-                internal sealed partial class GuestResult<T, E>
+                internal sealed partial class GuestResult<T, E> : IGuestSum<GuestResult<T, E>>
                 {
                     private int tag;
                     private T value;
@@ -1782,7 +1789,7 @@ public static partial class OresStructuredParser
                     internal bool IsOk() => tag == 1;
                     internal bool OkIs(T other) => tag == 1 && Ores.Net.Runtime.AttoDouble.Same(value, other);
                     internal bool ErrIs(Func<E, bool> test) => tag == 2 && test(error);
-                    internal GuestResult<T, E> Copy() => new(tag, value, error);
+                    public GuestResult<T, E> Copy() => new(tag, GuestSum.Copy(value), GuestSum.Copy(error));
                     internal T Peek() => tag == 1 ? value : throw new InvalidOperationException("Err or consumed Result");
                     internal E PeekErr() => tag == 2 ? error : throw new InvalidOperationException("Ok or consumed Result");
                     internal T Unwrap()
@@ -2775,6 +2782,8 @@ public static partial class OresStructuredParser
             if (value.Type.Row && type == ElementOf(value.Type)) type = value.Type;
             if (!type.Row) ValidateType(type);
             RequireType(value, type);
+            // `val b = a;` copies a value, as it does for an int or an enum.
+            if (!arrow && !value.ExplicitBorrow) value = CopiedSum(value);
             // A named target list can be given away with take!, like an owner.
             bool owner = type.Owned && value.Mode == Access.Owned || type.Targets;
             bool borrowed = type.Owned && value.Mode == Access.Borrow;
@@ -2868,7 +2877,7 @@ public static partial class OresStructuredParser
             if (compound is not null && place.Type != Int && place.Type != Double) throw Error("TYPE", "compound assignment requires int or double");
             int valueStart = index;
             Value value = arrow ? ArrowValue(place.Type, place) : Expression(expected: place.Type);
-            if (arrow && value.Mode == Access.Borrow && place.Type.Owned)
+            if (arrow && value.Mode == Access.Borrow && place.Type.Owned && !PlainSum(place.Type))
             {
                 if (place.Path.Length != 0)
                     throw Error("OWNERSHIP", "a field owns its value; write take! to move one into it, or copy! to copy it");
@@ -3100,7 +3109,7 @@ public static partial class OresStructuredParser
 
         private Value MoveReturned(Value value, NominalType? expected)
         {
-            if (value.Path.Length != 0 || CopyableSum(value.Type)) return value;
+            if (value.Path.Length != 0 || PlainSum(value.Type)) return value;
             if (value is { Type.Owned: true, Binding: { KeptByLambda: true } kept })
                 throw Error("OWNERSHIP", $"a lambda can be called again, so its body cannot return `{kept.Name}`; only lend it");
             if (value.Mode != Access.Place || expected is not null && value.Type != expected &&
@@ -4053,13 +4062,13 @@ public static partial class OresStructuredParser
                 return new Value(Bool, Access.Value, receiver.Code + "." + query + "()");
             }
             // Copyable values are read where they are, so the variable can be used again.
-            if (CopyableSum(receiver.Type) && receiver.Mode != Access.Owned &&
+            if (PlainSum(receiver.Type) && receiver.Mode != Access.Owned &&
                 (member == "unwrap" || member == "unwrap_err" && receiver.Type.Result))
             {
                 EnsureReadable(receiver);
-                return member == "unwrap"
-                    ? new Value(receiver.Type.Argument!, Access.Value, receiver.Code + ".Peek()")
-                    : new Value(receiver.Type.Error!, Access.Value, receiver.Code + ".PeekErr()");
+                NominalType held = member == "unwrap" ? receiver.Type.Argument! : receiver.Type.Error!;
+                string read = receiver.Code + (member == "unwrap" ? ".Peek()" : ".PeekErr()");
+                return held.Copy ? new Value(held, Access.Value, read) : new Value(held, Access.Owned, read + ".Copy()", Writable: true);
             }
             if (member == "unwrap_err" && receiver.Type.Result)
             {
@@ -4346,6 +4355,15 @@ public static partial class OresStructuredParser
                 Writable: !value.Type.Shared, ReportOwner: reportOwner);
         }
 
+        // An Option or Result of plain values is a value itself (atto-spec decision 2026-12-31
+        // on plain-data enums), so using its name where an owner is needed copies it.
+        private Value CopiedSum(Value value)
+        {
+            if (value.Mode is not (Access.Place or Access.Borrow) || !PlainSum(value.Type)) return value;
+            EnsureReadable(value);
+            return new Value(value.Type, Access.Owned, value.Code + ".Copy()", Writable: true);
+        }
+
         private Value CheckArgument(Value value, NominalType type, ParameterMode mode)
         {
             value = TaskReceipt(value, type);
@@ -4353,11 +4371,7 @@ public static partial class OresStructuredParser
                 throw Error("THREAD", "E_THREAD: a created thread and its handle stay in the function that made them, which runs and joins them");
             RequireType(value, type);
             RequireRetainableValue(value);
-            if (mode is ParameterMode.Take or ParameterMode.ImplicitTake && value.Mode is Access.Place or Access.Borrow && CopyableSum(value.Type))
-            {
-                EnsureReadable(value);
-                return new Value(value.Type, Access.Owned, value.Code + ".Copy()", Writable: true);
-            }
+            if (mode is ParameterMode.Take or ParameterMode.ImplicitTake) value = CopiedSum(value);
             if (mode is ParameterMode.Take or ParameterMode.ImplicitTake && value.Mode != Access.Owned)
                 throw Error("OWNERSHIP", "consuming position requires a fresh value, take! or share!");
             if (mode == ParameterMode.Borrow && type.Owned)

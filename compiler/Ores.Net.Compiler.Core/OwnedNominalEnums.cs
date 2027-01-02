@@ -687,6 +687,10 @@ public static partial class OresStructuredParser
         private static bool CopyableSum(NominalType type) => (type.Option || type.Result) &&
             type.Argument!.Copy && (type.Error is null || type.Error.Copy);
 
+        // The same at any depth, such as an Option of an Option<int>. Its copy copies every level.
+        private static bool PlainSum(NominalType type) => (type.Option || type.Result) &&
+            (type.Argument!.Copy || PlainSum(type.Argument)) && (type.Error is null || type.Error.Copy || PlainSum(type.Error));
+
         private Value EnumCaseMember(Value receiver, string member)
         {
             EnumDeclaration declared = EnumOf(receiver.Type);
