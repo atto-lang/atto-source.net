@@ -130,12 +130,14 @@ run_once() { # run_once NAME FILE PROGRAM LOG FLAGS
 }
 
 one() { # one SUITE KIND NAME
-    local name="$1/$3" file="$root/fixtures/$1/$2/$3.atto" at="$output/$1/$2" expected flags run=0
+    local name="$1/$3" file="$root/fixtures/$1/$2/$3.atto" at="$output/$1/$2" expected flags run=0 emit
     mkdir -p "$at"
     at="$at/$3"
     if [[ "$2" == reject ]]; then
         expected="$(said expect "$file")"
-        if "${DOTNET:-dotnet}" "$compiler/oresnet.dll" emit-owned-nominal-modules-csharp "$file" --root "$(dirname "$file")" --out "$at.cs" > "$at.log" 2>&1; then
+        emit=(emit-owned-nominal-csharp "$file")
+        if grep -q "^import " "$file"; then emit=(emit-owned-nominal-modules-csharp "$file" --root "$(dirname "$file")"); fi
+        if "${DOTNET:-dotnet}" "$compiler/oresnet.dll" "${emit[@]}" --out "$at.cs" > "$at.log" 2>&1; then
             fail "$name" 'the compiler accepted it'
         elif [[ -z "$expected" ]] || ! grep -qF "$expected" "$at.log"; then
             fail "$name" "it was refused without: $expected" "$at.log"

@@ -67,7 +67,7 @@ internal static class OwnedNominalErrorClassTests
         Has("throw! new NotFound();", "new Error_u0_NotFound(\"\")");
         Has("let Http e = new Http(\"m\", 404, \"/a\"); return e.status + e.url.length + (e.retry ? 1 : 0);",
             "new Error_u0_Http(\"m\", 404L, \"/a\")", "Field_status", "Field_url");
-        RejectSource("define enum Why { early(int at), late } define class Refused extends Error as pub val Why why; end " + Entry("return 0;"), "CLASS");
+        RejectSource("define enum Why { early { int at }, late } define class Refused extends Error as pub val Why why; end " + Entry("return 0;"), "CLASS");
         Reject("throw! new Http(\"m\", 404);", "CALL");
         Reject("throw! new Status();", "CALL");
         Reject("throw! new Status(404, \"m\");", "TYPE");
