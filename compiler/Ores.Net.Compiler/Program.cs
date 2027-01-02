@@ -1,6 +1,9 @@
 using Ores.Net.Compiler;
 using System.Text;
 using System.Globalization;
+using System.Reflection.Metadata;
+using System.Reflection.PortableExecutable;
+using System.Security.Cryptography;
 using Ores.Net.Runtime;
 using Ores.Net.Runtime.Http;
 
@@ -374,6 +377,7 @@ bool validActorPipePlan = args.Length == 2 && args[0] == "plan-actor-pipe";
 bool validActorPipeCompile = args.Length == 4 && args[0] == "compile-actor-pipe" && args[2] == "--out";
 // Whether live actors of a running program can become those of another version.
 bool validActorUpgradeCheck = args.Length == 3 && args[0] == "check-actor-upgrade";
+bool validRuntimeCode = args is ["print-runtime-code-v1"];
 bool validActorCode = args.Length == 2 && args[0] == "print-actor-code-v1";
 bool validProgramImage = args.Length == 3 && args[0] == "build-actor-image-v1";
 bool nominalModuleCheck = args.Length >= 1 && args[0] == "check-owned-nominal-modules";
@@ -385,7 +389,7 @@ if ((deferredStdoutGranted && (mathI64Granted || explicitLanguageVersion.HasValu
         !(validStructuredCompile && args[0] == "compile-structured")) ||
     (!validEmitActorImage && !validEmitActorGeneration && !validScalarClassCompile && !validOwnedUnwind && !validCheck && !validAsyncRun && !validEnumCheck && !validEnumCompile && !validDeclaredReceiveSyntax && !validCompile && !validStrictCompile && !validStructuredCheck && !validStructuredCompile &&
      !validStaticFacts && !validTaskCheck && !validTaskCompile && !validChannelTaskCheck && !validChannelTaskCompile &&
-     !validCriticalTaskCheck && !validCriticalTaskCompile && !validIteratorCheck && !validIteratorCompile && !validUdpCheck && !validUdpCompile && !validActorPipePlan && !validActorPipeCompile && !validDurableCounter && !validEmitActorAwait && !validEmitActorSource && !validEmitHttpActors && !validEmitOwnedNominal && !validExternalReceive && !validCounterMain && !validEmitSource && !validActorUpgradeCheck && !validActorCode && !validProgramImage && !moduleCommand))
+     !validCriticalTaskCheck && !validCriticalTaskCompile && !validIteratorCheck && !validIteratorCompile && !validUdpCheck && !validUdpCompile && !validActorPipePlan && !validActorPipeCompile && !validDurableCounter && !validEmitActorAwait && !validEmitActorSource && !validEmitHttpActors && !validEmitOwnedNominal && !validExternalReceive && !validCounterMain && !validEmitSource && !validActorUpgradeCheck && !validActorCode && !validRuntimeCode && !validProgramImage && !moduleCommand))
 {
     Console.Error.WriteLine("       oresnet compile-class-scalar-v1 input.atto --out path/OresGenerated.dll");
     Console.Error.WriteLine("       oresnet plan-actor-pipe input.atto | oresnet compile-actor-pipe input.atto --out path/OresGenerated.dll");
@@ -395,7 +399,7 @@ if ((deferredStdoutGranted && (mathI64Granted || explicitLanguageVersion.HasValu
     Console.Error.WriteLine("       oresnet check-owned-nominal-modules input.atto --root ROOT");
     Console.Error.WriteLine("       oresnet emit-owned-nominal-modules-csharp input.atto --root ROOT --out path/NominalProgram.g.cs");
     Console.Error.WriteLine("       oresnet check-actor-upgrade OLDER.atto NEWER.atto");
-    Console.Error.WriteLine("       oresnet print-actor-code-v1 input.atto | oresnet build-actor-image-v1 input.atto OUTPUT");
+    Console.Error.WriteLine("       oresnet print-actor-code-v1 input.atto | oresnet build-actor-image-v1 input.atto OUTPUT | oresnet print-runtime-code-v1");
     Console.Error.WriteLine("       oresnet emit-actor-await-csharp AwaitCounter.atto --out path/AwaitActor_Counter.g.cs");
     Console.Error.WriteLine("       oresnet check-udp-task-i64 input.atto | oresnet compile-udp-task-i64 input.atto --out path/OresGenerated.dll");
     Console.Error.WriteLine("       oresnet check-async-iterator-i64 input.atto | oresnet compile-async-iterator-i64 input.atto --out path/OresGenerated.dll");
@@ -409,6 +413,18 @@ try
     if (validProgramImage)
     {
         Console.WriteLine(ActorProgramImage.Build(args[1], args[2]));
+        return 0;
+    }
+    if (validRuntimeCode)
+    {
+        // As SourceActorDeploy.RuntimeCode computes it in a program of this build.
+        byte[] Version(string assembly)
+        {
+            using var file = new PEReader(File.OpenRead(Path.Combine(AppContext.BaseDirectory, assembly + ".dll")));
+            MetadataReader metadata = file.GetMetadataReader();
+            return metadata.GetGuid(metadata.GetModuleDefinition().Mvid).ToByteArray();
+        }
+        Console.WriteLine(Convert.ToHexStringLower(SHA256.HashData([.. Version("Ores.Net.Runtime"), .. Version("Ores.Net.Runtime.Http")])));
         return 0;
     }
     if (validActorCode)

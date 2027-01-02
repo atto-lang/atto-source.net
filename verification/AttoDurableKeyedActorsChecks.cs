@@ -132,17 +132,21 @@ internal static partial class AttoDurableKeyedActorsChecks
 
         public string[] Of(string key) { lock (Out) return Out.Where(o => o.Key == key).Select(o => o.Output).ToArray(); }
 
+        /// <summary>Waits while an endpoint converts keys of the shard back: it is Busy then.</summary>
+        private AttoDurableTurnV1 Dispatch(int shard)
+        {
+            for (var clock = System.Diagnostics.Stopwatch.StartNew(); ; Thread.Sleep(1)) {
+                var turn = Table.DispatchNext(shard);
+                if (turn.Status != Durable.Busy || clock.Elapsed > TimeSpan.FromSeconds(10)) return turn;
+            }
+        }
+
         public AttoDurableTurnV1 RunAll()
         {
             AttoDurableTurnV1 last = new(Durable.Idle);
-            var clock = System.Diagnostics.Stopwatch.StartNew();
             for (var shard = 0; shard < _shards; shard++)
-                for (AttoDurableTurnV1 turn; (turn = Table.DispatchNext(shard)).Status != Durable.Idle; last = turn) {
-                    if (turn.Status is Durable.Ok or Durable.Stopped) continue;
-                    // A deploy that runs at the same time holds a shard while it moves it.
-                    if (turn.Status != Durable.Busy || clock.Elapsed > TimeSpan.FromSeconds(60)) throw new Exception("durable: " + turn);
-                    Thread.Sleep(1);
-                }
+                for (AttoDurableTurnV1 turn; (turn = Dispatch(shard)).Status != Durable.Idle; last = turn)
+                    if (turn.Status is not (Durable.Ok or Durable.Stopped)) throw new Exception("durable: " + turn);
             return last;
         }
 

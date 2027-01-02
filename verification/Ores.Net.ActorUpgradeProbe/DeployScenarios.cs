@@ -543,11 +543,13 @@ internal static class DeployScenarios
     {
         string Printed(string name, string of) => File.ReadLines(Path.GetFullPath(Path.Combine(app.Image(name), "..", "..", name + ".code")))
             .Single(line => line.StartsWith(of + "\t", StringComparison.Ordinal))[(of.Length + 1)..];
+        string runtime = File.ReadAllText(Path.GetFullPath(Path.Combine(app.Image(program), "..", "..", "runtime.code"))).Trim();
         string main = Printed(program, "main"), before = Printed(program, "actor\t" + changing), after = Printed(next, "actor\t" + changing), kept = Printed(program, "actor\t" + other);
         Same(before == after, false, "the new version has other code");
         async Task Is(string changed, string what)
         {
             Same((await app.Ask("inspect")).Get("main_code"), main, what + ": main");
+            Same((await app.Ask("inspect")).Get("runtime_code"), runtime, what + ": the runtime");
             Same(Show(await app.Inspect(changing), "stable_code", "candidate_code"), changed, what);
             Same(Show(await app.Inspect(other), "stable_code", "candidate_code"), kept + " -", what + ": another type");
             Same((await app.Inspect("Broken")).ContainsKey("stable_code"), false, what + ": a target that cannot tell");
