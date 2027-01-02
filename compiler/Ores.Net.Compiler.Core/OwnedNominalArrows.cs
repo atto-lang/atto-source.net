@@ -61,7 +61,7 @@ public static partial class OresStructuredParser
         {
             Binding local = place.Binding!;
             if (place.Type != BytesType || !local.MayOwn) return $"{place.Code} = {value.Code}";
-            if (local.Held.Count != 0)
+            if (local.Held.Count != 0 || local.MayHoldArgumentLoan)
                 throw Error("OWNERSHIP", $"`{local.Name}` owns its bytes on one path and borrows them on another");
             return $"GuestBytes.Replace(ref {place.Code}, {value.Code})";
         }

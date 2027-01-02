@@ -336,15 +336,17 @@ public static partial class OresStructuredParser
         }
 
         internal sealed class Binding(string name, NominalType type, bool owns, bool mutable,
-            bool writable, Loan? loan = null, int ordinal = 0, bool responseFuture = false)
+            bool writable, Loan? loan = null, int ordinal = 0, bool responseFuture = false, bool lentParameter = false)
         {
             internal string Name { get; } = name;
             internal int Ordinal { get; } = ordinal;
             internal string Code { get; } = BindingIdentifier(name, ordinal);
             internal NominalType Type { get; } = type;
-            // A local that is declared as an owner. While it borrows through an arrow it owns nothing.
-            internal bool DeclaredOwner { get; } = owns;
-            internal bool Owns => DeclaredOwner && Held.Count == 0 && !KeptByLambda;
+            // A rebind parameter can own a replacement without owning its incoming argument.
+            // A transfer is sound only if every reaching path replaced the initial loan.
+            internal bool DeclaredOwner { get; } = owns || lentParameter;
+            internal bool MayHoldArgumentLoan { get; private set; } = lentParameter;
+            internal bool Owns => DeclaredOwner && !MayHoldArgumentLoan && Held.Count == 0 && !KeptByLambda;
             internal bool Mutable { get; } = mutable;
             internal bool Writable => writable && Held.Count == 0;
             internal IReadOnlyList<Loan> Held { get; private set; } = [];
@@ -366,9 +368,15 @@ public static partial class OresStructuredParser
             internal bool MovedIntoLambda { get; set; }
             internal HashSet<string> MovedProjections { get; } = new(StringComparer.Ordinal);
 
-            internal void Borrow(Loan loan) { Held = [loan]; MayOwn = false; Live = true; MovedProjections.Clear(); }
-            internal void Own() { Held = []; MayOwn = DeclaredOwner; Live = true; MovedIntoLambda = false; MovedProjections.Clear(); }
-            internal void RestoreLoans(IReadOnlyList<Loan> held, bool mayOwn) { Held = held; MayOwn = mayOwn; }
+            internal void Borrow(Loan loan) { RestoreLoans([loan], false, false); Live = true; MovedProjections.Clear(); }
+            internal void Own() { RestoreLoans([], DeclaredOwner, false); Live = true; MovedIntoLambda = false; MovedProjections.Clear(); }
+            internal void RestoreLoans(IReadOnlyList<Loan> held, bool mayOwn, bool? argumentLoan = null)
+            {
+                Held = held;
+                MayOwn = mayOwn;
+                // Incorporating a loop-carried loan must preserve the initial argument path.
+                if (argumentLoan is { } lent) MayHoldArgumentLoan = lent;
+            }
         }
 
         internal sealed class Loan(Binding root, string path, bool mutable, bool returnedRead = false)
@@ -1957,7 +1965,7 @@ public static partial class OresStructuredParser
                 foreach (Field field in classes[declaration.Owner!].Fields)
                     if (field.Default is not null) initializedFields.Add(field.Name);
             foreach (Parameter parameter in declaration.Parameters)
-                Bind(parameter.Name, parameter.Type, parameter.Mode == ParameterMode.Take, parameter.Rebind && (parameter.Type.Copy || parameter.Mode == ParameterMode.Take),
+                Bind(parameter.Name, parameter.Type, parameter.Mode == ParameterMode.Take, parameter.Rebind,
                     parameter.Mode is ParameterMode.Take or ParameterMode.MutBorrow && parameter.Writable && !parameter.Type.Shared,
                     reportParameter: true);
             bool localActor = declaration.ActorKey is { } key && localActors.ContainsKey(key);
@@ -2055,7 +2063,8 @@ public static partial class OresStructuredParser
         {
             if (currentScope.Imports.ContainsKey(name) || scopes.Any(scope => scope.ContainsKey(name)))
                 throw Error("DUPLICATE", "shadowing/duplicate nominal local " + name);
-            var binding = new Binding(name, type, owner, mutable, writable, loan, nextBinding++, responseFuture);
+            var binding = new Binding(name, type, owner, mutable, writable, loan, nextBinding++, responseFuture,
+                lentParameter: reportParameter && mutable && type.Owned && !owner);
             scopes[^1].Add(name, binding);
             if (loan is not null)
             {
@@ -2169,15 +2178,17 @@ public static partial class OresStructuredParser
         }
 
         private readonly record struct BindingLiveness(bool Live, bool SelectedValueLive, string[] MovedProjections,
-            IReadOnlyList<Loan> Held, bool MayOwn, bool TakenByLambda, bool Pending)
+            IReadOnlyList<Loan> Held, bool MayOwn, bool MayHoldArgumentLoan, bool TakenByLambda, bool Pending)
         {
             internal static BindingLiveness Capture(Binding binding) =>
-                new(binding.Live, binding.SelectedValueLive, binding.MovedProjections.ToArray(), binding.Held, binding.MayOwn, binding.TakenByLambda, binding.Pending);
+                new(binding.Live, binding.SelectedValueLive, binding.MovedProjections.ToArray(),
+                    binding.Held, binding.MayOwn, binding.MayHoldArgumentLoan, binding.TakenByLambda, binding.Pending);
 
             internal BindingLiveness Join(BindingLiveness other) => new(
                 Live && other.Live, SelectedValueLive && other.SelectedValueLive,
                 (MovedProjections ?? []).Union(other.MovedProjections ?? [], StringComparer.Ordinal).ToArray(),
-                [.. (Held ?? []).Union(other.Held ?? [])], MayOwn || other.MayOwn, TakenByLambda || other.TakenByLambda, Pending || other.Pending);
+                [.. (Held ?? []).Union(other.Held ?? [])], MayOwn || other.MayOwn,
+                MayHoldArgumentLoan || other.MayHoldArgumentLoan, TakenByLambda || other.TakenByLambda, Pending || other.Pending);
         }
 
         private sealed class LoopFlow(Dictionary<Binding, BindingLiveness> entry)
@@ -2197,7 +2208,7 @@ public static partial class OresStructuredParser
                 binding.TakenByLambda = live.TakenByLambda;
                 binding.MovedProjections.Clear();
                 binding.MovedProjections.UnionWith(live.MovedProjections ?? []);
-                binding.RestoreLoans(live.Held ?? [], live.MayOwn);
+                binding.RestoreLoans(live.Held ?? [], live.MayOwn, live.MayHoldArgumentLoan);
             }
         }
 

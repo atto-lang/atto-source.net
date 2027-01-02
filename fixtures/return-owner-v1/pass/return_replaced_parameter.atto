@@ -1,0 +1,31 @@
+// exit: 42
+// Replacing a parameter changes its local slot. The caller keeps the original item.
+define class Item as
+  pub let int x;
+end
+
+fnc choose(rebind Item item, bool first): Item {
+  if first do
+    set item <- new Item(42);
+  else
+    set item <- new Item(43);
+  fi
+  return take! item;
+}
+
+fnc inspect(rebind mut Item item): int {
+  set item <- new Item(0);
+  set item.x <- 42;
+  return item.x;
+}
+
+pub fnc main(): int {
+  let mut Item a = new Item(41);
+  val left = choose(a, true);
+  val right = choose(a, false);
+  val n = inspect(borrow! a);
+  if a.x != 41 do return 1; fi
+  if left.x != 42 do return 2; fi
+  if right.x != 43 do return 3; fi
+  return n;
+}
