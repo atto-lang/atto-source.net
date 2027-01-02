@@ -134,7 +134,7 @@ internal static class OwnedNominalArrowTests
     {
         const string two = "let Item a = new Item(1); let mut Item b = new Item(2); let n = 0; ";
         // The second pass would write to b while a borrows it.
-        Reject(two + "while n < 2 do set b.x <- n; set a <- b; set n <- n + 1; done return look(a);", "BORROW", "lent");
+        Reject(two + "while n < 2 do set b.x <- n; set a <- b; set n <- n + 1; done return look(a);", "BORROW", "active loan");
         Accept(two + "while n < 2 do set b.x <- n; set a <- b; set n <- n + look(a); set a <- new Item(1); set n <- n + 1; done return look(a);");
         Accept(two + "while n < 2 do let Item i <- b; set n <- n + look(i); done return n;");
         // A loan from before the loop is still there on every pass.
@@ -153,10 +153,11 @@ internal static class OwnedNominalArrowTests
         Reject(two + "while n < 2 do set n <- n + 1; set a <- b; val s = new Shelf(take! b); set b <- new Item(4); done return look(a);", "BORROW");
         // The lender ends with its pass.
         Reject(two + "while n < 2 do let Item i = new Item(3); set a <- i; set n <- n + 1; done return n;", "BORROW", "loop starts again");
-        // The loan moves one variable further on each pass.
-        const string chain = two + "let Item c = new Item(3); let Item d = new Item(4); while n < 4 do set n <- n + 1; set d <- c; set c <- a; set a <- b; done ";
-        Accept(chain + "return look(d);");
-        Reject(chain + "bump(borrow! b); return look(d);", "BORROW");
+        // Each loop finds a loan of its own, so the source is read more than twice.
+        const string nested = two + "let Item c = new Item(3); let mut Item d = new Item(4); while n < 4 do set n <- n + 1; set a <- b; while n < 2 do set n <- n + 1; set c <- d; done done ";
+        Accept(nested + "return look(a) + look(c);");
+        Reject(nested + "bump(borrow! b); return look(a);", "BORROW");
+        Reject(nested + "bump(borrow! d); return look(c);", "BORROW");
         // break leaves with the loan, also when the lender is gone.
         Reject(two + "while n < 2 do let Item i = new Item(3); set a <- i; break; done return look(a);", "LIFETIME");
         Reject(two + "while n < 2 do set a <- b; break; done bump(borrow! b); return look(a);", "BORROW");

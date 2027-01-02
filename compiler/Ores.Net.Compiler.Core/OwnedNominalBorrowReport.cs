@@ -345,7 +345,7 @@ public static partial class OresStructuredParser
                 if (message.StartsWith("NET_NOMINAL_LIFETIME:", StringComparison.Ordinal)) return "E_LIFETIME";
                 if (message.StartsWith("NET_NOMINAL_BORROW:", StringComparison.Ordinal) ||
                     message.StartsWith("NET_NOMINAL_TASK:", StringComparison.Ordinal))
-                    return lastOp == "Suspend" ? "E_LOAN_SUSPEND" : "E_BORROW";
+                    return lastOp == "Suspend" || message.Contains("E_BORROW_ACROSS_SUSPENSION:", StringComparison.Ordinal) ? "E_LOAN_SUSPEND" : "E_BORROW";
                 if (message.StartsWith("NET_NOMINAL_OWNERSHIP:", StringComparison.Ordinal)) return "E_BORROW";
                 return "E_SYNTAX";
             }
