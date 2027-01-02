@@ -518,7 +518,7 @@ internal static class DeployScenarios
 
     private static async Task ReleasesASource(Operator app)
     {
-        string Source(string name) => Path.Combine(app.Image(name), "..", "..", "source", name, "program.atto");
+        string Source(string name) => Path.GetFullPath(Path.Combine(app.Image(name), "..", "..", "source", name, "program.atto"));
         async Task<string> Command(int code, params string[] rest)
         {
             var (actual, text) = await Operator.Run([.. rest, "--compiler", "atto-net", "--socket", app.Socket]);
@@ -541,7 +541,7 @@ internal static class DeployScenarios
     // Always what the compiler prints for the source that the version was built from.
     private static async Task TellsItsCode(Operator app, string program, string next, string changing, string other)
     {
-        string Printed(string name, string of) => File.ReadLines(Path.Combine(app.Image(name), "..", "..", name + ".code"))
+        string Printed(string name, string of) => File.ReadLines(Path.GetFullPath(Path.Combine(app.Image(name), "..", "..", name + ".code")))
             .Single(line => line.StartsWith(of + "\t", StringComparison.Ordinal))[(of.Length + 1)..];
         string main = Printed(program, "main"), before = Printed(program, "actor\t" + changing), after = Printed(next, "actor\t" + changing), kept = Printed(program, "actor\t" + other);
         Same(before == after, false, "the new version has other code");
