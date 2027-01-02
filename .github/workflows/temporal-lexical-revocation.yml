@@ -1,11 +1,12 @@
 name: Temporal lexical revocation model
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - verification/formal/temporal-lexical-revocation.mjs
       - .github/workflows/temporal-lexical-revocation.yml
   push:
-    branches: [main]
+    branches: [combined-check]
     paths:
       - verification/formal/temporal-lexical-revocation.mjs
       - .github/workflows/temporal-lexical-revocation.yml

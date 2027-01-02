@@ -43,13 +43,30 @@ public interface IAttoRestartDeployTargetV1 : IAttoDeployTargetV1
     bool TryBegin(object image);
 }
 
+/// <summary>What happens to an actor that has not finished its old work when its time to change is over.</summary>
+public enum AttoDeployDrainV1
+{
+    /// <summary>What the program was started with.</summary>
+    Default,
+    /// <summary>It keeps its old code, its receives and its mail.</summary>
+    RollBack,
+    /// <summary>Its receives are cancelled, and then it changes. Mail that only the old code can read is lost with the change.</summary>
+    Cancel
+}
+
+/// <param name="Draining">Members that have not changed yet.</param>
+/// <param name="ReceivesCancelled">Since a version was last staged, as <paramref name="MessagesLost"/>.</param>
+public sealed record AttoDeployDrainReportV1(int Draining, long ReceivesCancelled, long MessagesLost);
+
 public abstract record AttoDeployChangeV1
 {
     private AttoDeployChangeV1() { }
     /// <param name="KeyArgument">0: each actor is chosen by itself. N: actors
     /// with equal values of their Nth start argument move together. A target that
     /// cannot do this answers <see cref="AttoDeployRouteV1.InvalidArgument"/>.</param>
-    public sealed record Stage(object Image, ulong KeyArgument = 0) : AttoDeployChangeV1;
+    /// <param name="Drain">For every move of this deploy, also back. A target that
+    /// knows no such choice answers the same unless it is the default.</param>
+    public sealed record Stage(object Image, ulong KeyArgument = 0, AttoDeployDrainV1 Drain = AttoDeployDrainV1.Default) : AttoDeployChangeV1;
     /// <param name="Bps">The candidate's share of 10,000.</param>
     public sealed record SetTraffic(int Bps) : AttoDeployChangeV1;
     public sealed record Promote : AttoDeployChangeV1;
@@ -104,6 +121,8 @@ public sealed record AttoDeployCanaryV1(AttoDeployCanaryPhaseV1 Phase, int Step,
 /// <param name="KeyArgument">What the candidate was staged with.</param>
 /// <param name="Arguments">What starts an actor of the current image, such as <c>customer:String,count:int</c>,
 /// with the types <c>int</c>, <c>String</c> and <c>other</c>, or <c>none</c>. Empty if the target does not know.</param>
+/// <param name="Drain">What the candidate was staged with.</param>
+/// <param name="Drained">Null if this target knows no such choice.</param>
 public sealed record AttoDeployStateV1(long Epoch, int CandidateBps, object? Stable, object? Candidate,
     int StableMembers, int CandidateMembers, int StableUnhealthy, int CandidateUnhealthy, AttoDeployCanaryV1? Canary, ulong KeyArgument = 0,
-    string Arguments = "");
+    string Arguments = "", AttoDeployDrainV1 Drain = AttoDeployDrainV1.Default, AttoDeployDrainReportV1? Drained = null);

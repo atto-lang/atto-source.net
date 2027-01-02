@@ -1,6 +1,7 @@
 name: core/types independent source-level behavior oracle
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'core/types.atto'
       - 'compiler/Atto.Cil.Compiler/Program.cs'

@@ -26,10 +26,10 @@ define actor Shelf as
     val String text = self.handle_state(critical-read |s| -> {
       if (word eq "many") { return word; }
       let String all = "";
-      for (const size of s.sizes) { all = all + to_string(size) + " "; }
-      for (const flag of s.flags) { all = all + to_string(flag) + " "; }
-      for (const unit of s.units) { all = all + (unit eq Unit.Foot ? "foot " : "meter "); }
-      for (const row of s.rows) { all = all + to_string(row.n) + (row.even ? "+" : "-") + (row.unit eq Unit.Foot ? "f " : "m "); }
+      for (const size of s.sizes) { set all <- all + to_string(size) + " "; }
+      for (const flag of s.flags) { set all <- all + to_string(flag) + " "; }
+      for (const unit of s.units) { set all <- all + (unit eq Unit.Foot ? "foot " : "meter "); }
+      for (const row of s.rows) { set all <- all + to_string(row.n) + (row.even ? "+" : "-") + (row.unit eq Unit.Foot ? "f " : "m "); }
       return all;
     });
     self.send(text);

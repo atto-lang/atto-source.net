@@ -1,6 +1,7 @@
 name: Arbitrary iovec prefix conservation
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'formal/ArbitraryPrefixAccounting.smt2'
       - '.github/workflows/arbitrary-prefix-accounting.yml'

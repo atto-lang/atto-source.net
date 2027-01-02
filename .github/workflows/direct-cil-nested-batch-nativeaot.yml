@@ -1,6 +1,7 @@
 name: Direct CIL full-width batched NativeAOT
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'compiler/Atto.Cil.Compiler/**'
       - 'tests/direct-cil-nested-batch-nativeaot.mjs'

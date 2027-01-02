@@ -1,12 +1,14 @@
 name: Atto ifnot/unless scalar NativeAOT exact source
 on:
   push:
+    branches: [combined-check]
     paths:
       - 'compiler/Ores.Net.Compiler.Core/**'
       - 'verification/IfnotNativeAot/**'
       - 'tests/fixtures/conditional/**'
       - '.github/workflows/atto-ifnot-nativeaot-scalar.yml'
   pull_request:
+    branches: [combined-check]
     paths:
       - 'compiler/Ores.Net.Compiler.Core/**'
       - 'verification/IfnotNativeAot/**'

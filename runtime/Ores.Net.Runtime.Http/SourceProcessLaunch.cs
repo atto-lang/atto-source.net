@@ -9,8 +9,9 @@ namespace Ores.Net.Runtime.Http;
 /// symbolic links in any component.</summary>
 public static class SourceProcessLaunch
 {
-    private sealed record LaunchPolicy(string Root, string[] Arguments, HashSet<string> Allowed, HashSet<string> Denied, HashSet<string> Listen, HashSet<string> Connect);
+    private sealed record LaunchPolicy(string Root, string[] Arguments, HashSet<string> Allowed, HashSet<string> Denied, HashSet<string> Listen, HashSet<string> Connect, SourceFileGrants Files);
     private static readonly Lazy<LaunchPolicy> Policy = new(ParseLaunch);
+    internal static SourceFileGrants Files => Policy.Value.Files;
     public static long ArgumentCount => Policy.Value.Arguments.LongLength;
     public static string Argument(long index) => index >= 0 && index < ArgumentCount
         ? Policy.Value.Arguments[(int)index] : throw new IndexOutOfRangeException("process argument index");
@@ -24,9 +25,10 @@ public static class SourceProcessLaunch
         var denied = new HashSet<string>(StringComparer.Ordinal);
         var listen = new HashSet<string>(StringComparer.Ordinal);
         var connect = new HashSet<string>(StringComparer.Ordinal);
-        bool optionsOnly = separator < 0 && arguments.Length > 0 &&
-            arguments.All(arg => arg.StartsWith("--allow-net", StringComparison.Ordinal));
-        if (separator < 0 && !optionsOnly) return new(root, arguments, allowed, denied, listen, connect);
+        List<string> allowRead = [], allowWrite = [], denyRead = [], denyWrite = [];
+        var files = new SourceFileGrants(root, allowRead, allowWrite, denyRead, denyWrite);
+        bool optionsOnly = separator < 0 && arguments.Length > 0 && arguments.All(IsPermission);
+        if (separator < 0 && !optionsOnly) return new(root, arguments, allowed, denied, listen, connect, files);
         if (optionsOnly) separator = arguments.Length;
         for (int at = 0; at < separator; at++)
         {
@@ -41,6 +43,13 @@ public static class SourceProcessLaunch
             else
             {
                 flag = option;
+                // Without a list these three are about every file.
+                if (flag is "--allow-write" or "--deny-read" or "--deny-write")
+                {
+                    (flag == "--allow-write" ? allowWrite : flag == "--deny-read" ? denyRead : denyWrite).Add("*");
+                    if (flag == "--deny-read") denied.Add(Everything);
+                    continue;
+                }
                 if (++at >= separator) throw new ArgumentException("A read grant requires an exact path");
                 scope = arguments[at];
             }
@@ -50,17 +59,31 @@ public static class SourceProcessLaunch
                 (flag == "--allow-net-connect" ? connect : listen).Add(endpoint);
                 continue;
             }
-            HashSet<string> destination = flag switch
+            // An exact path is enough for a tail or a database; std.fs also takes what is beneath a folder.
+            (HashSet<string>? exact, List<string> beneath) = flag switch
             {
-                "--allow-read" => allowed,
-                "--deny-read" => denied,
+                "--allow-read" => (allowed, allowRead),
+                "--deny-read" => (denied, denyRead),
+                "--allow-write" => ((HashSet<string>?)null, allowWrite),
+                "--deny-write" => (null, denyWrite),
                 _ => throw new ArgumentException("Unsupported source CLI launcher permission option")
             };
             foreach (string path in scope.Split(','))
-                destination.Add(Normalize(path, root));
+            {
+                string full = Path.TrimEndingDirectorySeparator(Normalize(path, root));
+                exact?.Add(full);
+                string folder = Path.EndsInDirectorySeparator(root) ? root : root + "/";
+                if (full == root) beneath.Add("*");
+                // A path outside the working folder is one that std.fs never reaches.
+                else if (full.StartsWith(folder, StringComparison.Ordinal)) beneath.Add(full[folder.Length..]);
+            }
         }
-        return new(root, optionsOnly ? [] : arguments[(separator + 1)..], allowed, denied, listen, connect);
+        return new(root, optionsOnly ? [] : arguments[(separator + 1)..], allowed, denied, listen, connect, files);
     }
+
+    private const string Everything = "*";
+    private static bool IsPermission(string argument) => argument.StartsWith("--allow-net", StringComparison.Ordinal) ||
+        argument.Split('=', 2)[0] is "--allow-write" or "--deny-read" or "--deny-write" || argument.StartsWith("--allow-read=", StringComparison.Ordinal);
 
     internal static string ParseEndpoint(string scope)
     {
@@ -94,7 +117,7 @@ public static class SourceProcessLaunch
     {
         LaunchPolicy policy = Policy.Value;
         string authorized = Normalize(path, policy.Root);
-        if (!policy.Allowed.Contains(authorized) || policy.Denied.Contains(authorized))
+        if (!policy.Allowed.Contains(authorized) || policy.Denied.Contains(authorized) || policy.Denied.Contains(Everything))
             throw new UnauthorizedAccessException("Source file read was not granted");
         return authorized;
     }
@@ -186,6 +209,11 @@ internal static unsafe partial class SourceReadFile
 
     [LibraryImport("libc", EntryPoint = "openat", SetLastError = true, StringMarshalling = StringMarshalling.Utf8)]
     private static partial int OpenAt(int directory, string path, int flags);
+    // Intel Macs keep the record of an older system under the plain name.
+    private static int Fstat(int file, byte* data) => OperatingSystem.IsMacOS() && RuntimeInformation.ProcessArchitecture == Architecture.X64
+        ? FstatOnIntelMac(file, data) : FstatPlain(file, data);
     [LibraryImport("libc", EntryPoint = "fstat", SetLastError = true)]
-    private static partial int Fstat(int file, byte* data);
+    private static partial int FstatPlain(int file, byte* data);
+    [LibraryImport("libc", EntryPoint = "fstat$INODE64", SetLastError = true)]
+    private static partial int FstatOnIntelMac(int file, byte* data);
 }

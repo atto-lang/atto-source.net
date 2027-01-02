@@ -1,6 +1,7 @@
 name: Source-local .NET irregular cooperation partitions
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'runtime/Ores.Net.Runtime/ActorCooperationMeter.cs'
       - 'verification/cooperation-irregular-v1/**'

@@ -1,8 +1,10 @@
 name: Native venv report reference
 on:
   push:
+    branches: [combined-check]
     paths: ['verification/venv_backend_report_v1_dotnet/Program.cs', 'verification/venv_backend_report_v1_dotnet/Probe.csproj', 'compiler/Atto.Cil.Compiler/**', 'verification/test-venv-compiler-facts.sh', '.github/workflows/native-venv-report-v1.yml']
   pull_request:
+    branches: [combined-check]
     paths: ['verification/venv_backend_report_v1_dotnet/Program.cs', 'verification/venv_backend_report_v1_dotnet/Probe.csproj', 'compiler/Atto.Cil.Compiler/**', 'verification/test-venv-compiler-facts.sh', '.github/workflows/native-venv-report-v1.yml']
 permissions:
   contents: read

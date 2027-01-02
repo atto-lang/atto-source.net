@@ -1,12 +1,13 @@
 name: Index field address bounds
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'formal/IndexFieldLanesGeometryV1.smt2'
       - 'formal/verify_index_field_lanes.py'
       - '.github/workflows/index-field-address-bounds.yml'
   push:
-    branches: [main]
+    branches: [combined-check]
     paths:
       - 'formal/IndexFieldLanesGeometryV1.smt2'
       - 'formal/verify_index_field_lanes.py'

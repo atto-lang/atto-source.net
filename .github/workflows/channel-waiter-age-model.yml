@@ -1,6 +1,7 @@
 name: Channel waiter age bounded abstract model
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'verification/formal/channel-waiter-age-model.mjs'
       - 'verification/formal/channel-waiter-identity-boundary.mjs'

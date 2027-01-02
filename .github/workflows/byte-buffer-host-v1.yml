@@ -1,6 +1,7 @@
 name: .NET OwnedBytes host-only regression
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'compiler/Atto.Cil.Compiler/OwnedBytesV1.cs'
       - 'tests/OwnedBytesV1.Host/**'

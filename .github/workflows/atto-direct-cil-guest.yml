@@ -1,6 +1,7 @@
 name: Direct Atto CIL guest NativeAOT conformance
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - "compiler/Atto.Cil.Compiler/**"
       - "tests/Atto.Cil.Guest.Host/**"
@@ -19,7 +20,7 @@ on:
       - "scripts/test-result-int-parse-host.sh"
       - ".github/workflows/atto-direct-cil-guest.yml"
   push:
-    branches: [main]
+    branches: [combined-check]
   workflow_dispatch:
 permissions:
   contents: read

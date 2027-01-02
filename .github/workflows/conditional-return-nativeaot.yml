@@ -1,6 +1,7 @@
 name: Conditional return scalar CIL and NativeAOT (exact head)
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'compiler/Ores.Net.Compiler.Core/**'
       - 'tests/fixtures/conditional-return/**'

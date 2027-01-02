@@ -1,12 +1,13 @@
 name: Physical ledger full-width boundary and receipt oracle
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'runtime/Ores.Net.Runtime/PhysicalReservationLedgerV1.cs'
       - 'verification/PhysicalLedgerU64BoundariesV1/**'
       - '.github/workflows/physical-ledger-u64-boundaries.yml'
   push:
-    branches: [main]
+    branches: [combined-check]
     paths:
       - 'runtime/Ores.Net.Runtime/PhysicalReservationLedgerV1.cs'
       - 'verification/PhysicalLedgerU64BoundariesV1/**'

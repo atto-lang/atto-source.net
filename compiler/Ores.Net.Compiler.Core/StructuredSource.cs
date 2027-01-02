@@ -1358,6 +1358,7 @@ public static partial class OresStructuredParser
                         throw new FormatException($"Invalid i64 digit separator at offset {index}");
                     index++;
                 }
+                if (ownedNominal && previousToken != ".") index = EndOfFraction(source, index);
                 // Keep the structured i64-only parser aligned with the CIL
                 // expression parser: no float/decimal token splitting.
                 if (index < source.Length &&
@@ -1823,6 +1824,12 @@ public static partial class OresStructuredParser
                     _ = ContextualImportPath.Normalize(logical, currentNamespace);
                     throw Error("E_UNSUPPORTED: contextual import requires authenticated package-export graph");
                 }
+                if (allowNominalNamedNamespace && AtSelections())
+                {
+                    imports.AddRange(ReadSelections(offset));
+                    if (imports.Count > 64) throw Error("Import declaration budget exceeded");
+                    continue;
+                }
                 if (allowNominalNamedNamespace && TryReadFileNamespace(offset) is { } view)
                 {
                     if (imports.Count >= 64) throw Error("Import declaration budget exceeded");
@@ -1905,7 +1912,7 @@ public static partial class OresStructuredParser
                 {
                     kind = Current.Text;
                     if (kind is not ("fnc" or "module") &&
-                        !(allowNominalNamedNamespace && kind is ("class" or "enum" or "interface")))
+                        !(allowNominalNamedNamespace && kind is ("class" or "struct" or "enum" or "interface" or "extension")))
                         throw Error("Linked source supports fnc, module and authenticated Core wildcard imports");
                     index++;
                     name = kind == "module" ? ModuleName() : Name();
@@ -1916,24 +1923,15 @@ public static partial class OresStructuredParser
                 bool packageImport = Take("pkg");
                 if (packageImport && kind != "module")
                     throw Error("E_PACKAGE_SELECTOR_UNSUPPORTED: declared package exports support module selectors");
-                if (kind is "module" or "fnc" && !packageImport && Current.Text is "core" or "alloc" or "std" or "actor")
+                if (kind is "module" or "fnc" or "extension" && !packageImport && Current.Text is "core" or "alloc" or "std" or "actor")
                 {
-                    // A library name can also stand without quotes: `from std.fs`.
-                    string library = Current.Text;
-                    index++;
-                    while (Take(".")) library += "." + Name();
-                    if (!library.Contains('.')) throw Error("a library name has a layer and a unit, as in std.fs");
-                    UnsafeStdlibImportAdmission.RequireGuestSafe(library);
+                    string library = ReadLibraryName();
                     Expect(";");
                     if (imports.Count >= 64) throw Error("Import declaration budget exceeded");
                     imports.Add(new SourceImport(kind, name, library, offset, exportedName));
                     continue;
                 }
-                string quoted = Current.Text;
-                if (quoted.Length < 3 ||
-                    (quoted[0] != '"' && quoted[0] != '\'') ||
-                    quoted[^1] != quoted[0] || quoted.Contains('\\'))
-                    throw Error("Import requires an unescaped single- or double-quoted local source string");
+                string quoted = QuotedSource();
                 // Reject before physical lookup and graph linking, independently
                 // of the standalone scalar parser's generic import denial.
                 UnsafeStdlibImportAdmission.RequireGuestSafe(quoted[1..^1]);
@@ -1948,6 +1946,75 @@ public static partial class OresStructuredParser
             }
             RejectUnlinkedAliases();
             return imports.AsReadOnly();
+        }
+
+        // A library name can also stand without quotes: `from std.fs`.
+        private string ReadLibraryName()
+        {
+            string library = Current.Text;
+            index++;
+            while (Take(".")) library += "." + Name();
+            if (!library.Contains('.')) throw Error("a library name has a layer and a unit, as in std.fs");
+            UnsafeStdlibImportAdmission.RequireGuestSafe(library);
+            return library;
+        }
+
+        private string QuotedSource()
+        {
+            string quoted = Current.Text;
+            return quoted.Length >= 3 && quoted[0] is '"' or '\'' && quoted[^1] == quoted[0] && !quoted.Contains('\\') ? quoted
+                : throw Error("Import requires an unescaped single- or double-quoted local source string");
+        }
+
+        // Several names of one file: `import fnc f, extension g as h from "./x.atto"`,
+        // also in parentheses, and `extension [g, h]` for names of one kind.
+        private bool AtSelections()
+        {
+            if (Current.Text == "(") return true;
+            for (int at = index; tokens[at].Text is not (";" or ""); at++)
+            {
+                if (tokens[at].Text == "from" && tokens[at - 1].Text != "import" && tokens[at + 1].Text != ",") return false;
+                if (tokens[at].Text is "," or "[") return true;
+            }
+            return false;
+        }
+
+        private List<SourceImport> ReadSelections(int offset)
+        {
+            var selected = new List<(string Kind, string Bound, string Declared)>();
+            bool group = Take("(");
+            string kind = "";
+            void Select()
+            {
+                string declared = kind == "module" ? ModuleName() : Name();
+                selected.Add((kind, Take("as") ? Name() : declared, declared));
+            }
+            do
+            {
+                // A kind word is a name when nothing follows that it could describe.
+                if (Current.Text is "fnc" or "module" or "class" or "struct" or "enum" or "interface" or "extension" or "namespace" or "ns" &&
+                    tokens[index + 1].Text is not ("," or "as" or "from" or ")" or "]"))
+                {
+                    kind = Current.Text == "ns" ? "namespace" : Current.Text;
+                    index++;
+                }
+                if (kind.Length == 0) throw Error("an import of several names says what they are, as in `import fnc f, g from`");
+                if (!Take("[")) { Select(); continue; }
+                do Select(); while (Take(","));
+                Expect("]");
+            } while (Take(","));
+            if (group) Expect(")");
+            Expect("from");
+            string source;
+            if (Current.Text is "core" or "alloc" or "std" or "actor") source = ReadLibraryName();
+            else
+            {
+                source = QuotedSource()[1..^1];
+                UnsafeStdlibImportAdmission.RequireGuestSafe(source);
+                index++;
+            }
+            Expect(";");
+            return [.. selected.Select(item => new SourceImport(item.Kind, item.Bound, source, offset, item.Declared))];
         }
 
         // `import namespace x [as y] from "./x.atto"`. `ns` and no keyword mean the same
@@ -2658,7 +2725,7 @@ public static partial class OresStructuredParser
             namedAggregateScopes.Add(new Dictionary<string, NamedAggregateType>(StringComparer.Ordinal));
             var body = new List<StructuredStmt>();
             bool terminated = false;
-            while (Current.Text is not ("else" or "fi"))
+            while (Current.Text is not ("elif" or "else" or "fi"))
             {
                 if (Current.Text.Length == 0 || Current.Text == "}")
                     throw Error("Unterminated Oreslang if/do/fi arm");
@@ -3739,32 +3806,27 @@ public static partial class OresStructuredParser
                 if (explicitDo && !delimited)
                     throw Error("do if/ifnot/unless requires 'then'");
                 // Suffix do is first-class in strict and migration profiles.
+                bool suffixDo = false;
                 if (!explicitDo && !delimited && !semicolon)
-                    delimited = Take("do");
+                    delimited = suffixDo = Take("do");
                 // Preserve modern-main legacy if/ifnot/unless ... then ...
                 // imperative acceptance; a separate spec migration must not
                 // silently break older compiled source.
                 if (semicolon && !delimited)
                 {
                     Expect("do");
-                    delimited = true;
+                    delimited = suffixDo = true;
                 }
-                IReadOnlyList<StructuredStmt> yes;
-                bool yesReturns;
-                if (delimited) (yes, yesReturns) = DelimitedArm(depth + 1, outerElse: true);
-                else (yes, yesReturns) = Block(depth + 1);
+                if (delimited) return ReadKeywordIf(at, condition, suffixDo, depth);
+                var (yes, yesReturns) = Block(depth + 1);
                 IReadOnlyList<StructuredStmt>? no = null;
                 bool noReturns = false;
                 // A completed brace arm leaves an enclosing keyword else/fi
                 // untouched. A braced else must itself begin with a brace.
-                if ((delimited || !keywordArm ||
+                if ((!keywordArm ||
                         (index + 1 < tokens.Count && tokens[index + 1].Text == "{")) && Take("else"))
-                {
-                    if (delimited) (no, noReturns) = DelimitedArm(depth + 1);
-                    else (no, noReturns) = Block(depth + 1);
-                }
-                if (delimited) Expect("fi");
-                else if (!keywordArm && Take("fi") && strictConditionals)
+                    (no, noReturns) = Block(depth + 1);
+                if (!keywordArm && Take("fi") && strictConditionals)
                     throw Error("E_CONDITIONAL_STATEMENT: brace statements must not end with fi"); // Legacy entry points retain the optional fi.
                 return (new StructuredIf(at, condition, yes, no),
                     yesReturns && noReturns);
@@ -3988,7 +4050,7 @@ public static partial class OresStructuredParser
             }
             if (!increment && compound is null && Take("^^=")) compound = StructuredOperator.BitXor;
             bool transfer = !increment && compound is null && TakeBindingArrow();
-            if (transfer && (!explicitSet || bang || forHeader))
+            if (transfer && (!explicitSet || bang))
                 throw Error("E_OWNERSHIP: transfer arrow requires plain set statement");
             if (compound is null && !transfer) Expect("=");
             if (compound is not null && binding.Type != IrValueType.I64)
@@ -3999,10 +4061,11 @@ public static partial class OresStructuredParser
             if (forHeader && binding.Type is not (IrValueType.I64 or IrValueType.Bool))
                 throw Error("E_FOR_SCALAR_ONLY: expected scalar update");
             StructuredExpr assigned = increment ? new StructuredInt(variableAt, 1) :
-                forHeader ? Expr(depth + 1) : ReadStatementValue(depth + 1, binding.Type, allowWriteback: !transfer && compound is null);
+                forHeader ? Expr(depth + 1) : ReadStatementValue(depth + 1, binding.Type, allowWriteback: compound is null);
             if (transfer)
             {
-                RequireBindingTransferScalar(assigned);
+                // An Option<int> local is a pair of scalars, so `set` copies it too.
+                if (assigned.Type != IrValueType.OptionI64) RequireBindingTransferScalar(assigned);
                 // Reads carry the resolved storage identity, including scalar let shadows.
                 if (assigned is StructuredRead read && read.Name == (binding.StorageName ?? variable))
                     throw Error("E_OWNERSHIP: cannot transfer a binding into itself");
@@ -4329,12 +4392,7 @@ public static partial class OresStructuredParser
                         predicate = CheckedBinary(at, StructuredOperator.EqualBool,
                             predicate, new StructuredBool(at, false), IrValueType.Bool);
                     Expect("then");
-                    var yes = ReadConditionalStatementArm(depth + 1, false, "else");
-                    Expect("else");
-                    var no = ReadConditionalStatementArm(depth + 1, false, "fi");
-                    Expect("fi");
-                    Require(no, yes.Type, "Value if result types differ");
-                    value = CheckedConditional(at, predicate, yes, no);
+                    value = ReadValueIf(at, predicate, depth, false);
                     continue;
                 }
                 if (Current.Text == "?" || ReceiverPredicateStarts())
@@ -4442,17 +4500,7 @@ public static partial class OresStructuredParser
                     predicate = CheckedBinary(valueIfAt, StructuredOperator.EqualBool,
                         predicate, new StructuredBool(valueIfAt, false), IrValueType.Bool);
                 Expect("then");
-                if (Current.Text is "break" or "continue" or "return")
-                    throw Error("Value if branch must produce a value; control transfers require 'do if'");
-                var whenTrue = ReadConditionalStatementArm(depth + 1, writebackRoot, "else");
-                Expect("else");
-                if (Current.Text is "break" or "continue" or "return")
-                    throw Error("Value if branch must produce a value; control transfers require 'do if'");
-                var whenFalse = ReadConditionalStatementArm(depth + 1, writebackRoot, "fi");
-                Expect("fi");
-                if (whenTrue.Type != whenFalse.Type)
-                    throw Error("Value if result types differ");
-                return CheckedConditional(valueIfAt, predicate, whenTrue, whenFalse);
+                return ReadValueIf(valueIfAt, predicate, depth, writebackRoot);
             }
             var test = LogicalOr(depth + 1);
             if (Current.Text != "?") return test;

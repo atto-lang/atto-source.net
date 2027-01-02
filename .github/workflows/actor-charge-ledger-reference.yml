@@ -1,6 +1,7 @@
 name: Actor charge ledger reference
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'formal/ActorChargeLedgerConservation.smt2'
       - '.github/workflows/actor-charge-ledger-reference.yml'

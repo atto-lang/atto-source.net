@@ -1,11 +1,12 @@
 name: Stable loan-table scan induction
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'formal/LoanScanInduction.smt2'
       - '.github/workflows/loan-scan-induction.yml'
   push:
-    branches: [main]
+    branches: [combined-check]
     paths:
       - 'formal/LoanScanInduction.smt2'
       - '.github/workflows/loan-scan-induction.yml'

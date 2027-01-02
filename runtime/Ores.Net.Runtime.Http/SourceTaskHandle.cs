@@ -25,12 +25,15 @@ public sealed class SourceTaskScope : IAsyncDisposable
     // Only a `task scope` has one.
     private readonly CancellationTokenSource? _stop;
     private readonly CancellationToken _prior;
+    private readonly SourceHttpEnvironment? _main;
     private Exception? _failure, _thrown;
     private bool _closed;
 
-    internal SourceTaskScope(CancellationToken? stoppedBy = null)
+    internal SourceTaskScope(CancellationToken? stoppedBy = null, SourceHttpEnvironment? main = null)
     {
         _parent = SourceHttpEnvironment.TaskScope.Value;
+        // Code may call main too, which ends nothing.
+        if (_parent is null) _main = main;
         SourceHttpEnvironment.TaskScope.Value = this;
         if (stoppedBy is not { } outer) return;
         _prior = SourceHttpEnvironment.TaskCancellation.Value;
@@ -84,6 +87,7 @@ public sealed class SourceTaskScope : IAsyncDisposable
         if (_closed) return ValueTask.CompletedTask;
         ISourceChildTask[] children = End();
         if (ReferenceEquals(SourceHttpEnvironment.TaskScope.Value, this)) SourceHttpEnvironment.TaskScope.Value = _parent;
+        if (_thrown is not (null or OperationCanceledException)) _main?.FailMain();
         foreach (ISourceChildTask child in children) child.Cancel();
         return Abandoned || children.Length == 0 ? ValueTask.CompletedTask : new ValueTask(RetireAsync(children));
     }
@@ -280,16 +284,23 @@ internal sealed class SourcePendingOperation<T> : ISourceChildTask
 /// consuming it on a losing arm.</summary>
 public sealed class SourceTaskReady<T>
 {
-    private readonly Task<T> _task;
+    private readonly Task<T>? _given;
+    private readonly Lazy<Task<T>>? _later;
     private readonly Action? _cancel, _observe;
     private int _taken;
+    private Task<T> _task => _given ?? _later!.Value;
+    private SourceTaskReady(Lazy<Task<T>> later) => _later = later;
     internal SourceTaskReady(Task<T> task, Action? cancel = null, Action? observe = null)
     {
-        _task = task;
+        _given = task;
         _cancel = cancel;
         _observe = observe;
     }
     public static SourceTaskReady<T> FromTask(Task<T> task) => new(task);
+
+    /// <summary>Starts the work when somebody waits for it.</summary>
+    public static SourceTaskReady<T> WhenTaken<TGiven>(TGiven given, Func<TGiven, Task<T>> start) =>
+        new(new Lazy<Task<T>>(() => start(given)));
 
     public Task<T> TakeAsync()
     {

@@ -14,7 +14,8 @@ public sealed class HostContinuationScheduler : TaskScheduler, IDisposable
     private readonly Func<Action, bool> _submit;
     private readonly Action _release;
     internal SharedReactorPool.IReactor? Reactor { get; }
-    private int _pending;
+    private int _pending, _running;
+    private TaskCompletionSource? _idle;
     private bool _disposed;
 
     internal HostContinuationScheduler(int reservation, Func<Action, bool> submit, Action release,
@@ -56,6 +57,7 @@ public sealed class HostContinuationScheduler : TaskScheduler, IDisposable
         Task? orphan = null;
         lock (_gate)
         {
+            Interlocked.Increment(ref _running);
             // Hand this reserved place to the oldest waiting continuation.
             if (!_overflow.TryDequeue(out Task? next)) --_pending;
             else if (!_submit(() => Execute(next))) orphan = next;
@@ -63,6 +65,29 @@ public sealed class HostContinuationScheduler : TaskScheduler, IDisposable
         TryExecuteTask(task);
         // The carrier pool closed: finish accepted work on this carrier.
         if (orphan is not null) Execute(orphan);
+        if (Interlocked.Decrement(ref _running) == 0 && Volatile.Read(ref _idle) is not null) SignalIdle();
+    }
+
+    /// <summary>Completes when no continuation waits or runs here. The last one
+    /// of a cancelled task can still be queued when its owner has ended.</summary>
+    public Task WhenIdle()
+    {
+        Task idle;
+        lock (_gate) idle = (_idle ??= new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).Task;
+        // One of the two sees the other: this the last end, or that end this wait.
+        Interlocked.MemoryBarrier();
+        SignalIdle();
+        return idle;
+    }
+
+    private void SignalIdle()
+    {
+        lock (_gate)
+        {
+            if (_pending != 0 || Volatile.Read(ref _running) != 0) return;
+            _idle?.TrySetResult();
+            _idle = null;
+        }
     }
 
     protected override bool TryExecuteTaskInline(Task task, bool taskWasPreviouslyQueued) => false;

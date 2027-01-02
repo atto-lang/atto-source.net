@@ -62,6 +62,9 @@ internal static partial class AttoDurableKeyedActorsChecks
             Commits++;
             Fail(ref AfterCommit, "connection lost");
         }
+        public AttoDurableReceiptPassV1 BeginReceiptPass(long now, long acceptedUntil) => real.BeginReceiptPass(now, acceptedUntil);
+        public AttoDurableReceiptPassV1? ForgetReceipts(string t, string d, string a, AttoDurableReceiptPassV1 pass, int limit) =>
+            real.ForgetReceipts(t, d, a, pass, limit);
         public IReadOnlyList<string> SavedByOthers(string t, string d, string a, string schema, string after, int limit) =>
             real.SavedByOthers(t, d, a, schema, after, limit);
         public void Convert(AttoDurableAddressV1 a, long epoch, AttoDurableSnapshotV1 next, string from)
@@ -681,6 +684,7 @@ internal static partial class AttoDurableKeyedActorsChecks
         Require(d.Closed.SequenceEqual(["new0", "new1"]), "its nodes are closed");
 
         var v2 = d.Load("v2");
+        Equal(AttoDeployRouteV1.InvalidArgument, d.Do(new AttoDeployChangeV1.Stage(v2, Drain: AttoDeployDrainV1.Cancel)).Status, "no drain policy");
         Equal(new(AttoDeployRouteV1.Ok), d.Do(new AttoDeployChangeV1.Stage(v2)), "stage");
         Equal(AttoDeployRouteV1.Busy, d.Stage("v2").Status, "one at a time");
         Equal(new(1, 0, null, v2, 8, 0, 0, 0, null), target.State(), "staged, and the epoch stays");
@@ -1133,10 +1137,10 @@ internal static partial class AttoDurableKeyedActorsChecks
         using var h = new Host(NewFile());
         var keys = Enumerable.Range(0, 8).Select(i => "key-" + i).ToArray();
         const int each = 12, enoughMoves = 11;
-        var (sending, moves) = (2, 0);
+        var (sending, moves, accepted) = (2, 0, 0);
         var sent = new int[keys.Length];
         var clock = Stopwatch.StartNew();
-        int Unanswered() { lock (h.Out) return sent.Sum() - h.Out.Count; }
+        int Unanswered() { lock (h.Out) return Volatile.Read(ref accepted) - h.Out.Count; }
         bool MoreMoves() => Volatile.Read(ref moves) < enoughMoves && clock.Elapsed < TimeSpan.FromSeconds(40);
         var senders = Enumerable.Range(0, 2).Select(half => Task.Run(() => {
             for (var n = 1; n <= each || MoreMoves(); n++) {
@@ -1144,12 +1148,14 @@ internal static partial class AttoDurableKeyedActorsChecks
                 while (n > each && Unanswered() > 2 * keys.Length && MoreMoves()) Thread.Sleep(1);
                 for (var k = half; k < keys.Length; k += 2) {
                     Equal(Durable.Ok, h.Table.Tell(keys[k], "m" + n, n), "accepted");
-                    Volatile.Write(ref sent[k], n);
+                    sent[k] = n; // each key has a single sender, read only after the join
+                    Interlocked.Increment(ref accepted);
                 }
             }
             Interlocked.Decrement(ref sending);
         })).ToArray();
-        bool Done() => Volatile.Read(ref sending) == 0 && Unanswered() <= 0 || clock.Elapsed > TimeSpan.FromSeconds(60);
+        bool Done() => Volatile.Read(ref sending) == 0 && Unanswered() <= 0
+            || clock.Elapsed > TimeSpan.FromSeconds(60) || senders.Any(sender => sender.IsFaulted);
         var carriers = Enumerable.Range(0, 2).Select(_ => Task.Run(() => {
             while (!Done()) for (var s = 0; s < 4; s++) h.Table.DispatchNext(s);
         })).ToArray();

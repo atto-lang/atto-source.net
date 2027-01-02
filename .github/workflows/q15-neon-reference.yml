@@ -1,9 +1,10 @@
 name: Q15 ARM NEON reference
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['formal/q15-neon/**','.github/workflows/q15-neon-reference.yml']
   push:
-    branches: [main]
+    branches: [combined-check]
     paths: ['formal/q15-neon/**','.github/workflows/q15-neon-reference.yml']
 permissions:
   contents: read

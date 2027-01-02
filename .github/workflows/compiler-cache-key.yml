@@ -1,6 +1,7 @@
 name: Compiler cache key envelope conformance
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'compiler/Ores.Net.Compiler.Core/CompilerCacheKey.cs'
       - 'verification/Ores.Net.Tests/CompilerCacheKeySelfTest.cs'

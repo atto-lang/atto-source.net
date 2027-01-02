@@ -55,9 +55,9 @@ Check("fnc yes(x:bool):boolean{return x;}fnc main():int{return yes(false)?0:42;}
 Check("fnc yes(x:boolean):boolean{return x;}fnc main():int{return yes(true)?42:0;}", 42, "name-first parameter");
 Check("fnc main():int{const boolean x=true;return x?42:0;}", 42, "typed const");
 Check("fnc main():int{boolean x=true;return x?42:0;}", 42, "bare type-first const");
-Check("fnc main():int{let x:boolean=false;x=true;return x?42:0;}", 42, "typed mutable local");
-Check("fnc main():int{let int boolean=40;boolean=boolean+2;return boolean;}", 42, "legacy value identifier");
-Check("fnc main():int{let boolean=40;boolean=boolean+2;return boolean;}", 42, "legacy inferred identifier");
+Check("fnc main():int{let x:boolean=false;set x <- true;return x?42:0;}", 42, "typed mutable local");
+Check("fnc main():int{let int boolean=40;set boolean <- boolean+2;return boolean;}", 42, "legacy value identifier");
+Check("fnc main():int{let boolean=40;set boolean <- boolean+2;return boolean;}", 42, "legacy inferred identifier");
 Check("fnc main():int{return (true as boolean)?42:0;}", 42, "checked identity cast");
 Reject("fnc main():int{const boolean x=1;return 42;}", "Local initializer has wrong type", "integer not boolean");
 Reject("fnc main():int{return 1 as boolean;}", "Impossible checked scalar cast", "no checked int-to-bool conversion");

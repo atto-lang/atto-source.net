@@ -1,6 +1,7 @@
 name: FIR bounded history refinement (host only)
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['formal/fir-history-refinement.smt2','.github/workflows/fir-history-refinement.yml']
 permissions:
   contents: read

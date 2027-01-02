@@ -27,7 +27,7 @@ public sealed partial class AttoDeployEndpointV1 : IAsyncDisposable
     /// <summary>After this many starts without a good one, a stored version is not used.</summary>
     public const int MaximumStarts = 3;
     private const string Protocol = "atto-deploy-control/1";
-    private const int MaximumFields = 10, ReceiptCapacity = 32, WriteChunk = 16 * 1024;
+    private const int MaximumFields = 11, ReceiptCapacity = 32, WriteChunk = 16 * 1024;
     private static readonly UTF8Encoding Utf8 = new(false, throwOnInvalidBytes: true);
 
     private readonly Socket _listener;
@@ -569,13 +569,13 @@ public sealed partial class AttoDeployEndpointV1 : IAsyncDisposable
         if (fields.Length < 6 || !Number(fields[5], out ulong number)) return malformed;
         long epoch = (long)Math.Min(number, long.MaxValue);
         // Neither the path nor the signature is part of what identifies a request, as in the native endpoint.
-        if (verb == "stage" && fields.Length >= 8 && Digest(fields[6]) && fields[7].StartsWith('/') && StageOptions(fields[8..], out ulong argument, out string signature))
+        if (verb == "stage" && fields.Length >= 8 && Digest(fields[6]) && fields[7].StartsWith('/') && StageOptions(fields[8..], out ulong argument, out AttoDeployDrainV1 drain, out string signature))
         {
             // Before the operation ID, so that a refusal does not use it up.
             if (signature.Length != 0 && _trust is null) return Nothing(AttoDeployRouteV1.InvalidArgument, "no keys are trusted here, so the signature cannot be checked");
             if (!Allowed(entry, fields[6], signature))
                 return Nothing(AttoDeployRouteV1.InvalidArtifact, signature.Length != 0 ? "no trusted key signed this image for this cohort" : "only signed images are taken here");
-            return await StageAsync(entry, own, sequence, epoch, new(fields[6], signature), fields[7], argument);
+            return await StageAsync(entry, own, sequence, epoch, new(fields[6], signature), fields[7], argument, drain);
         }
         AttoDeployChangeV1? change = (verb, fields.Length) switch
         {
@@ -594,10 +594,10 @@ public sealed partial class AttoDeployEndpointV1 : IAsyncDisposable
         lock (_work) return answer();
     }
 
-    private async Task<string> StageAsync(Entry entry, bool own, long sequence, long epoch, Version version, string path, ulong argument)
+    private async Task<string> StageAsync(Entry entry, bool own, long sequence, long epoch, Version version, string path, ulong argument, AttoDeployDrainV1 drain)
     {
         string sha256 = version.Sha256;
-        string request = $"stage\t{epoch}\t{sha256}\t{argument}";
+        string request = $"stage\t{epoch}\t{sha256}\t{argument}\t{drain}";
         lock (_work)
         {
             // A request that is known or bound to be refused loads nothing.
@@ -627,7 +627,7 @@ public sealed partial class AttoDeployEndpointV1 : IAsyncDisposable
         {
             entry.Images.Add(image, version);
             _staging = null;
-            return SubmitLocked(entry, own, sequence, request, "stage", new AttoDeployChangeV1.Stage(image, argument), epoch)();
+            return SubmitLocked(entry, own, sequence, request, "stage", new AttoDeployChangeV1.Stage(image, argument, drain), epoch)();
         }
     }
 
@@ -693,6 +693,7 @@ public sealed partial class AttoDeployEndpointV1 : IAsyncDisposable
         Put("pid", Environment.ProcessId);
         Put("held_canary", 1);
         Put("rollout_key", 1);
+        Put("drain_policy", 1);
         Put("images", _entries.Sum(entry => entry.Images.Count));
         foreach (Entry entry in _entries)
         {
@@ -706,10 +707,17 @@ public sealed partial class AttoDeployEndpointV1 : IAsyncDisposable
             Put("on_candidate", state.CandidateMembers);
             Put("stable_unhealthy", state.StableUnhealthy);
             Put("candidate_unhealthy", state.CandidateUnhealthy);
+            if (state.Drained is { } drained)
+            {
+                Put("draining", drained.Draining);
+                Put("receives_cancelled", drained.ReceivesCancelled);
+                Put("messages_lost", drained.MessagesLost);
+            }
             if (state.Arguments.Length != 0) Put("arguments", state.Arguments);
             Put("stable", ImageName(entry, state.Stable, "host"));
             Put("candidate", ImageName(entry, state.Candidate, "none"));
             if (state.Candidate is not null && state.KeyArgument != 0) Put("key", $"argument:{state.KeyArgument}");
+            if (state.Candidate is not null && state.Drain != AttoDeployDrainV1.Default) Put("drain", state.Drain == AttoDeployDrainV1.Cancel ? "cancel" : "roll-back");
             text.Append(AfterRestart(entry));
             if (state.Canary is not { } canary) continue;
             Put("canary", canary.Phase switch
@@ -736,13 +744,15 @@ public sealed partial class AttoDeployEndpointV1 : IAsyncDisposable
         argument = 0;
         return text.StartsWith(prefix, StringComparison.Ordinal) && Number(text[prefix.Length..], out argument) && argument != 0;
     }
-    /// <summary>What may follow the path of a stage request, each once: <c>argument:N</c> and <c>signature:HEX</c>.</summary>
-    private static bool StageOptions(string[] options, out ulong argument, out string signature)
+    /// <summary>What may follow the path of a stage request, each once:
+    /// <c>argument:N</c>, <c>drain:cancel</c> or <c>drain:roll-back</c>, and <c>signature:HEX</c>.</summary>
+    private static bool StageOptions(string[] options, out ulong argument, out AttoDeployDrainV1 drain, out string signature)
     {
         const string prefix = "signature:";
-        (argument, signature) = (0, "");
+        (argument, drain, signature) = (0, AttoDeployDrainV1.Default, "");
         foreach (string option in options)
             if (signature.Length == 0 && option.StartsWith(prefix, StringComparison.Ordinal) && option.Length > prefix.Length) signature = option[prefix.Length..];
+            else if (drain == AttoDeployDrainV1.Default && option is "drain:cancel" or "drain:roll-back") drain = option == "drain:cancel" ? AttoDeployDrainV1.Cancel : AttoDeployDrainV1.RollBack;
             else if (argument != 0 || !KeyArgument(option, out argument)) return false;
         return true;
     }

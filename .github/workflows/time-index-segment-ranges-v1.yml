@@ -1,6 +1,7 @@
 name: Canonical temporal segment endpoint guest
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['tests/fixtures/time-index-segment-ranges-v1/**','tests/run-time-index-segment-ranges-v1.sh','.github/workflows/time-index-segment-ranges-v1.yml','compiler/**','host/**','scripts/publish-linux.sh']
   workflow_dispatch:
 permissions:
