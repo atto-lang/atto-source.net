@@ -455,6 +455,10 @@ public static partial class OresStructuredParser
                     {
                         if (mail.MovedProjections.Contains(AnsweredMail)) throw Error("ACTOR", "duplicate or wrong-mode explicit reply");
                         if (loops.Count == 0) mail.MovedProjections.Add(AnsweredMail);
+                        // What follows a failure from here on may not answer again.
+                        foreach (var flow in exceptionalFlows)
+                            if (flow.TryGetValue(mail, out var left) && !(left.MovedProjections ?? []).Contains(AnsweredMail))
+                                flow[mail] = left with { MovedProjections = [.. left.MovedProjections ?? [], AnsweredMail] };
                     }
                     NominalType reply = narrowedReply ?? actor.Contracts.Values.Single();
                     string args = Arguments([new Parameter("reply", reply, reply.Copy ? ParameterMode.Value : ParameterMode.ImplicitTake)]);
