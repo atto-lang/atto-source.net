@@ -356,6 +356,8 @@ public static partial class OresStructuredParser
             /// <summary>On some path to here it still holds its value.</summary>
             internal bool Pending { get; set; } = true;
             internal bool SelectedValueLive { get; set; } = true;
+            // A TaskFuture may retain control after its sole result was projected.
+            internal bool TaskResultLive { get; set; } = true;
             /// <summary>`drop!` ended this name for good. After take! it can get a new value.</summary>
             internal bool Dropped { get; set; }
             /// <summary>A lambda that changes this variable owns it now.</summary>
@@ -389,7 +391,7 @@ public static partial class OresStructuredParser
             bool RequiresImmediateAwait = false, bool IndependentScalarTimer = false, int ReportOwner = 0,
             bool ExplicitBorrow = false, bool ReturnedReadBorrow = false, bool ReadonlyIntermediate = false,
             bool ExplicitOwnershipTransfer = false, RowPlace? Row = null, IReadOnlyList<Loan>? LambdaLoans = null,
-            bool StartedCall = false, (Value List, string Index)? Element = null);
+            bool StartedCall = false, (Value List, string Index)? Element = null, bool TaskControlOnly = false);
 
         private readonly Dictionary<string, Class> classes = new(StringComparer.Ordinal);
         private readonly Dictionary<string, Method> functions = new(StringComparer.Ordinal);
@@ -2145,14 +2147,14 @@ public static partial class OresStructuredParser
             throw Error("NAME", "unknown binding " + name);
         }
 
-        private readonly record struct BindingLiveness(bool Live, bool SelectedValueLive, string[] MovedProjections,
+        private readonly record struct BindingLiveness(bool Live, bool SelectedValueLive, bool TaskResultLive, string[] MovedProjections,
             IReadOnlyList<Loan> Held, bool MayOwn, bool TakenByLambda, bool Pending)
         {
             internal static BindingLiveness Capture(Binding binding) =>
-                new(binding.Live, binding.SelectedValueLive, binding.MovedProjections.ToArray(), binding.Held, binding.MayOwn, binding.TakenByLambda, binding.Pending);
+                new(binding.Live, binding.SelectedValueLive, binding.TaskResultLive, binding.MovedProjections.ToArray(), binding.Held, binding.MayOwn, binding.TakenByLambda, binding.Pending);
 
             internal BindingLiveness Join(BindingLiveness other) => new(
-                Live && other.Live, SelectedValueLive && other.SelectedValueLive,
+                Live && other.Live, SelectedValueLive && other.SelectedValueLive, TaskResultLive && other.TaskResultLive,
                 (MovedProjections ?? []).Union(other.MovedProjections ?? [], StringComparer.Ordinal).ToArray(),
                 [.. (Held ?? []).Union(other.Held ?? [])], MayOwn || other.MayOwn, TakenByLambda || other.TakenByLambda, Pending || other.Pending);
         }
@@ -2171,6 +2173,7 @@ public static partial class OresStructuredParser
             foreach (var (binding, live) in state)
             {
                 binding.Live = live.Live; binding.Pending = live.Pending; binding.SelectedValueLive = live.SelectedValueLive;
+                binding.TaskResultLive = live.TaskResultLive;
                 binding.TakenByLambda = live.TakenByLambda;
                 binding.MovedProjections.Clear();
                 binding.MovedProjections.UnionWith(live.MovedProjections ?? []);
@@ -2194,6 +2197,7 @@ public static partial class OresStructuredParser
 
         private static bool RepeatingMove(Binding binding, BindingLiveness before) =>
             before.Live && !binding.Live || before.SelectedValueLive && !binding.SelectedValueLive ||
+            before.TaskResultLive && !binding.TaskResultLive ||
             binding.MovedProjections.Any(path => !(before.MovedProjections ?? []).Contains(path));
 
         private void RequireLoopOwnersPreserved(Dictionary<Binding, BindingLiveness> entry)
@@ -2739,7 +2743,7 @@ public static partial class OresStructuredParser
             // `const x := 5;` is `const x = x := 5;`.
             Value value = arrow ? ArrowValue(annotation) : pair ? PairValue($"\"{name}\"", null) : Expression(expected: annotation);
             if (annotation is not null) value = TaskReceipt(value, annotation);
-            RequireRetainableValue(value);
+            RequireRetainableValue(value, localTransfer: value.Mode == Access.Owned);
             NominalType type = annotation ?? value.Type;
             if (value.Type.Row && type == ElementOf(value.Type)) type = value.Type;
             if (!type.Row) ValidateType(type);
@@ -2777,6 +2781,7 @@ public static partial class OresStructuredParser
             }
             Loan? loan = borrowed && value.Binding is { } root ? ReturnedOrLexicalLoan(value, root, writable) : null;
             Binding binding = Bind(name, type, owner, mutable, writable, loan, value.ResponseFuture, value.ReportOwner);
+            binding.TaskResultLive = !value.TaskControlOnly;
             return (TypeCode(type), binding.Code, value.Code);
         }
 
@@ -2852,7 +2857,8 @@ public static partial class OresStructuredParser
                 place.Path.StartsWith(".", StringComparison.Ordinal) && !place.Path[1..].Contains('.'))
                 localActorInitialized.Add(place.Path[1..]);
             value = CheckArgument(value, place.Type,
-                place.Type.Copy ? ParameterMode.Value : ParameterMode.ImplicitTake);
+                place.Type.Copy ? ParameterMode.Value : ParameterMode.ImplicitTake,
+                localTransfer: place.Path.Length == 0 && place.Binding is not null);
             if (place.Row is not null) return SetRowField(place, value, valueStart);
             if ((place.Type.Owned || place.Type.Targets) && place.Path.Length == 0 && place.Binding is { } binding)
             {
@@ -2860,6 +2866,7 @@ public static partial class OresStructuredParser
                 string replacement = ReplaceLocal(place, value);
                 binding.Own();
                 binding.SelectedValueLive = true;
+                binding.TaskResultLive = !value.TaskControlOnly;
                 return replacement;
             }
             else if (place.Path.Length == 0 && place.Type.Copy && place.Binding is { } plain) plain.Live = true;
@@ -3258,7 +3265,8 @@ public static partial class OresStructuredParser
                 binding.Live = false;
                 RecordExceptionalMove(binding, reportOwner);
                 return new Value(operand.Type, Access.Owned, $"OwnedMove.Take(ref {operand.Code})",
-                    Writable: !operand.Type.Shared, ReportOwner: reportOwner, ExplicitOwnershipTransfer: true);
+                    Writable: !operand.Type.Shared, ReportOwner: reportOwner, ExplicitOwnershipTransfer: true,
+                    TaskControlOnly: operand.Type.Name == "TaskFuture" && !binding.TaskResultLive);
             }
             if (Take("borrow!"))
             {
@@ -4249,8 +4257,9 @@ public static partial class OresStructuredParser
             }
         }
 
-        private void RequireRetainableValue(Value value)
+        private void RequireRetainableValue(Value value, bool localTransfer = false)
         {
+            if (!localTransfer) RequireTaskResult(value);
             if (value.BorrowedResponseFuture)
                 throw Error("BORROW", "HTTP response future from a borrowed exchange cannot escape the call-scoped loan");
         }
@@ -4269,13 +4278,13 @@ public static partial class OresStructuredParser
                 Writable: !value.Type.Shared, ReportOwner: reportOwner);
         }
 
-        private Value CheckArgument(Value value, NominalType type, ParameterMode mode)
+        private Value CheckArgument(Value value, NominalType type, ParameterMode mode, bool localTransfer = false)
         {
             value = TaskReceipt(value, type);
             if (MustUse(value.Type) is not null)
                 throw Error("THREAD", "E_THREAD: a created thread and its handle stay in the function that made them, which runs and joins them");
             RequireType(value, type);
-            RequireRetainableValue(value);
+            RequireRetainableValue(value, localTransfer);
             if (mode is ParameterMode.Take or ParameterMode.ImplicitTake && value.Mode is Access.Place or Access.Borrow && CopyableSum(value.Type))
             {
                 EnsureReadable(value);

@@ -757,7 +757,7 @@ public static partial class OresStructuredParser
                     borrowObserver?.Suspend(Current.Offset);
                     throw Error("TASK", "task join requires a root task scope without active loans");
                 }
-                future = ConsumeIntrinsicReceiver(future);
+                ClaimTaskResult(future);
                 borrowObserver?.DropTemporary(future.ReportOwner, Current.Offset);
                 borrowObserver?.Suspend(Current.Offset);
                 string join = AwaitStep($"{future.Code}.JoinAsync()");
