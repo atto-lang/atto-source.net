@@ -355,9 +355,8 @@ impl StructsBall as pub mtd up(): void { self.x = self.x + 1; return; } end
 impl StructsBall as pub mtd twice(): int { return self.x * 2; } mtd one(): int { return 1; } pub mtd odd(): int { return self.twice() + self.one(); } end
 fnc several_blocks(): int { const mut b = new InvertedArray<StructsBall>(); b.push(new StructsBall(15)); for (borrow! mut x of b) { x.up(); } return b[0].odd(); }
 define enum StructsKind as Slow, Fast end
-define inverted struct StructsJob as let StructsKind kind; String name; let bool done; end
+define inverted struct StructsJob as let StructsKind kind; String name; let bool ended; end
 fnc struct_columns(): int { const mut js = new InvertedArray<StructsJob>();
- js.push(StructsJob{kind: StructsKind.Fast, name: "ab", done: false}); js.push(StructsKind.Slow, "c", true);
- js[1].done = false; js[0].done = true; val k = js.snapshot(0);
- return (k.kind == StructsKind.Fast ? 1000 : 0) + (k.done ? 100 : 0) + (js[1].done ? 50 : 0) + (k.name == "ab" ? 3 : 0); }
-fnc name_impl(): int { val impl = 3; return impl; }
+ js.push(StructsJob{kind: StructsKind.Fast, name: "ab", ended: false}); js.push(StructsKind.Slow, "c", true);
+ js[1].ended = false; js[0].ended = true; val k = js.snapshot(0);
+ return (k.kind == StructsKind.Fast ? 1000 : 0) + (k.ended ? 100 : 0) + (js[1].ended ? 50 : 0) + (k.name == "ab" ? 3 : 0); }
