@@ -723,7 +723,7 @@ public static partial class OresStructuredParser
                 if (taken && captured.EnumCase)
                     throw Error("BORROW", "E_BORROW: `as` reads a value that is lent, and this match takes it; name the fields instead");
                 Loan? loan = !captured.Owned || taken ? null : ReturnedOrLexicalLoan(matched,
-                    matched.Binding ?? throw Error("BORROW", "E_BORROW: this match reads a value without an owner"), false);
+                    matched.Binding ?? throw Error("BORROW", "E_BORROW: this match reads a value without an owner"), false, arm: true);
                 Binding bound = Bind(name, captured, owner: taken, mutable: false, loan: loan);
                 return $"{code} is var {bound.Code}";
             }

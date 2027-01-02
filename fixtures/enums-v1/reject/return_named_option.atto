@@ -1,4 +1,4 @@
-// expect: take! requires an owning local place
+// expect: consuming position requires a fresh value
 define class Box as
   pub let int n;
   constructor(int n) { self.n = n; }

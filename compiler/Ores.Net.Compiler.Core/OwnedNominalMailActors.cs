@@ -597,7 +597,7 @@ public static partial class OresStructuredParser
                 scopes.Add(new Dictionary<string, Binding>(StringComparer.Ordinal));
                 if (binder is not null)
                 {
-                    Loan? loan = borrowed && payload.Owned && outcome.Binding is { } root ? ReturnedOrLexicalLoan(outcome, root, writable: false) : null;
+                    Loan? loan = borrowed && payload.Owned && outcome.Binding is { } root ? ReturnedOrLexicalLoan(outcome, root, writable: false, arm: true) : null;
                     Binding bound = Bind(binder, payload, owner: payload.Owned && !borrowed, mutable: false, writable: false, loan: loan);
                     string read = borrowed ? ok ? "Peek" : "PeekErr" : ok ? "Unwrap" : "UnwrapErr";
                     Line(indentation + 1, $"{TypeCode(payload)} {bound.Code} = {result}.{read}();");

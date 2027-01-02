@@ -14,7 +14,7 @@ pub fnc main(): int {
   let Result<Box, string> r = Ok(new Box(4));
   do match r over on Ok(b) -> { set sum <- sum + b.n; } on Err(e) -> { } end
   set sum <- sum + either(r) + either(r);                                        // 32
-  do match take! r over on Ok(b) -> { let Box kept = b; set sum <- sum + kept.n; } on Err(e) -> { } end
+  do match take! r over on Ok(b) -> { let Box kept = take! b; set sum <- sum + kept.n; } on Err(e) -> { } end
   do match take! o over on Some(b) -> { let Box kept = take! b; set sum <- sum + kept.n + 1; } on None -> { } end
   return sum;                                                                    // 42
 }
