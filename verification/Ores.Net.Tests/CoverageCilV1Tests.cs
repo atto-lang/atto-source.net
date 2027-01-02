@@ -54,7 +54,7 @@ internal static class CoverageCilV1Tests
 
     public static void Run()
     {
-        Expect("fnc sign(n: int): int {\n  if n == 0 { return 0; } else { if (n < 0) { return 0 - 1; } }\n  return 1;\n}\nfnc total(n: int): int {\n  let int sum = 0;\n  for (let int i = 0; i < n; set i = i + 1) {\n    if i == 2 { continue; }\n    set sum = sum + sign(i);\n  }\n  return sum;\n}\npub fnc main(): int {\n  let int n = 0;\n  while n < 3 do\n    set n = n + 1;\n  done\n  guard n == 3 { return 99; }\n  /* é */ do ifnot n > 5 then set n = n + 1; fi\n  loop { break; }\n  return total(5) + n;\n}\n",
+        Expect("fnc sign(n: int): int {\n  if n == 0 { return 0; } else { if (n < 0) { return 0 - 1; } }\n  return 1;\n}\nfnc total(n: int): int {\n  let int sum = 0;\n  for (let int i = 0; i < n; set i <- i + 1) {\n    if i == 2 { continue; }\n    set sum <- sum + sign(i);\n  }\n  return sum;\n}\npub fnc main(): int {\n  let int n = 0;\n  while n < 3 do\n    set n <- n + 1;\n  done\n  guard n == 3 { return 99; }\n  /* é */ do ifnot n > 5 then set n <- n + 1; fi\n  loop { break; }\n  return total(5) + n;\n}\n",
             "7",
             "main/0 function 13:9 1",
             "main/0/coverage/11 branch 19:14 0",

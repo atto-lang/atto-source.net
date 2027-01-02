@@ -28,7 +28,7 @@ test "$(git hash-object tests/fixtures/counted-ready-v1/reject-counted-write.att
 test "$(git hash-object tests/fixtures/counted-ready-v1/reject-counted-dynamic-bool.atto)" = 36cd372a5385e34f2e3bd8dd936e4e0491052633
 test "$(git hash-object tests/fixtures/counted-ready-v1/reject-counted-dynamic-unknown.atto)" = 0e61da7a98987ed5a182148538b35b8a890abf26
 test "$(git hash-object tests/fixtures/counted-ready-v1/counted-alias.atto)" = 324837078af3e7eeb9b619d0fb07142f0a0d6291
-test "$(git hash-object tests/fixtures/counted-ready-v1/counted-dynamic.atto)" = 7c9ea9270d766612de0d502147e0df31b0dc3454
+test "$(git hash-object tests/fixtures/counted-ready-v1/counted-dynamic.atto)" = 5876825f9e29e005633eddae993b5a7ef9b9c70d
 test "$(git hash-object tests/fixtures/counted-ready-v1/counted-dynamic-zero.atto)" = 4707b13d3daebe05ced967418ba120cf801e2d8c
 test "$(git hash-object tests/fixtures/counted-ready-v1/counted-distinct-alias-projection.atto)" = 5baca9bb9eb4b98500cab770888a45fb60bbf10d
 for name in counted-distinct-alias-projection counted-mixed-future-alias counted-multi-channel-fair counted-mixed-zero counted-three counted-zero counted-one counted-alias counted-dynamic counted-dynamic-zero; do

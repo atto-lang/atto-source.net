@@ -3,11 +3,11 @@
 define actor Worker receives int as
   susp receive(ActorMail<int> mail): void {
     let String text = "0123456789012345678901234567890123456789012345678901234567890123456789";
-    text = text + text;
+    set text <- text + text;
     let int total = 0;
     for (let i = 0; i < 5000; i++) {
       await process.sleep_async(0);
-      total = total + mail.value;
+      set total <- total + mail.value;
     }
     if (text eq "") { stdio.println("lost"); }
     stdio.println(total);

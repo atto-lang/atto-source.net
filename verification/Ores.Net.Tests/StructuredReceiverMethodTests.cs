@@ -62,7 +62,7 @@ internal static class StructuredReceiverMethodTests
             foreach (string parameters in new[] { "int a, bool b", "a: int, b: bool", "int a, b: bool", "a: int, bool b" })
                 Returns42($"{keyword} hi({parameters}) -> void {{}}\npub fnc main(): int {{ hi(1, true); return 42; }}");
         Returns42("fnc hi(): void { return; } fnc twice(): void { hi(); hi(); } pub fnc main(): int { twice(); return 42; }");
-        Returns42("fnc hi(int a): void { if a > 1 { return; } } pub fnc main(): int { let n = 0; while n < 3 { hi(n); set n = n + 1; } if n == 3 { hi(n); } else { hi(0); } return 39 + n; }");
+        Returns42("fnc hi(int a): void { if a > 1 { return; } } pub fnc main(): int { let n = 0; while n < 3 { hi(n); set n <- n + 1; } if n == 3 { hi(n); } else { hi(0); } return 39 + n; }");
         Returns42("fnc hi(Option<int> a, bool b): void {} pub fnc main(): int { hi(Some(1), false); hi(None, true); return 42; }");
         LinkedVoidCalls();
 
@@ -124,7 +124,7 @@ internal static class StructuredReceiverMethodTests
             "pub mtd (Y self) f(int a): int { return a; } fnc f(): int { return 0; } " +
             New + "val y = new Y(); return x.f() + y.f() + y.f((1)) + f(); }");
         Returns42(X + "pub mtd (X self) main(): int { return 40; } pub mtd (X self) init(): int { return 2; } " + New + "return x.main() + x.init(); }");
-        Returns42(X + "pub mtd (X self) v(int a): void {} " + New + "let i = 0; while i < 2 { val z = new X(); z.v(i); x.v(i); set i = i + 1; } return 40 + i; }");
+        Returns42(X + "pub mtd (X self) v(int a): void {} " + New + "let i = 0; while i < 2 { val z = new X(); z.v(i); x.v(i); set i <- i + 1; } return 40 + i; }");
         Overflows(X + "pub mtd (X self) v(int a): void { val b = 9223372036854775807 + a; } " + New + "x.v(1); return 42; }");
     }
 

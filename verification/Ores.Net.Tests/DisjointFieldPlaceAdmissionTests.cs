@@ -91,10 +91,10 @@ internal static class DisjointFieldPlaceAdmissionTests
             copyMixed.IndexOf("class C", StringComparison.Ordinal));
 
         var fixtures = new (string Kind, string Filename, string BlobSha)[] {
-            ("pass", "two-disjoint-writers.atto", "b22a031b37d9722b8a7d20b48e81136ec4552099"),
-            ("pass", "int-write-through.atto", "24a84848cb97bf3e72d5fe329e4b74b4b5826fa9"),
-            ("fail", "overlap-owner-read.atto", "ef941b1713711291cf17e7fbb250794bd7b0013f"),
-            ("fail", "owner-take.atto", "f9df5b86a8d0ffdcdc357146ff05da7bc49dc2a3")
+            ("pass", "two-disjoint-writers.atto", "bc0930467e04026fedf6240a2f257b8af3940a97"),
+            ("pass", "int-write-through.atto", "a4a0cacfabb2970c0215f064af111984dd200699"),
+            ("fail", "overlap-owner-read.atto", "d487e19015182fdfcd17545886f8504fb30a660e"),
+            ("fail", "owner-take.atto", "780e2ced78695f520a16a9683cd5e0857f7eee0c")
         };
         foreach (var (kind, filename, expectedBlob) in fixtures)
         {
