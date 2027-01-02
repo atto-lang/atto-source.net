@@ -1,7 +1,8 @@
 #!/bin/sh
-# Run two programs of verification/fixtures/owned-coverage-v1 with call counts (docs/call-counts-v1.md).
+# Run three programs of verification/fixtures/owned-coverage-v1 with call counts (docs/call-counts-v1.md).
 #   ci/test-nominal-calls.sh COMPILER_DIR RUNTIME_DIR
-# calls.atto must have the counts of calls.expected: function, entered, returned, failed. Every call
+# calls.atto and members.atto must have the counts of their .expected files: function, entered,
+# returned, failed. atto-source.cranelift has the same files and counts. Every call
 # of guest.atto returns, as often as guest.sites says that the function was entered. Needs jq.
 set -eu
 [ $# -eq 2 ] || { echo "usage: $0 COMPILER_DIR RUNTIME_DIR" >&2; exit 2; }
@@ -10,8 +11,8 @@ fixtures=$root/verification/fixtures/owned-coverage-v1
 work=$(cd "$(mktemp -d)" && pwd -P)
 trap 'rm -rf "$work"' EXIT
 awk '$2 == "function" { print $1, $4, $4, 0 }' "$fixtures/guest.sites" > "$work/guest.expected"
-cp "$fixtures/calls.expected" "$work/"
-for name in calls guest; do
+cp "$fixtures/calls.expected" "$fixtures/members.expected" "$work/"
+for name in calls members guest; do
   ATTO_CALLS_UNIT=src/$name.atto "$root/scripts/compile-shared-program.sh" "$1" "$2" "$fixtures/$name.atto" "$work/$name"
   "$root/scripts/compile-shared-program.sh" "$1" "$2" "$fixtures/$name.atto" "$work/$name.plain"
   functions=$(jq '.sites | length' "$work/$name.map.json")
