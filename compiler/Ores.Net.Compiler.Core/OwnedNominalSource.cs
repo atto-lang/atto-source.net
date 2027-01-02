@@ -797,6 +797,13 @@ public static partial class OresStructuredParser
                 return EnumLiteral(declared, constant: true).Code;
             }
             if (type.Option && Take("None")) return $"{TypeCode(type)}.None()";
+            if (type.Option && Take("Some"))
+            {
+                Expect("(");
+                string held = FieldDefault(type.Argument!);
+                Expect(")");
+                return $"{TypeCode(type)}.Some({held})";
+            }
             if (type == Text) return ReadTextLiteral();
             if (type.Array)
             {
@@ -3899,6 +3906,12 @@ public static partial class OresStructuredParser
                 if (method!.Constructor && receiver.Binding == selfBinding && receiver.Path.Length == 0 &&
                     !initializingField && !initializedFields.Contains(member))
                     throw Error("INIT", "field read before initialization: " + member);
+                if (owner.NativeState && field.Type.Option && !parsingAssignmentTarget)
+                {
+                    EnsureReadable(receiver);
+                    receiver = new Value(field.Type, Access.Owned, code + FieldIdentifier(member), Writable: true);
+                    continue;
+                }
                 receiver = new Value(field.Type, field.Type.Scalar ? Access.Value : Access.Borrow,
                     code + FieldIdentifier(member), receiver.Binding,
                     receiver.Writable && field.Writable, receiver.Writable && field.Rebind,
