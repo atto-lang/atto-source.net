@@ -225,6 +225,53 @@ public sealed partial class SourceMailActorRef
     }
 
     public long Id { get; private init; }
+    private long _incarnation = 1;
+    public long Incarnation { get { lock (_gate) return _incarnation; } }
+    public ActorWatch Watch() => new(this);
+
+    public sealed class ActorWatch
+    {
+        private readonly SourceMailActorRef _target;
+        private bool _detached;
+        public long LogicalId => _target.Id;
+        public long Incarnation { get; }
+
+        internal ActorWatch(SourceMailActorRef target)
+        {
+            _target = target;
+            Incarnation = target.Incarnation;
+        }
+
+        public long Reason()
+        {
+            lock (_target._gate)
+            {
+                if (_detached) return 3;
+                if (_target._incarnation != Incarnation) return 4;
+                if (!_target.Done.IsCompleted) return 0;
+                return _target.Done.IsCompletedSuccessfully ? 1 : 2;
+            }
+        }
+
+        public bool Unwatch()
+        {
+            lock (_target._gate)
+            {
+                if (Reason() != 0) return false;
+                _detached = true;
+                return true;
+            }
+        }
+
+        public Task GetDone()
+        {
+            lock (_target._gate)
+            {
+                if (_detached) throw new InvalidOperationException("Detached actor watch");
+                return _target.GetDone();
+            }
+        }
+    }
 
     /// <summary>The actor with this number; a released one if it has ended and is gone.</summary>
     public static SourceMailActorRef OfId(long id) => SourceHttpEnvironment.MailActor(id);
@@ -1286,6 +1333,7 @@ public sealed partial class SourceMailActorRef
         _stored = state?.ExportCommitted(context);
         state?.Release(context);
         _behavior = null;
+        lock (_gate) _incarnation = checked(_incarnation + 1);
         _restarted = true;
         Settle(abandoned);
         Start(context);
