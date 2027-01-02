@@ -50,7 +50,22 @@ public static partial class OresStructuredParser
                     if (tokens[from + 1].Text is not ("call" or "do")) throw Refused(from, $"::{method} can only be called, as in `f::{method} g`");
                     tokens.RemoveRange(from, 2);
                 }
-                if (tokens[from].Text == "(") continue;
+                if (tokens[from].Text == "(")
+                {
+                    int functions = 1, inside = 0;
+                    bool parameters = false; // the ones of a lambda have commas of their own
+                    for (int place = from; tokens[place].Text.Length != 0; place++)
+                    {
+                        string text = tokens[place].Text;
+                        inside += text is "(" or "[" or "{" ? 1 : text is ")" or "]" or "}" ? -1 : 0;
+                        if (inside == 0) break;
+                        if (inside == 1 && text == "|") parameters = !parameters;
+                        if (inside == 1 && text == "," && !parameters) functions++;
+                    }
+                    if (functions != 1)
+                        throw new FormatException($"NET_NOMINAL_ARITY: E_ARITY: ::{method} takes one function, found {functions} at offset {tokens[at].Offset}");
+                    continue;
+                }
                 int end = from;
                 // The parameters of a lambda may have commas.
                 if (tokens[end].Text == "|") end = tokens.FindIndex(end + 1, token => token.Text is "|" or "") + 1;
