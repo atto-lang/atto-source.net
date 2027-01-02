@@ -39,7 +39,7 @@ internal static class StaticFactsV0Tests
             calls[1].GetProperty("callee").GetString()=="twice/1" &&
             calls[1].GetProperty("args")[0].GetString()==calls[0].GetProperty("id").GetString(), "nested call def-use");
         Require(ssa==SsaEvidenceV1.Emit(chain,"src/日本😀.atto"), "deterministic SSA");
-        const string loopSsa = "fnc main():int{let bool go=true;let int i=0;while go {go=false;i=i+1;}return i;}";
+        const string loopSsa = "fnc main():int{let bool go=true;let int i=0;while go {set go <- false;set i <- i+1;}return i;}";
         var loopBlocks = Root(SsaEvidenceV1.Emit(loopSsa,"main.atto")).GetProperty("functions")[0].GetProperty("blocks");
         Require(loopBlocks.GetArrayLength()>1, "loop CFG blocks");
         Require(loopBlocks.EnumerateArray().SelectMany(b=>b.GetProperty("phis").EnumerateArray())
@@ -84,7 +84,7 @@ internal static class StaticFactsV0Tests
         Require(bodyRows.Any(r => r.GetProperty("kind").GetString() == "flow" && r.GetProperty("fn").GetString() == "relay/2" && r.GetProperty("rel").GetString() == "RETURNED_FROM"), "return lineage");
         // Complete independent local-binding/write/lineage inventory, not
         // merely presence of some edge. A self update is a read then a write.
-        const string localSource = "fnc main():int{let int x=10;val int y=x+2;x=y+x;return x;}";
+        const string localSource = "fnc main():int{let int x=10;val int y=x+2;set x <- y+x;return x;}";
         var localRows = IndexDeclarationsV1.Emit(localSource, "local").Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(Root).ToArray();
         var locals = localRows.Where(r => r.GetProperty("kind").GetString()=="binding").ToArray();
         Require(locals.Length==2 && locals[0].GetProperty("id").GetString()=="main/0#x@0" &&
@@ -101,7 +101,7 @@ internal static class StaticFactsV0Tests
             "main/0#x@0|main/0#y@0|DERIVED_FROM",
             "main/0#y@0|main/0#x@0|DERIVED_FROM"
         }),"exact assignment lineage");
-        const string unsupportedLocal = "fnc main():int{let int x=10;if true{x=x+1;}return x;}";
+        const string unsupportedLocal = "fnc main():int{let int x=10;if true{set x <- x+1;}return x;}";
         var partial=IndexDeclarationsV1.Emit(unsupportedLocal,"local").Split('\n',StringSplitOptions.RemoveEmptyEntries).Select(Root).ToArray();
         Require(partial.Length==2 && partial[1].GetProperty("gaps").EnumerateArray().Any(g=>g.GetString()=="body-not-exported"),"unsupported branch discards all local prefix");
         var cfgText = IndexCfgV1.Emit(chain, "src/scalar_chain.atto");
@@ -233,7 +233,7 @@ internal static class StaticFactsV0Tests
             fnc main(): int {
                 let int i = 0;
                 while i < 10 {
-                    i = i + 1;
+                    set i <- i + 1;
                 }
                 return i;
             }
@@ -259,7 +259,7 @@ internal static class StaticFactsV0Tests
             "downstream 256-loop budget");
 
         Reject(() => StaticFactsV0Exporter.FromStructuredSource(
-            "fnc main():int{let bool go=true;while go { go = 1; } return 0;}"),
+            "fnc main():int{let bool go=true;while go { set go <- 1; } return 0;}"),
             "wrong-type assignment");
         Reject(() => StaticFactsV0Exporter.FromStructuredSource(
             "fnc main():int{return side_effect();}"),

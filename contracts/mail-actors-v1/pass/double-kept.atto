@@ -22,7 +22,7 @@ define actor Waiter receives double as
     val reading = Reading.At { place: "hall", degrees: x / 4 };
     val Option<double> maybe = x > 1 ? Some(x * 2) : None;
     let double sum = 0.0;
-    for (let int i = 1; i <= 4; i++) { await process.sleep_async(1); sum = sum + x / i; }
+    for (let int i = 1; i <= 4; i++) { await process.sleep_async(1); set sum <- sum + x / i; }
     val double kept = match reading over on Reading.At { place, degrees } -> degrees, on Reading.Gone -> 0.0 end;
     out.send("kept " + to_string(x) + " " + to_string(sum) + " " + to_string(kept) + " " + to_string(maybe.unwrap_or(-0.0)));
   }
@@ -49,8 +49,8 @@ define actor World receives int as
     fi
     val text = self.handle_state(critical-read |s| -> {
       let double sum = 0.0; let double far = 0.0;
-      for (const x of s.seen) { sum = sum + x; }
-      for (const b of s.bodies) { far = far + b.x; }
+      for (const x of s.seen) { set sum <- sum + x; }
+      for (const b of s.bodies) { set far <- far + b.x; }
       return to_string(s.last) + " " + to_string(sum) + " " + to_string(far);
     });
     self.handle_state(critical-write |s| -> { s.last = n / 3; });

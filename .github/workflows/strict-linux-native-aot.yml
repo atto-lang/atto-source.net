@@ -195,7 +195,7 @@ jobs:
           # Independently linked bool helpers use real CIL MethodDef calls.
           # This guest would overflow if the short-circuit RHS were executed.
           module=contracts/logical-word-operators-v1/module-methoddef.atto
-          module_blob=e55a0c9a1c004f4b64d318c7cdd25cc4b5873d64
+          module_blob=0ff19601dd490213f71dc8e103ad376c049750f5
           test "$(git hash-object -- "$module")" = "$module_blob" || {
             echo "Pinned logical MethodDef fixture mismatch" >&2
             exit 1

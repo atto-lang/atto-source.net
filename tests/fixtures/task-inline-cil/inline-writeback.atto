@@ -3,12 +3,12 @@ fnc branch(bool first): int {
   let Option<int> state = None;
   val int result = sync task<int> {
     if first {
-      count = 2;
-      state = Some(10);
+      set count <- 2;
+      set state <- Some(10);
       return 30;
     } fi
-    count = 5;
-    state = Some(7);
+    set count <- 5;
+    set state <- Some(7);
     ^ 30;
   };
   return result + count + state.unwrap();
@@ -17,9 +17,9 @@ fnc branch(bool first): int {
 fnc nested(): int {
   let int count = 0;
   val Option<int> result = sync task<Option<int>> {
-    do sync task<void> { count = 1; }
+    do sync task<void> { set count <- 1; }
     val int inner = sync task<int> {
-      count = count + 1;
+      set count <- count + 1;
       return 40;
     };
     return Some(inner);
