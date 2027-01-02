@@ -2277,8 +2277,13 @@ public static partial class OresStructuredParser
                     index + 2 < tokens.Count && tokens[index + 1].Text == "." && tokens[index + 2].Text == "end")
                 {
                     Expect("self"); Expect("."); Expect("end"); Expect("("); Expect(")"); Expect(";");
-                    if (InLocalActor) throw Error("ACTOR", "self.end belongs to HTTP actors");
-                    if (httpActors[method.ActorKey].GeneralAsync)
+                    if (InMailActor)
+                    {
+                        if (method.ActorHook || inStateGuard) throw Error("ACTOR", "self.end requires a receive outside a state guard");
+                        Line(indentation, "SourceMailActorRef.EndSelf();");
+                    }
+                    else if (InLocalActor) throw Error("ACTOR", "self.end requires a general or HTTP actor");
+                    else if (httpActors[method.ActorKey].GeneralAsync)
                         Line(indentation, CurrentActorMail().Code + ".End();");
                     else
                     {
