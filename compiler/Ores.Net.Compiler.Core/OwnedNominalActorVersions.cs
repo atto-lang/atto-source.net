@@ -425,6 +425,8 @@ public static partial class OresStructuredParser
             string Blocks(bool reverse) => "[" + string.Join(", ", blocks.Where(block => block.Reverse == reverse).Select(block =>
                 $"new([{string.Join(", ", block.Header.Select(field => FieldCode(field, false)))}], {block.Identifier})")) + "]";
             string?[] messages = actor.Contracts.Keys.Select(MessageCode).ToArray();
+            string?[] answers = actor.Answers ? actor.Contracts.Values.Select(MessageCode).ToArray() : [];
+            if (answers.Contains(null)) messages = [null];
             Parameter[] initial = (actor.Init?.Parameters ?? []).ToArray();
             SourceActorField Described(Field field, bool starts) => new(field.Name, Definition(field.Type), starts);
             IReadOnlyList<SourceActorField>[] Headers(bool reverse) => blocks.Where(block => block.Reverse == reverse)
@@ -433,7 +435,10 @@ public static partial class OresStructuredParser
                 initial.Select(formal => Definition(formal.Type)).ToArray(),
                 messages.Contains(null) ? null : actor.Contracts.Keys.Select(type => Definition(type)).ToArray(),
                 (actor.State?.Fields ?? []).Select(field => Described(field, LiteralField(field) && !replaced.Contains(field.Name))).ToArray(),
-                Headers(reverse: false), Headers(reverse: true));
+                Headers(reverse: false), Headers(reverse: true))
+            {
+                Answers = messages.Contains(null) || !actor.Answers ? [] : [.. actor.Contracts.Values.Select(type => Definition(type))]
+            };
             Line(1, $"internal static readonly SourceActorVersion {VersionIdentifier(actor.Key)} = new(\"{QualifiedName(actor.Key, actor.Unit)}\", {kind},");
             Line(2, $"{(actor.Serial ? "true" : "false")}, [{string.Join(", ", initial.Select(formal => $"\"{Definition(formal.Type)}\""))}],");
             Line(2, messages.Contains(null) ? "null," : $"[{string.Join(", ", messages)}],");
@@ -448,7 +453,7 @@ public static partial class OresStructuredParser
             Line(3, $"return {behavior};");
             Line(2, "},");
             Line(2, $"{FactoryIdentifier(actor.Key)}({string.Join(", ", initial.Select(_ => "default!"))}),");
-            string end = $") {{ InitialNames = [{string.Join(", ", initial.Select(formal => $"\"{formal.Name}\""))}]{(actor.Durable ? ", Durable = true" : "")}{CodePlace(QualifiedName(actor.Key, actor.Unit))} }};";
+            string end = $") {{ InitialNames = [{string.Join(", ", initial.Select(formal => $"\"{formal.Name}\""))}]{(answers.Length == 0 || messages.Contains(null) ? "" : $", Answers = [{string.Join(", ", answers)}]")}{(actor.Durable ? ", Durable = true" : "")}{CodePlace(QualifiedName(actor.Key, actor.Unit))} }};";
             Line(2, $"{Blocks(reverse: false)}, {Blocks(reverse: true)}{(CanStartElsewhere(actor) ? "," : end)}");
             if (!CanStartElsewhere(actor)) return;
             if (initial.Length == 0) Line(2, $"static _ => {FactoryIdentifier(actor.Key)}(){end}");

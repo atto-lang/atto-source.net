@@ -111,6 +111,41 @@ internal static class OwnedNominalIndexTests
         Require((string?)other["diagnostic"]!["code"] == "E_INDEX_DEPENDENCY_UNVERIFIED" && !other.ContainsKey("dependencies"), "a unit that is not where the source is");
     });
 
+    // A type has one spelling, whether the source names its module or not, and
+    // a call through a contract that nothing here implements is a gap.
+    private static void TypesAndContracts() => InFolder(new()
+    {
+        ["shapes.atto"] = """
+            define module shapes as
+              define pub interface Sized as
+                size(): int;
+              end
+              define pub class Square as
+                pub let int side = 2;
+              end
+              pub fnc square(): Square { return new Square(); }
+            end
+
+            """,
+        ["main.atto"] = """
+            import module shapes from "./shapes.atto";
+            fnc kept<T>(T x, shapes.Square beside): Option<shapes.Square> { return None; }
+            fnc wider(shapes.Square given): Option<shapes.Square> { return Some(shapes.square()); }
+            fnc measure(shapes.Sized what): int { return what.size(); }
+            pub fnc main(): int { return wider(shapes.square()).is_some() ? 42 : 1; }
+
+            """,
+    }, root =>
+    {
+        List<JsonObject> rows = Rows(Facts(Path.Combine(root, "main.atto"), "main.atto", out string? refusal));
+        Require(refusal is null, "types: " + refusal);
+        foreach (string id in new[] { "kept/2", "wider/1" })
+            Require((string?)Function(rows, id)["ret"] == "Option<Square>", id + " gives " + Function(rows, id)["ret"]);
+        foreach (string id in new[] { "kept/2#beside@0", "wider/1#given@0" })
+            Require((string?)Of(rows, "binding").Single(row => (string?)row["id"] == id)["type"] == "Square", id);
+        Require(!Of(rows, "call").Any(call => (string?)call["fn"] == "measure/1") && Misses(Function(rows, "measure/1"), "unresolved-calls-not-exported"), "a call that reaches nothing known");
+    });
+
     // What is not checked or not listed is said, never left out.
     private static void Gaps() => InFolder(new()
     {
@@ -122,6 +157,7 @@ internal static class OwnedNominalIndexTests
             end
             fnc same<T>(T x): T { return x; }
             fnc never<A, B>(A first, B second): B { return second; }
+            fnc either<A>((fnc(A)=>bool) keep, ((fnc(A)=>bool), int) two): (fnc(A)=>A) { return (A x) => x; }
             pub fnc main(): int { return same<int>(1) + same<int>(2); }
 
             """,
@@ -135,6 +171,8 @@ internal static class OwnedNominalIndexTests
         JsonObject same = Function(rows, "same/1");
         Require(Misses(same, "only-one-instance-of-a-generic-exported") && (string?)same["ret"] == "T", "one instance under the written name");
         Require(Of(rows, "call").Count(call => (string?)call["callee"] == "same/1") == 2, "calls of a generic");
+        Require((string?)Function(rows, "either/2")["ret"] == "fnc(A)=>A", "a function type in parentheses");
+        Require(Of(rows, "binding").Where(row => (string?)row["fn"] == "either/2").Select(row => (string?)row["type"]).SequenceEqual(["fnc(A)=>bool", "((fnc(A)=>bool),int)"]), "parameters of a generic");
         Require((string?)Function(rows, "never/2")["ret"] == "B" && (string?)Function(rows, "main/0")["coverage"] == "full", "signatures as written");
     });
 
@@ -144,6 +182,7 @@ internal static class OwnedNominalIndexTests
         // Cranelift does not list a constant in a condition, or how a channel is made.
         SameAsCranelift("calls", "\"callee\":\"builtin:Channel.new\"", "\"callee\":\"builtin:Channel.new\"", "\"field\":\"field:LIMIT\"");
         SeveralFiles();
+        TypesAndContracts();
         Gaps();
         foreach (string unit in new[] { "../a.atto", "/a.atto", "a.ores", "a//b.atto", "a\\b.atto", "" })
             try

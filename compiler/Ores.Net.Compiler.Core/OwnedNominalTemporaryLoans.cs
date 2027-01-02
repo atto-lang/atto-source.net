@@ -24,7 +24,7 @@ public static partial class OresStructuredParser
             {
                 if (type.OwningEnum) return EnumFields(type).All(field => HasManagedTemporaryStorage(field, path));
                 // The task scope, not the receipt, ends what a Future waits for.
-                if (type.Name == "Future") return HasManagedTemporaryStorage(type.Argument!, path);
+                if (type.Future) return HasManagedTemporaryStorage(type.Argument!, path);
                 // Closed CLR storage: no socket, provider lease or opaque external destructor may escape temporary cleanup.
                 // SourceBytes owns a bounded managed byte array; provider
                 // operations synchronously check/copy its contents.

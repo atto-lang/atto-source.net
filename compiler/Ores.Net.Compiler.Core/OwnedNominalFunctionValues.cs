@@ -320,7 +320,7 @@ public static partial class OresStructuredParser
             seen ??= [];
             if (!seen.Add(type)) return true;
             // The scope of a task ends the task, not its Future.
-            if (type.Shared || type.Array || type.Option || type.Name == "Future" && !type.Argument!.Void) return StaysInManagedMemory(type.Argument!, seen);
+            if (type.Shared || type.Array || type.Option || type.Future && !type.Argument!.Void) return StaysInManagedMemory(type.Argument!, seen);
             if (type.Product) return type.Elements.All(element => StaysInManagedMemory(element, seen));
             if (type.Result) return StaysInManagedMemory(type.Argument!, seen) && StaysInManagedMemory(type.Error!, seen);
             return classes.TryGetValue(type.Name, out Class? declaration) && !declaration.ActorState && (declaration.Interface

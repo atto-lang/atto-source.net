@@ -58,6 +58,20 @@ internal static class OwnedNominalBorrowReportTests
         RequireVerdict(Report(Item + "pub susp fnc main() -> int { let mut Item p = new Item(21); let mut Item q = new Item(1); " +
             "if p.value > 1 do set q <- p; await process.sleep_async(1); else val Item r = take! q; return q.value; fi return 0; }").Single(), "reject", "E_MOVED");
 
+        // The value is computed first, so the object of the field has to survive it.
+        const string slots = "define class Part as pub let mut int n = 1; end\n" +
+            "define class Slot as pub let mut int n = 1; pub let mut Part part = new Part(); end\n" +
+            "fnc eat(rebind Slot s): int { return s.n; }\nfnc drop(rebind Part p): int { return p.n; }\n" +
+            "pub fnc main() -> int { let mut Slot a = new Slot(); let mut Slot b = new Slot(); ";
+        foreach (string body in new[] {
+            "set a.n <- eat(take! a);", "set a.n <- [take! a].size;", "a.n += eat(take! a);",
+            "set a.part.n <- eat(take! a);", "set a.part.n <- drop(take! a.part);" })
+            RequireVerdict(Report(slots + body + " return 1; }")[^1], "reject", "E_MOVED");
+        foreach (string body in new[] {
+            "set a.n <- eat(take! b);", "set a.n <- drop(take! a.part); set a.part <- new Part();",
+            "set a <- new Slot(); set a.n <- eat(take! b); set b <- new Slot(); set b.n <- a.n;" })
+            RequireVerdict(Report(slots + body + " return 1; }")[^1], "accept");
+
         // The callee holds this loan while its caller is parked. A graph that
         // ends it before Suspend would let the verifier certify a hidden loan.
         JsonElement retained = Report(Item + "susp fnc later(borrow! Item x) -> int { await process.sleep_async(1); return x.value; }\n" +

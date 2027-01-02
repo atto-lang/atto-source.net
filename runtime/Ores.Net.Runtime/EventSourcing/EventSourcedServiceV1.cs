@@ -21,7 +21,7 @@ public sealed class EventSourcedServiceV1 : IAsyncDisposable
     private readonly ConcurrentQueue<(Action Do, TaskCompletionSource Done)> _work = new();
     private readonly Lock _joining = new();
     private readonly CancellationTokenSource _ends = new();
-    private readonly Task _renewing;
+    private readonly Task _repeating;
     private int _waiting;
     private bool _closing;
     private readonly Lazy<Task> _closed;
@@ -49,17 +49,18 @@ public sealed class EventSourcedServiceV1 : IAsyncDisposable
         _ = runtime.ObserveTermination(_storage).ContinueWith(_ => Stopped(), CancellationToken.None,
             TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
         // It returns at its first await, so this does not wait.
-        _renewing = store.OnNodes ? RenewAsync() : Task.CompletedTask;
+        _repeating = store.OnNodes ? RepeatAsync(Store.Renew, TimeSpan.FromMilliseconds(50)) // The native library knows when a lease needs it.
+            : store.Several ? RepeatAsync(() => Store.FinishOpen(), TimeSpan.FromSeconds(3))
+            : Task.CompletedTask;
     }
 
-    /// <summary>The native library knows when a lease needs it, and does nothing before.</summary>
-    private async Task RenewAsync()
+    private async Task RepeatAsync(Action work, TimeSpan period)
     {
-        using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(50));
+        using var timer = new PeriodicTimer(period);
         try
         {
             while (await timer.WaitForNextTickAsync(_ends.Token).ConfigureAwait(false))
-                await Work(Store.Renew).WaitAsync(_ends.Token).ConfigureAwait(false);
+                await Work(work).WaitAsync(_ends.Token).ConfigureAwait(false);
         }
         catch (Exception) { } // The service or its runtime has ended.
     }
@@ -105,7 +106,8 @@ public sealed class EventSourcedServiceV1 : IAsyncDisposable
     /// Each actor finishes the commands that it got before, and takes no other one until the reply.
     ///
     /// <para>To retry, use the same operation ID with the same actors and commands, in any order.
-    /// It is stored once. After <c>OutcomeUnknown</c>, open all of the actors again first.</para>
+    /// It is stored once. After <c>OutcomeUnknown</c>, open all of the actors again first. If the
+    /// actors are in different files, do that after <c>Unavailable</c> too.</para>
     /// </summary>
     /// <param name="operation">Names the transaction, with at most 128 printable ASCII characters.</param>
     /// <param name="commands">From <see cref="EventSourcedAsyncActorV1{TState, TCommand}.Command"/> of different actors of this service, at most 64.</param>
@@ -150,7 +152,7 @@ public sealed class EventSourcedServiceV1 : IAsyncDisposable
                 next.Do();
                 next.Done.SetResult();
             }
-            // The store was disposed too early. Its actors can still finish, but there is no renewal.
+            // The store was disposed too early. Its actors can still finish, but nothing repeats.
             catch (ObjectDisposedException error) { next.Done.SetException(error); }
         } while (Interlocked.Decrement(ref _waiting) != 0);
     }
@@ -183,7 +185,7 @@ public sealed class EventSourcedServiceV1 : IAsyncDisposable
         await Task.WhenAll(open.Select(actor => actor.DisposeAsync().AsTask())).ConfigureAwait(false);
         // Not before, because the last commands also need the lease.
         await _ends.CancelAsync().ConfigureAwait(false);
-        await _renewing.ConfigureAwait(false);
+        await _repeating.ConfigureAwait(false);
         try { await _runtime.DrainAndStop(_storage).ConfigureAwait(false); }
         catch (InvalidOperationException) { return; } // The runtime has ended, and its carriers too.
         Carriers.Dispose();
