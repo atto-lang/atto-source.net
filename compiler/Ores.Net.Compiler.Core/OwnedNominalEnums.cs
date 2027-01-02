@@ -111,6 +111,7 @@ public static partial class OresStructuredParser
             foreach (var field in declared.Variants.SelectMany(variant => variant.Fields).ToArray())
             {
                 ValidateType(field.Type);
+                if (protocolParts.Count != 0 && HoldsHandle(field.Type)) throw ProtocolError("HANDLE", "an enum cannot keep a handle");
                 if (!EnumOwns(field.Type)) throw Error("TYPE", "enum fields are int, double, bool, String, an enum, an object, an interface, an Array, an Option, a Result or the ActorRef of a general actor");
             }
             SwitchScope(outerScope, outerIndex);

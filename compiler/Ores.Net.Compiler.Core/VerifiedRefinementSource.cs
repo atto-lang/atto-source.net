@@ -627,9 +627,13 @@ public static partial class OresParser
                 tail.Insert(0,new StructuredLet(at,local,IrValueType.I64,value.Expression,StructuredBindingKind.Let));
                 return tail;
             }
-            if(IsSourceIdentifier(Current.Text)&&_index+1<tokens.Count&&tokens[_index+1].Text=="=")
+            bool arrowed=Current.Text=="set"&&_index+3<tokens.Count&&IsSourceIdentifier(tokens[_index+1].Text)&&
+                tokens[_index+2].Text=="<"&&tokens[_index+3].Text=="-"&&tokens[_index+2].Offset+1==tokens[_index+3].Offset;
+            if(arrowed||IsSourceIdentifier(Current.Text)&&_index+1<tokens.Count&&tokens[_index+1].Text=="=")
             {
-                string local=ReadVerifiedName();Expect("=");
+                if(arrowed)Expect("set");
+                string local=ReadVerifiedName();
+                if(arrowed){Expect("<");Expect("-");}else Expect("=");
                 if(!strictMutable.TryGetValue(local,out var type))
                     throw new FormatException("E_VERIFY_UNSUPPORTED: assignment requires mutable binding");
                 var value=VerifiedExpression(0);Expect(";");
@@ -653,7 +657,7 @@ public static partial class OresParser
                     string token=tokens[k].Text;
                     if(token=="{")nesting++;
                     else if(token=="}")nesting--;
-                    else if(k+1<tokens.Count&&tokens[k+1].Text=="="&&savedMutable.ContainsKey(token))
+                    else if(k+1<tokens.Count&&(tokens[k+1].Text=="="||tokens[k-1].Text=="set")&&savedMutable.ContainsKey(token))
                         writes.Add(token);
                 }
                 if(nesting!=0)throw new FormatException("E_VERIFY_UNSUPPORTED: unterminated loop");

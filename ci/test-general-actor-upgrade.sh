@@ -75,6 +75,7 @@ start lists lists
 start lists-next lists 's/"one"/"two"/'
 # The columns are other ones now, so the old elements do not fit.
 start lists-row lists 's/pub let bool even;/pub let bool odd;/; s/self\.even/self.odd/; s/row\.even/row.odd/'
+start lists-words lists 's/let Array<String> words = new Array<String>/let Array<int> words = new Array<int>/; s/words\.add(.*/words.add(1);/; s/words\.set(0, "lost")/words.set(0, 9)/; s/s\.words\[i\] neq "word " + to_string(i + 1)/s.words[i] neq 1/; s/WRONG " + s\.words\[i\]/WRONG"/'
 start lists-more lists 's/^  let Array<int> seen.*/&\n  let Array<int> extra = new Array<int>();/'
 start counter-retyped counter "s/$label/let int label = 1;/" 's/+ label +/+ to_string(label) +/'
 start counter-renamed counter 's/label/title/g'

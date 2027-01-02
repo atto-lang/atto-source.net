@@ -7,7 +7,7 @@ define serial actor Worker receives int as
     for (let i = 0; i < mail.value; i++) { numbers.add(i); }
     await process.sleep_async(1);
     let int sum = 0;
-    for (let i = 0; i < mail.value; i++) { sum = sum + numbers.get(i); }
+    for (let i = 0; i < mail.value; i++) { set sum <- sum + numbers.get(i); }
     stdio.println(sum);
     return;
   }

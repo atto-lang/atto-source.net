@@ -260,7 +260,7 @@ public static partial class OresStructuredParser
             NominalType type = ReadType();
             bool array = StateArrayType(type);
             if (!array && (type.Array || type.Inverted))
-                throw Error("STATE", "an array in actor state holds int, double, bool or a plain enum, or is an InvertedArray of such fields");
+                throw Error("STATE", "an array in actor state holds int, double, bool, String or a plain enum, or is an InvertedArray of such fields");
             if (!array && !MailStateType(type))
                 throw Error("STATE", "actor state supports int, double, bool, String, enum, ActorRef, ActorTargets, Array and InvertedArray fields in this version");
             if (type.Targets && mutable) throw Error("STATE", "an ActorTargets field is val");
@@ -552,7 +552,7 @@ public static partial class OresStructuredParser
                 NominalType payload = ok ? outcome.Type.Argument! : option ? Void : outcome.Type.Error!;
                 string? binder = null;
                 if (Take("(")) { if (!Take("_")) binder = Name(); Expect(")"); }
-                if (binder is null && MustUse(payload) is { } unused) throw Error("THREAD", unused);
+                if (binder is null && MustUse(payload) is { } unused) throw Unused(unused);
                 if (binder is not null && payload.Void) throw Error("MATCH", "this arm has no value to bind");
                 Expect("->"); Expect("{");
                 Line(indentation, $"{(variants.Count == 1 ? "if" : "else if")} ({result}.Is{(ok ? first : second)}())");
