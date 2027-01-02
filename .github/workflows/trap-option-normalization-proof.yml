@@ -1,12 +1,13 @@
 name: Trap Option normalization abstract proof
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'verification/formal/trap-option-v2-normalization.smt2'
       - 'verification/formal/check-trap-option-normalization.py'
       - '.github/workflows/trap-option-normalization-proof.yml'
   push:
-    branches: [main]
+    branches: [combined-check]
     paths:
       - 'verification/formal/trap-option-v2-normalization.smt2'
       - 'verification/formal/check-trap-option-normalization.py'

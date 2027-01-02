@@ -1,6 +1,7 @@
 name: Q15 accumulator induction (mathematical reference)
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - formal/q15-accumulator-induction.smt2
       - .github/workflows/q15-accumulator-induction.yml

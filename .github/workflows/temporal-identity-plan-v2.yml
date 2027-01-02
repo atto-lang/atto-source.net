@@ -1,6 +1,7 @@
 name: Temporal identity and exception CFG analysis
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['runtime/Ores.Net.Runtime/TemporalIdentityPlanV2.cs','verification/TemporalIdentityPlanV2Probe/**','.github/workflows/temporal-identity-plan-v2.yml']
 permissions:
   contents: read

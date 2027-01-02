@@ -42,11 +42,11 @@ define actor Room as
     if Integer.mod(n, 2) eq 1 do panic! new Error("odd"); fi
     val String text = self.handle_state(critical-read |s| -> {
       let String all = s.name;
-      for (let int i = 0; i < s.flags.size; i++) { if (s.flags[i]) { all = all + " t"; } else { all = all + " f"; } }
-      for (let int i = 0; i < s.colors.size; i++) { all = all + " " + to_string(digit(s.colors[i])); }
+      for (let int i = 0; i < s.flags.size; i++) { if (s.flags[i]) { set all <- all + " t"; } else { set all <- all + " f"; } }
+      for (let int i = 0; i < s.colors.size; i++) { set all <- all + " " + to_string(digit(s.colors[i])); }
       for (const light of s.lights) {
-        if (light.on) { all = all + " +"; } else { all = all + " -"; }
-        all = all + to_string(digit(light.color) * 100 + light.watts);
+        if (light.on) { set all <- all + " +"; } else { set all <- all + " -"; }
+        set all <- all + to_string(digit(light.color) * 100 + light.watts);
       }
       return all;
     });

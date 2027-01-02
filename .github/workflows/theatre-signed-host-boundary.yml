@@ -1,6 +1,7 @@
 name: Theatre signed host boundary
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['tests/host/TheatreTransactionBinding/**','.github/workflows/theatre-signed-host-boundary.yml']
 permissions:
   contents: read

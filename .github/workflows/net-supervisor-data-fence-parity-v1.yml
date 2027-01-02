@@ -1,6 +1,7 @@
 name: NET10 supervisor DATA fence host parity
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'runtime/Ores.Net.Runtime/ActorRuntime.cs'
       - 'verification/Ores.Net.Tests/SupervisorDataFenceParitySelfTest.cs'

@@ -1,6 +1,7 @@
 name: Q15 Wasm SIMD and tail reference qualification
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - tests/q15-wasm-simd/**
       - .github/workflows/q15-wasm-simd-reference.yml

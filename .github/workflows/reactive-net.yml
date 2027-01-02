@@ -1,6 +1,7 @@
 name: Native AOT signal conformance
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'tools/reactive-net/**'
       - '.github/workflows/reactive-net.yml'

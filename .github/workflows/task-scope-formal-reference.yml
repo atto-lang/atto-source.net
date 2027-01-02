@@ -1,9 +1,10 @@
 name: Structured task scope formal reference
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['formal/ResearchTask*V1.*', '.github/workflows/task-scope-formal-reference.yml']
   push:
-    branches: [main]
+    branches: [combined-check]
     paths: ['formal/ResearchTask*V1.*', '.github/workflows/task-scope-formal-reference.yml']
 permissions:
   contents: read

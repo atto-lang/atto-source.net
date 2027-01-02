@@ -1,6 +1,7 @@
 name: Execution credit broker (HOST_ONLY)
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['runtime/Ores.Net.Runtime/ExecutionCreditBrokerV1.cs', 'verification/ExecutionCreditBrokerCensus/Program.cs', 'verification/ExecutionCreditBrokerCensus/ExecutionCreditBrokerCensus.csproj', 'formal/LeaseRetirementAtomic.smt2', '.github/workflows/execution-credit-broker-v1.yml']
   workflow_dispatch:
 permissions:

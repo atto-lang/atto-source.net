@@ -102,7 +102,7 @@ these is used:
 1. an `upgrade from (...)` block of the new version that lists the old fields;
 2. a `downgrade to (...)` block of the old version that lists the new fields;
 3. nothing, if every old field still exists and every new one has an `int`,
-   `bool` or `String` literal that no start hook replaces.
+   `double`, `bool` or `String` literal that no start hook replaces.
 
 ```atto
 define actor Store as
@@ -158,14 +158,15 @@ Cancel does this:
 
 - **Receives** are cancelled. Each runs its `defer` and `finally` blocks on the old
   code, and its tasks end with it. What a cleanup writes to the state moves along.
-- **Old mail** that only the old code can read is lost, although its `send` returned
-  `Ok`. Mail that the new code can read stays, in order.
-- The program writes one line to standard error:
+- **Old mail** that only the old code can read is lost when the actor switches, although
+  its `send` returned `Ok`. Mail that the new code can read stays, in order.
+- The program writes a line to standard error when it cancels receives, and one when it
+  switches without some messages:
   `actor Store changes its code late: receives cancelled=1 messages lost=0`.
 
 The cleanup gets the same time once more. If it takes longer, the actor keeps its old
-code after all, with `DrainTimeout`. What was cancelled or lost by then does not come
-back. A start hook that still runs is not cancelled. A cancelled receive is no failure,
+code after all, with `DrainTimeout`. It then also keeps all of its mail, and so it does
+if the migration fails. Cancelled receives do not come back. A start hook that still runs is not cancelled. A cancelled receive is no failure,
 but a panic in its cleanup restarts the actor on its old code, which then switches.
 
 - For one actor: `UpgradeAsync(..., drain, cancel: true)`.
@@ -395,7 +396,7 @@ the socket must be closed to other users, or the program does not start.
 - There is no control socket on Windows.
 - The endpoint shares the carriers of `Shared` actors. Up to 6 processors there
   is one, so while such an actor computes without a pause, commands wait.
-- State fields are `int`, `bool`, `String`, enums and `ActorRef`. An enum may hold
+- State fields are `int`, `double`, `bool`, `String`, enums and `ActorRef`. An enum may hold
   the `ActorRef` of a general actor.
 - An enum stores at most 1,024 values, counting every case and the enums inside it.
   The written-out definition of a message or state type has at most 65,536 characters.

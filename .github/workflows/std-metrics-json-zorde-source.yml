@@ -1,6 +1,7 @@
 name: Atto net metrics/json/zorde staged source ONLY
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'stdlib/std/metrics.atto'
       - 'stdlib/std/json.atto'

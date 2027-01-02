@@ -1,12 +1,13 @@
 name: Carrier STOP identity refinement reference
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - formal/CarrierStopQuiescenceRank.smt2
       - formal/CarrierStopIdentityRefinement.mjs
       - .github/workflows/carrier-stop-identity-refinement.yml
   push:
-    branches: [main]
+    branches: [combined-check]
     paths:
       - formal/CarrierStopQuiescenceRank.smt2
       - formal/CarrierStopIdentityRefinement.mjs

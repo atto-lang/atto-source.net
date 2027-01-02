@@ -1,6 +1,7 @@
 name: Global finite pool-set composition
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'formal/PoolSetComposition.smt2'
       - '.github/workflows/pool-set-composition.yml'

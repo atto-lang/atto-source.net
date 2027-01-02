@@ -4,7 +4,7 @@ cd "$(dirname "$0")/.."
 mode="${1:-coreclr}"
 case "$mode" in coreclr|nativeaot) ;; *) exit 2 ;; esac
 source=tests/fixtures/task-inline-cil/exact-guard-trap-sync-task-defer.atto
-test "$(git hash-object "$source")" = bcd5e2692aaaaf4c4c070a5746cd6c3ab9e5082a
+test "$(git hash-object "$source")" = 6eb80fd803308902d87caa30e6ee91cbefd9f1ae
 work="$(mktemp -d)"
 trap 'rm -rf -- "$work"' EXIT
 compiler=compiler/Ores.Net.Compiler
@@ -29,10 +29,10 @@ sed 's/stdio[.]out[.]write/process.stdout.write/g' "$source" > "$work/process-al
 test "$(git hash-object "$work/process-alias.atto")" = c511c17818f725c9fc5d52a129ca257790276477
 deny "$work/process-alias.atto" E_PERMISSION
 mixed=tests/fixtures/task-inline-cil/canonical-stdout-v1-mixed-trapped-task.atto
-test "$(git hash-object "$mixed")" = 5b122c0396240cee7d0be125f952655560b1e78d
+test "$(git hash-object "$mixed")" = 25d410fc716e5d5ad7022a26544dcd4045c4d884
 deny "$mixed" E_PERMISSION
 grouped=tests/fixtures/task-inline-cil/main-grouped-defer-stdout.atto
-test "$(git hash-object "$grouped")" = d6dfeb1dfeebb39998f76d70968cff33f6e943ef
+test "$(git hash-object "$grouped")" = 9a91394ea7c369dc1a6dcb6d5ab2ffacefb4ea58
 deny "$grouped" E_PERMISSION
 # Checked arithmetic may throw; never weaken the nonthrowing cleanup gate.
 sed 's/count = 5; count = 10;/count = count + 3; count = count * 2;/' "$grouped" > "$work/reject-throwing-cleanup.atto"

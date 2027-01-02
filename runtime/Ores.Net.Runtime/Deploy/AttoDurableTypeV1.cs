@@ -104,7 +104,7 @@ internal sealed class AttoDurableArrayTypeV1 : AttoDurableTypeV1
         Definition = text[..at];
     }
 
-    internal override object Value(object kept) => new AttoDurableArrayV1(this, (long[][])kept);
+    internal override object Value(object kept) => new AttoDurableArrayV1(this, Array.ConvertAll((Array[])kept, column => (long[])column));
     internal override object Kept(object value) => ((AttoDurableArrayV1)value).Columns;
 
     /// <summary>

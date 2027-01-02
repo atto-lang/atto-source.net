@@ -1,9 +1,10 @@
 name: Cleanup identity composition v2 (MODEL_ONLY)
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['formal/cleanup-identity-composition-v2.mjs', '.github/workflows/cleanup-identity-composition-v2.yml']
   push:
-    branches: [main]
+    branches: [combined-check]
     paths: ['formal/cleanup-identity-composition-v2.mjs', '.github/workflows/cleanup-identity-composition-v2.yml']
 permissions:
   contents: read

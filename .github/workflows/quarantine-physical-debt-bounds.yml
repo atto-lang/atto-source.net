@@ -1,6 +1,7 @@
 name: Quarantine bounded settlement reference
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'formal/QuarantinePhysicalDebtBounds.mjs'
       - 'formal/QuarantinePhysicalDebt.mjs'

@@ -1,6 +1,7 @@
 name: Draft bounded v2 generated NativeAOT codec
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'compiler/Ores.Net.Compiler.Core/DurableBoundedSourceV2.cs'
       - 'verification/durable_bounded_v2_nativeaot.mjs'

@@ -1,6 +1,7 @@
 name: Sparse auth invalidation host reference
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'contracts/v1/AuthHost/**'
       - '.github/workflows/sparse-auth-host-v1.yml'

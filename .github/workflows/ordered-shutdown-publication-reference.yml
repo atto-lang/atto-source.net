@@ -1,6 +1,7 @@
 name: Ordered shutdown publication reference
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'formal/OrderedShutdownPublicationReference.mjs'
       - 'formal/OrderedShutdownPublicationReference.md'

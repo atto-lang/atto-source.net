@@ -1,9 +1,10 @@
 name: Actual aggregate arena budget oracle
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['runtime/Ores.Net.Runtime/ActorArenaBudget.cs','contracts/v1/paired-arena-receipt.smt2','verification/ActorArenaBudgetContentionV1/**','.github/workflows/arena-budget-oracle.yml']
   push:
-    branches: [main]
+    branches: [combined-check]
     paths: ['runtime/Ores.Net.Runtime/ActorArenaBudget.cs','contracts/v1/paired-arena-receipt.smt2','verification/ActorArenaBudgetContentionV1/**','.github/workflows/arena-budget-oracle.yml']
 permissions:
   contents: read

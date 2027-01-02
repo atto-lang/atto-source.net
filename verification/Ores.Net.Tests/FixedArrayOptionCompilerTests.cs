@@ -145,9 +145,9 @@ internal static class FixedArrayOptionCompilerTests
             ("copy-and-get-agree", "fnc main():int{val Array<int> a=Array.of(7);return a.get_copy(0).unwrap_or(0)-a.get(0).unwrap_or(0)+42;}", 42),
             ("copy-inline", "fnc main():int{return Array.of(42).get_copy(0).unwrap_or(0);}", 42),
             ("copy-empty-local", "fnc main():int{val Array<int> a=Array.of();val Option<int> r=a.get_copy(0);if r.is_some(){return 0;}return 42;}", 42),
-            ("copy-loop-carried-option", "fnc main():int{val Array<int> a=Array.of(0,42);let Option<int> r=None;let int i=0;while i<2{r=a.get_copy(i);i=i+1;}return r.unwrap_or(0);}", 42),
-            ("copy-branch-join-option", "fnc main():int{val Array<int> a=Array.of(0,42);let Option<int> r=None;if true{r=a.get_copy(1);}else{r=a.get_copy(-1);}return r.unwrap_or(0);}", 42),
-            ("copy-branch-retains-none", "fnc main():int{val Array<int> a=Array.of(42);let Option<int> r=None;if false{r=a.get_copy(0);}return r.unwrap_or(42);}", 42),
+            ("copy-loop-carried-option", "fnc main():int{val Array<int> a=Array.of(0,42);let Option<int> r=None;let int i=0;while i<2{set r <- a.get_copy(i);set i <- i+1;}return r.unwrap_or(0);}", 42),
+            ("copy-branch-join-option", "fnc main():int{val Array<int> a=Array.of(0,42);let Option<int> r=None;if true{set r <- a.get_copy(1);}else{set r <- a.get_copy(-1);}return r.unwrap_or(0);}", 42),
+            ("copy-branch-retains-none", "fnc main():int{val Array<int> a=Array.of(42);let Option<int> r=None;if false{set r <- a.get_copy(0);}return r.unwrap_or(42);}", 42),
             ("copy-immutable-snapshot-alias", "fnc main():int{val Array<int> a=Array.of(42);val Array<int> b=a;val Option<int> r=b.get_copy(0);return r.unwrap_or(0);}", 42),
             ("copy-two-independent-reads", "fnc main():int{val Array<int> a=Array.of(21);return a.get_copy(0).unwrap_or(0)+a.get_copy(0).unwrap_or(0);}", 42),
             ("copy-computed-negative-miss", "fnc main():int{val Array<int> a=Array.of(42);let int i=0;return a.get_copy(i-1).unwrap_or(42);}", 42),
@@ -170,7 +170,7 @@ internal static class FixedArrayOptionCompilerTests
             ("option-absent", "fnc main():int{val Array<int> a=Array.of();val Option<int> r=a.get(0);return r.unwrap_or(42);}", 42),
             ("inline-array", "fnc main():int{return Array.of(42).get(0).unwrap_or(0);}", 42),
             ("branch-domination", "fnc main():int{val Array<int> a=Array.of(42);if true{return a.get(0).unwrap_or(0);}return 0;}", 42),
-            ("loop-domination", "fnc main():int{val Array<int> a=Array.of(21);let int i=0;while i<2{i=i+1;}return a.get(0).unwrap_or(0)+21;}", 42),
+            ("loop-domination", "fnc main():int{val Array<int> a=Array.of(21);let int i=0;while i<2{set i <- i+1;}return a.get(0).unwrap_or(0)+21;}", 42),
             ("two-reads", "fnc main():int{val Array<int> a=Array.of(21);return a.get(0).unwrap_or(0)+a.get(0).unwrap_or(0);}", 42)
         };
         foreach (var (name, text, expected) in positives) Check(text, expected, name);

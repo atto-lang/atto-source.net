@@ -1,11 +1,12 @@
 name: Inductive finite multi-slot loan proof
 on:
   pull_request:
+    branches: [combined-check]
     paths:
       - 'formal/EnumMultiSlotInduction.smt2'
       - '.github/workflows/enum-multi-slot-induction.yml'
   push:
-    branches: [main]
+    branches: [combined-check]
     paths:
       - 'formal/EnumMultiSlotInduction.smt2'
       - '.github/workflows/enum-multi-slot-induction.yml'

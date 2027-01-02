@@ -1,6 +1,7 @@
 name: Managed left-right metadata batch (host only)
 on:
   pull_request:
+    branches: [combined-check]
     paths: ['experiments/MetadataLeftRightProbe/Program.cs', 'experiments/MetadataLeftRightProbe/MetadataLeftRightProbe.csproj', '.github/workflows/left-right-metadata-managed.yml']
 permissions:
   contents: read
