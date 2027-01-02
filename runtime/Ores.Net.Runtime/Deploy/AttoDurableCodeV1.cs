@@ -173,13 +173,13 @@ internal static class AttoDurableBytesV1
                 bytes.WriteByte(flag ? (byte)1 : (byte)0);
                 break;
             case string text:
-                byte[] utf8;
-                try { utf8 = Utf8.GetBytes(text); }
-                catch (ArgumentException) { throw new InvalidOperationException($"field {fieldName} holds half of a character and cannot be saved"); }
                 bytes.WriteByte(3);
-                BinaryPrimitives.WriteInt32BigEndian(word, utf8.Length);
-                bytes.Write(word[..4]);
-                bytes.Write(utf8);
+                WriteText(bytes, fieldName, text);
+                break;
+            case double number:
+                bytes.WriteByte(8);
+                BinaryPrimitives.WriteInt64BigEndian(word, BitConverter.DoubleToInt64Bits(number));
+                bytes.Write(word);
                 break;
             case AttoDurableEnumV1 one:
                 var name = Utf8.GetBytes(one.Type.Cases[one.Case].Name);
@@ -193,6 +193,26 @@ internal static class AttoDurableBytesV1
             default: throw new InvalidOperationException($"field {fieldName} cannot be saved");
         }
         if (bytes.Length > MaxStateBytes) throw TooLarge();
+    }
+
+    /// <summary>The length in 4 bytes, then the text as UTF-8.</summary>
+    internal static void WriteText(MemoryStream bytes, string fieldName, string text)
+    {
+        byte[] utf8;
+        try { utf8 = Utf8.GetBytes(text); }
+        catch (ArgumentException) { throw new InvalidOperationException($"field {fieldName} holds half of a character and cannot be saved"); }
+        Span<byte> length = stackalloc byte[4];
+        BinaryPrimitives.WriteInt32BigEndian(length, utf8.Length);
+        bytes.Write(length);
+        bytes.Write(utf8);
+    }
+
+    internal static string ReadText(ref ReadOnlySpan<byte> rest)
+    {
+        var size = BinaryPrimitives.ReadInt32BigEndian(rest);
+        var text = Utf8.GetString(rest.Slice(4, size));
+        rest = rest[(4 + size)..];
+        return text;
     }
 
     internal static InvalidOperationException TooLarge() => new("the actor's state is larger than 1 MiB");
@@ -233,11 +253,7 @@ internal static class AttoDurableBytesV1
         switch (kind) {
             case 1: (size, value) = (8, BinaryPrimitives.ReadInt64BigEndian(rest)); break;
             case 2: (size, value) = (1, rest[0] != 0); break;
-            case 3:
-                size = BinaryPrimitives.ReadInt32BigEndian(rest);
-                rest = rest[4..];
-                value = Utf8.GetString(rest[..size]);
-                break;
+            case 3: (size, value) = (0, ReadText(ref rest)); break;
             case 4 when known is AttoDurableEnumTypeV1 cases:
                 var end = 2 + BinaryPrimitives.ReadUInt16BigEndian(rest);
                 var name = Utf8.GetString(rest[2..end]);
@@ -247,6 +263,7 @@ internal static class AttoDurableBytesV1
                 var parts = new object[cases.Cases[at].Parts.Length];
                 foreach (var i in cases.Cases[at].Saved) parts[i] = ReadValue(ref rest, field, cases.Cases[at].Parts[i].Type, cases.Cases[at].Parts[i].Enum);
                 return new AttoDurableEnumV1(cases, at, parts);
+            case 8: (size, value) = (8, BitConverter.Int64BitsToDouble(BinaryPrimitives.ReadInt64BigEndian(rest))); break;
             case 6 or 7 when known is AttoDurableArrayTypeV1 array && array.Inverted == (kind == 7): return array.Read(ref rest);
             case 4 or 6 or 7 when known is null: throw new InvalidOperationException($"field {field} of the saved state " + AttoDurableSavedV1.Undescribed);
             default: throw new InvalidOperationException($"field {field} of the saved state has a type that .NET actors do not support");

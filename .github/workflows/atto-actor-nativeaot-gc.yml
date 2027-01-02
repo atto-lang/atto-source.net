@@ -1,16 +1,6 @@
 name: .NET verified .atto actor NativeAOT GC witness
 on:
-  pull_request:
-    paths:
-      - '.gitattributes'
-      - 'examples/actor-message-counter.atto'
-      - 'compiler/Ores.Net.Compiler.Core/ActorIncrementSource*'
-      - 'compiler/Ores.Net.Compiler/Program.cs'
-      - 'runtime/Ores.Net.Runtime/**'
-      - 'verification/Ores.Net.Tests/GeneratedMessageCounterActor.g.cs'
-      - 'verification/Ores.Net.AttoActorGcProbe/**'
-      - 'tests/fixtures/actor-gc-forbidden-critical-read.atto'
-      - '.github/workflows/atto-actor-nativeaot-gc.yml'
+  workflow_call: # from other-systems-nightly.yml
   workflow_dispatch:
 permissions:
   contents: read

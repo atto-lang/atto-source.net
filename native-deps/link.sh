@@ -2,7 +2,11 @@
 set -eu
 [ "$#" -eq 3 ] || exit 64
 case "$3" in /*) ;; *) exit 64 ;; esac
-[ "$(uname -sm)" = "Linux x86_64" ] || exit 1
+case "$(uname -sm)" in
+    "Linux x86_64") rid=linux-x64 ;;
+    "Linux aarch64") rid=linux-arm64 ;;
+    *) exit 1 ;;
+esac
 export DOTNET_NOLOGO=1 DOTNET_CLI_TELEMETRY_OPTOUT=1
 export DOTNET_PROCESSOR_COUNT=${DOTNET_PROCESSOR_COUNT:-2}
 tmp=$(mktemp -d)
@@ -28,5 +32,5 @@ cat > "$tmp/Guest.csproj" <<'PROJECT'
   </ItemGroup>
 </Project>
 PROJECT
-dotnet publish "$tmp/Guest.csproj" -c Release -r linux-x64 -o "$tmp/out" >&2
+dotnet publish "$tmp/Guest.csproj" -c Release -r "$rid" -o "$tmp/out" >&2
 install -m 755 -- "$tmp/out/Guest" "$2"
