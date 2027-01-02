@@ -1,0 +1,129 @@
+// says: every form gave its value
+// What a try gives in each place where a value can stand.
+define class Low extends Error as
+  pub val int code;
+end
+define class High extends Error as
+  pub val int code;
+end
+define class Box as
+  let int x;
+  constructor(int x) { self.x = x; }
+  read(): int { return self.x; }
+  grow(mut self)(): int { set self.x <- self.x + 1; return self.x; }
+end
+fnc risky(int n): int {
+  if n == 2 do throw! new Low("low", 2); fi
+  if n == 3 do throw! new High("high", 30); fi
+  if n > 3 do throw! new Error("plain"); fi
+  return n * 10;
+}
+fnc first_that_fits(int n): int {
+  return try risky(n); catch (Low e) e.code; catch (High e) let int c = e.code; c + 1; catch (e) 4; end;
+}
+fnc gives_and_goes_on(int n): int {
+  let int v = try let int r = risky(n); return r + 1; catch (Error e) return 7; end;
+  return v + 1;
+}
+fnc nested(int n): int {
+  return try try risky(n) catch (Low e) risky(n + 1) end catch (High e) e.code catch () 9 end;
+}
+fnc boxed(int n): int {
+  val Box b = try let int r = risky(n); new Box(r) catch (e) new Box(5) end;
+  return b.read();
+}
+fnc returned(int n): Box {
+  val Box kept = new Box(n);
+  return try let int r = risky(n); kept catch (e) new Box(0) end;
+}
+fnc optional(int n): int {
+  val Option<int> o = try Some(risky(n)) catch (e) None end;
+  return match o over on Some(v) -> v, on None -> 6 end;
+}
+fnc in_loop(int n): int {
+  let int sum = 0;
+  let int i = 0;
+  while i < n do
+    set i <- i + 1;
+    set sum <- try let int r = risky(i); r + 1 catch (e) 1 end + sum;
+  done
+  return sum;
+}
+fnc argument(int n): int { return risky(try risky(n) catch (e) 11 end - 10); }
+fnc last_choice(int n): int {
+  return try
+    let int r = risky(n);
+    if r > 5 then r else 1 fi
+  catch (e)
+    match n over on 2 -> 20, on _ -> 30 end
+  end;
+}
+fnc statement(int n): int {
+  do try let int r = risky(n); return r; catch (Low e) return 7; end
+  return 8;
+}
+fnc older(int n): int {
+  try let int r = risky(n); return r; catch (e) return 7; end
+}
+fnc leaves_loop(int n): int {
+  let int i = 0;
+  while true do
+    set i <- i + 1;
+    do try
+      let int r = risky(i);
+      if i eq n do break; fi
+    catch (e)
+      break;
+    finally
+      set i <- i + 10;
+    end
+  done
+  return i;
+}
+fnc braces_inside(int n): int {
+  return try
+    let int v = 0;
+    try { set v <- risky(n); } catch (Low e) { set v <- 3; }
+    v
+  catch (e)
+    9
+  end;
+}
+fnc deferred(mut Box b): int {
+  return try defer b.grow(); b.read() catch (e) 0 end;
+}
+fnc same(int a, int b): bool {
+  if a == b do return true; fi
+  stdio.println("a wrong value");
+  return false;
+}
+pub fnc main(): int {
+  if not same(first_that_fits(1), 10) do return 1; fi
+  if not same(first_that_fits(2), 2) do return 2; fi
+  if not same(first_that_fits(3), 31) do return 3; fi
+  if not same(first_that_fits(4), 4) do return 4; fi
+  if not same(gives_and_goes_on(1), 12) do return 5; fi
+  if not same(gives_and_goes_on(2), 8) do return 6; fi
+  if not same(nested(2), 30) do return 7; fi
+  if not same(nested(5), 9) do return 8; fi
+  if not same(boxed(1), 10) do return 9; fi
+  if not same(boxed(2), 5) do return 10; fi
+  if not same(returned(1).read(), 1) do return 11; fi
+  if not same(optional(1), 10) do return 12; fi
+  if not same(optional(2), 6) do return 13; fi
+  if not same(in_loop(3), 13) do return 14; fi
+  if not same(argument(2), 10) do return 15; fi
+  if not same(last_choice(1), 10) do return 16; fi
+  if not same(last_choice(2), 20) do return 17; fi
+  if not same(statement(1), 10) do return 18; fi
+  if not same(statement(2), 7) do return 19; fi
+  if not same(older(3), 7) do return 20; fi
+  if not same(leaves_loop(1), 11) do return 21; fi
+  if not same(braces_inside(2), 3) do return 22; fi
+  if not same(braces_inside(3), 9) do return 23; fi
+  val mut Box b = new Box(1);
+  if not same(deferred(borrow! mut b), 1) do return 24; fi
+  if not same(b.read(), 2) do return 25; fi
+  stdio.println("every form gave its value");
+  return 42;
+}

@@ -162,17 +162,18 @@ public static partial class OresStructuredParser
         /// and <c>catch</c> take everything thrown. What no clause takes goes on unchanged.
         /// </summary>
         /// <returns>Whether every clause leaves the function.</returns>
-        private bool CatchClauses(int indentation, Dictionary<Binding, BindingLiveness> before)
+        private bool CatchClauses(int indentation, Dictionary<Binding, BindingLiveness> before, bool braced, TryValue? value)
         {
             bool all = false, returns = true;
             Dictionary<Binding, BindingLiveness>? joined = null;
             if (Current.Text is not ("catch" or "finally")) Expect("catch");
-            while (Take("catch"))
+            while (Current.Text == "catch" && (!braced || AtBracedHandler(index)))
             {
+                Expect("catch");
                 if (all) throw Error("CATCH", "an earlier catch takes everything");
                 NominalType? type = null;
                 string? name = null;
-                if (Take("("))
+                if (Take("(") && !Take(")"))
                 {
                     if (tokens[index + 1].Text != ")")
                     {
@@ -183,7 +184,6 @@ public static partial class OresStructuredParser
                     name = Name();
                     Expect(")");
                 }
-                Expect("{");
                 all = type is null;
                 if (type is not null || joined is not null) borrowObserver?.Unavailable("selected catch clauses require a typed exception graph");
                 // A failing expression may already have consumed an owner.
@@ -197,14 +197,13 @@ public static partial class OresStructuredParser
                     ? " or OverflowException or DivideByZeroException)" : $" {{ Error: {ErrorIdentifier(type)} }})"));
                 Line(indentation, "{");
                 scopes.Add(new Dictionary<string, Binding>(StringComparer.Ordinal));
-                if (name is not null && UsesInBlock(name))
+                if (name is not null && UsesInBlock(name, braced))
                 {
                     borrowObserver?.Unavailable("a caught error value requires a typed exception graph");
                     Binding error = Bind(name, type ?? ErrorValue, owner: true, mutable: false);
                     Line(indentation + 1, $"var {error.Code} = Ores.Net.Runtime.GuestResults.Caught({caught});");
                 }
-                bool leaves = Statements(indentation + 1, "}");
-                Expect("}");
+                bool leaves = TryBody(indentation + 1, braced, value);
                 LeaveScope();
                 Line(indentation, "}");
                 if (leaves) continue;
@@ -217,14 +216,11 @@ public static partial class OresStructuredParser
         }
 
         // Whether the block that starts here mentions `name`.
-        private bool UsesInBlock(string name)
+        private bool UsesInBlock(string name, bool braced)
         {
-            int open = 1;
-            for (int at = index; open != 0 && tokens[at].Text.Length != 0; at++)
-            {
+            int start = braced ? index + 1 : index, end = EndOfCode(start, statement: false);
+            for (int at = start; at < end; at++)
                 if (tokens[at].Text == name && tokens[at - 1].Text != ".") return true;
-                open += tokens[at].Text switch { "{" => 1, "}" => -1, _ => 0 };
-            }
             return false;
         }
     }

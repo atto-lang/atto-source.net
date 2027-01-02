@@ -548,8 +548,8 @@ public static partial class OresStructuredParser
             var ownedCaptures = new List<(Binding Original, Binding Child)>();
             int priorLoopFloor = loopBreakFloor;
             loopBreakFloor = loops.Count;
-            var priorCleanup = (inFinally, cleanupSuspends, statementEnd, inActorTask);
-            (inFinally, cleanupSuspends, statementEnd) = (false, true, -1);
+            var priorCleanup = (inFinally, cleanupSuspends, statementEnd, inActorTask, tryValue);
+            (inFinally, cleanupSuspends, statementEnd, tryValue) = (false, true, -1, null);
             inActorTask |= InMailActor;
             output = new StringBuilder();
             taskCaptureScope = scopes.Count;
@@ -582,7 +582,7 @@ public static partial class OresStructuredParser
                 LeaveScope(); borrowObserver?.LeaveChild(); method = priorMethod; output = priorOutput; taskCaptureScope = priorCapture;
                 parentTaskCaptureScope = priorParentCapture; taskOwnedCaptures = priorOwnedCaptures;
                 loopBreakFloor = priorLoopFloor;
-                (inFinally, cleanupSuspends, statementEnd, inActorTask) = priorCleanup;
+                (inFinally, cleanupSuspends, statementEnd, inActorTask, tryValue) = priorCleanup;
             }
             string discardArgument = discard ? ", discard: true" : "";
             // The handle of a task without a value carries an unused `true`.

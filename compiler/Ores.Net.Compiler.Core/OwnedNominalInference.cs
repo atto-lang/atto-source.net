@@ -203,9 +203,13 @@ public static partial class OresStructuredParser
         {
             if (AtLambda(tokens, from) || tokens[from].Text is "None" or "Ok" or "Err" or "[" or "fnc" || LeavesArgumentsOpen(from, to)) return false;
             for (int at = from; at < to; at++)
+            {
+                // `try readch ch` is one attempt and writes no statements.
+                if (tokens[at].Text == "try" && !ChannelWord(tokens[at + 1].Text)) return false;
                 // The fields of a variant are not a block: `Poll.Ready { value: 4 }`.
                 if (!(tokens[at].Text == "{" && at - 2 > from && tokens[at - 2].Text == ".") &&
                     tokens[at].Text is "await" or "{" or "|" or "spawn" or "select" or "match" or "trap" or "trap!" or "nb" or "->") return false;
+            }
             return true;
         }
 

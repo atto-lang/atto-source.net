@@ -809,11 +809,12 @@ public static partial class OresStructuredParser
                 result.Void ? AwaitStep(future.Code) : $"({AwaitStep($"{future.Code}.TakeAsync()")})", Writable: result.Owned && !result.Shared);
         }
 
-        private bool TryStatement(int indentation)
+        /// <summary>After <c>try</c>. With <paramref name="value"/> each body ends in that value.</summary>
+        private bool TryStatement(int indentation, TryValue? value = null)
         {
             int start = output.Length;
+            bool braced = Current.Text == "{";
             if (method!.Constructor) RequireCompleteConstructor();
-            Expect("{");
             Dictionary<Binding, BindingLiveness> before = LiveBindings();
             Line(indentation, "try");
             Line(indentation, "{");
@@ -825,24 +826,29 @@ public static partial class OresStructuredParser
             borrowObserver?.TryStart(scopes.Count - 1);
             bool successReturns;
             int outerTries = tryScopes.Count;
-            if (CatchesErrors(index)) tryScopes.Add((scopes.Count - 1, []));
-            try { successReturns = Statements(indentation + 1, "}"); }
+            if (CatchesErrors(braced ? index + 1 : index, braced)) tryScopes.Add((scopes.Count - 1, []));
+            try { successReturns = TryBody(indentation + 1, braced, value); }
             catch { exceptionalFlows.Remove(interrupted); throw; }
             finally { exceptionalFlows.Remove(before); tryScopes.RemoveRange(outerTries, tryScopes.Count - outerTries); }
-            Expect("}");
             LeaveScope();
             Dictionary<Binding, BindingLiveness> afterSuccess = LiveBindings();
             Line(indentation, "}");
             var reportHandler = borrowObserver?.TryCatch();
             bool caught = Current.Text == "catch";
             bool catchReturns;
-            try { catchReturns = CatchClauses(indentation, before); }
+            try { catchReturns = CatchClauses(indentation, before, braced, value); }
             finally { exceptionalFlows.Remove(interrupted); }
             if (catchReturns) Restore(afterSuccess);
             else if (!successReturns) Join(afterSuccess, LiveBindings());
             borrowObserver?.TryEnd(reportHandler);
             bool left = successReturns && (catchReturns || !caught);
-            return Take("finally") && FinallyBlock(indentation, start, caught, left, interrupted) || left;
+            if (Current.Text == "finally" && (!braced || AtBracedHandler(index)))
+            {
+                Expect("finally");
+                left |= FinallyBlock(indentation, start, caught, left, interrupted, braced);
+            }
+            if (!braced) Expect("end");
+            return left;
         }
     }
 }
