@@ -88,8 +88,8 @@ public static partial class OresStructuredParser
         /// <summary>The last expression of a body, or <c>return</c> with it, is the value.</summary>
         private void GiveTryValue(TryValue given, int indentation)
         {
-            Take("return");
-            if (given.Returned) returnedAt = index;
+            // `return p` gives up what the local owns, wherever the value goes.
+            if (Take("return") || given.Returned) returnedAt = index;
             Value value = Expression(expected: given.Type);
             Take(";");
             RequireRetainableValue(value);

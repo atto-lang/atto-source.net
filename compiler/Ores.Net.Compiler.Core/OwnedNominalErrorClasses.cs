@@ -56,7 +56,7 @@ public static partial class OresStructuredParser
                     parent = next.Parent;
                 }
                 if (declared.Parent != ErrorValue) ValidateType(declared.Parent);
-                var names = new HashSet<string>(StringComparer.Ordinal) { "name", "message", "code" };
+                var names = new HashSet<string>(StringComparer.Ordinal) { "name", "message" };
                 foreach ((_, Field field) in ErrorFields(declared))
                     if (!names.Add(field.Name)) throw Error("DUPLICATE", $"{declared.Name} already has a field {field.Name}");
             }

@@ -2638,6 +2638,8 @@ public static partial class OresStructuredParser
                     Value call = Expression();
                     Expect(";");
                     if (call.Type == DeliveryReportType) throw Error("UNUSED", "a DeliveryReport must be read");
+                    if (call.Type.Name == "TryWriteResult")
+                        throw Error("UNUSED", "E_UNUSED: an attempt gives what came of it; use it, as in 'do match try writech ch, v over'");
                     if (MustUse(call.Type) is { } unused) throw Unused(unused);
                     // An error that nobody looks at is a bug (atto-spec pipeline-effect-proof-v1,
                     // "Static must-handle policy"). The answer to a send or a reply may go unused.
