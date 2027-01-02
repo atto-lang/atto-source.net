@@ -971,9 +971,10 @@ public static partial class OresStructuredParser
             {
                 Restore(before);
                 scopes.Add(new Dictionary<string, Binding>(StringComparer.Ordinal));
+                int armAt = index;
                 string condition = MatchPattern(subject, local, coverage);
                 if (returned) returnedAt = index;
-                indexObserver?.Statement(index);
+                indexObserver?.Statement(index, shown: armAt);
                 int answer = index;
                 Value value = Expression(expected: result);
                 if (returned) indexObserver?.Answer(answer, index);
