@@ -32,6 +32,8 @@ public static partial class OresStructuredParser
         // What the type parameters of the declaration being read or compiled stand for.
         private IReadOnlyDictionary<string, NominalType>? typeArguments;
         private int instances;
+        // The written names of instances, for reports.
+        private readonly Dictionary<string, string> genericNames = new(StringComparer.Ordinal);
         private bool declarationsRead;
         // A method of a generic class is compiled when it is called, because it may
         // need more of a type than another method does, such as a copyable one.
@@ -317,6 +319,7 @@ public static partial class OresStructuredParser
             {
                 declaration = ReadMethod(null, template.Public, suspend: template.Suspend, named: PlainName(name) + suffix);
                 functions.Add(name + suffix, declaration);
+                genericNames[PlainName(name) + suffix] = PlainName(name);
                 ValidateSignature(declaration);
             });
             return declaration!;

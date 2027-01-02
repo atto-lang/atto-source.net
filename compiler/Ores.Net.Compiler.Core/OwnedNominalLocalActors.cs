@@ -92,6 +92,7 @@ public static partial class OresStructuredParser
                 var child = new Binding(name, binding.Type, owns: true, mutable: false, writable: binding.Writable, ordinal: nextBinding++);
                 scopes[^1].Add(name, child);
                 moved.Add((binding, child));
+                indexObserver?.Same(child, binding);
             }
             return moved;
         }
@@ -108,6 +109,7 @@ public static partial class OresStructuredParser
                 writable: true, ordinal: nextBinding++);
             scopes[taskCaptureScope].Add(binding.Name, captured);
             taskOwnedCaptures.Add((binding, captured));
+            indexObserver?.Same(captured, binding);
             return captured;
         }
         private int guardMoveDepth;
@@ -330,6 +332,7 @@ public static partial class OresStructuredParser
             string key = NominalName();
             if (!localActors.TryGetValue(key, out LocalActor? actor) || actor.Unit != currentScope.Unit.Identity && !actor.Public)
                 throw Error("ACTOR", "unknown or private local actor " + key);
+            if (indexObserver is not null) SpawnInIndex(actor);
             string args = Arguments(actor.Init?.Parameters ?? []);
             bool stage = actor.StageInput is not null;
             var options = ReadSpawnOptions(stage);
@@ -472,6 +475,7 @@ public static partial class OresStructuredParser
         // `request` and `ask`: a message and its answer.
         private Value ActorRequest(Value receiver, LocalActor actor, string member)
         {
+            if (indexObserver is not null) TargetInIndex(actor.Receive, "send");
             Expect("(");
             Value request = Expression();
             if (!actor.Contracts.TryGetValue(request.Type, out NominalType? reply))
@@ -497,6 +501,7 @@ public static partial class OresStructuredParser
         {
             if (inStateGuard) throw Error("STATE", "actor helper cannot enter a state guard");
             if (inActorTask && (helper.StateRead || helper.StateWrite)) throw Error("STATE", "a task cannot use the state of its actor");
+            if (indexObserver is not null) TargetInIndex(helper);
             string args = Arguments(helper.Parameters);
             LocalActor actor = localActors[method!.ActorKey!];
             string state = actor.State is null ? "" : "actorState, ";
@@ -516,8 +521,12 @@ public static partial class OresStructuredParser
 
         private bool ReadLocalMailMatch(int indentation)
         {
+            int matched = index - 1;
             if (Take("<")) { Expect("void"); Expect(">"); }
-            Binding mail = Lookup(Name()); Expect("."); Expect("value"); Expect("over");
+            indexObserver?.MatchStart(matched, index);
+            Binding mail = Lookup(Name()); Expect("."); Expect("value");
+            indexObserver?.MatchSubject(index);
+            Expect("over");
             LocalActor actor = localActors[method!.ActorKey!];
             if (mail.Type.Name != "ActorMail" || mail.Type.Argument?.Name != "Union")
                 throw Error("ACTOR", "nominal mailbox match requires a union ActorMail");
@@ -529,11 +538,15 @@ public static partial class OresStructuredParser
             while (Current.Text is "is" or "on")
             {
                 Restore(before);
+                int arm = index;
                 bool explicitPattern = Take("on");
                 Expect("is");
                 NominalType request = ReadType(); Expect("as");
                 if (explicitPattern) Expect("val");
-                string binder = Name(); Expect("->"); Expect("{");
+                string binder = Name();
+                indexObserver?.Arm(arm);
+                indexObserver?.ArmBody(index);
+                Expect("->"); Expect("{");
                 if (!actor.Contracts.TryGetValue(request, out NominalType? reply) || !variants.Add(request))
                     throw Error("ACTOR", "invalid or duplicate nominal request arm");
                 string condition = $"{mail.Code}.Is<{TypeCode(request)}>()";
@@ -554,6 +567,7 @@ public static partial class OresStructuredParser
                 }
             }
             narrowedReply = prior;
+            indexObserver?.MatchEnd(index);
             Expect("end"); Take(";");
             if (variants.Count != actor.Contracts.Count) throw Error("ACTOR", "mailbox match must cover every nominal request");
             Line(indentation, "else throw new InvalidOperationException(\"Unknown nominal actor request\");");
@@ -577,6 +591,8 @@ public static partial class OresStructuredParser
             }
             if (payload != UnknownType) ValidateType(payload, allowVoid: true);
             Expect("{");
+            int taskBody = index;
+            indexObserver?.EnterBlock(taskBody);
             startsTasks = true;
             Method priorMethod = method;
             int priorBody = taskBodyScope;
@@ -605,6 +621,7 @@ public static partial class OresStructuredParser
             {
                 moved = MoveIntoTask(Math.Max(priorBody, lambdas.Count == 0 ? 0 : lambdas[^1].Scope));
                 bool returns = Statements(0, "}");
+                indexObserver?.LeaveBlock(index);
                 Expect("}");
                 if (method.Result == UnknownType) InferResult(Void);
                 payload = method.Result;

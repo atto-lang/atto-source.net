@@ -198,8 +198,9 @@ public static class OresSourceModuleCompiler
             graph.Witnesses, graph.GraphSha256, graph.Warnings);
     }
 
+    /// <param name="observe">Gets the path, the identity and the SHA-256 of each source file that is read. One that cannot be read has only a path.</param>
     internal static ResolvedSourceGraph LoadGraph(string entrypoint, IReadOnlyList<string> sourceRoots,
-        bool ownedNominal)
+        bool ownedNominal, Action<string, string?, string?>? observe = null)
     {
         ArgumentNullException.ThrowIfNull(entrypoint);
         ArgumentNullException.ThrowIfNull(sourceRoots);
@@ -252,6 +253,7 @@ public static class OresSourceModuleCompiler
             byte[] bytes = Pinned(path)
                 ? ReadBundledCore(path)
                 : IsBundled(path) ? SharedLibraryUnits.Read(path["@atto.".Length..^".atto".Length]) : ReadBounded(path);
+            if (!IsBundled(path) && !Pinned(path)) observe?.Invoke(path, Identity(path), Convert.ToHexStringLower(SHA256.HashData(bytes)));
             totalBytes = checked(totalBytes + bytes.Length);
             if (totalBytes > MaxGraphBytes) throw new FormatException("Source graph exceeds 8 MiB");
             string source;
@@ -402,7 +404,10 @@ public static class OresSourceModuleCompiler
             packageGraph?.AdmitSource(path);
             string extension = Path.GetExtension(path);
             if ((extension != ".atto" && extension != ".ores") || !File.Exists(path))
+            {
+                if (extension == ".atto" && RootIndex(path) >= 0) observe?.Invoke(path, null, null);
                 throw new FormatException("Source import is missing or not .atto/.ores");
+            }
             int owner = RootIndex(path);
             if (owner < 0) throw new FormatException("Source import escapes explicit source roots");
             string cursor = roots[owner];

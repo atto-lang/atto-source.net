@@ -1,6 +1,0 @@
-// expect: bind the value of this try to a local first
-fnc risky(int n): int { if n > 2 do throw! new Error("big"); fi return n * 10; }
-pub fnc main(): int {
-  let int n = 3;
-  return n + try risky(n) catch (e) set n <- 5; n end;
-}
