@@ -665,7 +665,7 @@ public sealed class SourceHttpEnvironment
         ? TaskCancellation.Value : CurrentProcess()._rootCancellation.Token;
 
     private ActorRuntime.ActorWorkersSupervisor? SelectWorkers(bool supervised, int mailboxCapacity, bool stage,
-        SourceMailActorRef? parent = null)
+        SourceMailActorRef? parent = null, bool general = false)
     {
         // A general actor may spawn from its own running turn. Its child
         // inherits the parent's supervisor and never gains a wider one.
@@ -674,7 +674,7 @@ public sealed class SourceHttpEnvironment
         if (Volatile.Read(ref _stopping) != 0) throw new OperationCanceledException("Source root stopped");
         if (_requireExplicitSupervisor && !supervised && parent?.Workers is null)
             throw GuestResults.Throw(new GuestError("SpawnError", "E_SUPERVISOR_REQUIRED: explicit workers selection required"));
-        if (mailboxCapacity < 0 || mailboxCapacity > (stage ? 1 : 64))
+        if (mailboxCapacity < 0 || mailboxCapacity > (stage ? 1 : general ? 1024 : 64))
             throw GuestResults.Throw(new GuestError("SpawnError", "E_SPAWN_POLICY: invalid mailbox narrowing"));
         return supervised ? _workers : parent?.Workers;
     }
@@ -766,7 +766,7 @@ public sealed class SourceHttpEnvironment
             throw new InvalidOperationException($"E_PERSISTENCE_IO: actor {name} is durable; start it with AttoDurableKeyedActorsV1, which stores it");
         SourceHttpEnvironment environment = CurrentProcess();
         SourceMailActorRef? parent = SourceMailActorRef.Current;
-        ActorRuntime.ActorWorkersSupervisor? workers = environment.SelectWorkers(supervised, mailboxCapacity, stage: false, parent);
+        ActorRuntime.ActorWorkersSupervisor? workers = environment.SelectWorkers(supervised, mailboxCapacity, stage: false, parent, general: true);
         lock (environment._mailActors)
         {
             if (Volatile.Read(ref environment._stopping) != 0) throw new OperationCanceledException("Source root stopped");

@@ -11,7 +11,7 @@ namespace Ores.Net.Compiler;
 /// vendor/atto-stdlib/lock.json names them and gives their digests, so a new shared
 /// file needs no change here.
 /// </summary>
-internal static class SharedLibraryUnits
+internal static partial class SharedLibraryUnits
 {
     private const string LockResource = "Atto.Library.Lock";
     private const string FilePrefix = "Atto.Library/";
@@ -27,6 +27,8 @@ internal static class SharedLibraryUnits
         ["std/html_text_width_v1"] = "core/html_text_width_v1",
         ["std/stream_watermarks"] = "core/stream_watermarks",
         ["std/sync"] = "core/policy/sync",
+        // Java, Graal and the specification call it std.task.
+        ["std/task"] = "alloc/task",
     }.ToFrozenDictionary(StringComparer.Ordinal);
 
     // Files that bind this compiler's runtime. In programs they hide shared files of
@@ -43,10 +45,6 @@ internal static class SharedLibraryUnits
             ["std/db/sqlite"] = ("library/std/db/sqlite.atto", "9dd8934d6b0366e7d49eec36d5677da7d998c602abe3c0ef6502c581b2b474ba"),
         }.ToFrozenDictionary(StringComparer.Ordinal);
 
-    // It reads the process environment through a runtime operation that this compiler
-    // does not have, and a program must not get that access by accident.
-    private const string Unbound = "std/env";
-
     private static readonly Lazy<FrozenDictionary<string, (string File, string Sha256)>> Locked = new(ReadLock);
 
     /// <summary>
@@ -57,8 +55,23 @@ internal static class SharedLibraryUnits
         if (Native.ContainsKey(name))
             return fromLibrary && Locked.Value.ContainsKey(name) ? Hidden + name["std/".Length..] : name;
         name = Aliases.GetValueOrDefault(name, name);
-        return name != Unbound && Locked.Value.ContainsKey(name) ? name : null;
+        return Locked.Value.ContainsKey(name) ? name : null;
     }
+
+    /// <summary>
+    /// The module that `import x from std.x;` stands for. Most library files have one module
+    /// of their own name or none. std.task calls its module task_api, and a few others differ too.
+    /// </summary>
+    internal static string ModuleName(string unit, string selected)
+    {
+        string[] modules = [.. ModuleHeader().Matches(System.Text.Encoding.UTF8.GetString(Read(unit)))
+            .Select(header => header.Groups[1].Value)];
+        return modules.Length == 0 || modules.Contains(selected) ? selected : modules[0];
+    }
+
+    [System.Text.RegularExpressions.GeneratedRegex(@"^\s*(?:pub\s+)?define\s+(?:pub\s+)?module\s+([A-Za-z0-9_.]+)",
+        System.Text.RegularExpressions.RegexOptions.Multiline)]
+    private static partial System.Text.RegularExpressions.Regex ModuleHeader();
 
     /// <summary>The checked bytes of a file that <see cref="Find"/> returned.</summary>
     internal static byte[] Read(string name)

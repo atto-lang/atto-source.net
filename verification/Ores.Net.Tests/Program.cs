@@ -115,6 +115,7 @@ if (args is ["--owned-nominal-arrows"])
 if (args is ["--owned-nominal-received-mail"])
 {
     OwnedNominalReceivedMailTests.Run();
+    OwnedNominalUnusedResultTests.Run();
     Console.WriteLine("NET_OWNED_NOMINAL_RECEIVED_MAIL_PASS");
     return;
 }
@@ -1920,6 +1921,7 @@ SuiteLedger.Run("OwnedNominalErrorClassTests.Run", () => OwnedNominalErrorClassT
 SuiteLedger.Run("OwnedNominalArrowTests.Run", () => OwnedNominalArrowTests.Run());
 SuiteLedger.Run("OwnedNominalCallSiteOwnershipTests.Run", () => OwnedNominalCallSiteOwnershipTests.Run());
 SuiteLedger.Run("OwnedNominalReceivedMailTests.Run", () => OwnedNominalReceivedMailTests.Run());
+SuiteLedger.Run("OwnedNominalUnusedResultTests.Run", () => OwnedNominalUnusedResultTests.Run());
 SuiteLedger.Run("OwnedNominalNamespaceImportTests.Run", () => OwnedNominalNamespaceImportTests.Run());
 SuiteLedger.Run("SharedLibraryImportTests.Run", () => SharedLibraryImportTests.Run());
 SuiteLedger.Run("OwnedNominalLifetimeTests.Run", () => OwnedNominalLifetimeTests.Run());

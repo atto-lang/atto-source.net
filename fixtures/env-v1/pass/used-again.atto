@@ -1,0 +1,13 @@
+// A number or a text is copied, so unwrap leaves the Option or Result as it was.
+fnc both(Option<int> a, Result<String, int> b): int { return a.unwrap() + a.unwrap() + b.unwrap_err(); }
+pub fnc main(): int {
+  val Option<String> name = Some("blue");
+  if name.unwrap() == "red" || name.unwrap() != "blue" do return 1; fi
+  val Result<String, int> failed = Err(2);
+  if failed.unwrap_err() != 2 do return 2; fi
+  val Option<int> n = Some(20);
+  let mut total = 0;
+  for (let mut i = 0; i < 3; i += 1) { total += n.unwrap(); }
+  if total != 60 do return 3; fi
+  return both(n, failed);
+}
