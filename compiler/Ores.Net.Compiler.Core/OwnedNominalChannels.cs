@@ -38,6 +38,7 @@ public static partial class OresStructuredParser
         // `nb readch ch` and `nb writech ch, value`.
         private Value ReadPendingChannelOperation()
         {
+            if (Current.Text is "do" or "try" or "nb" or "nb!") throw TwoChannelWords();
             bool write = Take("writech");
             if (!write) Expect("readch");
             borrowObserver?.Unavailable("pending channel operation requires its typed receipt");
