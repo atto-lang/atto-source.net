@@ -1,8 +1,8 @@
 {
   "version": 1,
   "upstream": {
-    "commit": "3c716b366eaa0ed6be6ce5711299d02636eb1f17",
-    "tree": "a2bb9e5c077d255c1799520f995c0bb6a4197d5e"
+    "commit": "126e079ff634f2f312c1483abc54b64e29d5da60",
+    "tree": "8a6d8c7a1ec1ef27f8a647668a2a1e937ef8ff9f"
   },
   "units": [
     {
@@ -482,8 +482,8 @@
     {
       "source": "stdlib/core/distributed/delivery.atto",
       "output": "stdlib/core/distributed/delivery.atto",
-      "source_sha256": "55ea068691fb017a0323bd35f507d3fec72f6f1e510a76ceee472f260ec1eaaf",
-      "output_sha256": "55ea068691fb017a0323bd35f507d3fec72f6f1e510a76ceee472f260ec1eaaf"
+      "source_sha256": "e6f91dc618c898bc7e96e420b698b7506bb559702be75269fb0c8336bae6c4ec",
+      "output_sha256": "e6f91dc618c898bc7e96e420b698b7506bb559702be75269fb0c8336bae6c4ec"
     },
     {
       "source": "stdlib/core/error.atto",
@@ -661,8 +661,8 @@
       "output": "stdlib/telemetry.atto",
       "source_sha256": "0f4289e0663e2af289e03a42dead61284d7c8c38e658f9701da9443c6ec33d69",
       "extension": "vendor/atto-stdlib/extensions/core/policy/telemetry.atto.inc",
-      "extension_sha256": "67270af7b4edafc739405339967c5010c5745e9b7c6c388b30afbc0bfaa0f4e2",
-      "output_sha256": "958bbccf0b945b25df3ce9537dc697bee8950641327691efaa7940d0d9207273"
+      "extension_sha256": "692d176e6135349e9c90e1d9246eec0ea107fa3bea20eefae79988d905638c5b",
+      "output_sha256": "06d086a1ca245f795f63b42ba2f5b2853b3ae59838e26baf67fbbff10a210652"
     },
     {
       "source": "stdlib/core/process_policy.atto",
