@@ -49,8 +49,32 @@ internal static class OwnedNominalCallSiteOwnershipTests
         throw new Exception($"Expected {code} rejection\n{source}");
     }
 
+    private static void CheckUseLocations()
+    {
+        // The token that started the failing operation can be far behind the
+        // parser cursor. Exercise CRLF and a supplementary character too.
+        static void At(string source, string marker, string native, string portable)
+        {
+            int offset = source.LastIndexOf(marker, StringComparison.Ordinal);
+            if (offset < 0) throw new Exception("Missing test marker " + marker);
+            int line = 1 + source[..offset].Count(c => c == '\n');
+            int column = offset - source.LastIndexOf('\n', offset);
+            Reject(source, native, portable + ":");
+            Reject(source, native, $"at offset {offset} ({line}:{column})");
+        }
+        At(Guest("val b = wrap(take! a);\r\nreturn /*😀*/a.x;"), "a.x", "MOVED", "E_MOVED");
+        At(Guest("const view = borrow! a;\r\nbump(/*😀*/take! a); return view.x;"), "take! a", "BORROW", "E_BORROW");
+        At(Items + "fnc f(rebind Item item): void { set item.x <- 0; return; }\r\n" +
+            "pub fnc main(): int { return 0; }", "item.x", "OWNERSHIP", "E_MUTABILITY");
+        At(Items + "fnc f(mut Item item): void { set item <- new Item(3); return; }\r\n" +
+            "pub fnc main(): int { return 0; }", "item <-", "OWNERSHIP", "E_IMMUTABLE_REBIND");
+    }
+
     internal static void Run()
     {
+        CheckUseLocations();
+        Reject("// take! is in a comment\r\nfnc f(/*😀*/take! int i): int { return i; }\n" +
+            "pub fnc main(): int { return 0; }", "SIGNATURE", "(2:13)");
         KeepingNeedsATransfer();
         BorrowingAcceptsBoth();
         MarkersGrantNothingElse();
