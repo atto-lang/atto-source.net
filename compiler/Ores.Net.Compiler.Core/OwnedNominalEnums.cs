@@ -483,7 +483,7 @@ public static partial class OresStructuredParser
                 }
                 Line(0, "}");
             }
-            if (enumCellsEmitted || enums.Values.All(declared => declared.Owns || declared.Plain) && !SavesActorFrames) return;
+            if (enumCellsEmitted || enums.Values.All(declared => declared.Owns || declared.Plain) && !SavesActorFrames && !storesOptions) return;
             enumCellsEmitted = true;
             // Four characters for a number; its length and the text for a String.
             output.AppendLine("""
@@ -524,6 +524,17 @@ public static partial class OresStructuredParser
                         string value = cells[..length].ToString();
                         cells = cells[length..];
                         return value;
+                    }
+                    internal static string Encode<T>(T value, Action<StringBuilder, T> write)
+                    {
+                        var cells = new StringBuilder();
+                        write(cells, value);
+                        return cells.ToString();
+                    }
+                    internal static T Decode<T>(string text, GuestCellReader<T> read)
+                    {
+                        ReadOnlySpan<char> cells = text;
+                        return read(ref cells);
                     }
                 }
                 """);

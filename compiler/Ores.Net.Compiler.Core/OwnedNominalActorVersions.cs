@@ -28,7 +28,13 @@ public static partial class OresStructuredParser
         private FormatException MigrationError(string code, string message) =>
             new($"{code}: {message} ({currentScope.Unit.Identity}, offset {Current.Offset})");
 
-        private bool MailStateType(NominalType type) => type.Scalar || type.Enum || type.Targets || IsMailActorReference(type);
+        private bool MailStateType(NominalType type) => type.Scalar || type.Enum || type.Targets || IsMailActorReference(type) || StateOption(type);
+
+        // An Option of a value without an owner. The state keeps it as text, so
+        // every read makes an Option of its own.
+        private bool StateOption(NominalType type) => type.Option && type.Argument is { } inner &&
+            (inner.Scalar || inner.Enum || IsMailActorReference(inner) || StateOption(inner));
+        private bool storesOptions;
 
         // An array of values that a program of another version can read.
         private bool StateArrayType(NominalType type) => type.Inverted || type.Array && type.Argument is { } element &&
@@ -46,6 +52,7 @@ public static partial class OresStructuredParser
             {
                 NominalType type = ReadType();
                 if (!MailStateType(type)) throw Error("STATE", title + ": this type cannot be actor state");
+                storesOptions |= type.Option;
                 string field = Name();
                 if (header.Any(known => known.Name == field)) throw Error("DUPLICATE", $"{title}: duplicate field '{field}'");
                 header.Add(new Field(field, type, true, false, false, null));
@@ -113,15 +120,18 @@ public static partial class OresStructuredParser
                 Field field = source.Fields[at];
                 string number = $"(long)values[{at}]!", text = $"(string)values[{at}]!";
                 string read = field.Type == Int ? number : field.Type == Double ? DoubleOfBits(number) : field.Type == Bool ? number + " != 0" : field.Type == Text ? text :
-                    field.Type.Targets ? text : field.Type.ActorReference ? $"SourceMailActorRef.OfId({number})" :
+                    field.Type.Option ? DecodeOption(field.Type, text) : field.Type.Targets ? text : field.Type.ActorReference ? $"SourceMailActorRef.OfId({number})" :
                     EnumOf(field.Type).Plain ? $"new({number})" : $"{TypeCode(field.Type)}.Decode({text})";
                 Line(1, $"internal {(field.Type.Targets ? "string" : TypeCode(field.Type))} {FieldIdentifier(field.Name)} => {read};");
             }
             Line(0, "}");
         }
 
+        private string DecodeOption(NominalType type, string text) => $"GuestCells.Decode<{TypeCode(type)}>({text}, {CellReader(type)})";
+        private string EncodeOption(NominalType type, string code) => $"GuestCells.Encode<{TypeCode(type)}>({code}, {CellWriter(type)})";
+
         private string StoredCode(NominalType type, string code) => type == Int || type == Text ? code : type == Double ? DoubleBits(code) : type == Bool ? $"({code} ? 1L : 0L)" :
-            type.ActorReference ? code + ".Id" : EnumOf(type).Plain ? code + ".Tag" : code + ".Encode()";
+            type.Option ? EncodeOption(type, code) : type.ActorReference ? code + ".Id" : EnumOf(type).Plain ? code + ".Tag" : code + ".Encode()";
 
         // A start hook or a method it calls may replace a field's literal. An
         // upgrade runs neither, so such a literal is not what the field starts from.

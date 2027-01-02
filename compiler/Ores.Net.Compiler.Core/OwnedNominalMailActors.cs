@@ -262,7 +262,7 @@ public static partial class OresStructuredParser
             if (!array && (type.Array || type.Inverted))
                 throw Error("STATE", "an array in actor state holds int, double, bool, String or a plain enum, or is an InvertedArray of such fields");
             if (!array && !MailStateType(type))
-                throw Error("STATE", "actor state supports int, double, bool, String, enum, ActorRef, ActorTargets, Array and InvertedArray fields in this version");
+                throw Error("STATE", "actor state supports int, double, bool, String, enum, ActorRef, an Option of these, ActorTargets, Array and InvertedArray fields in this version");
             if (type.Targets && mutable) throw Error("STATE", "an ActorTargets field is val");
             string field = Name();
             string initial;
@@ -275,6 +275,7 @@ public static partial class OresStructuredParser
             Expect(";");
             if (state.Fields.Any(existing => existing.Name == field)) throw Error("DUPLICATE", "state field " + field);
             state.Fields.Add(new Field(field, type, true, mutable, array && mutable, initial));
+            storesOptions |= type.Option;
             if (type.Inverted) stateStores.Add(type.Argument!.Name);
             else stateArrays |= array;
         }
@@ -613,6 +614,11 @@ public static partial class OresStructuredParser
                     Line(1, $"internal {TypeCode(fieldType)} {FieldIdentifier(state.Fields[at].Name)} {{ get => ({TypeCode(fieldType)})ReadArray({at}); set => WriteArray({at}, value); }}");
                     continue;
                 }
+                if (fieldType.Option)
+                {
+                    Line(1, $"internal {TypeCode(fieldType)} {FieldIdentifier(state.Fields[at].Name)} {{ get => {DecodeOption(fieldType, $"ReadText({at})")}; set => WriteText({at}, {EncodeOption(fieldType, "value")}); }}");
+                    continue;
+                }
                 if (fieldType == Double)
                 {
                     Line(1, $"internal double {FieldIdentifier(state.Fields[at].Name)} {{ get => {DoubleOfBits($"ReadInt({at})")}; set => WriteInt({at}, {DoubleBits("value")}); }}");
@@ -625,7 +631,7 @@ public static partial class OresStructuredParser
             Line(0, "}");
         }
 
-        private bool StoredAsText(NominalType type) => type == Text || type.Targets || type.Enum && !EnumOf(type).Plain;
+        private bool StoredAsText(NominalType type) => type == Text || type.Targets || type.Option || type.Enum && !EnumOf(type).Plain;
 
         private static string FactoryIdentifier(string key) => "Factory_" + key;
         private static string ReserveIdentifier(string key) => "Reserve_" + key;
