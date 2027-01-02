@@ -13,7 +13,9 @@ namespace Ores.Net.Compiler;
 /// A digest covers every generated member and type that the code can reach. Each
 /// reference is the number of its target in the order the walk meets it, so names
 /// and numbers that only depend on the rest of the program do not count. A reference
-/// to another actor type is that type's name: its code has a digest of its own. What
+/// to another actor type is that type's name: its code has a digest of its own. The
+/// fields of an enum's cases and the methods of a class count if the code names
+/// them, so a new case does not change who only sends an old one. What
 /// the walk cannot name belongs to every digest, because a wrong "unchanged" would
 /// leave old code running, and a wrong "changed" only deploys something twice.
 /// </summary>
@@ -40,6 +42,8 @@ internal sealed class ActorCodeDigests
     private sealed record Piece(string Owner, string Name, Token[] Tokens);
 
     private readonly Dictionary<(string Owner, string Name), List<Piece>> pieces = [];
+    // Of enums and classes: what counts only when its name is used.
+    private readonly Dictionary<string, SortedDictionary<string, List<Piece>>> onUse = new(StringComparer.Ordinal);
     private readonly HashSet<string> owners = new(StringComparer.Ordinal);
     private readonly HashSet<string> extensions = new(StringComparer.Ordinal);
     private readonly List<Piece> everywhere = [];
@@ -86,6 +90,9 @@ internal sealed class ActorCodeDigests
         var open = new Queue<List<Piece>>();
         var marks = new SortedSet<int>();
         var starts = new SortedSet<string>(StringComparer.Ordinal);
+        var used = new HashSet<string>(StringComparer.Ordinal);
+        var types = new List<string>();
+        var members = new HashSet<(string, string)>();
         void Refer(string owner, string name)
         {
             if (owner == Program && actorMembers.TryGetValue(name, out var known) && (known.Start || known.Actor != self))
@@ -98,60 +105,78 @@ internal sealed class ActorCodeDigests
             {
                 numbers.Add((owner, name), number = numbers.Count);
                 open.Enqueue(pieces[(owner, name)]);
+                if (owner.Length == 0 && onUse.ContainsKey(name)) types.Add(name);
             }
             Add('r', number.ToString(CultureInfo.InvariantCulture));
         }
         Add('f', Format);
         open.Enqueue(everywhere);
         foreach (string root in roots) if (pieces.ContainsKey((Program, root))) Refer(Program, root);
-        while (open.TryDequeue(out List<Piece>? next))
-            foreach (Piece piece in next)
-            {
-                Add('p', "");
-                Token[] tokens = piece.Tokens;
-                for (int at = 0; at < tokens.Length; at++)
-                {
-                    Token token = tokens[at];
-                    switch (token.Kind)
-                    {
-                        case Kind.Mark:
-                            marks.Add(int.Parse(token.Text, CultureInfo.InvariantCulture));
-                            break;
-                        case Kind.Interpolated:
-                            Add('t', token.Text);
-                            // Its holes are code. Every name in it counts, also one that is only text.
-                            foreach (Token inner in Read(token.Text[(token.Text.IndexOf('"') + 1)..], words: true)) Name([inner], 0);
-                            break;
-                        case Kind.Word when Name(tokens, at): break;
-                        default: Add(token.Kind == Kind.Text ? 't' : 's', token.Text); break;
-                    }
-                }
+        do
+            while (open.TryDequeue(out List<Piece>? next)) foreach (Piece piece in next) Read(piece);
+        while (UseMembers());
+        return new(Convert.ToHexStringLower(hash.GetHashAndReset()), marks, starts);
 
-                bool Name(Token[] all, int at)
-                {
-                    string word = all[at].Text;
-                    if (at > 0 && all[at - 1].Is('.'))
+        // A call through an interface names the method and not the class, so a name counts for every type.
+        bool UseMembers()
+        {
+            for (int type = 0; type < types.Count; type++)
+                foreach (var (name, member) in onUse[types[type]])
+                    if (used.Contains(name) && members.Add((types[type], name)))
                     {
-                        if (at > 1 && all[at - 2] is { Kind: Kind.Word } before && owners.Contains(before.Text) && pieces.ContainsKey((before.Text, word)))
-                        {
-                            Refer(before.Text, word);
-                            return true;
-                        }
-                        if (!extensions.Contains(word)) return false;
-                        foreach (string owner in owners.Order(StringComparer.Ordinal))
-                            if (pieces.ContainsKey((owner, word))) Refer(owner, word);
-                        return true;
+                        Add('m', type.ToString(CultureInfo.InvariantCulture));
+                        open.Enqueue(member);
                     }
-                    if (piece.Owner.Length != 0 && pieces.ContainsKey((piece.Owner, word))) { Refer(piece.Owner, word); return true; }
-                    if (pieces.ContainsKey(("", word))) { Refer("", word); return true; }
-                    if (!owners.Contains(word)) return false;
-                    if (at + 2 < all.Length && all[at + 1].Is('.') && all[at + 2].Kind == Kind.Word && pieces.ContainsKey((word, all[at + 2].Text))) return true;
-                    foreach (string member in pieces.Keys.Where(key => key.Owner == word).Select(key => key.Name).Order(StringComparer.Ordinal).ToArray())
-                        Refer(word, member);
-                    return true;
+            return open.Count != 0;
+        }
+
+        void Read(Piece piece)
+        {
+            Add('p', "");
+            Token[] tokens = piece.Tokens;
+            for (int at = 0; at < tokens.Length; at++)
+            {
+                Token token = tokens[at];
+                switch (token.Kind)
+                {
+                    case Kind.Mark:
+                        marks.Add(int.Parse(token.Text, CultureInfo.InvariantCulture));
+                        break;
+                    case Kind.Interpolated:
+                        Add('t', token.Text);
+                        // Its holes are code. Every name in it counts, also one that is only text.
+                        foreach (Token inner in ActorCodeDigests.Read(token.Text[(token.Text.IndexOf('"') + 1)..], words: true)) Name([inner], 0);
+                        break;
+                    case Kind.Word when Name(tokens, at): break;
+                    default: Add(token.Kind == Kind.Text ? 't' : 's', token.Text); break;
                 }
             }
-        return new(Convert.ToHexStringLower(hash.GetHashAndReset()), marks, starts);
+
+            bool Name(Token[] all, int at)
+            {
+                string word = all[at].Text;
+                used.Add(word);
+                if (at > 0 && all[at - 1].Is('.'))
+                {
+                    if (at > 1 && all[at - 2] is { Kind: Kind.Word } before && owners.Contains(before.Text) && pieces.ContainsKey((before.Text, word)))
+                    {
+                        Refer(before.Text, word);
+                        return true;
+                    }
+                    if (!extensions.Contains(word)) return false;
+                    foreach (string owner in owners.Order(StringComparer.Ordinal))
+                        if (pieces.ContainsKey((owner, word))) Refer(owner, word);
+                    return true;
+                }
+                if (piece.Owner.Length != 0 && pieces.ContainsKey((piece.Owner, word))) { Refer(piece.Owner, word); return true; }
+                if (pieces.ContainsKey(("", word))) { Refer("", word); return true; }
+                if (!owners.Contains(word)) return false;
+                if (at + 2 < all.Length && all[at + 1].Is('.') && all[at + 2].Kind == Kind.Word && pieces.ContainsKey((word, all[at + 2].Text))) return true;
+                foreach (string member in pieces.Keys.Where(key => key.Owner == word).Select(key => key.Name).Order(StringComparer.Ordinal).ToArray())
+                    Refer(word, member);
+                return true;
+            }
+        }
     }
 
     // ---- The generated C#: types at the top, and the members of static classes. ----
@@ -167,7 +192,9 @@ internal sealed class ActorCodeDigests
             string? name = kind < 0 ? MemberName(tokens, at, end) : tokens[kind + 1].Text;
             bool split = kind >= 0 && tokens[kind].Text == "class" && brace >= 0 &&
                 (name == Program || tokens.AsSpan(at, kind - at).Contains(new Token(Kind.Word, "static")));
-            if (!split) Put("", name, tokens[at..end]);
+            if (name is not null && brace >= 0 && (name.StartsWith("Enum_", StringComparison.Ordinal) || name.StartsWith("Class_", StringComparison.Ordinal)))
+                Put("", name, Always(name, tokens, at, brace, end));
+            else if (!split) Put("", name, tokens[at..end]);
             else
             {
                 owners.Add(name!);
@@ -180,6 +207,31 @@ internal sealed class ActorCodeDigests
             }
             at = end;
         }
+    }
+
+    // How an enum is written down follows from its definition, which counts where it
+    // is a message or state. Only generated code calls `Call_` methods.
+    private static readonly string[] Written = ["Definition", "Write", "Read", "Encode", "Decode", "FromTag"];
+
+    private Token[] Always(string type, Token[] tokens, int at, int brace, int end)
+    {
+        var always = new List<Token>(tokens[at..(brace + 1)]);
+        if (!onUse.TryGetValue(type, out var known)) onUse.Add(type, known = new(StringComparer.Ordinal));
+        for (int member = brace + 1; member < end - 1;)
+        {
+            int last = End(tokens, member, end - 1);
+            Token[] text = tokens[member..last];
+            string? name = MemberName(tokens, member, last);
+            bool isEnum = type.StartsWith("Enum_", StringComparison.Ordinal);
+            if (name is not null && (isEnum ? name[0] == 'F' && name.Length > 1 && char.IsDigit(name[1]) : name.StartsWith("Call_", StringComparison.Ordinal)))
+            {
+                if (!known.TryGetValue(name, out List<Piece>? same)) known.Add(name, same = []);
+                same.Add(new Piece("", name, text));
+            }
+            else if (!isEnum || !Written.Contains(name)) always.AddRange(text);
+            member = last;
+        }
+        return [.. always];
     }
 
     private void Put(string owner, string? name, Token[] tokens)

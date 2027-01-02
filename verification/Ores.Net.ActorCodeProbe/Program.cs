@@ -127,7 +127,9 @@ try
     Case("a new type at the end", "Extra", ("pub susp", Extra + "pub susp"));
     Case("a new type at the start", "Extra", ("define actor Stock", Extra + "define actor Stock"));
     Case("serial", "Stock", ("define actor Stock", "define serial actor Stock"));
-    Case("a case of an enum", "Slow main", ("define enum Step { Add { by: int }, Show }", "define enum Step { Add { by: int }, Show, More }"), ("on Show ->", "on More -> { }\n      on Show ->"));
+    Case("a case of an enum", "Slow", ("define enum Step { Add { by: int }, Show }", "define enum Step { Add { by: int }, Show, More }"), ("on Show ->", "on More -> { }\n      on Show ->"));
+    Case("a field of a case that main sends", "Slow main", ("Add { by: int }, Show", "Add { by: int, more: int }, Show"), ("Step.Add { by: 1 }", "Step.Add { by: 1, more: 2 }"), ("on Add { by }", "on Add { by, more }"));
+    Case("another order of cases", "Slow main", ("Add { by: int }, Show", "Show, Add { by: int }"));
     Case("the message type", "Log Slow main", ("receive(ActorMail<int> mail): void { stdio.println(\"log \" + to_string(mail.value)); }", "receive(ActorMail<String> mail): void { stdio.println(\"log \" + mail.value); }"),
         ("log.send(1)", "log.send(\"1\")"), ("log.send(by + kept)", "log.send(to_string(by + kept))"), ("log.send(shape.area())", "log.send(to_string(shape.area()))"));
     // Helpers that save locals are numbered over the whole program, and so are its files.
@@ -135,6 +137,8 @@ try
     Case("another file before the first", "", ("import fnc shared", "import fnc other from \"./another.atto\";\nimport fnc shared"));
     LibraryCase("a function in another file", "Slow", "return n * 2", "return n * 3");
     LibraryCase("a method", "Slow", "self.n * 2", "self.n * 3");
+    LibraryCase("a method that nobody calls", "", "self.n * 2; }", "self.n * 2; }\n  pub thrice(): int { return self.n * 3; }");
+    LibraryCase("a field of a class", "Slow", "pub val int n;", "pub val int n;\n  let int more = 0;");
     LibraryCase("a class behind an interface", "Slow", "self.side * self.side", "self.side + self.side");
 
     // A larger `main` leaves the types as they are.
