@@ -5,6 +5,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading.Channels;
 using Ores.Net.Runtime.Deploy;
+using Ores.Net.Runtime.EventSourcing;
 
 namespace Ores.Net.Runtime.Http;
 
@@ -34,6 +35,7 @@ public sealed class SourceHttpEnvironment
     private readonly List<SourceStageActorRef> _stageActors = [];
     private readonly List<SourceMailActorRef> _mailActors = [];
     private SourceActorDeploy? _deploy;
+    private SourceActorTrialLimits _trial = SourceActorTrialLimits.Default;
     private volatile bool _succeeded; // main returned 0
     internal List<SourceMailActorRef> MailActorList => _mailActors;
     /// <summary>The cohort of a compiled HTTP actor of the current program, if it can be deployed to.</summary>
@@ -44,7 +46,7 @@ public sealed class SourceHttpEnvironment
     {
         bool Uses(SourceActorVersion? version) => version is not null && image.Versions.Any(known => ReferenceEquals(known, version));
         lock (_mailActors)
-            return _mailActors.Any(actor => actor.Observe() is { } state && (Uses(state.Version) || Uses(state.Next)));
+            return _mailActors.Any(actor => actor.Observe() is { } state && (Uses(state.Version) || Uses(state.Next) || Uses(state.Kept)));
     }
     private readonly SourceMailQuiescence _mailQuiescence = new();
     private long _nextMailActor;
@@ -122,13 +124,33 @@ public sealed class SourceHttpEnvironment
     public static Task<long> RunProcessAsync(Func<Task<long>> main, bool outboundHttp = false, bool tcpNetwork = false) =>
         RunGuestMainAsync(main, processIo: true, outboundHttp, tcpNetwork);
 
+    /// <summary>For a program that sends commands to its own event-sourced actors. <c>--journal</c> says where they are kept.</summary>
+    public static async Task<long> RunProcessAsync(Func<Task<long>> main, IReadOnlyList<EventSourcedProgramV1> actors,
+        bool outboundHttp = false, bool tcpNetwork = false)
+    {
+        EventSourcedCallsV1 calls;
+        try
+        {
+            IReadOnlyList<string> journals = SourceProcessLaunch.ReadJournals();
+            if (journals.Count == 0)
+                throw new EventSourcedExceptionV1("this program has event-sourced actors: start it with --journal PATH, which keeps them");
+            calls = new(journals, actors);
+        }
+        catch (EventSourcedExceptionV1 failure)
+        {
+            await Console.Error.WriteLineAsync(failure.Code).ConfigureAwait(false);
+            return 1;
+        }
+        using (calls) return await RunGuestMainAsync(main, processIo: true, outboundHttp, tcpNetwork, calls).ConfigureAwait(false);
+    }
+
     // Supervisor admission may fail even in a source using no stdio API. Keep
     // the ordinary smaller stdout quota but report checked guest errors.
     public static Task<long> RunActorProgramAsync(Func<Task<long>> main) =>
         RunGuestMainAsync(main, processIo: false, outboundHttp: false, tcpNetwork: false);
 
     private static async Task<long> RunGuestMainAsync(Func<Task<long>> main, bool processIo,
-        bool outboundHttp, bool tcpNetwork)
+        bool outboundHttp, bool tcpNetwork, EventSourcedCallsV1? actors = null)
     {
         ArgumentNullException.ThrowIfNull(main);
         try
@@ -156,7 +178,7 @@ public sealed class SourceHttpEnvironment
                     CurrentEnvironment.Value?.FailMain();
                 }
                 if (CurrentEnvironment.Value is { } environment) environment._succeeded = result == 0;
-            }, processIo, outboundHttp, tcpNetwork, sourceErrors: true);
+            }, processIo, outboundHttp, tcpNetwork, sourceErrors: true, actors: actors);
             return terminated ? 143L : result;
         }
         // A panic does not count as a program that completed.
@@ -181,7 +203,7 @@ public sealed class SourceHttpEnvironment
     }
 
     private static async Task<bool> RunCoreAsync(Func<Task> main, bool processIo, bool outboundHttp = false,
-        bool tcpNetwork = false, bool sourceErrors = false, bool durable = false)
+        bool tcpNetwork = false, bool sourceErrors = false, bool durable = false, EventSourcedCallsV1? actors = null)
     {
         ArgumentNullException.ThrowIfNull(main);
         var defaults = new ActorDispatcherOptions();
@@ -248,7 +270,7 @@ public sealed class SourceHttpEnvironment
                     await SourceSchedulerReceipt.ReportFailureAsync("startup capture", failure).ConfigureAwait(false);
                 }
             }
-            terminated = await RunHostedAsync(main, processIo, outboundHttp, tcpNetwork, sourceErrors, durable, runtime, reactor).ConfigureAwait(false);
+            terminated = await RunHostedAsync(main, processIo, outboundHttp, tcpNetwork, sourceErrors, durable, runtime, reactor, actors).ConfigureAwait(false);
             completed = true;
         }
         catch (Exception failure) { guestFailure = ExceptionDispatchInfo.Capture(failure); }
@@ -303,7 +325,7 @@ public sealed class SourceHttpEnvironment
     internal const int MaximumSourceTasks = 4096;
 
     private static async Task<bool> RunHostedAsync(Func<Task> main, bool processIo, bool outboundHttp,
-        bool tcpNetwork, bool sourceErrors, bool durable, ActorRuntime runtime, SocketReadinessReactor reactor)
+        bool tcpNetwork, bool sourceErrors, bool durable, ActorRuntime runtime, SocketReadinessReactor reactor, EventSourcedCallsV1? actors)
     {
         // Every admitted source task can become ready in the same turn, next
         // to its scope's own completion. A smaller reservation would refuse a
@@ -319,12 +341,14 @@ public sealed class SourceHttpEnvironment
         using var tcpScheduler = tcpNetwork ? runtime.CreateHostContinuationScheduler(1024) : null;
         var tcp = tcpScheduler is null ? null : new SourceTcpHost(reactor, tcpScheduler, rootCancellation.Token);
         var environment = new SourceHttpEnvironment(runtime, stdout, stderr, scheduler, reactor, rootCancellation, client, tcp);
+        if (actors is not null) environment._files.Use(actors);
         if (SourceActorOperator.Installing.Value is { } actorOperator)
         {
             // Guest code must not find the operator in its own context.
             SourceActorOperator.Installing.Value = null;
             actorOperator.Attach(environment);
             environment._deploy = actorOperator.Deploy;
+            environment._trial = new(actorOperator.TrialReceives, actorOperator.TrialTime);
         }
         // Retires before the schedulers and the output that it uses.
         using var deployScheduler = environment._deploy is null ? null : runtime.CreateHostContinuationScheduler(16);
@@ -653,6 +677,9 @@ public sealed class SourceHttpEnvironment
     public static Task WriteTextAsync(string path, string text) =>
         CurrentProcess()._files.RunAsync(files => { files.WriteText(path, text); return ""; }, CurrentSourceCancellation());
 
+    /// <summary>host_actors of the library file std.distributed.transaction.</summary>
+    public static Task<string> CallActorsAsync(string request) => CurrentProcess()._files.CallAsync(request, CurrentSourceCancellation());
+
     public static SourceOperation<SourceSqliteConnection, SourceDbError> OpenSqliteReadonly(string path)
     {
         SourceHttpEnvironment environment = CurrentProcess();
@@ -693,7 +720,9 @@ public sealed class SourceHttpEnvironment
         bool conversation = false)
     {
         SourceHttpEnvironment environment = CurrentProcess();
-        ActorRuntime.ActorWorkersSupervisor? workers = environment.SelectWorkers(supervised, mailboxCapacity, stage: false);
+        // A general actor may start one from its own running turn.
+        SourceMailActorRef? parent = SourceMailActorRef.Current;
+        ActorRuntime.ActorWorkersSupervisor? workers = environment.SelectWorkers(supervised, mailboxCapacity, stage: false, parent);
         SourceLocalActorRef actor;
         try
         {
@@ -702,7 +731,7 @@ public sealed class SourceHttpEnvironment
                 SourceLocalActorBehavior behavior = environment.InProcessContext(() => factory(context));
                 return new SourceLocalActorBehavior(mail => environment.InProcessContext(() => { behavior.RunReceive(mail); return true; }),
                     behavior.TearDown is null ? null : teardown => environment.InProcessContext(() => { behavior.TearDown(teardown); return true; }));
-            }, workers, mailboxCapacity, conversation);
+            }, workers, mailboxCapacity, conversation, nested: parent is not null);
         }
         catch (InvalidOperationException failure) when (failure.Message.StartsWith("E_SPAWN_", StringComparison.Ordinal) ||
             failure.Message.StartsWith("E_SUPERVISOR_", StringComparison.Ordinal))
@@ -727,8 +756,8 @@ public sealed class SourceHttpEnvironment
     /// Mail sent meanwhile waits until the actor is ready.</summary>
     public static SourceMailActorRef SpawnMailActor(ActorKind kind, string name, bool serial,
         Func<SourceLocalActorContext, Task<SourceMailActorBehavior>> factory, bool supervised = false, int mailboxCapacity = 0,
-        SourceActorVersion? version = null, Func<string>? initial = null, Func<int, ulong?>? key = null) =>
-        AdmitMailActor(kind, name, serial, factory, supervised, mailboxCapacity, version, initial, key);
+        SourceActorVersion? version = null, Func<string>? initial = null, Func<int, ulong?>? key = null, bool conversation = false) =>
+        AdmitMailActor(kind, name, serial, factory, supervised, mailboxCapacity, version, initial, key, conversation);
 
     /// <summary>Gives out an actor's reference before the actor is spawned.</summary>
     public static SourceMailActorSlot ReserveMailActor(ActorKind kind, string name, bool serial, SourceActorVersion? version = null) =>
@@ -758,9 +787,15 @@ public sealed class SourceHttpEnvironment
         foreach (SourceMailActorRef actor in actors) actor.DropReserved();
     }
 
+    // What a task of the program or of an actor began. A receive has its own.
+    private static readonly AsyncLocal<SourceConversations?> TaskConversations = new();
+    internal static void Converse(Action stop, Task done) => (SourceMailActorRef.Conversations ?? TaskConversations.Value)?.Add(stop, done);
+    /// <summary>For the task that begins here.</summary>
+    internal static SourceConversations OpenConversations() => TaskConversations.Value = new();
+
     private static SourceMailActorRef AdmitMailActor(ActorKind kind, string name, bool serial,
         Func<SourceLocalActorContext, Task<SourceMailActorBehavior>>? factory, bool supervised, int mailboxCapacity,
-        SourceActorVersion? version = null, Func<string>? initial = null, Func<int, ulong?>? key = null)
+        SourceActorVersion? version = null, Func<string>? initial = null, Func<int, ulong?>? key = null, bool conversation = false)
     {
         if (version is { Durable: true })
             throw new InvalidOperationException($"E_PERSISTENCE_IO: actor {name} is durable; start it with AttoDurableKeyedActorsV1, which stores it");
@@ -780,8 +815,9 @@ public sealed class SourceHttpEnvironment
                 var actor = SourceMailActorRef.Spawn(id, environment._runtime, environment._scheduler,
                     kind, name, serial, environment._mailQuiescence,
                     message => _ = environment._stderr?.WriteLineAsync(message, default),
-                    environment.InProcessContext, factory, workers, mailboxCapacity, nested: parent is not null, version, type, key);
+                    environment.InProcessContext, factory, workers, mailboxCapacity, nested: parent is not null, version, type, key, environment._trial, conversation);
                 environment._mailActors.Add(actor);
+                if (conversation) Converse(actor.Stop, actor.Done);
                 return actor;
             }
             catch (InvalidOperationException failure) when (failure.Message.StartsWith("E_SPAWN_", StringComparison.Ordinal) ||
@@ -957,6 +993,10 @@ public sealed class SourceHttpEnvironment
             }
             await Task.WhenAll(actors.Select(actor => actor.Done).Concat(stages.Select(stage => stage.GetDone()))
                 .Concat(mailActors.Select(actor => actor.Done)));
+            int dropped = mailActors.Sum(actor => actor.Unhandled);
+            if (dropped != 0)
+                ReportLine(dropped + (dropped == 1 ? " message was" : " messages were") + " not handled, because " +
+                    (_mainFailed ? "main failed" : "the program was stopped"));
         }
         finally
         {

@@ -1,17 +1,6 @@
 name: Event-sourced durable actors
 on:
-  pull_request:
-    paths:
-      - 'compiler/Ores.Net.Compiler.Core/EventSourcedActor*.cs'
-      - 'compiler/Ores.Net.Compiler/Program.cs'
-      - 'native/actor-image/**'
-      - 'runtime/Ores.Net.Runtime/EventSourcing/**'
-      - 'scripts/build-event-sourced-*.sh'
-      - 'scripts/native-image-tools.sh'
-      - 'ci/test-event-sourced-actors.sh'
-      - 'verification/Ores.Net.EventSourcedProbe/**'
-      - 'verification/fixtures/event-sourced-actor-v1/**'
-      - '.github/workflows/event-sourced-actors.yml'
+  workflow_call: # from other-systems-nightly.yml
   workflow_dispatch:
 permissions:
   contents: read
@@ -40,8 +29,12 @@ jobs:
           - {part: async, sanitize: "", os: ubuntu-24.04}
           - {part: async-native, sanitize: "", os: ubuntu-24.04}
           - {part: async-native, sanitize: "", os: ubuntu-24.04-arm}
+          - {part: programs, sanitize: "", os: ubuntu-24.04}
+          - {part: programs-native, sanitize: "", os: ubuntu-24.04}
+          - {part: programs-native, sanitize: "", os: ubuntu-24.04-arm}
           - {part: nodes, sanitize: "", os: ubuntu-24.04}
           - {part: nodes-native, sanitize: "", os: ubuntu-24.04}
+          - {part: nodes-programs, sanitize: "", os: ubuntu-24.04}
           - {part: async-power, sanitize: "", os: ubuntu-24.04}
           - {part: compare, sanitize: "", os: ubuntu-24.04}
           - {part: power, sanitize: "", os: ubuntu-24.04}

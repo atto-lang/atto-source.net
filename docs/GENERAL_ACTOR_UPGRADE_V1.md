@@ -143,6 +143,70 @@ change together. If the block fails, for example on an overflow, the answer is
 suspended receives and old mail take longer than the given time, it is `DrainTimeout`, and
 nothing changed either. The host can try again.
 
+## Until the new code has proven itself
+
+A block can compute a wrong state without failing, and new code can fail on a correct
+one. So at the switch an actor keeps a copy of its state, and the code it had. The
+upgrade is *on trial*, and the actor can go back to exactly that state and that code
+(atto-spec chapter 27, section 3.5).
+
+| What happens during the trial | What the actor gets |
+| --- | --- |
+| It goes back before its state has changed | Its old code and its old state, exactly. No block runs, and none has to be declared. |
+| It goes back later | Its old code. The present state is carried back by a block or by field names, so the work since the upgrade is not lost. |
+| That fails, after `UpgradeAsync` or `atto-deploy rollback` | It keeps the newer code. `RestoreAsync` or `rollback --lose-changes` goes back anyway. |
+| That fails, in a canary with more failures than allowed | Its old code and its old state. What is lost is reported. |
+| The new code fails for the fourth time in ten seconds, or its `on_start` fails | It goes back by itself instead of ending, in the same two steps. |
+| The same, but you have published a third version by then | It takes up that version with its present state, and the trial goes on. Mail that this version cannot read is lost, and the loss is reported. If its state cannot migrate to it, the actor goes back. |
+
+A line on standard error says that an actor went back because its code failed, or that
+changes of its state are lost by going back:
+
+```text
+actor Store went back to its code and state from before the upgrade, and 7 later changes of its state are lost: bad state
+```
+
+A change is a turn that left another state behind: a receive, or its part up to a
+suspension. Messages that were sent in the meantime are not called back.
+
+To give all actors of a type the state from before the upgrade, say how many changes
+each of them may lose:
+
+```sh
+atto-deploy rollback --cohort Counter --lose-changes 20
+```
+
+- If one actor has changed its state more often, none goes back (`ROLLBACK_UNAVAILABLE`).
+  The same holds if one without an earlier state, such as an actor that was created after
+  the upgrade, cannot carry its present state back.
+- `BUSY` means that a canary runs. End it with a plain `rollback` first.
+- It also works after a plain `rollback`, until the old code has proven itself.
+- An actor can make more changes between the check and its next message. It then goes back
+  with its present state, or stays on the newer code if that fails.
+
+`SourceActorStatus` has `Kept` and `Changes` while a state is kept. The trial ends, and
+the state is released, when one of these is true:
+
+- The code has completed `SourceActorOperator.TrialReceives` receives (100 if not given)
+  since it last failed, and `TrialTime` (60 seconds) has passed. An actor without mail
+  stays on trial. With 0 for both, nothing is kept.
+- The operator calls `AcceptUpgrade`, or promotes the version. From then on going back only
+  works if the new version declares a way back.
+- Any actor needs memory and there is no other. The oldest kept states go first, and only
+  if that is enough.
+- There was no room for the copy in the first place. The upgrade goes on without it.
+
+The last two are reported on standard error. A second upgrade during a trial does not
+replace what is kept: that stays the state of the last code that had proven itself. An
+actor whose changes were carried back also keeps it until the old code has proven itself
+again, because a block can carry a wrong state back as well.
+
+The kept state counts as native memory of the program, and its image stays loaded.
+An actor that goes back by itself loses the mail that its old code cannot read. That
+is reported too. If the old code then fails for good as well, the actor ends.
+
+Workers of HTTP actors and saved (`durable`) actors have no trial.
+
 ## When the time is over
 
 Whoever upgrades chooses what happens to an actor that has not finished its old
@@ -191,7 +255,7 @@ SourceActorUpgradeResult result = await actors.UpgradeAsync(
 - `ProgramActors.Versions` has the program's own versions, to go back to.
 - `LoadAsync` loads exactly the bytes with the given SHA-256. An image is
   trusted code: the digest proves which one it is, not that it is safe.
-- `next.Unload()` frees the image once no actor or suspended receive uses it.
+- `next.Unload()` frees the image once no actor, suspended receive or kept state uses it.
 - Guest code has no way to reach an operator.
 
 ## Deploying to all actors of a type
@@ -221,6 +285,29 @@ atto-deploy promote --cohort Store
 atto-deploy canary  --cohort Store --steps 1,10,100 --samples 50 --step-timeout 60
 ```
 
+`atto-deploy` can also build the new version itself and change only what differs:
+
+```sh
+export ATTO_NET=/opt/atto/oresnet   # from `dotnet build compiler/Ores.Net.Compiler`
+atto-deploy changed --source shop.atto --compiler atto-net
+atto-deploy release --from running/shop.atto --source shop.atto --compiler atto-net
+```
+
+- `oresnet print-actor-code-v1 shop.atto` prints a SHA-256 for the code of each actor
+  type and for `main`, and who sends and starts what. `inspect` shows the same
+  digests for what the process runs: `main_code`, `stable_code` and `candidate_code`.
+- A digest covers all code that the type can reach. Names of functions, comments, and
+  changes elsewhere in the program do not count. Two compilers, and two versions of
+  one, have different digests.
+- `inspect` also shows `runtime_code`, a SHA-256 of the Atto runtime that the program was
+  built with. No image changes that. `atto-deploy changed --runtime "$(oresnet
+  print-runtime-code-v1)"` says whether the processes have the runtime of this compiler.
+  It covers the sources, the C# compiler and its options, but not the .NET runtime. A
+  build outside CI contains the path of its folder, so compare builds from CI.
+- `oresnet build-actor-image-v1 shop.atto v2.dll` builds the image alone and prints its
+  SHA-256. The same source, compiler and SDK give the same bytes. The process
+  must have the same version of the Atto runtime as the compiler.
+
 Every actor type of the program is a cohort with its name. The protocol is
 `atto-deploy-control/1`, from atto-source.llvm,
 `docs/ATTO_DEPLOY_CONTROL_V1.md`. The rules are:
@@ -242,7 +329,7 @@ Every actor type of the program is a cohort with its name. The protocol is
 - `inspect` shows `draining`, the actors that have not switched yet, and what was given
   up since the last `stage`: `receives_cancelled` and `messages_lost`.
 - An operation runs once. A repeated request gets the first answer again.
-- A replaced image is unloaded once no actor or suspended receive uses it.
+- A replaced image is unloaded once no actor, suspended receive or kept state uses it.
 
 ### By service name
 
@@ -289,7 +376,15 @@ Deploy = new SourceActorDeploy("/run/shop/ctl", ProgramActors.Versions, SourceAc
 
 - **What is kept.** `stage` copies the image into the store, so the original file
   can go away. `promote`, and a canary that promotes, record which copy is current.
-  Actor state, operation receipts and versions that were never promoted are not kept.
+  Actor state and versions that were never promoted are not kept.
+- **One receipt survives:** that of the `promote` or `canary-start` behind the
+  recorded version. After a restart `receipt` still answers for its ID, with
+  `before_restart 1`, and the same `promote` sent again runs nothing. All other
+  old IDs are `OUTCOME_UNKNOWN`. A runtime built before this existed reports such
+  a record as damaged and runs the version that it was built with.
+- **Saved actors** keep their state, so `stage` also records the version that is being
+  tried, as `COHORT+SHA256.record`, until it has left or its promotion is recorded.
+  See [DURABLE_KEYED_ACTORS_V1](DURABLE_KEYED_ACTORS_V1.md).
 - **At start** the copy is loaded only if it still has the recorded SHA-256. A
   version that cannot be used is reported on standard error, and the type starts
   as it was built.
@@ -396,7 +491,8 @@ the socket must be closed to other users, or the program does not start.
 
 - Loading an image needs the JIT. A NativeAOT host gets `E_UPGRADE_IMAGE`; for
   serial `int` actors it can use [native actor images](ACTOR_IMAGES_V1.md).
-- `atto-deploy` cannot compile the source (`--source`) for a .NET program yet.
+- `build-actor-image-v1` needs a normal build of the compiler and the .NET SDK. The
+  natively compiled `oresnet` cannot make images.
 - There is no control socket on Windows.
 - The endpoint shares the carriers of `Shared` actors. Up to 6 processors there
   is one, so while such an actor computes without a pause, commands wait.

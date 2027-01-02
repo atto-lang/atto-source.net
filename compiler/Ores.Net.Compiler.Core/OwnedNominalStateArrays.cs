@@ -12,7 +12,7 @@ public static partial class OresStructuredParser
         // Classes that an InvertedArray in some actor state stores.
         private readonly HashSet<string> stateStores = new(StringComparer.Ordinal);
 
-        private bool StateArrayPlace(Binding binding, Value place) => StateArrayType(place.Type) &&
+        private bool StateArrayPlace(Binding binding, Value place) => (StateArrayType(place.Type) || ClassName(place.Type)) &&
             classes.TryGetValue(binding.Type.Name, out Class? owner) && owner.NativeState;
 
         private void RequireStateStore(Field state)
@@ -53,6 +53,16 @@ public static partial class OresStructuredParser
             {
                 private readonly List<T> saved = new();
                 protected override int Count => items.Count;
+                protected override long TextBytes()
+                {
+                    long bytes = 0;
+                    if (items is List<string> texts) foreach (string text in texts) bytes += System.Text.Encoding.UTF8.GetByteCount(text);
+                    return bytes;
+                }
+                private void KeepingElement(T value)
+                {
+                    if (value is string text) Keeping(text);
+                }
                 protected override void Save() { saved.Clear(); saved.AddRange(items); }
                 protected override void Restore() { items.Clear(); items.AddRange(saved); }
                 internal Array[] Store<TStored>(Func<T, TStored> stored)
@@ -79,6 +89,16 @@ public static partial class OresStructuredParser
             Line(1, "private int saved;");
             foreach (Field field in fields) Line(1, $"private {TypeCode(field.Type)}[] {Saved(field)} = [];");
             Line(1, "protected override int Count => count;");
+            Field[] texts = [.. fields.Where(field => field.Type == Text)];
+            if (texts.Length > 0)
+            {
+                Line(1, "protected override long TextBytes()");
+                Line(1, "{");
+                Line(2, "long bytes = 0;");
+                foreach (Field field in texts) Line(2, $"for (int at = 0; at < count; at++) bytes += System.Text.Encoding.UTF8.GetByteCount({Column(field)}[at]);");
+                Line(2, "return bytes;");
+                Line(1, "}");
+            }
             Line(1, "protected override void Save()");
             Line(1, "{");
             Line(2, $"if ({Saved(fields[0])}.Length < count)");

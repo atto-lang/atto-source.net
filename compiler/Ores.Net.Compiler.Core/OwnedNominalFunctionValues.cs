@@ -186,6 +186,7 @@ public static partial class OresStructuredParser
         // A function named without calling it.
         private Value FunctionReference(Method target)
         {
+            if (indexObserver is not null) ValueInIndex(target);
             RefuseInMigration();
             borrowObserver?.Unavailable("function value requires its call graph");
             // Printing may wait, which a Sendable function may do.
@@ -319,7 +320,7 @@ public static partial class OresStructuredParser
             seen ??= [];
             if (!seen.Add(type)) return true;
             // The scope of a task ends the task, not its Future.
-            if (type.Shared || type.Array || type.Option || type.Name == "Future" && !type.Argument!.Void) return StaysInManagedMemory(type.Argument!, seen);
+            if (type.Shared || type.Array || type.Option || type.Future && !type.Argument!.Void) return StaysInManagedMemory(type.Argument!, seen);
             if (type.Product) return type.Elements.All(element => StaysInManagedMemory(element, seen));
             if (type.Result) return StaysInManagedMemory(type.Argument!, seen) && StaysInManagedMemory(type.Error!, seen);
             return classes.TryGetValue(type.Name, out Class? declaration) && !declaration.ActorState && (declaration.Interface
@@ -353,13 +354,17 @@ public static partial class OresStructuredParser
         // front if the body waits.
         private Value ReadLambda()
         {
+            int lambdaStart = index;
+            indexObserver?.EnterAnswer();
             RefuseInMigration();
             bool suspends = SuspendWord(Current.Text);
             if (suspends) index++;
             if (suspends && method!.ActorKey is not null)
                 throw Error("EFFECT", "a suspending lambda cannot be made inside an actor");
             borrowObserver?.Unavailable("lambda requires its capture graph");
-            if (inStateGuard) throw Error("STATE", "a lambda cannot be made under a state guard");
+            NominalType? ofRow = keyOfRow;
+            keyOfRow = null;
+            if (inStateGuard && ofRow is null) throw Error("STATE", "a lambda cannot be made under a state guard");
             NominalType?[]? expected = lambdaParameters ?? (expectedExpression is { Callable: true } wanted ? [.. ParameterTypes(wanted)] : null);
             NominalType? result = lambdaParameters is null && expectedExpression is { Callable: true } ? expectedExpression.Argument : null;
             bool sendable = lambdaParameters is null && expectedExpression is { Sendable: true };
@@ -370,8 +375,8 @@ public static partial class OresStructuredParser
             Binding? priorSelf = selfBinding;
             StringBuilder priorOutput = output;
             int priorCapture = taskCaptureScope, priorFloor = loopBreakFloor;
-            var priorCleanup = (inFinally, cleanupSuspends, statementEnd);
-            (inFinally, cleanupSuspends, statementEnd) = (false, true, -1);
+            var priorCleanup = (inFinally, cleanupSuspends, statementEnd, tryValue);
+            (inFinally, cleanupSuspends, statementEnd, tryValue) = (false, true, -1, null);
             var priorStatement = (conditionalDepth, hoistedEffects, statementIndentation, statementStart);
             // The body runs later, so the loans around the lambda do not stop it from
             // waiting, and its waits do not end them. They still decide what it may use.
@@ -387,7 +392,7 @@ public static partial class OresStructuredParser
             var types = new List<NominalType>();
             var binders = new List<string>();
             scopes.Add(new Dictionary<string, Binding>(StringComparer.Ordinal));
-            method = prior with { Suspend = suspends, Routine = false, Owner = null, Constructor = false };
+            method = prior with { Suspend = suspends, Routine = false, Owner = ofRow is null ? null : prior.Owner, Constructor = false };
             conditionalDepth++;
             LambdaFrame? frame = null;
             string code;
@@ -410,6 +415,11 @@ public static partial class OresStructuredParser
                         NominalType type = declared ?? (expected is not null && types.Count < expected.Length ? expected[types.Count] : null)
                             ?? throw Error("TYPE", "the type of lambda parameter " + name + " is not known here");
                         ValidateType(type);
+                        if (ofRow is not null)
+                        {
+                            if (type != ofRow || types.Count != 0) throw Error("TYPE", $"the key of sort_by_key is a function of one {DescribeType(ofRow)}");
+                            type = RowType(type);
+                        }
                         string binder = name == "_" ? "_unused_" + nextBinding++ : Bind(name, type, owner: false, mutable: false).Code;
                         types.Add(type);
                         binders.Add($"{TypeCode(type)} {binder}");
@@ -438,6 +448,8 @@ public static partial class OresStructuredParser
                 }
                 else
                 {
+                    indexObserver?.Statement(index);
+                    int given = index;
                     Value value = Expression(expected: result);
                     result ??= value.Type;
                     if (sendable && value.Type.Future && value.Type.Argument == result)
@@ -446,17 +458,19 @@ public static partial class OresStructuredParser
                         value = AwaitValue(value);
                     }
                     code = CheckArgument(value, result, result.Copy || result.Void ? ParameterMode.Value : ParameterMode.ImplicitTake).Code;
+                    code = Inserted($"{{ {Hit('s', given)}; {(result.Void ? "" : "return ")}") + code + Inserted("; }");
                 }
             }
             finally
             {
+                indexObserver?.LeaveLambda(lambdaStart, index);
                 LeaveScope();
                 method = prior;
                 selfBinding = priorSelf;
                 output = priorOutput;
                 taskCaptureScope = priorCapture;
                 loopBreakFloor = priorFloor;
-                (inFinally, cleanupSuspends, statementEnd) = priorCleanup;
+                (inFinally, cleanupSuspends, statementEnd, tryValue) = priorCleanup;
                 (conditionalDepth, hoistedEffects, statementIndentation, statementStart) = priorStatement;
                 if (frame is not null) lambdas.Remove(frame);
                 hiddenLoans = priorHidden;
@@ -470,6 +484,8 @@ public static partial class OresStructuredParser
             if ((suspends || sendable) && typeArguments is not null && types.Append(result).FirstOrDefault(type => !type.Void && !IsSendable(type)) is { } unsafeType)
                 throw Error("GENERIC", $"E_GENERIC_BOUND: a generic lambda that may wait needs Sendable values, and {DescribeType(unsafeType)} is not");
             code = $"(({FunctionTypeCode(function)})({(suspends || sendable ? "async " : "")}({string.Join(", ", binders)}) => {code}))";
+            if (ofRow is not null && frame.Taken.Count != 0)
+                throw Error("SORT_KEY", $"the key of sort_by_key cannot change `{frame.Taken[0].Name}`, which is outside it");
             foreach (Binding taken in frame.Taken)
             {
                 taken.Live = false;

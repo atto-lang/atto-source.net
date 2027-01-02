@@ -3,6 +3,7 @@
 # verification/fixtures/general-actor-upgrade-v1 and switch live actors between them.
 # Uses the real atto-deploy if ATTO_DEPLOY names it. If ATTO_DEPLOY_CRASH names atto-deploy-crash, every
 # moment at which the process or the power can fail while the store is written is tested as well.
+# If ATTO_COMMON_SOURCE names a checkout of atto-common-source, its list of edits is tested too.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 work="${1:-$(mktemp -d)}"
@@ -10,6 +11,12 @@ mkdir -p "$work"
 fixtures=verification/fixtures/general-actor-upgrade-v1
 dotnet build compiler/Ores.Net.Compiler -c Release -o "$work/compiler" --nologo -v q
 dotnet build verification/Ores.Net.ActorUpgradeProbe -c Release -o "$work/probe" --nologo -v q
+dotnet build verification/Ores.Net.ActorCodeProbe -c Release -o "$work/code" --nologo -v q
+dotnet "$work/code/Ores.Net.ActorCodeProbe.dll" $fixtures/web.atto
+# The edits that every compiler must answer in the same way.
+if [[ -n "${ATTO_COMMON_SOURCE:-}" ]]; then
+  ATTO_ACTOR_CODE="dotnet $work/compiler/oresnet.dll print-actor-code-v1" node --test "$ATTO_COMMON_SOURCE/tests/actor-code-vectors.test.mjs"
+fi
 
 build() { # NAME FIXTURE [SED...]
   local name=$1 source=$fixtures/$2.atto expression
@@ -30,6 +37,10 @@ start() { build "$@" & pids+=($!); if ((${#pids[@]} % 4 == 0)); then wait "${pid
 label='let String label = "v1";'
 start store1 store-v1
 start store2 store-v2
+start teller teller
+start teller-next teller 's/new Sum(total)/new Sum(total + 1000)/'
+# Its callers would read another answer than they were compiled for.
+start teller-other teller 's/class Sum as pub val int n;/class Sum as pub val String n;/' 's/new Sum(total)/new Sum(to_string(total))/' 's/to_string(sum\.n)/sum.n/'
 # A store whose slow receive has a cleanup and a task with one. The cleanup changes the
 # state, and waits if the receive was to take very long.
 careful=('s/^        stdio\.println("v1 waits");/        susp defer {\n          stdio.println("v1 closing");\n          self.handle_state(critical-write |s| -> { set s.count <- s.count + 1000; });\n          if ms > 5000 do await process.sleep_async(2000); fi\n          stdio.println("v1 closed");\n        };\n        val helper = task<int> {\n          defer stdio.println("v1 helper closed");\n          await process.sleep_async(ms);\n          return 1;\n        };\n&/'
@@ -40,6 +51,35 @@ careful=('s/^        stdio\.println("v1 waits");/        susp defer {\n         
 start careful store-v1 "${careful[@]}"
 start careful-panics store-v1 "${careful[@]}" 's/^          stdio\.println("v1 closed");/          panic! new Error("cleanup fails");/'
 start slow-start store-v1 's/^  on_start(): void { stdio\.println("on_start v1"); }/  susp on_start(): void {\n    stdio.println("on_start v1");\n    await process.sleep_async(1000);\n    stdio.println("v1 started");\n  }/'
+# Versions that turn out to be wrong while they are on trial. `bad FIELD CONDITION` is an edit
+# after which the store fails on every message while the condition holds.
+bad() { echo "s/^    do match mail\\.value over/    val sum = self.handle_state(critical-read |s| -> s.$1);\\n    if $2 do panic! new Error(\"bad state\"); fi\\n&/"; }
+newer=('s/"v2 /"v3 /' 's/on_start v2/on_start v3/')
+no_fail=('s/Fail, Show/Show/' '/^      on Fail -> /d')
+spoils=('s/set s\.count <- s\.count + by;/set s.count <- 0 - 5;/' 's/"v1 /"v3 /')
+start trial-wrong store-v2 's/^    s\.total = old\.count .*/    s.total = 0 - old.count - 1;/' "$(bad total 'sum < 0')"
+start trial-until73 store-v2 "$(bad total 'sum == 73')"
+start trial-until77 store-v2 "$(bad total 'sum == 77')"
+# What this one carries back is a count that trial-strict cannot run on.
+start trial-wrong-back store-v2 "$(bad total 'sum == 73')" 's/^    s\.count = Integer.*/    s.count = 0 - cur.total;/'
+start trial-strict store-v1 "$(bad count 'sum < 0')"
+start trial-one-way store-v2 '/^  downgrade to/,/^  }/d'
+start trial-slow-start store-v2 's/^  on_start(): void .*/  susp on_start(): void { await process.sleep_async(3000); panic! new Error("no start"); }/'
+start trial-rests-first store-v2 's/^  on_start(): void .*/  susp on_start(): void { await process.sleep_async(1000); }/'
+start trial-bad-start store-v2 's/stdio\.println("on_start v2");/panic! new Error("no start");/'
+# A start hook that changes the state and then fails.
+start trial-start-writes store-v2 's/^  on_start(): void .*/  susp on_start(): void using state.write {\n    self.handle_state(critical-write |s| -> { set s.total <- 5; });\n    await process.sleep_async(20);\n    throw! new Error("no start");\n  }/'
+# One that fails while a task of it waits.
+start trial-start-waits store-v2 's/^  on_start(): void .*/  susp on_start(): void {\n    val waits = task<int> { try { await process.sleep_async(600000); } finally { stdio.println("cleaned up"); } return 1; };\n    await process.sleep_async(20);\n    throw! new Error("no start");\n  }/'
+# A failure that lets a waiting receive clean up, which counts in the state.
+start trial-cleans store-v2 's/on Fail -> { panic! new/on Fail -> { throw! new/' 's/^      on Slow { ms } -> .*/      on Slow { ms } -> {\n        try { await process.sleep_async(600000 + ms); }\n        finally { await process.sleep_async(5); self.handle_state(critical-write |s| -> { set s.total <- s.total + 10; }); }\n      }/'
+start trial-newer store-v2 "${newer[@]}"
+start trial-newer-no-fail store-v2 "${newer[@]}" "${no_fail[@]}"
+start trial-spoils store-v1 "${spoils[@]}"
+start trial-spoils-no-fail store-v1 "${spoils[@]}" "${no_fail[@]}" '/text eq "fail"/d'
+start trial-lists lists 's/"one"/"two"/' 's/s\.rows\[0\]\.n + 1;/s.rows[0].n + 100;/'
+# Tills that take another Entry, and fail on each.
+start trial-tills desk 's/desk1/desk2/; s/till1/till2/; s/int scale;/bool scale;/; s/to_string(mail.value.cost.scale)/(mail.value.cost.scale ? "yes" : "no")/; s/new Money(5, 2)/new Money(5, true)/; s/^    stdio\.println(line);/    panic! new Error(line);/'
 start relay1 relay 's/VERSION/v1/'
 start relay2 relay 's/VERSION/v2/'
 start counter counter
@@ -60,7 +100,7 @@ start free desk "$free"
 start free-variants desk "${variants[@]}" "$free"
 start free-variants-state desk "${variants[@]}" "$free" "$more"
 # A migration from the desk with one more field that fails.
-start desk-variants-fails desk "${variants[@]}" 's/^  val ActorRef<Till> till;/&\n  let int other = 1;\n  upgrade from (ActorRef<Till> till, int extra) as |old, s| -> { s.till = old.till; s.other = Integer.div_trunc(old.extra, old.extra - old.extra); }/'
+start desk-variants-fails desk "${variants[@]}" 's/^  state { val ActorRef<Till> till; }/  state { val ActorRef<Till> till; let int other = 1; }\n  upgrade from (ActorRef<Till> till, int extra) as |old, s| -> { s.till = old.till; s.other = Integer.div_trunc(old.extra, old.extra - old.extra); }/'
 # A desk whose slow receive has a cleanup. It waits if the receive was to take very long.
 start desk-careful desk "$more" 's/^        stdio\.println("desk1 waits");/        susp defer {\n          stdio.println("desk1 closing");\n          if ms > 5000 do await process.sleep_async(2500); fi\n          stdio.println("desk1 closed");\n        };\n&/' \
   's/^    elif text eq "add"/    elif text eq "longer" do desk.send(Step.Wait { ms: 9000 });\n&/'
@@ -79,6 +119,10 @@ start counter-serial counter 's/define actor/define serial actor/'
 start lists lists
 start lists-next lists 's/"one"/"two"/'
 # The columns are other ones now, so the old elements do not fit.
+start lists-moved lists 's/"one"/"three"/; s/s\.seen/s.numbers/g; s/s\.rows/s.items/g; s/s\.words/s.texts/g' \
+  's/^  state {.*/  state { let Array<String> texts = new Array<String>(); let int extra = 5; let Array<int> numbers = new Array<int>(); let Array<bool> flags = new Array<bool>(); let InvertedArray<Row> items = new InvertedArray<Row>(); }\n  upgrade from (Array<int> seen, InvertedArray<Row> rows, Array<String> words) as |old, s| -> { s.numbers = take! old.seen; s.items = take! old.rows; s.texts = copy! old.words; }\n  downgrade to (Array<int> seen, InvertedArray<Row> rows, Array<String> words) as |cur, s| -> { s.seen = take! cur.numbers; s.rows = take! cur.items; s.words = take! cur.texts; drop! cur.extra; drop! cur.flags; }/'
+start lists-fails lists 's/"one"/"four"/' 's/^  state { \(.*\) }/  state { \1 let int extra = 1; }\n  upgrade from (Array<int> seen, InvertedArray<Row> rows, Array<String> words) as |old, s| -> { s.extra = Integer.div_trunc(1, 1 - 1); }/'
+start lists-empty lists 's/"one"/"five"/' 's/^  state {.*/&\n  upgrade from (Array<int> seen, InvertedArray<Row> rows, Array<String> words, Array<int> extra) as |old, s| -> { s.seen = new Array<int>(); s.rows = new InvertedArray<Row>(); s.words = new Array<String>(); drop! old.seen; drop! old.rows; drop! old.words; drop! old.extra; }/'
 start lists-row lists 's/pub let bool even;/pub let bool odd;/; s/self\.even/self.odd/; s/row\.even/row.odd/'
 start lists-words lists 's/let Array<String> words = new Array<String>/let Array<int> words = new Array<int>/; s/words\.add(.*/words.add(1);/; s/words\.set(0, "lost")/words.set(0, 9)/; s/s\.words\[i\] neq "word " + to_string(i + 1)/s.words[i] neq 1/; s/WRONG " + s\.words\[i\]/WRONG"/'
 start lists-more lists 's/let Array<int> seen = [^;]*;/& let Array<int> extra = new Array<int>();/'
@@ -117,15 +161,15 @@ start slow1 crew "${slow[@]}"
 start slow2 crew "${slow[@]}" 's/"v1 /"v2 /'
 start slow3 crew "${slow[@]}" 's/"v1 /"v3 /'
 start slow-mail crew 's/"v1 /"v2 /' 's/receive(ActorMail<int> mail): void using/receive(ActorMail<String> mail): void using/; s/worker " + to_string(mail\.value)/worker " + mail.value/; s/\.send(\([0-9]\))/.send("\1")/; s/worker\.send(made)/worker.send(to_string(made))/'
-jobs=('s/"v1 worker/"v2 worker/' 's/s\.jobs/s.done/g')
-up='upgrade from (int jobs) as |old, s| -> { s.done = old.jobs; }'
-down='downgrade to (int jobs) as |cur, s| -> { s.jobs = cur.done; }'
-start crew-state crew "${jobs[@]}" "s/let int jobs = 0; }/let int done = 0; } $up $down/"
-start crew-state4 crew "${jobs[@]}" 's/"v2 worker/"v4 worker/' "s/let int jobs = 0;/let int done = 0;/"
-start crew-one-way crew "${jobs[@]}" "s/let int jobs = 0; }/let int done = 0; } $up/"
-start crew-fails crew "${jobs[@]}" "s/let int jobs = 0; }/let int done = 0; } ${up/old.jobs;/Integer.div_trunc(old.jobs, old.jobs - old.jobs);} $down/"
+jobs=('s/"v1 worker/"v2 worker/' 's/s\.jobs/s.handled/g')
+up='upgrade from (int jobs) as |old, s| -> { s.handled = old.jobs; }'
+down='downgrade to (int jobs) as |cur, s| -> { s.jobs = cur.handled; }'
+start crew-state crew "${jobs[@]}" "s/let int jobs = 0; }/let int handled = 0; } $up $down/"
+start crew-state4 crew "${jobs[@]}" 's/"v2 worker/"v4 worker/' "s/let int jobs = 0;/let int handled = 0;/"
+start crew-one-way crew "${jobs[@]}" "s/let int jobs = 0; }/let int handled = 0; } $up/"
+start crew-fails crew "${jobs[@]}" "s/let int jobs = 0; }/let int handled = 0; } ${up/old.jobs;/Integer.div_trunc(old.jobs, old.jobs - old.jobs);} $down/"
 # Takes over from crew-fails, but not from crew.
-start crew-after crew "${jobs[@]}" "s/let int jobs = 0;/let int done = 0;/"
+start crew-after crew "${jobs[@]}" "s/let int jobs = 0;/let int handled = 0;/"
 start crew-panics crew 's/stdio\.println("v1 worker.*/if jobs > 0 do panic! new Error("asked to fail"); fi/'
 start crew-other crew 's/let int jobs = 0;/let String jobs = "";/' 's/{ set s\.jobs <- s\.jobs + 1; return s\.jobs; }/{ set s.jobs <- "x"; return 1; }/'
 start crew-no-late crew 's/actor Late/actor Later/; s/spawn Late/spawn Later/'
@@ -149,6 +193,23 @@ define unary http actor Fresh receives HttpRequest sends HttpResponse as\
   }\
 end'
 start web-serial web 's/define isolated actor Solo/define serial actor Solo/'
+for pid in "${pids[@]}"; do wait "$pid"; done
+# The image that an operator's compiler builds, from a source somewhere else. It has the same bytes each time.
+mkdir -p "$work/source/crew-built" "$work/crew-built.net"
+cp "$work/source/crew-v2/program.atto" "$work/source/crew-built/program.atto"
+image() { dotnet "$work/compiler/oresnet.dll" build-actor-image-v1 "$work/source/$1/program.atto" "$work/crew-built.net/$2"; }
+pids=()
+image crew-v2 Again.dll > "$work/again.sha256" & pids+=($!)
+image crew-built Program.dll > "$work/built.sha256" & pids+=($!)
+for pid in "${pids[@]}"; do wait "$pid"; done
+cmp "$work/again.sha256" "$work/built.sha256"
+cmp "$work/crew-built.net/Again.dll" "$work/crew-built.net/Program.dll"
+# What each version of the code is called. The probe compares it with a live process.
+pids=()
+dotnet "$work/compiler/oresnet.dll" print-runtime-code-v1 > "$work/runtime.code"
+for name in crew crew-built web web-v2; do
+  dotnet "$work/compiler/oresnet.dll" print-actor-code-v1 "$work/source/$name/program.atto" > "$work/$name.code" & pids+=($!)
+done
 for pid in "${pids[@]}"; do wait "$pid"; done
 # What the compiler says before an upgrade. The probe compares it with the live answer.
 check() { # OLDER NEWER EXPECTED_STATUS
@@ -186,7 +247,7 @@ actor Till: Entry messages are refused until it has switched, so upgrade it befo
 actor Desk: can be upgraded while it runs
 END
 # The shared rules, compiled by this compiler, give the published answers.
-vectors=(contracts/atto-hot-deploy-v1/upgrade-{wait,cleanup}-vectors-v1.txt)
+vectors=(contracts/atto-hot-deploy-v1/upgrade-{wait,cleanup,restore}-vectors-v1.txt)
 cp "${vectors[@]}" "$work/"
 mkdir -p "$work/source/rules"
 cat contracts/atto-hot-deploy-v1/deploy_upgrade.atto "$fixtures/wait-rules.atto" > "$work/source/rules/program.atto"
@@ -194,4 +255,6 @@ sh scripts/compile-shared-program.sh "$work/compiler" "$work/probe" "$work/sourc
 "$work/rules" > "$work/rules.answers"
 { grep -hv "^#" "${vectors[@]}"; echo 0; } | diff - "$work/rules.answers" > /dev/null ||
   { echo "the compiled upgrade rules differ from ${vectors[*]}" >&2; exit 1; }
+# An atto-deploy that can run this compiler also releases a source.
+if [[ -n "${ATTO_DEPLOY:-}" ]] && "$ATTO_DEPLOY" --help 2>&1 | grep -q atto-net; then export ATTO_NET="$work/compiler/oresnet"; fi
 dotnet "$work/probe/Ores.Net.ActorUpgradeProbe.dll" "$work"

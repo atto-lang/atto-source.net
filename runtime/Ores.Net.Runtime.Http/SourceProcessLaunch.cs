@@ -9,9 +9,53 @@ namespace Ores.Net.Runtime.Http;
 /// symbolic links in any component.</summary>
 public static class SourceProcessLaunch
 {
-    private sealed record LaunchPolicy(string Root, string[] Arguments, HashSet<string> Allowed, HashSet<string> Denied, HashSet<string> Listen, HashSet<string> Connect, SourceFileGrants Files);
+    private sealed record LaunchPolicy(string Root, string[] Arguments, HashSet<string> Allowed, HashSet<string> Denied, HashSet<string> Listen, HashSet<string> Connect, IReadOnlyList<string> Journals, SourceFileGrants Files, EnvironmentGrants Environment);
+    private sealed record EnvironmentGrants(List<string> Allow, List<string> Deny);
     private static readonly Lazy<LaunchPolicy> Policy = new(ParseLaunch);
     internal static SourceFileGrants Files => Policy.Value.Files;
+    private static bool _hasActors;
+
+    /// <summary>The journals of a program with event-sourced actors, in the order of its command
+    /// line. For any other program, <c>--journal</c> is an argument like all others.</summary>
+    internal static IReadOnlyList<string> ReadJournals()
+    {
+        _hasActors = true;
+        return Policy.Value.Journals;
+    }
+
+    // Taken once, when the program first asks, so a name keeps its value.
+    private static readonly Lazy<StdEnvHostSnapshotV1> EnvironmentValues = new(() =>
+    {
+        EnvironmentGrants grants = Policy.Value.Environment;
+        var values = new Dictionary<string, string>(StringComparer.Ordinal);
+        if (grants.Allow.Count != 0)
+            foreach (System.Collections.DictionaryEntry pair in Environment.GetEnvironmentVariables())
+                values[(string)pair.Key] = (string?)pair.Value ?? "";
+        return StdEnvHostSnapshotV1.Create(values, grants.Allow, grants.Deny, grants.Allow.Count != 0);
+    });
+
+    /// <summary>env.get of the library file std.env: null when the variable is not set. A name
+    /// that was not granted is an Error, which also says nothing about whether it is set.</summary>
+    public static string? ReadEnvironment(string name)
+    {
+        StdEnvHostSnapshotV1 values = EnvironmentValues.Value;
+        try { return values.Get(name).Value; }
+        catch (UnauthorizedAccessException)
+        { throw GuestResults.Throw(new GuestError("PermissionError", "may not read the environment variable " + name)); }
+        catch (ArgumentException)
+        { throw GuestResults.Throw(new GuestError("ValueError", "invalid environment variable name")); }
+    }
+
+    /// <summary>std.env.read_env, which never fails: the text is empty when the variable is not
+    /// set or was not granted, and when no variable can have the name.</summary>
+    public static string ReadConstant(string name)
+    {
+        try { return EnvironmentValues.Value.Get(name).Value ?? ""; }
+        catch (Exception refused) when (refused is UnauthorizedAccessException or ArgumentException) { return ""; }
+    }
+
+    public static bool HasEnvironment(string name) => ReadEnvironment(name) is not null;
+
     public static long ArgumentCount => Policy.Value.Arguments.LongLength;
     public static string Argument(long index) => index >= 0 && index < ArgumentCount
         ? Policy.Value.Arguments[(int)index] : throw new IndexOutOfRangeException("process argument index");
@@ -25,10 +69,12 @@ public static class SourceProcessLaunch
         var denied = new HashSet<string>(StringComparer.Ordinal);
         var listen = new HashSet<string>(StringComparer.Ordinal);
         var connect = new HashSet<string>(StringComparer.Ordinal);
+        var journals = new List<string>();
         List<string> allowRead = [], allowWrite = [], denyRead = [], denyWrite = [];
         var files = new SourceFileGrants(root, allowRead, allowWrite, denyRead, denyWrite);
-        bool optionsOnly = separator < 0 && arguments.Length > 0 && arguments.All(IsPermission);
-        if (separator < 0 && !optionsOnly) return new(root, arguments, allowed, denied, listen, connect, files);
+        var environment = new EnvironmentGrants([], []);
+        bool optionsOnly = separator < 0 && arguments.Length > 0 && OnlyOptions(arguments);
+        if (separator < 0 && !optionsOnly) return new(root, arguments, allowed, denied, listen, connect, journals, files, environment);
         if (optionsOnly) separator = arguments.Length;
         for (int at = 0; at < separator; at++)
         {
@@ -43,6 +89,11 @@ public static class SourceProcessLaunch
             else
             {
                 flag = option;
+                if (flag is "--allow-env" or "--deny-env")
+                {
+                    (flag == "--allow-env" ? environment.Allow : environment.Deny).Add("*");
+                    continue;
+                }
                 // Without a list these three are about every file.
                 if (flag is "--allow-write" or "--deny-read" or "--deny-write")
                 {
@@ -52,6 +103,20 @@ public static class SourceProcessLaunch
                 }
                 if (++at >= separator) throw new ArgumentException("A read grant requires an exact path");
                 scope = arguments[at];
+            }
+            if (flag == "--journal" && _hasActors)
+            {
+                journals.Add(Normalize(scope, root));
+                continue;
+            }
+            // Names of variables. NAME* is every name that starts with NAME.
+            if (flag is "--allow-env" or "--deny-env")
+            {
+                List<string> names = flag == "--allow-env" ? environment.Allow : environment.Deny;
+                names.AddRange(scope.Split(','));
+                try { StdEnvHostSnapshotV1.Create(new Dictionary<string, string>(), names, [], true); }
+                catch (ArgumentException) { throw new ArgumentException("an environment permission needs names such as HOME or APP_*"); }
+                continue;
             }
             if (flag is "--allow-net" or "--allow-net-listen" or "--allow-net-connect")
             {
@@ -78,12 +143,21 @@ public static class SourceProcessLaunch
                 else if (full.StartsWith(folder, StringComparison.Ordinal)) beneath.Add(full[folder.Length..]);
             }
         }
-        return new(root, optionsOnly ? [] : arguments[(separator + 1)..], allowed, denied, listen, connect, files);
+        return new(root, optionsOnly ? [] : arguments[(separator + 1)..], allowed, denied, listen, connect, journals, files, environment);
     }
 
     private const string Everything = "*";
+    private static bool OnlyOptions(string[] arguments)
+    {
+        for (int at = 0; at < arguments.Length; at++)
+        {
+            if (_hasActors && arguments[at] == "--journal" && ++at < arguments.Length) continue;
+            if (at == arguments.Length || !IsPermission(arguments[at])) return false;
+        }
+        return true;
+    }
     private static bool IsPermission(string argument) => argument.StartsWith("--allow-net", StringComparison.Ordinal) ||
-        argument.Split('=', 2)[0] is "--allow-write" or "--deny-read" or "--deny-write" || argument.StartsWith("--allow-read=", StringComparison.Ordinal);
+        argument.Split('=', 2)[0] is "--allow-write" or "--deny-read" or "--deny-write" or "--allow-env" or "--deny-env" || argument.StartsWith("--allow-read=", StringComparison.Ordinal);
 
     internal static string ParseEndpoint(string scope)
     {

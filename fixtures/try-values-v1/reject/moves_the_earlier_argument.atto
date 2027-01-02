@@ -1,0 +1,12 @@
+// expect: cannot move an owner borrowed by an active loan
+define class Box as
+  pub let int n;
+  constructor(int n) { self.n = n; }
+end
+fnc beside(Box b, int k): int { return b.n + k; }
+fnc eat(Array<Box> bs): int { return bs[0].n; }
+fnc risky(int n): int { if n > 2 do throw! new Error("big"); fi return n; }
+pub susp fnc main(): int {
+  val Box a = new Box(40);
+  return beside(a, try let Box c = take! a; c.n catch (Error e) 1 end);
+}

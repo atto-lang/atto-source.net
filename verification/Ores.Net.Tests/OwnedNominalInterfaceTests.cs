@@ -116,11 +116,49 @@ internal static class OwnedNominalInterfaceTests
             Entry("val Result<Chunk, String> r = Ok(new Chunk()); return size(r) + size(r);"), ".Peek()");
         Reject(chunk + "fnc steal(Result<Chunk, String> r): Chunk { match r over on Ok(c) -> { return take! c; } on Err(e) -> { return new Chunk(); } end }" +
             Entry("return 0;"), "OWNERSHIP");
-        Has(chunk + "fnc own(take! Option<Chunk> o): Chunk { match o over on Some(c) -> { return take! c; } on None -> { return new Chunk(); } end }" +
+        Has(chunk + "fnc own(take! Option<Chunk> o): Chunk { match take! o over on Some(c) -> { return take! c; } on None -> { return new Chunk(); } end }" +
             Entry("val c = own(Some(new Chunk())); return c.size;"), ".Unwrap()");
+        Reject(chunk + "fnc own(take! Option<Chunk> o): Chunk { match o over on Some(c) -> { return take! c; } on None -> { return new Chunk(); } end }" +
+            Entry("return 0;"), "OWNERSHIP");
         // Small sums are copied out of a borrow; others still have to be moved.
         Has("fnc same(Option<int> o): Option<int> { return o; }" + Entry("return same(Some(1)).unwrap_or(0);"), ".Copy()");
         Reject(chunk + "fnc same(Option<Chunk> o): Option<Chunk> { return o; }" + Entry("return 0;"), "OWNERSHIP");
+        // `Ok(Some(v))`: every case inside has to be covered, once.
+        foreach ((string arms, string code) in new[]
+        {
+            ("on Ok(Some(v)) -> v, on Ok(None) -> 1, on Err(e) -> 2", ""),
+            ("on Ok(Some(v)) when v > 1 -> v, on Ok(rest) -> 1, on Err(e) -> 2", ""),
+            ("on Ok(Some(v)) -> v, on _ -> 1", ""),
+            ("on Ok(Some(v)) -> v, on Err(e) -> 2", "EXHAUSTIVE"),
+            ("on Ok(None) -> 1, on Err(e) -> 2", "EXHAUSTIVE"),
+            ("on Ok(Some(v)) when v > 1 -> v, on Ok(None) -> 1, on Err(e) -> 2", "EXHAUSTIVE"),
+            ("on Ok(x) -> 1, on Ok(Some(v)) -> v, on Err(e) -> 2", "DUPLICATE"),
+            ("on Ok(Some(v)) -> v, on Ok(None) -> 1, on Ok(x) -> 3, on Err(e) -> 2", "DUPLICATE"),
+            ("on Ok(Some(v)) -> v, on Ok(None) -> 1, on Err(e) -> 2, on _ -> 3", "MATCH"),
+            ("on Ok(Ok(v)) -> v, on Ok(None) -> 1, on Err(e) -> 2", "TYPE"),
+            ("on Ok(Some(v)) -> v, on Ok(None) -> 1, on Err(Some(e)) -> 2", "TYPE")
+        })
+        {
+            string source = "fnc f(Result<Option<int>, String> r): int { return match r over " + arms + " end; }" + Entry("return f(Ok(Some(3)));");
+            if (code.Length == 0) Has(source, ".Peek().IsSome()");
+            else Reject(source, code);
+        }
+        Reject(chunk + "fnc f(Option<Result<Chunk, String>> o): Chunk { do match o over on Some(Ok(c)) -> { return take! c; } on Some(Err(e)) -> { return new Chunk(); } on None -> { return new Chunk(); } end }" +
+            Entry("return 0;"), "OWNERSHIP");
+        // A field of a field can be taken once, from an owner.
+        const string nested = chunk + "define class Step as pub let Option<Chunk> item; pub let int n = 1; constructor() { self.item = Some(new Chunk()); } end\n" +
+            "define class Outer as pub let Step step; pub let Step other; constructor() { self.step = new Step(); self.other = new Step(); } end\n";
+        Has(nested + Entry("let Outer o = new Outer(); do match take! o.step.item over on Some(c) -> { return c.size + o.other.n; } on None -> { return 0; } end"), "OwnedMove.Take(ref ");
+        foreach ((string body, string code) in new[]
+        {
+            ("val a = take! o.step.item; val b = take! o.step.item; return 0;", "MOVED"),
+            ("val a = take! o.step; val b = take! o.step.item; return 0;", "MOVED"),
+            ("val a = take! o.step.item; val b = take! o.step; return 0;", "MOVED"),
+            ("val a = take! o.step.item; val b = take! o; return 0;", "MOVED"),
+            ("const view = borrow! o; val a = take! o.step.item; return view.step.n;", "BORROW")
+        })
+            Reject(nested + Entry("let Outer o = new Outer(); " + body), code);
+        Reject(nested + "fnc lent(Outer o): int { val a = take! o.step.item; return 0; }" + Entry("return lent(new Outer());"), "OWNERSHIP");
         // unwrap_or only reads, so a borrowed option works, more than once.
         Has("fnc both(Option<int> o): int { return o.unwrap_or(1) + o.unwrap_or(2); }" + Entry("val Option<int> o = Some(3); return both(o) + o.unwrap_or(4);"), ".UnwrapOr(1L)", ".UnwrapOr(2L)");
         Reject("fnc eat(take! Option<int> o): int { return 1; }" + Entry("let Option<int> o = Some(3); return o.unwrap_or(eat(take! o));"), "MOVED");

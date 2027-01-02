@@ -1,0 +1,6 @@
+// A folder of its own, so only what is `pub` can be used from outside.
+define pub const int most = 20;
+define const int base as 2;
+internal define const int own = 3;
+define pub const String title = "limits";
+pub fnc size(): int { return own + base; }

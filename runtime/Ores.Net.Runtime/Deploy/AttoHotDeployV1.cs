@@ -259,6 +259,21 @@ public sealed class AttoCohortRoutingV1
         }
     }
 
+    /// <summary>All members run the stable image, also one whose candidate declares no way back:
+    /// their host has the earlier states.</summary>
+    public int Restore(long expected)
+    {
+        lock (_gate)
+        {
+            if (!AttoDeployRouteV1.EpochAccepts(expected, _epoch)) return AttoDeployRouteV1.StaleEpoch;
+            long next = AttoDeployRouteV1.GenerationNext(_epoch);
+            if (next < 0) return AttoDeployRouteV1.ResourceLimit;
+            _bps = 0;
+            _epoch = next;
+            return AttoDeployRouteV1.Ok;
+        }
+    }
+
     public int Promote(long expected)
     {
         lock (_gate)

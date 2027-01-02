@@ -138,13 +138,19 @@ public static partial class OresStructuredParser
             Line(1, "internal static ActorHttpEndpoint BindHttpActor(string name) => name switch");
             Line(1, "{");
             foreach (HttpActor actor in httpActors.Values)
+                Line(2, $"\"{JsonEncodedText.Encode(actor.Key)}\" => {BindIdentifier(actor)}(),");
+            Line(2, "_ => throw new ArgumentException(\"Unknown compiled HTTP actor\", nameof(name))");
+            Line(1, "};");
+            // One member for each, so that each has its own code digest.
+            foreach (HttpActor actor in httpActors.Values)
             {
                 string key = "\"" + JsonEncodedText.Encode(actor.Key) + "\"";
                 string kind = actor.Isolated ? "Private" : "Shared";
+                Line(1, $"private static ActorHttpEndpoint {BindIdentifier(actor)}() =>");
                 if (actor.Unary)
                 {
-                    Line(2, $"{key} => ActorHttpEndpoint.Unary(ActorKind.{kind}, static (context, request) =>");
-                    Line(3, $"{CallableCode(actor.Receive)}(new SourceUnaryHttpMail(context, request))) with {{ SourceName = {key} }},");
+                    Line(2, $"ActorHttpEndpoint.Unary(ActorKind.{kind}, static (context, request) =>");
+                    Line(3, $"{CallableCode(actor.Receive)}(new SourceUnaryHttpMail(context, request))) with {{ SourceName = {key} }};");
                     continue;
                 }
                 string settings = $"SourceEndsAfterResponse = {actor.EndAfterResponse.ToString().ToLowerInvariant()}, " +
@@ -157,7 +163,7 @@ public static partial class OresStructuredParser
                     : receiveCall + ";";
                 if (actor.State is not null || actor.OnStart is not null)
                 {
-                    Line(2, $"{key} => new ActorHttpEndpoint(ActorKind.{kind}, static (_, _) => throw new InvalidOperationException())");
+                    Line(2, $"new ActorHttpEndpoint(ActorKind.{kind}, static (_, _) => throw new InvalidOperationException())");
                     Line(2, "{");
                     Line(3, "AfterResponse = static (context, runtime) => runtime.Stop(context.Self),");
                     Line(3, settings + ",");
@@ -189,21 +195,21 @@ public static partial class OresStructuredParser
                     Line(4, "}) { AfterResponse = static (context, runtime) => runtime.Stop(context.Self), " + settings +
                         $", SourceState = {(fields.Count == 0 ? "static " : "")}() => [{string.Join(", ", fields.Select(field => "actorState." + FieldIdentifier(field.Name)))}] }};");
                     Line(3, "}");
-                    Line(2, "},");
+                    Line(2, "};");
                 }
                 else
                 {
-                    Line(2, $"{key} => new ActorHttpEndpoint(ActorKind.{kind}, static (context, exchange) =>");
+                    Line(2, $"new ActorHttpEndpoint(ActorKind.{kind}, static (context, exchange) =>");
                     Line(2, "{");
                     Line(3, "var mail = new SourceHttpMail(context, exchange);");
                     Line(3, receiveCode);
                     if (!actor.GeneralAsync) Line(3, "mail.ValidateTerminalAwait();");
-                    Line(2, "}) { AfterResponse = static (context, runtime) => runtime.Stop(context.Self), " + settings + " },");
+                    Line(2, "}) { AfterResponse = static (context, runtime) => runtime.Stop(context.Self), " + settings + " };");
                 }
             }
-            Line(2, "_ => throw new ArgumentException(\"Unknown compiled HTTP actor\", nameof(name))");
-            Line(1, "};");
         }
+
+        private string BindIdentifier(HttpActor actor) => "Bind_" + CallableCode(actor.Receive);
 
         private Value HttpIntrinsic()
         {
@@ -617,7 +623,9 @@ public static partial class OresStructuredParser
             {
                 if (Take("{"))
                 {
+                    indexObserver?.EnterBlock(index);
                     bool returns = Statements(0, "}");
+                    indexObserver?.LeaveBlock(index);
                     Expect("}");
                     result = guardResult ?? Void;
                     if (!result.Void && !returns)
@@ -737,6 +745,7 @@ public static partial class OresStructuredParser
             {
                 borrowObserver?.EndLoan(loan, Current.Offset);
                 loan.Borrower!.Live = false;
+                loan.Borrower.LoanExpired = true;
             }
         }
 
@@ -830,11 +839,12 @@ public static partial class OresStructuredParser
                 result.Void ? AwaitStep(future.Code) : $"({AwaitStep($"{future.Code}.TakeAsync()")})", Writable: result.Owned && !result.Shared);
         }
 
-        private bool TryStatement(int indentation)
+        /// <summary>After <c>try</c>. With <paramref name="value"/> each body ends in that value.</summary>
+        private bool TryStatement(int indentation, TryValue? value = null)
         {
-            int start = output.Length;
+            int start = output.Length, head = value?.Start ?? statementStart;
+            bool braced = Current.Text == "{";
             if (method!.Constructor) RequireCompleteConstructor();
-            Expect("{");
             Dictionary<Binding, BindingLiveness> before = LiveBindings();
             Line(indentation, "try");
             Line(indentation, "{");
@@ -846,24 +856,29 @@ public static partial class OresStructuredParser
             borrowObserver?.TryStart(scopes.Count - 1);
             bool successReturns;
             int outerTries = tryScopes.Count;
-            if (CatchesErrors(index)) tryScopes.Add((scopes.Count - 1, []));
-            try { successReturns = Statements(indentation + 1, "}"); }
+            if (CatchesErrors(braced ? index + 1 : index, braced)) tryScopes.Add((scopes.Count - 1, []));
+            try { successReturns = TryBody(indentation + 1, braced, value); }
             catch { exceptionalFlows.Remove(interrupted); throw; }
             finally { exceptionalFlows.Remove(before); tryScopes.RemoveRange(outerTries, tryScopes.Count - outerTries); }
-            Expect("}");
             LeaveScope();
             Dictionary<Binding, BindingLiveness> afterSuccess = LiveBindings();
             Line(indentation, "}");
             var reportHandler = borrowObserver?.TryCatch();
             bool caught = Current.Text == "catch";
             bool catchReturns;
-            try { catchReturns = CatchClauses(indentation, before); }
+            try { catchReturns = CatchClauses(head, indentation, before, braced, value); }
             finally { exceptionalFlows.Remove(interrupted); }
             if (catchReturns) Restore(afterSuccess);
             else if (!successReturns) Join(afterSuccess, LiveBindings());
             borrowObserver?.TryEnd(reportHandler);
             bool left = successReturns && (catchReturns || !caught);
-            return Take("finally") && FinallyBlock(indentation, start, caught, left, interrupted) || left;
+            if (Current.Text == "finally" && (!braced || AtBracedHandler(index)))
+            {
+                Expect("finally");
+                left |= FinallyBlock(head, indentation, start, caught, left, interrupted, braced);
+            }
+            if (!braced) Expect("end");
+            return left;
         }
     }
 }

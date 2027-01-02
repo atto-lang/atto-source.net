@@ -78,7 +78,7 @@ public static partial class OresStructuredParser
             return leaves;
         }
 
-        private bool FinallyBlock(int indentation, int start, bool caught, bool bodyLeaves, Dictionary<Binding, BindingLiveness> interrupted)
+        private bool FinallyBlock(int head, int indentation, int start, bool caught, bool bodyLeaves, Dictionary<Binding, BindingLiveness> interrupted, bool braced)
         {
             borrowObserver?.Unavailable("finally requires a graph of every exit");
             RequireCleanupPlace("finally");
@@ -89,10 +89,11 @@ public static partial class OresStructuredParser
             if (caught) Line(indentation, "}");
             return Cleanup(indentation, guard, interrupted, bodyLeaves, first, at =>
             {
-                Expect("{");
                 scopes.Add(new Dictionary<string, Binding>(StringComparer.Ordinal));
-                bool leaves = Statements(at, "}");
-                Expect("}");
+                int block = index;
+                CountLine(at, 'd', block);
+                bool leaves = TryBody(at, braced, value: null);
+                indexObserver?.Block('d', block, head, braced ? index - 1 : index);
                 LeaveScope();
                 return leaves;
             });
@@ -103,6 +104,7 @@ public static partial class OresStructuredParser
         // protected by the cleanup, so a later `defer` runs first.
         private bool DeferStatement(int indentation, string[] terminators)
         {
+            int head = index;
             bool suspends = Take("susp") || Take("suspends") || Take("async");
             Expect("defer");
             borrowObserver?.Unavailable("defer requires a graph of every exit");
@@ -169,8 +171,11 @@ public static partial class OresStructuredParser
             scopes.Add(new Dictionary<string, Binding>(StringComparer.Ordinal));
             nonRetiringFlowDepth++;
             bool returns;
+            // What follows is still the body of a try value, which ends in the value.
+            TryValue? tried = tryValue is { } given && given.Depth == scopes.Count - 1 ? given : null;
+            if (tried is not null) tried.Depth++;
             try { returns = Statements(indentation + 1, terminators); }
-            finally { exceptionalFlows.Remove(interrupted); nonRetiringFlowDepth--; }
+            finally { exceptionalFlows.Remove(interrupted); nonRetiringFlowDepth--; if (tried is not null) tried.Depth--; }
             LeaveScope();
             Line(indentation, "}");
             int after = index;
@@ -180,7 +185,9 @@ public static partial class OresStructuredParser
                 (cleanupSuspends, statementEnd, index) = (suspends && priorSuspends, braced ? -1 : end, body);
                 scopes.Add(captured);
                 scopes.Add(new Dictionary<string, Binding>(StringComparer.Ordinal));
+                CountLine(at, 'd', body);
                 bool never = braced ? Statements(at, "}") : Statements(at);
+                indexObserver?.Block('d', body, head, braced ? index : end - 1);
                 LeaveScope(); LeaveScope();
                 (cleanupSuspends, statementEnd, index) = (priorSuspends, priorEnd, after);
                 return never;

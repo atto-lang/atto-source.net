@@ -35,6 +35,11 @@ if (args is ["--event-sourced-actors"])
     EventSourcedActorTests.Run();
     return;
 }
+if (args is ["--actor-boundary-check"])
+{
+    ActorBoundaryCheckTests.Run();
+    return;
+}
 if (args is ["--durable-keyed-actors"])
 {
     AttoDurableKeyedActorsChecks.Run();
@@ -85,10 +90,18 @@ if (args is ["--interfaces"])
     OwnedNominalParameterOrderTests.Run();
     OwnedNominalGenericTests.Run();
     OwnedNominalPairTests.Run();
+    OwnedNominalConstantTests.Run();
     OwnedNominalErrorClassTests.Run();
     OwnedNominalNamespaceImportTests.Run();
     SharedLibraryImportTests.Run();
     OwnedNominalExtensionTests.Run();
+    return;
+}
+if (args is ["--nominal-index"])
+{
+    OwnedNominalIndexTests.Run();
+    OwnedNominalCoverageTests.Run();
+    ToolHooksCapabilitiesV1Tests.Run();
     return;
 }
 if (args is ["--lambdas"])
@@ -157,6 +170,11 @@ if (args is ["--reserved-names"])
     return;
 }
 
+if (args.Length == 1 && args[0] == "--migration-blocks")
+{
+    GeneralActorMigrationBlockTests.Run();
+    return;
+}
 if (args.Length == 1 && args[0] == "--protocol-actors")
 {
     OwnedNominalProtocolTests.Run();
@@ -1906,6 +1924,7 @@ SuiteLedger.Run("OwnedNominalTaskValueTests.Run", () => OwnedNominalTaskValueTes
 SuiteLedger.Run("OwnedNominalThreadTests.Run", () => OwnedNominalThreadTests.Run());
 SuiteLedger.Run("OwnedNominalProtocolTests.Run", () => OwnedNominalProtocolTests.Run());
 SuiteLedger.Run("OwnedNominalLambdaTests.Run", () => OwnedNominalLambdaTests.Run());
+SuiteLedger.Run("ActorBoundaryCheckTests.Run", () => ActorBoundaryCheckTests.Run());
 SuiteLedger.Run("GeneralActorMigrationBlockTests.Run", () => GeneralActorMigrationBlockTests.Run());
 SuiteLedger.Run("OwnedNominalSuspendingLoanTests.Run", () => OwnedNominalSuspendingLoanTests.Run());
 SuiteLedger.Run("OwnedNominalControlMoveTests.Run", () => OwnedNominalControlMoveTests.Run());
@@ -1915,6 +1934,7 @@ SuiteLedger.Run("OwnedNominalParameterOrderTests.Run", () => OwnedNominalParamet
 SuiteLedger.Run("OwnedNominalReservedNameTests.Run", () => OwnedNominalReservedNameTests.Run());
 SuiteLedger.Run("OwnedNominalGenericTests.Run", () => OwnedNominalGenericTests.Run());
 SuiteLedger.Run("OwnedNominalPairTests.Run", () => OwnedNominalPairTests.Run());
+SuiteLedger.Run("OwnedNominalConstantTests.Run", () => OwnedNominalConstantTests.Run());
 SuiteLedger.Run("OwnedNominalInvertedTests.Run", () => OwnedNominalInvertedTests.Run());
 SuiteLedger.Run("OwnedNominalDoubleTests.Run", () => OwnedNominalDoubleTests.Run());
 SuiteLedger.Run("OwnedNominalErrorClassTests.Run", () => OwnedNominalErrorClassTests.Run());
@@ -1954,8 +1974,10 @@ SuiteLedger.Run("NominalEnumV1GuestTests.Run", () => NominalEnumV1GuestTests.Run
 SuiteLedger.Run("NominalEnumFunctionV2GuestTests.Run", () => NominalEnumFunctionV2GuestTests.Run()); // source-nominal arg/result -> actual private MethodDef call
 SuiteLedger.Run("ExplicitReturnFlowTests.Run", () => ExplicitReturnFlowTests.Run()); // nonvoid explicit + void fallthrough CIL proof
 SuiteLedger.Run("StaticFactsV0Tests.Run", () => StaticFactsV0Tests.Run());
+SuiteLedger.Run("OwnedNominalIndexTests.Run", () => OwnedNominalIndexTests.Run());
 SuiteLedger.Run("ToolHooksCapabilitiesV1Tests.Run", () => ToolHooksCapabilitiesV1Tests.Run());
 SuiteLedger.Run("CoverageCilV1Tests.Run", () => CoverageCilV1Tests.Run());
+SuiteLedger.Run("OwnedNominalCoverageTests.Run", () => OwnedNominalCoverageTests.Run());
 SuiteLedger.Run("ValueBoundaryTests.Run", () => ValueBoundaryTests.Run());
 SuiteLedger.Run("CpuGpuExecutionGraphTests.Run", () => CpuGpuExecutionGraphTests.Run());
 SuiteLedger.Run("AttoStdlibShardRouteGuestTests.Run", () => AttoStdlibShardRouteGuestTests.Run()); // shared stdlib/core/shard_route.atto compiled to CIL

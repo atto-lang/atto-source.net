@@ -56,7 +56,7 @@ public static partial class OresStructuredParser
                     parent = next.Parent;
                 }
                 if (declared.Parent != ErrorValue) ValidateType(declared.Parent);
-                var names = new HashSet<string>(StringComparer.Ordinal) { "name", "message", "code" };
+                var names = new HashSet<string>(StringComparer.Ordinal) { "name", "message" };
                 foreach ((_, Field field) in ErrorFields(declared))
                     if (!names.Add(field.Name)) throw Error("DUPLICATE", $"{declared.Name} already has a field {field.Name}");
             }
@@ -96,6 +96,8 @@ public static partial class OresStructuredParser
                 formal.AddRange(ErrorFields(errorClasses[type.Name]).Where(field => field.Field.Default is null)
                     .Select(field => new Parameter(field.Field.Name, field.Field.Type, ParameterMode.Value)));
                 code = "new " + ErrorIdentifier(type);
+                indexObserver?.Fill(index, [null, .. ErrorFields(errorClasses[type.Name]).Where(field => field.Field.Default is null)
+                    .Select(field => InEntryFile(field.Owner.Scope.Unit.Identity) ? $"field:{ModulePrefix(field.Owner.Scope.Unit.Identity)}{field.Owner.Name}.{field.Field.Name}" : null)]);
                 int given = CallArity();
                 if (given == 0 && formal.Count == 1)
                 {
@@ -162,17 +164,19 @@ public static partial class OresStructuredParser
         /// and <c>catch</c> take everything thrown. What no clause takes goes on unchanged.
         /// </summary>
         /// <returns>Whether every clause leaves the function.</returns>
-        private bool CatchClauses(int indentation, Dictionary<Binding, BindingLiveness> before)
+        private bool CatchClauses(int head, int indentation, Dictionary<Binding, BindingLiveness> before, bool braced, TryValue? value)
         {
-            bool all = false, returns = true;
+            bool all = false, returns = true, only = true;
             Dictionary<Binding, BindingLiveness>? joined = null;
             if (Current.Text is not ("catch" or "finally")) Expect("catch");
-            while (Take("catch"))
+            while (Current.Text == "catch" && (!braced || AtBracedHandler(index)))
             {
+                int clause = index;
+                Expect("catch");
                 if (all) throw Error("CATCH", "an earlier catch takes everything");
                 NominalType? type = null;
                 string? name = null;
-                if (Take("("))
+                if (Take("(") && !Take(")"))
                 {
                     if (tokens[index + 1].Text != ")")
                     {
@@ -181,9 +185,9 @@ public static partial class OresStructuredParser
                         ValidateType(type);
                     }
                     name = Name();
+                    declaredName = index - 1;
                     Expect(")");
                 }
-                Expect("{");
                 all = type is null;
                 if (type is not null || joined is not null) borrowObserver?.Unavailable("selected catch clauses require a typed exception graph");
                 // A failing expression may already have consumed an owner.
@@ -196,15 +200,25 @@ public static partial class OresStructuredParser
                 Line(indentation, $"catch (Exception {caught}) when ({caught} is Ores.Net.Runtime.GuestThrowSignal" + (type is null || type == ErrorValue
                     ? " or OverflowException or DivideByZeroException)" : $" {{ Error: {ErrorIdentifier(type)} }})"));
                 Line(indentation, "{");
+                CountLine(indentation + 1, 'c', clause);
                 scopes.Add(new Dictionary<string, Binding>(StringComparer.Ordinal));
-                if (name is not null && UsesInBlock(name))
+                if (name is not null && indexObserver is not null)
+                {
+                    indexObserver.Gap(IndexObserver.Caught);
+                    declaredAt = declaredName;
+                    if (!UsesInBlock(name, braced)) DeclareInIndex(new Binding(name, type ?? ErrorValue, true, false, true), parameter: false);
+                }
+                if (name is not null && UsesInBlock(name, braced))
                 {
                     borrowObserver?.Unavailable("a caught error value requires a typed exception graph");
                     Binding error = Bind(name, type ?? ErrorValue, owner: true, mutable: false);
                     Line(indentation + 1, $"var {error.Code} = Ores.Net.Runtime.GuestResults.Caught({caught});");
                 }
-                bool leaves = Statements(indentation + 1, "}");
-                Expect("}");
+                bool leaves = TryBody(indentation + 1, braced, value);
+                // A single clause is listed at its `try`.
+                only &= !(Current.Text == "catch" && (!braced || AtBracedHandler(index)));
+                indexObserver?.Block('c', clause, only ? head : clause, braced ? index - 1 : index);
+                only = false;
                 LeaveScope();
                 Line(indentation, "}");
                 if (leaves) continue;
@@ -217,14 +231,11 @@ public static partial class OresStructuredParser
         }
 
         // Whether the block that starts here mentions `name`.
-        private bool UsesInBlock(string name)
+        private bool UsesInBlock(string name, bool braced)
         {
-            int open = 1;
-            for (int at = index; open != 0 && tokens[at].Text.Length != 0; at++)
-            {
+            int start = braced ? index + 1 : index, end = EndOfCode(start, statement: false);
+            for (int at = start; at < end; at++)
                 if (tokens[at].Text == name && tokens[at - 1].Text != ".") return true;
-                open += tokens[at].Text switch { "{" => 1, "}" => -1, _ => 0 };
-            }
             return false;
         }
     }

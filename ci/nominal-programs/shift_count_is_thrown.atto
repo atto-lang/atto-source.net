@@ -1,0 +1,16 @@
+// A shift count outside 0..63 is an ordinary error of the guest (atto-spec decisions/2026-12-22-arithmetic.md).
+fnc left(int n): int { return 1 <<< n; }
+fnc right(int n): int { return 1 >>> n; }
+susp fnc later(int n): int { await process.sleep_async(1); return left(n); }
+fnc said(Result<int, Error> given): string {
+  return match given over on Ok(v) -> to_string(v), on Err(e) -> e.message end;
+}
+pub susp fnc main(): int {
+  try { val int x = left(64); } catch (err) { stdio.println(err.message); }
+  try { val int x = right(0 - 1); } catch (err) { stdio.println(err.message); } finally { stdio.println("finally"); }
+  val a = trap! left(63 + 1);
+  val b = trap! await later(64);
+  val c = trap! left(3);
+  stdio.println(said(a)); stdio.println(said(b)); stdio.println(said(c));
+  return 0;
+}

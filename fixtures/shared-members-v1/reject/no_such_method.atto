@@ -1,0 +1,2 @@
+// expect: unsupported checked tagged operation map_all
+pub fnc main(): int { val Option<int> a = Some(1); return a.map_all().unwrap(); }

@@ -22,7 +22,9 @@ public sealed record SourceActorContract(string Name, ActorKind Kind, bool Seria
 {
     /// <summary>What an HTTP actor has for <see cref="Messages"/>: a unary one returns its answer, another claims the exchange.</summary>
     public static IReadOnlyList<string> Requests(bool unary) => [unary ? "HttpRequest" : "HttpExchange"];
-    private string Work => Messages is ["HttpRequest" or "HttpExchange"] ? Messages[0] : "";
+    /// <summary>In an actor that takes requests, the definition of what each of the <see cref="Messages"/> is answered with.</summary>
+    public IReadOnlyList<string> Answers { get; init; } = [];
+    private string Work => Messages is ["HttpRequest" or "HttpExchange"] ? Messages[0] : Answers.Count != 0 ? "answers" : "";
 
     /// <summary>Every reason why a live actor of this version cannot become
     /// <paramref name="next"/>. Empty means that it can.</summary>
@@ -37,6 +39,11 @@ public sealed record SourceActorContract(string Name, ActorKind Kind, bool Seria
         if (Messages is null || next.Messages is null)
             Refuse("E_UPGRADE_SEAM_INCOMPATIBLE", "it receives a message type that cannot be compared");
         if (next.Work != Work) Refuse("E_UPGRADE_SEAM_INCOMPATIBLE", "it handles requests in another way");
+        // Callers that wait, and those compiled with this version, read the answers as they are here.
+        else for (int at = 0; at < Answers.Count && Messages is not null && next.Messages is not null; ++at)
+            for (int then = 0; then < next.Answers.Count; ++then)
+                if (NameOf(Messages[at]) == NameOf(next.Messages[then]) && Answers[at] != next.Answers[then])
+                    Refuse("E_UPGRADE_SEAM_INCOMPATIBLE", $"{NameOf(Messages[at])} is answered with another type");
         // A restart uses the first arguments again.
         if (!Initial.SequenceEqual(next.Initial)) Refuse("E_UPGRADE_SEAM_INCOMPATIBLE", "the init parameters changed");
         if (reasons.Count != 0 || BlockTo(next) is not null) return reasons;

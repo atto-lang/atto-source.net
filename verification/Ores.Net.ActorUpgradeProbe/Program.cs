@@ -4,7 +4,8 @@
 //   Ores.Net.ActorUpgradeProbe pause IMAGES ROUNDS   measures how long an upgrade takes, see Pause.cs
 //   Ores.Net.ActorUpgradeProbe child PROGRAM SOCKET [CONTROL_SOCKET DRAIN_MS [STORE CONFIRM_MS]]
 //     PROBE_TRUSTED_KEYS names the file with the keys that may sign images, and
-//     PROBE_DRAIN_POLICY is "cancel" if actors that are late give way.
+//     PROBE_DRAIN_POLICY is "cancel" if actors that are late give way, and
+//     PROBE_TRIAL has the receives and milliseconds after which new code has proven itself.
 //
 // The child runs one compiled program. The program owns stdin and stdout, so the
 // scenario talks to its operator over a socket.
@@ -42,8 +43,10 @@ internal static class Child
         if (service.Length != 0) Environment.SetEnvironmentVariable("ATTO_DEPLOY_DIR", service[2]);
         TimeSpan limit = TimeSpan.FromMilliseconds(drain);
         var policy = Environment.GetEnvironmentVariable("PROBE_DRAIN_POLICY") == "cancel" ? AttoDeployDrainV1.Cancel : AttoDeployDrainV1.Default;
+        int[] trial = [.. (Environment.GetEnvironmentVariable("PROBE_TRIAL") ?? "100,60000").Split(',').Select(int.Parse)];
         var actorOperator = new SourceActorOperator
         {
+            TrialReceives = trial[0], TrialTime = TimeSpan.FromMilliseconds(trial[1]),
             Deploy = control is null ? null : service.Length != 0 ? SourceActorDeploy.ForService(service[1], own, SourceActorImage.LoadAsync, limit, http, policy)
                 : new SourceActorDeploy(control, own, SourceActorImage.LoadAsync) { Drain = limit, Http = http, DrainPolicy = policy, Store = store, Confirm = TimeSpan.FromMilliseconds(confirm),
                     TrustedKeys = Environment.GetEnvironmentVariable("PROBE_TRUSTED_KEYS") }
@@ -79,7 +82,10 @@ internal static class Child
         switch (request)
         {
             case ["actors"]:
-                return string.Join(';', actorOperator.Actors().Select(actor => $"{actor.Id} {actor.Name} {actor.Generation} {actor.Upgrading} {actor.Queued}"));
+                return string.Join(';', actorOperator.Actors().Select(actor => $"{actor.Id} {actor.Name} {actor.Generation} {actor.Upgrading} {actor.Queued} {Number(actor.Kept)} {actor.Changes}"));
+
+                // What it still has from before an upgrade: 1 is the program itself.
+                string Number(SourceActorVersion? kept) => kept is null ? "-" : own.Contains(kept) ? "1" : Images.First(image => image.Value.Versions.Contains(kept)).Key.ToString();
             case ["load", var sha256, var path]:
                 return await LoadAsync(path, sha256);
             case ["publish", var id, var image, var generation, var drain, var late]:
@@ -89,6 +95,13 @@ internal static class Child
                 var result = await actorOperator.UpgradeAsync(long.Parse(id), version, long.Parse(generation), TimeSpan.FromMilliseconds(int.Parse(drain)), late == "cancel");
                 return $"{result.Outcome} {result.Generation} {string.Join("; ", result.Reasons)}".TrimEnd();
             }
+            case ["restore", var id, var generation, var changes]:
+            {
+                var result = await actorOperator.RestoreAsync(long.Parse(id), long.Parse(generation), long.Parse(changes), TimeSpan.FromSeconds(30));
+                return $"{result.Outcome} {result.Generation} {string.Join("; ", result.Reasons)}".TrimEnd();
+            }
+            case ["accept", var id, var generation]:
+                return actorOperator.AcceptUpgrade(long.Parse(id), long.Parse(generation)).ToString();
             case ["unload", var image]:
                 Forget(int.Parse(image));
                 return "ok";
@@ -157,11 +170,13 @@ internal sealed class App : IAsyncDisposable
         return await errors;
     }
 
+    /// <summary>Whether the programs of this scenario run on one carrier.</summary>
+    internal static readonly AsyncLocal<bool> OneCarrier = new();
     internal int Id => _process.Id;
     internal async Task Kill() { _process.Kill(); await _process.WaitForExitAsync(); }
 
     /// <param name="under">A command that runs the program and keeps its process.</param>
-    internal static async Task<App> StartAsync(string program, string? control = null, int drain = 0, string? store = null, int confirm = 0, string[]? under = null, string? trust = null, string? policy = null)
+    internal static async Task<App> StartAsync(string program, string? control = null, int drain = 0, string? store = null, int confirm = 0, string[]? under = null, string? trust = null, string? policy = null, string? trial = null)
     {
         string path = Path.Combine(Path.GetTempPath(), "atto-" + Guid.NewGuid().ToString("N")[..12]);
         var listener = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
@@ -171,6 +186,8 @@ internal sealed class App : IAsyncDisposable
         ProcessStartInfo start = Command([.. under ?? [], .. Self(["child", program, path, .. deploy])]);
         if (trust is not null) start.Environment["PROBE_TRUSTED_KEYS"] = trust;
         if (policy is not null) start.Environment["PROBE_DRAIN_POLICY"] = policy;
+        if (trial is not null) start.Environment["PROBE_TRIAL"] = trial;
+        if (OneCarrier.Value) start.Environment["ATTO_ROOT_CARRIERS"] = "1";
         var app = new App(Process.Start(start)!, listener, path);
         app._process.OutputDataReceived += (_, line) => app.Add(app._lines, line.Data);
         app._process.ErrorDataReceived += (_, line) => app.Add(app._errors, line.Data);
@@ -232,13 +249,29 @@ internal sealed class App : IAsyncDisposable
         var answer = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
         int number;
         lock (_lines) { number = ++_next; _answers.Add(number, answer); _control.Write($"{number} {request}\n"); }
-        return await answer.Task.WaitAsync(TimeSpan.FromSeconds(60));
+        await Task.WhenAny(answer.Task, _process.WaitForExitAsync(), Task.Delay(TimeSpan.FromSeconds(60)));
+        if (!answer.Task.IsCompleted) throw new Failed($"no answer to '{request}': {(_process.HasExited ? "the program ended" : "timed out")}\n{Text()}");
+        return await answer.Task;
     }
 
     internal async Task<(long Id, long Generation, bool Upgrading)> Actor(string name) => (await Actors(name)).Single();
     internal async Task<(long Id, long Generation, bool Upgrading)[]> Actors(string name) =>
         [.. (await Ask("actors")).Split(';').Select(text => text.Split(' ')).Where(known => known[1] == name)
             .Select(actor => (long.Parse(actor[0]), long.Parse(actor[2]), bool.Parse(actor[3])))];
+
+    /// <summary>The image whose state an actor keeps, and how often it has changed its state since. "- 0" if it keeps none.</summary>
+    /// <summary>The text of a turn is out before the turn has ended, so this waits for the expected answer.</summary>
+    internal async Task Keeps(string type, string expected, string what = "kept")
+    {
+        string got;
+        for (int i = 0; (got = await Kept(type)) != expected; i++)
+        {
+            if (i == 100) throw new Failed($"{what}: expected {expected}, got {got}");
+            await Task.Delay(50);
+        }
+    }
+    internal async Task<string> Kept(string name) =>
+        string.Join(' ', (await Ask("actors")).Split(';').Select(text => text.Split(' ')).Single(known => known[1] == name)[5..]);
 
     internal Task Queued(string name, int count) => Queue(name, queued => queued >= count, "never had " + count);
     // Programs here ignore it when their own mailbox is full, so a test must not overrun it.
@@ -322,9 +355,9 @@ internal static class Scenarios
             app.Send("add"); await app.Line("v1 none 14 open added1");
             Same(await app.Publish(store, next, 0), "Committed 1", "second upgrade");
             app.Send("show"); await app.Line("v2 none+ 140 open loud1 added1 new 40");
-            // The way back fails for a total of 77. Nobody gets there from 140, so it works.
+            // It has not changed since the upgrade, so it gets exactly the state from before.
             Same(await app.Publish(store, "1", 1), "Committed 2", "downgrade");
-            app.Send("add"); await app.Line("v1 none+ 15 shut added1");
+            app.Send("add"); await app.Line("v1 none 15 shut added1");
             await app.Finish();
             if (!app.Errors.Any(line => line.StartsWith("actor Store kept its code after a failed upgrade: ", StringComparison.Ordinal)))
                 throw new Failed("no report: " + string.Join('|', app.Errors));
@@ -440,6 +473,7 @@ internal static class Scenarios
             Same(await app.Publish(counter, next, 0), "Committed 1", "upgrade");
             // `label` keeps its stored value, and the new field starts from its literal.
             app.Send("x"); await app.Line("one v1 7 41");
+            await app.Keeps("Counter", "1 1");
             Contains(await app.Publish(counter, "1", 1), "Refused 1 E_UPGRADE_MIGRATE_MISSING: actor Counter: field 'extra' was removed or renamed");
             app.Send("x"); await app.Line("one v1 8 42");
             await app.Finish();
@@ -454,9 +488,32 @@ internal static class Scenarios
             app.Send("fail", "x"); await app.Line("two 1 2 3 4 -13 +20 -30 +40");
             Contains(await app.Publish(lists, await app.Load(image("lists-row")), 1), "Refused 1 E_UPGRADE_MIGRATE_MISSING: actor Lists: field 'rows' changed its type");
             Contains(await app.Publish(lists, await app.Load(image("lists-words")), 1), "Refused 1 E_UPGRADE_MIGRATE_MISSING: actor Lists: field 'words' changed its type");
-            Contains(await app.Publish(lists, await app.Load(image("lists-more")), 1), "Refused 1 E_UPGRADE_FIELD_UNSOURCED: actor Lists: new field 'extra'");
             Same(await app.Publish(lists, "1", 1), "Committed 2", "back");
             app.Send("x"); await app.Line("one 1 2 3 4 5 -14 +20 -30 +40 -50");
+            await app.Finish();
+        }),
+        ("arrays move to other fields", "lists", async (app, image) =>
+        {
+            app.Send("x", "x"); await app.Line("one 1 2 -11 +20");
+            long lists = (await app.Actor("Lists")).Id, generation = 0;
+            async Task Publish(string version)
+            {
+                string answer = await app.Publish(lists, version == "1" ? version : await app.Load(image(version)), generation);
+                Same(answer, "Committed " + ++generation, version);
+            }
+            Contains(await app.Publish(lists, await app.Load(image("lists-fails")), 0), "MigrationFailed 0");
+            app.Send("x"); await app.Line("one 1 2 3 -12 +20 -30");
+            await Publish("lists-moved");
+            app.Send("x"); await app.Line("three 1 2 3 4 -13 +20 -30 +40");
+            app.Send("fail", "x"); await app.Line("three 1 2 3 4 5 -14 +20 -30 +40 -50");
+            await Publish("1");
+            app.Send("x"); await app.Line("one 1 2 3 4 5 6 -15 +20 -30 +40 -50 +60");
+            // Another array needs no block, and starts without elements.
+            await Publish("lists-more");
+            app.Send("x"); await app.Line("one 1 2 3 4 5 6 7 -16 +20 -30 +40 -50 +60 -70");
+            Contains(await app.Publish(lists, "1", generation), "Refused 3 E_UPGRADE_MIGRATE_MISSING: actor Lists: field 'extra'");
+            await Publish("lists-empty");
+            app.Send("x"); await app.Line("five 1 -10");
             await app.Finish();
         }),
         // The sender still makes pairs, so code for triples must never get one.
@@ -706,7 +763,7 @@ internal static class Scenarios
     internal static async Task<int> RunAsync(string images, string name)
     {
         string Image(string name) => Path.Combine(images, name + ".net", "Program.dll");
-        (string Name, Func<Task> Run)[] chosen = [.. All.Concat(DrainScenarios.Each).Select(scenario => (scenario.Name, (Func<Task>)(async () =>
+        (string Name, Func<Task> Run)[] chosen = [.. All.Concat(DrainScenarios.Each).Concat(RequestScenarios.Each).Select(scenario => (scenario.Name, (Func<Task>)(async () =>
         {
             await using App app = await App.StartAsync(Image(scenario.Program));
             await scenario.Run(app, Image);
@@ -716,11 +773,22 @@ internal static class Scenarios
             await scenario.Run(app, Image, images);
         })))).Concat(DeployScenarios.Each.Concat(WebScenarios.Each).Select(scenario => (scenario.Name, (Func<Task>)(async () =>
         {
+            // With several carriers a worker stays with the one that used it last. Then four
+            // requests can reach one worker, and a scenario cannot expect an answer from each.
+            App.OneCarrier.Value = WebScenarios.Each.Any(web => web.Name == scenario.Name) && scenario.Name != WebScenarios.Concurrent;
             await using Operator app = await Operator.StartAsync(scenario.Program, Image, scenario.Drain);
             await scenario.Run(app);
         })))).Concat(DrainScenarios.Deploys.Select(scenario => (scenario.Name, (Func<Task>)(async () =>
         {
             await using Operator app = await Operator.StartAsync(scenario.Program, Image, scenario.Drain, policy: scenario.Policy);
+            await scenario.Run(app);
+        })))).Concat(TrialScenarios.Each.Select(scenario => (scenario.Name, (Func<Task>)(async () =>
+        {
+            await using App app = await App.StartAsync(Image(scenario.Program), trial: scenario.Trial);
+            await scenario.Run(app, Image);
+        })))).Concat(TrialScenarios.Deploys.Select(scenario => (scenario.Name, (Func<Task>)(async () =>
+        {
+            await using Operator app = await Operator.StartAsync(scenario.Program, Image);
             await scenario.Run(app);
         })))).Where(scenario => scenario.Name.Contains(name, StringComparison.Ordinal))];
         int failed = chosen.Length == 0 ? 1 : 0;

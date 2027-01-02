@@ -40,17 +40,21 @@ internal sealed record ResolvedSourceImport(SourceImport Import, string TargetId
 internal sealed record ResolvedSourceUnit(string Identity, string Source, bool Entry,
     string? ExpectedNamespace, IReadOnlyList<ResolvedSourceImport> Imports);
 internal sealed record ResolvedSourceGraph(IReadOnlyList<ResolvedSourceUnit> Units,
-    IReadOnlyList<SourceUnitIdentity> Witnesses, string GraphSha256);
+    IReadOnlyList<SourceUnitIdentity> Witnesses, string GraphSha256, IReadOnlyList<string> Warnings,
+    /// <summary>Those that the program can send commands to. Their units hold only the callers' side.</summary>
+    IReadOnlyList<EventSourcedActor> EventSourcedActors);
 
 /// <summary>Verified static CIL module and identities of the exact admitted bytes.</summary>
 public sealed class SourceModuleCompilation
 {
     internal SourceModuleCompilation(VerifiedCfgModule module, IReadOnlyList<SourceUnitIdentity> sources,
-        string graphSha256)
-    { Module = module; Sources = sources; GraphSha256 = graphSha256; }
+        string graphSha256, IReadOnlyList<string> warnings)
+    { Module = module; Sources = sources; GraphSha256 = graphSha256; Warnings = warnings; }
     public VerifiedCfgModule Module { get; }
     public IReadOnlyList<SourceUnitIdentity> Sources { get; }
     public string GraphSha256 { get; }
+    /// <summary>One line each, for the user.</summary>
+    public IReadOnlyList<string> Warnings { get; }
 }
 
 /// <summary>
@@ -193,11 +197,12 @@ public static class OresSourceModuleCompiler
             if (unit.Entry) rootProgram = linked.Program;
         }
         return new SourceModuleCompilation(OresStructuredCfgLowering.LowerModule(rootProgram!),
-            graph.Witnesses, graph.GraphSha256);
+            graph.Witnesses, graph.GraphSha256, graph.Warnings);
     }
 
+    /// <param name="observe">Gets the path, the identity and the SHA-256 of each source file that is read. One that cannot be read has only a path.</param>
     internal static ResolvedSourceGraph LoadGraph(string entrypoint, IReadOnlyList<string> sourceRoots,
-        bool ownedNominal)
+        bool ownedNominal, Action<string, string?, string?>? observe = null)
     {
         ArgumentNullException.ThrowIfNull(entrypoint);
         ArgumentNullException.ThrowIfNull(sourceRoots);
@@ -221,6 +226,7 @@ public static class OresSourceModuleCompiler
         var units = new Dictionary<string, Unit>(comparer);
         var states = new Dictionary<string, int>(comparer);
         var ordered = new List<Unit>();
+        var eventSourced = new List<EventSourcedActor>();
         int totalBytes = 0;
         string entry = AdmitPath(entryPath);
         Visit(entry, 0);
@@ -235,7 +241,8 @@ public static class OresSourceModuleCompiler
                 new ResolvedSourceImport(import, units[Resolve(unit.PhysicalPath, import)].Identity)).ToArray())))
             .ToArray();
         return new ResolvedSourceGraph(Array.AsReadOnly(resolvedUnits),
-            Array.AsReadOnly(witnesses), Convert.ToHexStringLower(SHA256.HashData(Utf8.GetBytes(graphText))));
+            Array.AsReadOnly(witnesses), Convert.ToHexStringLower(SHA256.HashData(Utf8.GetBytes(graphText))),
+            packageGraph?.Warnings ?? [], eventSourced);
 
         void Visit(string path, int depth)
         {
@@ -249,6 +256,7 @@ public static class OresSourceModuleCompiler
             byte[] bytes = Pinned(path)
                 ? ReadBundledCore(path)
                 : IsBundled(path) ? SharedLibraryUnits.Read(path["@atto.".Length..^".atto".Length]) : ReadBounded(path);
+            if (!IsBundled(path) && !Pinned(path)) observe?.Invoke(path, Identity(path), Convert.ToHexStringLower(SHA256.HashData(bytes)));
             totalBytes = checked(totalBytes + bytes.Length);
             if (totalBytes > MaxGraphBytes) throw new FormatException("Source graph exceeds 8 MiB");
             string source;
@@ -258,6 +266,20 @@ public static class OresSourceModuleCompiler
             string identity = IsBundled(path)
                 ? path
                 : Identity(path);
+            if (ownedNominal && !IsBundled(path) && !comparer.Equals(path, entry))
+            {
+                try
+                {
+                    if (EventSourcedCallers.Of(source) is var (actor, callers))
+                    {
+                        if (eventSourced.Any(other => (other.Namespace, other.Name) == (actor.Namespace, actor.Name)))
+                            throw new FormatException($"E_DUPLICATE_NAME: {actor.Name} is declared in two files of one namespace");
+                        eventSourced.Add(actor);
+                        source = callers;
+                    }
+                }
+                catch (FormatException failure) { throw new FormatException($"{identity}: {failure.Message}", failure); }
+            }
             IReadOnlyList<SourceImport> imports;
             try
             {
@@ -399,7 +421,10 @@ public static class OresSourceModuleCompiler
             packageGraph?.AdmitSource(path);
             string extension = Path.GetExtension(path);
             if ((extension != ".atto" && extension != ".ores") || !File.Exists(path))
+            {
+                if (extension == ".atto" && RootIndex(path) >= 0) observe?.Invoke(path, null, null);
                 throw new FormatException("Source import is missing or not .atto/.ores");
+            }
             int owner = RootIndex(path);
             if (owner < 0) throw new FormatException("Source import escapes explicit source roots");
             string cursor = roots[owner];

@@ -1,30 +1,6 @@
 name: .NET native actor images
 on:
-  pull_request:
-    paths:
-      - 'compiler/Ores.Net.Compiler.Core/ActorGenerationSourceEmitter.cs'
-      - 'runtime/Ores.Net.Runtime/Deploy/**'
-      - 'runtime/Ores.Net.Runtime/OresVmHost.ActorState*.cs'
-      - 'native/actor-image/**'
-      - 'scripts/build-actor-image.sh'
-      - 'ci/test-actor-image.sh'
-      - 'ci/test-durable-deploy.sh'
-      - 'verification/AttoDurableKeyedActorsChecks.cs'
-      - 'verification/Ores.Net.DurableKeyedActors/**'
-      - 'verification/ActorGeneration*'
-      - 'verification/Ores.Net.ActorImageProbe/**'
-      - 'verification/fixtures/actor-upgrade-v1/**'
-      - 'compiler/Ores.Net.Compiler.Core/OwnedNominal*Actor*.cs'
-      - 'runtime/Ores.Net.Runtime.Http/Source*Actor*.cs'
-      - 'runtime/Ores.Net.Runtime.Http/SourceQueuedMessage.cs'
-      - 'runtime/Ores.Net.Runtime.Http/SourceHttp*.cs'
-      - 'runtime/Ores.Net.Runtime.Http/ActorHttp*.cs'
-      - 'compiler/Ores.Net.Compiler.Core/OwnedNominalHttp.cs'
-      - 'ci/test-general-actor-upgrade.sh'
-      - 'verification/Ores.Net.ActorUpgradeProbe/**'
-      - 'verification/fixtures/general-actor-upgrade-v1/**'
-      - 'contracts/atto-hot-deploy-v1/**'
-      - '.github/workflows/actor-image.yml'
+  workflow_call: # from other-systems-nightly.yml
   workflow_dispatch:
 permissions:
   contents: read
@@ -45,10 +21,41 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: atto-lang/atto-common-source
+          ref: b7219fc0838668ec4f7f35c151669ac1d2160969
+          path: _common
+          persist-credentials: false
       - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
         with:
           global-json-file: global.json
       - run: sudo apt-get update && sudo apt-get install -y clang zlib1g-dev
       - run: bash ci/test-actor-image.sh
-      - run: bash ci/test-general-actor-upgrade.sh
+      - name: Upgrade live actors, which check themselves against the shared supervisor table
+        run: ATTO_ACTOR_BOUNDARY=1 ATTO_COMMON_SOURCE="$PWD/_common" bash ci/test-general-actor-upgrade.sh
       - run: bash ci/test-durable-deploy.sh
+
+  supervisor-table:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          sparse-checkout: runtime/Ores.Net.Runtime.Http
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: atto-lang/atto-common-source
+          ref: 7bcce66f8bddf94157ead919abe5a45a3d998392
+          path: _common
+          persist-credentials: false
+          sparse-checkout: |
+            contracts/v1/supervisor-boundary
+            tools/supervisor-boundary
+      - name: Compare the generated class with the shared table
+        run: |
+          set -euo pipefail
+          cargo run --release --locked --manifest-path _common/tools/supervisor-boundary/Cargo.toml -- \
+            --csharp _common/contracts/v1/supervisor-boundary/boundary-machine-v1.tsv \
+            | diff - runtime/Ores.Net.Runtime.Http/AttoSupervisorBoundaryV1.cs

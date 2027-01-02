@@ -13,6 +13,10 @@ public class SourceLocalActorContext
     /// <summary>Committed state of the failed or upgraded incarnation this one replaces.</summary>
     internal object?[]? Stored { get; init; }
     public bool Restarted { get; internal init; }
+    /// <summary>What the actor changes from now on is counted.</summary>
+    internal bool OnTrial { get; init; }
+    /// <summary>The state that was made for this start, also if the start fails.</summary>
+    internal SourceActorState? Built { get; set; }
     internal SourceLocalActorContext(ActorContext actor) => Actor = actor;
 
     public TResult HandleState<TState, TResult>(TState state, bool writable, Func<TState, TResult> callback)
@@ -24,7 +28,7 @@ public class SourceLocalActorContext
         var native = state as SourceActorState;
         try
         {
-            native?.Enter(Actor);
+            native?.Enter(Actor, writable);
             try { return callback(state); }
             finally { native?.Exit(); }
         }
@@ -52,10 +56,10 @@ public sealed class SourceLocalActorMail : SourceLocalActorContext
     public SourceOperation<bool, SourceRequestError> RespondWith<T>(T reply)
     {
         Actor.ValidateActiveTurn();
-        if (ReplyStaged || _invocation.ReplyType != typeof(T) || reply is null)
+        if (ReplyStaged || _invocation.Caller.ReplyType != typeof(T) || reply is null)
             return SourceOperation<bool, SourceRequestError>.Failure(new SourceRequestError(2, "Reply correlation or type is invalid"));
-        Actor.StageHostReply(() => _invocation.Complete(reply),
-            () => _invocation.Fail(new SourceRequestError(3, "Actor receive failed before reply commit")));
+        Actor.StageHostReply(() => _invocation.Caller.Complete(reply),
+            () => _invocation.Caller.Fail(new SourceRequestError(3, "Actor receive failed before reply commit")));
         ReplyStaged = true;
         return SourceOperation<bool, SourceRequestError>.Success(true);
     }
@@ -87,55 +91,12 @@ public sealed class SourceLocalActorRef
     private SourceLocalActorBehavior? _behavior;
     private bool _stopping, _stopPosted, _tornDown;
 
-    internal abstract class Invocation(SourceLocalActorRef owner, Guid token, object payload, Type requestType, Type replyType, CancellationToken cancellation)
+    internal sealed class Invocation(object payload, Type requestType, SourcePendingRequest caller)
     {
         internal object Payload { get; } = payload;
         internal Type RequestType { get; } = requestType;
-        internal Type ReplyType { get; } = replyType;
-        internal CancellationToken Cancellation { get; } = cancellation;
+        internal SourcePendingRequest Caller { get; } = caller;
         internal bool Delivered;
-        private Timer? _timer;
-        private long _start, _budget;
-        internal void Arm(long milliseconds)
-        {
-            _start = System.Diagnostics.Stopwatch.GetTimestamp();
-            _budget = milliseconds;
-            _timer = new Timer(static state => ((Invocation)state!).Expire(), this, Timeout.Infinite, Timeout.Infinite);
-            _timer.Change(milliseconds, Timeout.Infinite);
-        }
-        private void Expire()
-        {
-            // Timer resolution can round down. Recheck against a monotonic clock.
-            double remaining = _budget - System.Diagnostics.Stopwatch.GetElapsedTime(_start).TotalMilliseconds;
-            if (remaining <= 0) Fail(new SourceRequestError(6, "Request timed out"));
-            else
-            {
-                try { _timer?.Change((long)Math.Ceiling(remaining), Timeout.Infinite); }
-                catch (ObjectDisposedException) { /* completion already won */ }
-            }
-        }
-        protected bool CloseDeadline()
-        {
-            _timer?.Dispose();
-            return _budget != 0 && System.Diagnostics.Stopwatch.GetElapsedTime(_start).TotalMilliseconds >= _budget;
-        }
-        internal void Complete(object reply) => owner.Settle(token, this, reply, null);
-        internal void Fail(SourceRequestError error) => owner.Settle(token, this, null, error);
-        internal abstract void Finish(object? reply, SourceRequestError? error);
-    }
-
-    private sealed class Invocation<TReply>(SourceLocalActorRef owner, Guid token, object payload, Type requestType,
-        CancellationToken cancellation) : Invocation(owner, token, payload, requestType, typeof(TReply), cancellation)
-    {
-        internal TaskCompletionSource<SourceOperation<TReply, SourceRequestError>> Completion { get; } =
-            new(TaskCreationOptions.RunContinuationsAsynchronously);
-        internal override void Finish(object? reply, SourceRequestError? error)
-        {
-            if (CloseDeadline()) error = new SourceRequestError(6, "Request timed out");
-            if (Cancellation.IsCancellationRequested) Completion.TrySetCanceled(Cancellation);
-            else if (error is not null) Completion.TrySetResult(SourceOperation<TReply, SourceRequestError>.Failure(error));
-            else Completion.TrySetResult(SourceOperation<TReply, SourceRequestError>.Success((TReply)reply!));
-        }
     }
 
     // The one client of a protocol gets a failure as the result of its step, so the
@@ -148,7 +109,7 @@ public sealed class SourceLocalActorRef
 
     internal static async Task<SourceLocalActorRef> SpawnAsync(ActorRuntime runtime, HostContinuationScheduler scheduler,
         ActorKind kind, SourceActorRequestContract[] contracts, Func<SourceLocalActorContext, SourceLocalActorBehavior> factory,
-        ActorRuntime.ActorWorkersSupervisor? workers = null, int mailboxCapacity = 0, bool conversation = false)
+        ActorRuntime.ActorWorkersSupervisor? workers = null, int mailboxCapacity = 0, bool conversation = false, bool nested = false)
     {
         if (contracts.Length is < 1 or > 32 || contracts.Select(contract => contract.Request).Distinct().Count() != contracts.Length)
             throw new ArgumentException("Invalid nominal actor request contract");
@@ -156,10 +117,12 @@ public sealed class SourceLocalActorRef
             throw new InvalidOperationException("E_SPAWN_POLICY: source request mailbox capacity exceeds its bounded profile");
         var actor = new SourceLocalActorRef(runtime, contracts, factory,
             mailboxCapacity == 0 ? MaximumRequests : Math.Min(MaximumRequests, mailboxCapacity + 1)) { _conversation = conversation };
-        actor._actor = workers is not null ? runtime.SpawnUnderWorkers(workers, kind, actor.Receive, mailboxCapacity)
+        actor._actor = nested ? runtime.SpawnFromTurn(workers, kind, actor.Receive, mailboxMessages: mailboxCapacity)
+            : workers is not null ? runtime.SpawnUnderWorkers(workers, kind, actor.Receive, mailboxCapacity)
             : mailboxCapacity != 0 ? runtime.SpawnWithMailboxLimit(kind, actor.Receive, mailboxCapacity)
             : runtime.Spawn(kind, actor.Receive);
         Task retirement = runtime.ObserveTermination(actor._actor);
+        if (conversation) SourceHttpEnvironment.Converse(actor.Stop, actor.Done);
         try
         {
             _ = scheduler.Run(() => actor.ObserveRetirementAsync(retirement));
@@ -181,31 +144,28 @@ public sealed class SourceLocalActorRef
     public Task<SourceOperation<TReply, SourceRequestError>> Request<TRequest, TReply>(TRequest request,
         CancellationToken cancellation, long? timeoutMs)
     {
-        if (timeoutMs is < 0 or > int.MaxValue) return FailedRequest<TReply>("Invalid request timeout_ms");
-        if (timeoutMs == 0) return Task.FromResult(SourceOperation<TReply, SourceRequestError>.Failure(
-            new SourceRequestError(6, "Request timed out")));
-        if (cancellation.IsCancellationRequested) return Task.FromCanceled<SourceOperation<TReply, SourceRequestError>>(cancellation);
-        if (request is null || !_contracts.Any(contract => contract.Request == typeof(TRequest) && contract.Reply == typeof(TReply)))
+        if (SourcePendingRequest<TReply>.Refusal(request, cancellation, timeoutMs) is { } refused) return refused;
+        if (!_contracts.Any(contract => contract.Request == typeof(TRequest) && contract.Reply == typeof(TReply)))
             return FailedRequest<TReply>("Request does not match the actor's nominal protocol");
         lock (_gate)
         {
             if (_stopping || _requests.Count >= _maximumRequests) return FailedRequest<TReply>("Actor admission is closed or full");
             Guid token = Guid.NewGuid();
-            var invocation = new Invocation<TReply>(this, token, request, typeof(TRequest), cancellation);
-            if (timeoutMs is long delay) invocation.Arm(delay);
-            _requests.Add(token, invocation);
+            var caller = new SourcePendingRequest<TReply>(cancellation) { Settling = (reply, error) => Settle(token, reply, error) };
+            if (timeoutMs is long delay) caller.Arm(delay);
+            _requests.Add(token, new Invocation(request!, typeof(TRequest), caller));
             try { _runtime.PostHostMessage(_actor, token.ToByteArray()); }
             catch (InvalidOperationException)
             {
                 _requests.Remove(token);
-                invocation.Finish(null, new SourceRequestError(1, "Actor mailbox admission failed"));
+                caller.Finish(null, new SourceRequestError(1, "Actor mailbox admission failed"));
             }
-            return invocation.Completion.Task;
+            return caller.Task;
         }
     }
 
     private static Task<SourceOperation<T, SourceRequestError>> FailedRequest<T>(string message) =>
-        Task.FromResult(SourceOperation<T, SourceRequestError>.Failure(new SourceRequestError(1, message)));
+        SourcePendingRequest<T>.Failed(1, message);
 
     private void Receive(ActorContext context, ReadOnlyMemory<byte> bytes)
     {
@@ -238,10 +198,10 @@ public sealed class SourceLocalActorRef
         var mail = new SourceLocalActorMail(context, invocation);
         try
         {
-            if (invocation.Cancellation.IsCancellationRequested)
+            if (invocation.Caller.Cancellation.IsCancellationRequested)
             {
-                context.StageHostReply(() => invocation.Fail(new SourceRequestError(4, "Request canceled")),
-                    () => invocation.Fail(new SourceRequestError(4, "Request canceled")));
+                context.StageHostReply(() => invocation.Caller.Fail(new SourceRequestError(4, "Request canceled")),
+                    () => invocation.Caller.Fail(new SourceRequestError(4, "Request canceled")));
                 return;
             }
             (_behavior ?? throw new InvalidOperationException("Actor not initialized")).RunReceive(mail);
@@ -261,16 +221,16 @@ public sealed class SourceLocalActorRef
         _behavior?.TearDown?.Invoke(new SourceLocalActorContext(context));
     }
 
-    private void Settle(Guid token, Invocation expected, object? reply, SourceRequestError? error)
+    private void Settle(Guid token, object? reply, SourceRequestError? error)
     {
+        Invocation? settled;
         lock (_gate)
         {
-            if (!_requests.TryGetValue(token, out Invocation? invocation) || !ReferenceEquals(invocation, expected)) return;
-            _requests.Remove(token);
+            if (!_requests.Remove(token, out settled)) return;
             _clientKnows |= error is not null;
             if (_stopping && _requests.Count == 0) PostStopLocked();
         }
-        expected.Finish(reply, error);
+        settled.Caller.Finish(reply, error);
     }
 
     // STOP is supervisory control. A narrowed DATA mailbox cannot strand the
@@ -310,7 +270,7 @@ public sealed class SourceLocalActorRef
             _requests.Clear();
         }
         foreach (Invocation request in pending)
-            request.Finish(null, new SourceRequestError(5, "Actor retired before request completion"));
+            request.Caller.Finish(null, new SourceRequestError(5, "Actor retired before request completion"));
         _ready.TrySetException(failure ?? new InvalidOperationException("Actor retired before initialization"));
         if (failure is null || _conversation && _clientKnows) _done.TrySetResult();
         else _done.TrySetException(failure);

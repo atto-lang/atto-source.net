@@ -143,10 +143,11 @@ public static partial class OresStructuredParser
             name = cursor + 1;
             if (cursor + 2 >= tokens.Count || tokens[cursor].Text != "actor") return false;
             int body = cursor + 2;
+            bool answers = false;
             if (tokens[body].Text == "receives")
-                while (body + 1 < tokens.Count && tokens[body].Text is not ("as" or "sends" or "emits" or "{" or ";")) body++;
+                while (body + 1 < tokens.Count && tokens[body].Text is not ("as" or "emits" or "{" or ";")) answers |= tokens[body++].Text == "sends";
             if (tokens[body].Text != "as") return false;
-            bool http = false, mail = false, text = false;
+            bool http = false, mail = false, text = false, waits = false;
             int nested = 0;
             for (int at = body + 1; at + 5 < tokens.Count; at++)
             {
@@ -154,6 +155,7 @@ public static partial class OresStructuredParser
                 if (word == "{") nested++;
                 else if (word == "}") nested--;
                 else if (nested == 0 && word is "end" or "define") break;
+                else if (nested == 0) waits |= word is "susp" or "suspends" or "async" or "upgrade" or "downgrade";
                 if (word == "http" && tokens[at + 1].Text == ".") http = true;
                 // `receive(ActorMail<T> mail)` or `receive(mail: ActorMail<T>)`.
                 int type = at + (NameFirst(tokens, at + 2) ? 4 : 2);
@@ -164,6 +166,8 @@ public static partial class OresStructuredParser
                     text = tokens[type + 2].Text is "String" or "string" && tokens[type + 3].Text == ">";
                 }
             }
+            // An actor that answers in the turn that takes the request has a profile of its own.
+            if (answers && !waits) return false;
             // ActorMail<String> is also the older HTTP claim ticket.
             return mail && !(text && (http || sourceScopes.Any(scope => scope.Tokens.Any(token => token.Text == "HttpHandler") ||
                 Enumerable.Range(0, Math.Max(0, scope.Tokens.Count - 2)).Any(at => scope.Tokens[at].Text == "http" && scope.Tokens[at + 1].Text == "."))));
@@ -257,28 +261,31 @@ public static partial class OresStructuredParser
         {
             bool mutable = Take("let");
             if (!mutable) Expect("val");
+            int typeAt = index;
             NominalType type = ReadType();
-            bool array = StateArrayType(type);
+            int typeEnd = index;
+            bool array = StateArrayType(type), kept = ClassName(type);
             if (!array && (type.Array || type.Inverted))
                 throw Error("STATE", "an array in actor state holds int, double, bool, String or a plain enum, or is an InvertedArray of such fields");
-            if (!array && !MailStateType(type))
-                throw Error("STATE", "actor state supports int, double, bool, String, enum, ActorRef, an Option of these, ActorTargets, Array and InvertedArray fields in this version");
+            if (!array && !kept && !MailStateType(type)) throw Error("STATE", StateTypes);
             if (type.Targets && mutable) throw Error("STATE", "an ActorTargets field is val");
             string field = Name();
             string initial;
             if (Take("=") || Take(":"))
             {
                 if (type.ActorReference || type.Targets) throw Error("STATE", "actor reference state is assigned in init or on_start");
-                initial = FieldDefault(type);
+                initial = kept ? StateObjectDefault(typeAt, typeEnd) : FieldDefault(type);
             }
             else initial = "default!";
             Expect(";");
             if (state.Fields.Any(existing => existing.Name == field)) throw Error("DUPLICATE", "state field " + field);
-            state.Fields.Add(new Field(field, type, true, mutable, array && mutable, initial));
+            state.Fields.Add(new Field(field, type, true, mutable, (array || kept) && mutable, initial));
             storesOptions |= type.Option;
             if (type.Inverted) stateStores.Add(type.Argument!.Name);
             else stateArrays |= array;
         }
+
+        private const string StateTypes = "actor state supports int, double, bool, String, enum, ActorRef, an Option of these, objects with such fields, ActorTargets, Array and InvertedArray fields in this version";
 
         private bool IsMailActorReference(NominalType type) =>
             type.ActorReference && mailActorKeys.Contains(type.Name["ActorRef:".Length..]);
@@ -350,6 +357,9 @@ public static partial class OresStructuredParser
             Expect("actor");
             string name = Name(), key = currentScope.Canonical(name);
             NominalType? receives = Take("receives") ? ReadType() : null;
+            NominalType? sends = receives is not null && Take("sends") ? ReadType() : null;
+            if (sends is not null && durable)
+                throw Error("ACTOR", "E_ACTOR_PERSISTENCE_MODIFIER: a saved actor cannot take requests yet");
             Expect("as");
             Class? state = null;
             Method? init = null, start = null, receive = null, tearDown = null;
@@ -399,9 +409,9 @@ public static partial class OresStructuredParser
                 throw Error("ACTOR", "receive requires one ActorMail<T> parameter and a void result");
             NominalType message = receive.Parameters[0].Type.Argument!;
             if (receives is not null && receives != message) throw Error("TYPE", "receive does not match the declared receives type");
-            var messages = Alternatives(message).ToDictionary(type => type, _ => Void);
+            var messages = sends is not null ? ReadAnswers(key, message, sends) : Alternatives(message).ToDictionary(type => type, _ => Void);
             if (!localActors.TryAdd(key, new LocalActor(key, currentScope.Unit.Identity, isPublic, isolated, false,
-                messages, state, init, receive, tearDown, MailHelpers(key), Mail: message, Serial: serial, Start: start, Durable: durable)))
+                messages, state, init, receive, tearDown, MailHelpers(key), Mail: message, Serial: serial, Start: start, Durable: durable) { Answers = sends is not null }))
                 throw Error("DUPLICATE", "actor " + name);
             usesLocalActors = true;
         }
@@ -425,11 +435,12 @@ public static partial class OresStructuredParser
                 }
                 if (actor.Durable && actor.State is null)
                     throw Error("ACTOR", "a durable actor needs a state block: state { let int count = 0; }");
-                if (actor.Durable && actor.State!.Fields.FirstOrDefault(field => field.Type.ActorReference || field.Type.Targets) is { } live)
+                if (actor.Durable && actor.State!.Fields.FirstOrDefault(field => HoldsActor(field.Type)) is { } live)
                     throw Error("STATE", "E_NON_PERSISTABLE_STATE: an ActorRef cannot be stored, because the actor it names may be gone: " + live.Name);
                 if (actor.State is { } state)
                 {
                     if (!classes.TryAdd(state.Name, state)) throw Error("DUPLICATE", "actor state " + state.Name);
+                    RequireStateObjects(state.Fields);
                     localActors[actor.Key] = actor = actor with { InitAssigned = AssignedFields(actor.Init, state) };
                     foreach (Field field in state.Fields.Where(field => field.Default == "default!" && !actor.InitAssigned!.Contains(field.Name)))
                         if (actor.Start is null || !AssignedFields(actor.Start, state).Contains(field.Name))
@@ -443,8 +454,10 @@ public static partial class OresStructuredParser
                 SwitchScope(sourceByIdentity[actor.Unit], actor.Receive.BodyStart);
                 foreach (NominalType message in actor.Contracts.Keys)
                 {
+                    RefuseKeptHandles(new NominalType("ActorMail", message));
                     ValidateType(message);
                     ValidateActorTransfer(message);
+                    if (actor.Answers) ValidateActorTransfer(actor.Contracts[message]);
                 }
                 foreach (Method member in actor.Helpers.Values.Append(actor.Init).Append(actor.Start).Append(actor.TearDown).OfType<Method>())
                     ValidateSignature(member);
@@ -459,6 +472,7 @@ public static partial class OresStructuredParser
             if (inStateGuard) throw Error("EFFECT", "actor spawn cannot run under a state guard");
             RequireNotDurable(actor);
             RequireNoOutput(actor);
+            if (indexObserver is not null) SpawnInIndex(actor);
             spawnArguments = true;
             string args = Arguments(actor.Init?.Parameters ?? []);
             var options = ReadSpawnOptions(stage: false);
@@ -487,11 +501,21 @@ public static partial class OresStructuredParser
                 return new Value(new NominalType("Future", Void), Access.Owned,
                     receiver.Code + (member == "get_ready" ? ".GetReady()" : ".GetDone()"));
             }
+            if (actor.Answers && member is "send" or "try_send" or "try_send_result")
+                throw Error("ACTOR", "this actor answers every message, so use request or ask");
+            if (actor.Answers && member is "request" or "ask")
+            {
+                if (inStateGuard) throw Error("EFFECT", "a request cannot run under a state guard");
+                if (InMailActorInit) throw Error("STATE", "init cannot send");
+                evaluatedEffects++;
+                return ActorRequest(receiver, actor, member);
+            }
             if (member is not ("send" or "try_send" or "try_send_result"))
                 throw Error(actor.State?.Fields.Any(field => field.Name == member) == true ? "PRIVATE" : "ACTOR",
                     "actor state and methods are not reachable through a reference: " + member);
             if (inStateGuard) throw Error("EFFECT", "actor send cannot run under a state guard");
             if (InMailActorInit) throw Error("STATE", "init cannot send");
+            if (indexObserver is not null) TargetInIndex(actor.Receive, "send");
             Expect("(");
             Value message = Expression(expected: actor.Mail!.Name == "Union" ? null : actor.Mail);
             if (!actor.Contracts.ContainsKey(message.Type))
@@ -500,7 +524,7 @@ public static partial class OresStructuredParser
             Expect(")");
             evaluatedEffects++;
             return new Value(new NominalType("Result", SendAckType, SendErrorType), Access.Owned,
-                $"GuestMailActors.Send<{TypeCode(message.Type)}>({receiver.Code}, {message.Code})", Writable: true);
+                $"GuestMailActors.Send<{TypeCode(message.Type)}>({SendMark(actor.Key, message.Type)}{receiver.Code}, {message.Code})", Writable: true);
         }
 
         private Value MailActorSelfMember(string member)
@@ -562,12 +586,20 @@ public static partial class OresStructuredParser
                 tokens[cursor + 1].Text is "+" or "-" && tokens[cursor + 2].Text == "=");
         }
 
-        // `match` takes an Option or Result it owns. One that is only borrowed stays
-        // where it is, and an arm then borrows the value inside it.
+        // `match x` lends, so an arm borrows the value inside x. `match take! x` and a
+        // fresh value give it to the arm. A named value that no enum can own, such as
+        // one that holds a task, is still taken by its name.
+        // Without `take!`, an arm only reads what it names. A value that has to be
+        // joined or finished is still taken by its name.
+        private bool LendsToArms(NominalType type) => MustUse(type) is null && ArmsCanRead(type);
+
+        private bool ArmsCanRead(NominalType type) => type.Void || type == ErrorValue || IsErrorClass(type) || EnumOwns(type) ||
+            type.Option && ArmsCanRead(type.Argument!) || type.Result && ArmsCanRead(type.Argument!) && ArmsCanRead(type.Error!);
+
         private bool ReadResultMatch(Value outcome, int indentation)
         {
             bool option = outcome.Type.Option, borrowed = outcome.Mode != Access.Owned &&
-                (outcome.Mode != Access.Place || outcome.Binding is not { Owns: true } || outcome.Path.Length != 0);
+                (LendsToArms(outcome.Type) || outcome.Mode != Access.Place || outcome.Binding is not { Owns: true } || outcome.Path.Length != 0);
             if (borrowed) EnsureReadable(outcome);
             else outcome = ConsumeIntrinsicReceiver(outcome);
             Expect("over");
@@ -578,25 +610,36 @@ public static partial class OresStructuredParser
             Dictionary<Binding, BindingLiveness>? merged = null;
             var variants = new HashSet<string>(StringComparer.Ordinal);
             bool allReturn = true;
-            while (Take("on") || Take("is"))
+            while (Current.Text == "default" || Take("on") || Take("is"))
             {
                 Restore(before);
-                if (Current.Text != first && Current.Text != second || !variants.Add(Current.Text))
+                // `on _` and `default` take what no earlier arm has named.
+                int arm = Current.Text == "default" ? index : index - 1;
+                bool rest = Current.Text is "_" or "default" && variants.Count < 2, opens = variants.Count == 0;
+                if (!rest && (Current.Text != first && Current.Text != second || !variants.Add(Current.Text)))
                     throw Error("MATCH", $"{(option ? "Option" : "Result")} match requires one {first} and one {second} arm");
                 bool ok = Current.Text == first;
                 index++;
                 NominalType payload = ok ? outcome.Type.Argument! : option ? Void : outcome.Type.Error!;
                 string? binder = null;
-                if (Take("(")) { if (!Take("_")) binder = Name(); Expect(")"); }
+                if (rest)
+                {
+                    if (variants.Add(first) && MustUse(outcome.Type.Argument!) is { } lost) throw Unused(lost);
+                    if (!variants.Add(second)) payload = Void;
+                }
+                else if (Take("(")) { if (!Take("_")) binder = Name(); Expect(")"); }
                 if (binder is null && MustUse(payload) is { } unused) throw Unused(unused);
                 if (binder is not null && payload.Void) throw Error("MATCH", "this arm has no value to bind");
+                indexObserver?.Arm(arm);
+                indexObserver?.ArmBody(index);
                 Expect("->"); Expect("{");
-                Line(indentation, $"{(variants.Count == 1 ? "if" : "else if")} ({result}.Is{(ok ? first : second)}())");
+                string test = rest ? "true" : $"{result}.Is{(ok ? first : second)}()";
+                Line(indentation, $"{(opens ? "if" : "else if")} ({test})");
                 Line(indentation, "{");
                 scopes.Add(new Dictionary<string, Binding>(StringComparer.Ordinal));
                 if (binder is not null)
                 {
-                    Loan? loan = borrowed && payload.Owned && outcome.Binding is { } root ? ReturnedOrLexicalLoan(outcome, root, writable: false) : null;
+                    Loan? loan = borrowed && payload.Owned && outcome.Binding is { } root ? ReturnedOrLexicalLoan(outcome, root, writable: false, arm: true) : null;
                     Binding bound = Bind(binder, payload, owner: payload.Owned && !borrowed, mutable: false, writable: false, loan: loan);
                     string read = borrowed ? ok ? "Peek" : "PeekErr" : ok ? "Unwrap" : "UnwrapErr";
                     Line(indentation + 1, $"{TypeCode(payload)} {bound.Code} = {result}.{read}();");
@@ -627,7 +670,7 @@ public static partial class OresStructuredParser
             Line(1, $"internal {type}(SourceLocalActorContext context) : base(context, {state.Fields.Count})");
             Line(1, "{");
             foreach (Field field in state.Fields.Where(field => field.Default != "default!"))
-                Line(2, $"{FieldIdentifier(field.Name)} = {field.Default};");
+                Line(2, $"{(ClassName(field.Type) ? "if (!Restarted) " : "")}{FieldIdentifier(field.Name)} = {field.Default};");
             Line(2, "EndConstruction();");
             Line(1, "}");
             string text = string.Join(" or ", state.Fields.Select((field, at) => (field, at))
@@ -649,6 +692,7 @@ public static partial class OresStructuredParser
                     Line(1, $"internal {TypeCode(fieldType)} {FieldIdentifier(state.Fields[at].Name)} {{ get => ({TypeCode(fieldType)})ReadArray({at}); set => WriteArray({at}, value); }}");
                     continue;
                 }
+                if (ClassName(fieldType)) { EmitStateObject(state.Fields[at], at); continue; }
                 if (fieldType.Option)
                 {
                     Line(1, $"internal {TypeCode(fieldType)} {FieldIdentifier(state.Fields[at].Name)} {{ get => {DecodeOption(fieldType, $"ReadText({at})")}; set => WriteText({at}, {EncodeOption(fieldType, "value")}); }}");
@@ -663,10 +707,11 @@ public static partial class OresStructuredParser
                 Line(1, $"internal {TypeCode(fieldType)} {FieldIdentifier(state.Fields[at].Name)} {{ get => Read{kind}({at}); set => Write{kind}({at}, value); }}");
             }
             EmitStateArrayCopies(state);
+            EmitStateObjectsClose(state);
             Line(0, "}");
         }
 
-        private bool StoredAsText(NominalType type) => type == Text || type.Targets || type.Option || type.Enum && !EnumOf(type).Plain;
+        private bool StoredAsText(NominalType type) => type == Text || type.Targets || type.Option || ClassName(type) || type.Enum && !EnumOf(type).Plain;
 
         private static string FactoryIdentifier(string key) => "Factory_" + key;
         private static string ReserveIdentifier(string key) => "Reserve_" + key;
@@ -722,7 +767,7 @@ public static partial class OresStructuredParser
             string kind = $"ActorKind.{(actor.Isolated ? "Private" : "Shared")}";
             string identity = $"{kind}, \"{actor.Receive.Name["actor_".Length..^"_receive".Length]}\", {(actor.Serial ? "true" : "false")}";
             Line(1, $"internal static SourceMailActorRef {SpawnIdentifier(actor.Key)}({signature}bool supervised = false, int mailboxCapacity = 0) =>");
-            Line(2, $"SourceHttpEnvironment.SpawnMailActor({identity}, {FactoryIdentifier(actor.Key)}({arguments.TrimEnd(',', ' ')}), supervised, mailboxCapacity, {VersionIdentifier(actor.Key)}{InitialCode(actor, [.. formals.Select(formal => BindingIdentifier(formal.Name))])});");
+            Line(2, $"SourceHttpEnvironment.SpawnMailActor({identity}, {FactoryIdentifier(actor.Key)}({arguments.TrimEnd(',', ' ')}), supervised, mailboxCapacity, {VersionIdentifier(actor.Key)}{InitialCode(actor, [.. formals.Select(formal => BindingIdentifier(formal.Name))])}{(protocolActors.ContainsKey(actor.Key) ? ", conversation: true" : "")});");
             if (usesTargets)
             {
                 Line(1, $"internal static void {StartIdentifier(actor.Key)}(SourceMailActorSlot slot{string.Concat(formals.Select(formal => $", {TypeCode(formal.Type)} {BindingIdentifier(formal.Name)}"))}) =>");
@@ -754,7 +799,7 @@ public static partial class OresStructuredParser
             bool suspends = entry.Suspend || parksForOutput.Contains(entry);
             string call = $"{(suspends ? "await " : "")}{CallableCode(entry)}({(parksForOutput.Contains(entry) ? "null" : "")})";
             string run = usesProcessIo ? "RunProcessAsync" : "RunActorProgramAsync";
-            string options = !usesProcessIo ? "" : (usesOutboundHttp ? ", outboundHttp: true" : "") + (usesNetwork ? ", tcpNetwork: true" : "");
+            string options = usesProcessIo ? ProcessOptions : "";
             Line(1, $"public static async Task<long> RunAsync() => await SourceHttpEnvironment.{run}(async () =>");
             Line(1, "{");
             Line(2, $"var outcome = {call};");

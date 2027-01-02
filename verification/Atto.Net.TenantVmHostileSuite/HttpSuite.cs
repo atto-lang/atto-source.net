@@ -1,5 +1,6 @@
-// Tenants that call web servers, run from .NET. The guest is relay.atto of tests/tenant-vm/lowered/typed in
-// atto-source.llvm: it gets a page and posts it to another server, and where it cannot get it, it posts the reason instead.
+// Tenants that call web servers, run from .NET. The guests are relay.atto and relay_waits.atto of
+// tests/tenant-vm/lowered/typed in atto-source.llvm: they get a page and tell another server, and where they cannot get it,
+// they tell the reason instead. The first sends messages to the web service, and the second waits with `await http.get`.
 // Both servers are here. What the service itself refuses, and TLS, is tested there.
 using System.Collections.Concurrent;
 using System.Net;
@@ -10,7 +11,10 @@ using Atto.Net.Tenancy;
 
 internal sealed class HttpSuite : IDisposable
 {
-    private const int Http = 0, Relayer = 1;
+    // Whether the guest is the one that waits. It has the service after its own actors, and no arguments.
+    private readonly bool _waits;
+    private int Http => _waits ? 1 : 0;
+    private int Relayer => _waits ? 0 : 1;
     private readonly TenantVMHost _host;
     private readonly TenantHttp _http;
     private readonly TenantGuest _guest;
@@ -19,16 +23,20 @@ internal sealed class HttpSuite : IDisposable
 
     public static int Run(string corePath, string guests)
     {
-        using var suite = new HttpSuite(corePath, Path.Combine(guests, "atto_typed_relay"));
-        suite.Permissions();
-        suite.Refusals();
-        suite.ManyAtOnce();
+        foreach (bool waits in new[] { false, true })
+        {
+            using var suite = new HttpSuite(corePath, Path.Combine(guests, waits ? "atto_typed_relay_waits" : "atto_typed_relay"), waits);
+            suite.Permissions();
+            if (!waits) suite.Refusals();
+            suite.ManyAtOnce();
+        }
         Console.WriteLine("HTTP_SUITE_PASS");
         return 0;
     }
 
-    private HttpSuite(string corePath, string guest)
+    private HttpSuite(string corePath, string guest, bool waits)
     {
+        _waits = waits;
         _host = new TenantVMHost(corePath, 4, 100);
         using JsonDocument manifest = JsonDocument.Parse(File.ReadAllText(Path.Combine(guest, "manifest.json")));
         string library = manifest.RootElement.GetProperty("library").GetString()!, digest = manifest.RootElement.GetProperty("sha256").GetString()!;
@@ -46,7 +54,8 @@ internal sealed class HttpSuite : IDisposable
         _host.Dispose();
     }
 
-    // /page/NAME is a page that says NAME, and what is posted to /seen/NAME is kept.
+    // /page/NAME is a page that says NAME, and what is posted to /seen/NAME is kept. A guest that waits can only get pages,
+    // so it asks for /seen/NAME?WHAT, with - for a space.
     private sealed class Server : IDisposable
     {
         private readonly TcpListener _listener = new(IPAddress.Loopback, 0);
@@ -100,7 +109,8 @@ internal sealed class HttpSuite : IDisposable
                 if (path.StartsWith("/page/", StringComparison.Ordinal)) page = path[6..];
                 if (path.StartsWith("/seen/", StringComparison.Ordinal))
                 {
-                    Seen[path[6..]] = request[(end + 4)..];
+                    string[] asked = path[6..].Split('?');
+                    Seen[asked[0]] = asked.Length > 1 ? asked[1].Replace('-', ' ') : request[(end + 4)..];
                     page = "";
                 }
                 await stream.WriteAsync(Encoding.Latin1.GetBytes($"HTTP/1.1 200 OK\r\nContent-Length: {page.Length}\r\n\r\n{page}"));
@@ -115,7 +125,7 @@ internal sealed class HttpSuite : IDisposable
         public string Relay(string from)
         {
             string to = Suite._server.At("/seen/" + Name);
-            byte[] message = Suite._types.Message(HttpSuite.Relayer, $$"""{"from": "{{from}}", "to": "{{to}}"}""");
+            byte[] message = Suite._types.Message(Suite.Relayer, $$"""{"source": "{{from}}", "to": "{{to}}"}""");
             Same(Relayer.Call(message, [], out _), TenantVMStatus.Ok);
             Same(Vm.WaitIdle(TimeSpan.FromSeconds(20)), true, "idle");
             return Suite._server.Seen.TryRemove(Name, out string? got) ? got : "-";
@@ -137,7 +147,7 @@ internal sealed class HttpSuite : IDisposable
     {
         TenantVM vm = _host.Open(name, _guest, TimeSpan.FromSeconds(5));
         TenantActor http = _http.Open(vm, Http, _types, grant), relayer = vm.Spawn(Relayer);
-        Same(relayer.Call(_types.Arguments(Relayer, """[{"ActorRef": 0}]""", [http]), [], out _), TenantVMStatus.Ok);
+        if (!_waits) Same(relayer.Call(_types.Arguments(Relayer, """[{"ActorRef": 0}]""", [http]), [], out _), TenantVMStatus.Ok);
         return new Tenant(this, name, vm, http, relayer);
     }
 

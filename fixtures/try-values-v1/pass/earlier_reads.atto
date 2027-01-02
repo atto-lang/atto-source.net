@@ -1,0 +1,36 @@
+// What a statement reads before a try value keeps the value it had then.
+define class C as
+  pub let int x;
+  pub let int y;
+  constructor(int x) { self.x = x; self.y = 0; }
+  pub grow(mut self)(): int { set self.y <- self.x + (try set self.x <- self.x + 1; self.x catch (Error e) 0 end); return self.y; }
+end
+fnc beside(C b, int k): int { return b.x + k; }
+fnc risky(int n): int { if n > 2 do throw! new Error("big"); fi return n; }
+
+pub susp fnc main(): int {
+  let mut C c = new C(10);
+  let int k = 1;
+  set k <- k + beside(c, try set k <- 5; k + 1 catch (Error e) 1 end);
+  if k != 17 do return 1; fi
+  set k <- k + (try set k <- 5; risky(k) catch (Error e) k end) * 10 + k;
+  if k != 72 do return 2; fi
+  set k <- c.x + (try set c.x <- 20; c.x catch (Error e) 1 end);
+  if k != 30 do return 3; fi
+  set c.x <- try risky(2) catch (Error e) 1 end;
+  set c.x <- c.x + (try set c.x <- 20; c.x catch (Error e) 1 end);
+  if c.x != 22 do return 4; fi
+  if c.grow() != 45 do return 5; fi
+  let String s = "ab";
+  let String t = s + (try set s <- "xyz"; s catch (Error e) "" end);
+  if t != "abxyz" do return 6; fi
+  let int n = 3;
+  if n + (try risky(n) catch (Error e) set n <- 5; n end) != 8 do return 8; fi
+  set t <- s + try "b" catch (Error e) "" finally set s <- "c"; end;
+  if t != "xyzb" do return 9; fi
+  let int i = 0;
+  set k <- 1;
+  while i < 3 do set k <- k + (try set k <- k + i; risky(k) catch (Error e) 9 end); set i <- i + 1; done
+  if k != 20 do return 7; fi
+  return k * 2 + (try set k <- 2; k catch (Error e) 1 end);
+}

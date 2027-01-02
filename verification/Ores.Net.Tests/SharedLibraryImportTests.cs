@@ -7,8 +7,8 @@ using Ores.Net.Compiler;
 /// </summary>
 internal static class SharedLibraryImportTests
 {
-    /// <summary>These do not compile yet, and the error names the file.</summary>
-    private static readonly string[] Unsupported = ["std/env"];
+    /// <summary>Files that do not compile yet. The error names the file.</summary>
+    private static readonly string[] Unsupported = [];
 
     private static readonly string Folder =
         Directory.CreateTempSubdirectory("atto-shared-imports-").FullName;
@@ -61,6 +61,11 @@ internal static class SharedLibraryImportTests
             // Names with dots, with and without quotes, also of a file in a folder.
             "import module deque from alloc.deque; import module tcp_policy from \"core.net.tcp_policy\"; pub fnc main(): int { let mut items = deque.new_deque(4); items.push_back(42); return items.pop_back().unwrap(); }",
             "import fnc severity_name from std.log; pub fnc main(): int { return severity_name(30) == \"INFO\" ? 42 : 1; }",
+            // A file with the name of a type.
+            "import module alloc_string from alloc.string; pub fnc main(): int { let mut Array<int> bytes = [65]; return alloc_string.valid_utf8(borrow! bytes) ? 42 : 1; }",
+            // The functions of the shared file and the operation that this compiler adds to it.
+            "import module stream from std.stream; import module stream_io from std.stream_io; " +
+                "pub susp fnc main(): int { await stream.write_lines(stdio.in.stream() |> stream.filter(|line| -> line.length > 2), stdio.out); return stream.yielded<int>(42).item.unwrap_or(1); }",
             // A name from before the file was shared.
             "import module sync from \"atto.std/sync\"; pub fnc main(): int { return 42; }",
         })
@@ -97,12 +102,17 @@ internal static class SharedLibraryImportTests
             "import enum Color from \"./shapes.atto\";" + main + "val Color c = Color.Green(42); match c over on Color.Green(n) -> { return n; } on Color.Red -> { return 1; } end }",
             "import class Square from \"./shapes.atto\"; import interface Area from \"./shapes.atto\"; fnc side(Area a): int { return a.area(); }" + main + "return side(new Square(6)); }",
             "import class Deque from \"atto.alloc/deque\";" + main + "let mut Deque items = new Deque(4); items.push_back(42); return items.pop_back().unwrap(); }",
+            "import class Deque from alloc.deque;" + main + "let mut Deque items = new Deque(4); items.push_back(42); return items.pop_back().unwrap(); }",
+            "import class Deque as Line from alloc.deque;" + main + "let mut Line items = new Line(4); items.push_back(42); return items.pop_back().unwrap(); }",
+            "import enum Rounding from alloc.decimal; import interface Sized from core.collection; fnc count(Sized s): int { return s.len(); }" + main + "val Rounding r = Rounding.Up; match r over on Rounding.Up -> { return 42; } default -> { return 1; } end }",
         })
             if (Refusal(source) is { } error) throw new Exception($"FAILED: {error}\n{source}");
         foreach ((string import, string reason) in new[]
         {
             ("import class Hidden from \"./shapes.atto\";", "does not select a public class Hidden"),
             ("import class Missing from \"./shapes.atto\";", "does not select a public class Missing"),
+            ("import class Missing from alloc.deque;", "does not select a public class Missing"),
+            ("import class Missing from alloc.missing;", "unknown compiler-owned"),
             ("import class Color from \"./shapes.atto\";", "does not select a public class Color"),
             ("import interface Square from \"./shapes.atto\";", "does not select a public interface Square"),
             ("import class Square from \"./shapes.atto\"; define class Square as pub val int n = 1; end", "Square is declared here and also imported"),

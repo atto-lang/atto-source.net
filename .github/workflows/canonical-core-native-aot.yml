@@ -1,15 +1,6 @@
 name: Canonical Oreslang core Native AOT execution
 on:
-  push:
-    branches: ['feat/native-numeric-*']
-  pull_request:
-    paths:
-      - 'compiler/**'
-      - 'library/ores.core/numeric.ores'
-      - 'verification/contracts/core-math-i64.json'
-      - 'verification/Ores.Net.Tests/**'
-      - 'examples/canonical-numeric/**'
-      - '.github/workflows/canonical-core-native-aot.yml'
+  workflow_call: # from other-systems-nightly.yml
   workflow_dispatch:
 permissions:
   contents: read

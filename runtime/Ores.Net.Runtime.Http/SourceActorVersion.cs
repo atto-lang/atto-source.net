@@ -46,6 +46,9 @@ public sealed record SourceActorVersion(string Name, ActorKind Kind, bool Serial
 {
     AttoDurableCodeV1 IAttoDurableCodeV1.DurableCode(string actorType) => new AttoDurableActorRuntimeV1.DurableCode(this, actorType);
 
+    /// <summary>What each of the <see cref="Messages"/> is answered with, in an actor that takes requests.</summary>
+    public IReadOnlyList<SourceActorMessage> Answers { get; init; } = [];
+
     /// <summary>The names of the <c>init</c> parameters, for an operator.</summary>
     public IReadOnlyList<string>? InitialNames { get; init; }
     /// <summary><c>customer:String,count:int</c>, or <c>none</c>. A rollout can use an <c>int</c> or a <c>String</c>.</summary>
@@ -53,12 +56,22 @@ public sealed record SourceActorVersion(string Name, ActorKind Kind, bool Serial
         string.Join(',', InitialNames.Zip(Initial, (name, type) => $"{name}:{(type is "int" or "String" ? type : "other")}"));
     /// <summary>Declared <c>durable</c>: it runs only where a host stores it, in an <see cref="AttoDurableKeyedActorsV1"/>.</summary>
     public bool Durable { get; init; }
+    /// <summary>The SHA-256 of the code of this actor type, as <c>oresnet print-actor-code-v1</c> prints it.</summary>
+    public string? Code { get; init; }
+    /// <summary>The same for the code of its program that is outside the actors.</summary>
+    public string? ProgramCode { get; init; }
     /// <summary>Null unless a canary watches this version, so that other receives count nothing.</summary>
     internal volatile SourceActorTally? Tally;
 
     /// <summary>Whether an actor that this version was going to start can start as <paramref name="other"/>.</summary>
     internal bool StartsAs(SourceActorVersion other) => other.Create is not null && other.Name == Name && other.Kind == Kind &&
         other.Serial == Serial && other.Durable == Durable && other.Initial.SequenceEqual(Initial);
+
+    /// <summary>Whether both are the same code of this actor type, maybe loaded twice.</summary>
+    internal bool RunsSameCode(SourceActorVersion other) => ReferenceEquals(this, other) || Code is not null && Code == other.Code && Name == other.Name;
+
+    /// <summary>This version's values for another copy of the same code.</summary>
+    internal object?[] ValuesFor(SourceActorVersion same, object?[] values) => Ordered(Fields, values, same.Fields);
 
     /// <summary>What a rollout by start argument chooses an actor by.</summary>
     public static ulong? Key(long value) => (ulong)value;
@@ -115,7 +128,8 @@ public sealed record SourceActorVersion(string Name, ActorKind Kind, bool Serial
     private SourceActorContract? _contract;
     internal SourceActorContract Contract => _contract ??= new(Name, Kind, Serial, Initial,
         Messages?.Select(message => message.Definition).ToArray(), Fields,
-        UpgradesFrom.Select(block => block.Fields).ToArray(), DowngradesTo.Select(block => block.Fields).ToArray());
+        UpgradesFrom.Select(block => block.Fields).ToArray(), DowngradesTo.Select(block => block.Fields).ToArray())
+        { Answers = [.. Answers.Select(answer => answer.Definition)] };
 
     /// <summary>Every reason why a live actor of this version cannot become
     /// <paramref name="next"/>. Empty means that it can.</summary>
@@ -186,7 +200,10 @@ public sealed record SourceActorUpgradeResult(SourceActorUpgradeOutcome Outcome,
 
 /// <summary>A live general actor, as its operator sees it.</summary>
 /// <param name="Queued">Accepted messages that no receive has begun.</param>
-public sealed record SourceActorStatus(long Id, string Name, long Generation, bool Upgrading, SourceActorVersion? Version, int Queued = 0);
+/// <param name="Kept">The code whose state it still has from before an upgrade, until the new code has proven itself.</param>
+/// <param name="Changes">How often it has changed its state since that upgrade.</param>
+public sealed record SourceActorStatus(long Id, string Name, long Generation, bool Upgrading, SourceActorVersion? Version, int Queued = 0,
+    SourceActorVersion? Kept = null, long Changes = 0);
 
 /// <summary>The host's authority to change the code of a running program's
 /// general actors. Guest code cannot obtain one.</summary>
@@ -197,6 +214,12 @@ public sealed class SourceActorOperator
 
     /// <summary>Lets <c>atto-deploy</c> change the types of this program while it runs.</summary>
     public SourceActorDeploy? Deploy { get; init; }
+
+    /// <summary>New code is on trial until it has completed this many receives, and <see cref="TrialTime"/> has
+    /// passed, since it was installed or last failed. Until then an actor keeps its state from before the
+    /// upgrade, and goes back to it if the code fails for good. With 0 for both it keeps nothing.</summary>
+    public int TrialReceives { get; init => field = value >= 0 ? value : throw new ArgumentOutOfRangeException(nameof(value)); } = SourceActorTrialLimits.Default.Receives;
+    public TimeSpan TrialTime { get; init => field = value >= TimeSpan.Zero && value.TotalDays <= 24 ? value : throw new ArgumentOutOfRangeException(nameof(value)); } = SourceActorTrialLimits.Default.Time;
 
     /// <summary>Runs a compiled program under this operator.</summary>
     public async Task<long> RunAsync(Func<Task<long>> program)
@@ -227,11 +250,29 @@ public sealed class SourceActorOperator
     /// <param name="cancel">What happens then. False: the actor keeps its code. True: its
     /// receives are cancelled, and mail that only the old code can read is lost. Their
     /// cleanup has the same time once more.</param>
-    public Task<SourceActorUpgradeResult> UpgradeAsync(long actor, SourceActorVersion version, long generation, TimeSpan drain, bool cancel = false)
+    public Task<SourceActorUpgradeResult> UpgradeAsync(long actor, SourceActorVersion version, long generation, TimeSpan drain, bool cancel = false) =>
+        UpgradeAsync(actor, version, generation, drain, cancel, default);
+
+    /// <summary>Gives one actor exactly the code and state that it had before the upgrade, if it still
+    /// has that state (<see cref="SourceActorStatus.Kept"/>). Going back with <see cref="UpgradeAsync"/>
+    /// keeps the later changes instead, and fails if they cannot be carried back.</summary>
+    /// <param name="loseChanges">If it has changed its state more often since, it is refused.</param>
+    public Task<SourceActorUpgradeResult> RestoreAsync(long actor, long generation, long loseChanges, TimeSpan drain, bool cancel = false)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(loseChanges);
+        return Find(actor)?.Status()?.Kept is { } kept ? UpgradeAsync(actor, kept, generation, drain, cancel, new(loseChanges, AtOnce: true))
+            : Task.FromResult(new SourceActorUpgradeResult(SourceActorUpgradeOutcome.Refused, generation, ["E_UPGRADE_NO_WAY_BACK: the actor keeps no earlier state"]));
+    }
+
+    /// <summary>Ends the trial of an actor's present code: it lets go of its state from before the upgrade.</summary>
+    public SourceActorUpgradeOutcome AcceptUpgrade(long actor, long generation) => Find(actor)?.AcceptUpgrade(generation) ?? SourceActorUpgradeOutcome.ActorEnded;
+
+    private SourceMailActorRef? Find(long actor) => Volatile.Read(ref _environment)?.MailActors().FirstOrDefault(known => known.Id == actor);
+
+    private Task<SourceActorUpgradeResult> UpgradeAsync(long actor, SourceActorVersion version, long generation, TimeSpan drain, bool cancel, SourceActorReturn back)
     {
         ArgumentNullException.ThrowIfNull(version);
-        SourceMailActorRef? target = Volatile.Read(ref _environment)?.MailActors().FirstOrDefault(known => known.Id == actor);
-        return target?.UpgradeAsync(version, generation, new(drain, cancel ? new() : null)) ??
+        return Find(actor)?.UpgradeAsync(version, generation, new(drain, cancel ? new() : null), back) ??
             Task.FromResult(new SourceActorUpgradeResult(SourceActorUpgradeOutcome.ActorEnded, generation, []));
     }
 }

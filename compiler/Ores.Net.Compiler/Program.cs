@@ -1,6 +1,9 @@
 using Ores.Net.Compiler;
 using System.Text;
 using System.Globalization;
+using System.Reflection.Metadata;
+using System.Reflection.PortableExecutable;
+using System.Security.Cryptography;
 using Ores.Net.Runtime;
 using Ores.Net.Runtime.Http;
 
@@ -125,20 +128,31 @@ if (args.Length > 0 && args[0] == "--instrument-capabilities")
 }
 
 // Ahead-of-time coverage: counters in the CIL and an atto-coverage v1 map.
-if (args.Length > 0 && args[0] == "compile-coverage-v1")
+if (args.Length > 0 && args[0] is "compile-coverage-v1" or "emit-coverage-nominal-csharp-v1" or "emit-profile-nominal-csharp-v1")
 {
     try
     {
+        // Classes, actors, enums and the like: C# as from emit-owned-nominal-modules-csharp.
+        bool nominal = args[0] != "compile-coverage-v1";
         if (args.Length != 7 || args[3] != "--map" || args[5] != "--out" || Path.GetExtension(args[1]) != ".atto" ||
-            Path.GetFileName(args[6]) != "OresGenerated.dll")
-            throw new ArgumentException("usage: oresnet compile-coverage-v1 SOURCE.atto LOGICAL_UNIT --map MAP.json --out path/OresGenerated.dll");
+            (nominal ? Path.GetExtension(args[6]) != ".cs" : Path.GetFileName(args[6]) != "OresGenerated.dll"))
+            throw new ArgumentException($"usage: oresnet {args[0]} SOURCE.atto LOGICAL_UNIT --map MAP.json --out path/{(nominal ? "NominalProgram.g.cs" : "OresGenerated.dll")}");
         // A failed or repeated build must not leave a map beside another build's guest.
         if (Path.Exists(args[4]) || Path.Exists(args[6]))
-            throw new ArgumentException("compile-coverage-v1 does not overwrite its map or its output");
+            throw new ArgumentException(args[0] + " does not overwrite its map or its output");
         string self = Path.Combine(AppContext.BaseDirectory, "Ores.Net.Compiler.Core.dll");
         if (!File.Exists(self)) self = Environment.ProcessPath ?? throw new IOException("the compiler cannot find its own binary");
         string compiler = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(self))).ToLowerInvariant();
-        var (assembly, map) = CoverageCilV1.Compile(ReadBoundedSource(args[1], rejectBom: true), args[2], compiler);
+        string covered = ReadBoundedSource(args[1], rejectBom: true);
+        byte[] assembly;
+        string map;
+        if (nominal)
+        {
+            (string code, map) = args[0] == "emit-profile-nominal-csharp-v1" ? OresStructuredParser.EmitNominalCalls(args[1], args[2], compiler)
+                : OresStructuredParser.EmitNominalCoverage(args[1], args[2], compiler);
+            assembly = new UTF8Encoding(false).GetBytes(code);
+        }
+        else (assembly, map) = CoverageCilV1.Compile(covered, args[2], compiler);
         Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(args[6]))!);
         using (var output = new FileStream(args[6], FileMode.CreateNew)) output.Write(assembly);
         using (var output = new FileStream(args[4], FileMode.CreateNew)) output.Write(new UTF8Encoding(false).GetBytes(map));
@@ -185,6 +199,36 @@ if (args.Length > 0 && args[0] == "--index-cfg-v1")
     {
         Console.Error.WriteLine("oresnet: " + ex.Message);
         return 1;
+    }
+}
+
+// What the ordinary checker resolved in one source, for atto-index. Exit codes: 0 facts,
+// 1 a refused source whose facts say why, 2 a wrong command or no file.
+if (args.Length > 0 && args[0] == "--check")
+{
+    try
+    {
+        var options = new Dictionary<string, string>(StringComparer.Ordinal);
+        for (int at = 2; at + 1 < args.Length; at += 2)
+            if (args[at] is not ("--index" or "--index-unit" or "--compiler-git-sha") || !options.TryAdd(args[at], args[at + 1]))
+                throw new ArgumentException("unknown or repeated option " + args[at]);
+        if (args.Length < 2 || args.Length % 2 != 0 || Path.GetExtension(args[1]) != ".atto" ||
+            !options.TryGetValue("--index", out string? facts) || !options.TryGetValue("--index-unit", out string? logical))
+            throw new ArgumentException("usage: oresnet --check SOURCE.atto --index NEW_FILE --index-unit UNIT [--compiler-git-sha SHA]");
+        string? revision = options.GetValueOrDefault("--compiler-git-sha");
+        if (revision is not null && (revision.Length != 40 || !revision.All(char.IsAsciiHexDigitLower)))
+            throw new ArgumentException("--compiler-git-sha takes a full lowercase Git SHA");
+        string text = OresStructuredParser.NominalIndexFacts(args[1], logical, revision, out string? refusal);
+        using (var file = new FileStream(facts, FileMode.CreateNew, FileAccess.Write))
+            file.Write(System.Text.Encoding.UTF8.GetBytes(text));
+        if (refusal is null) return 0;
+        Console.Error.WriteLine("oresnet: " + refusal);
+        return 1;
+    }
+    catch (Exception ex) when (ex is FormatException or IOException or UnauthorizedAccessException or ArgumentException)
+    {
+        Console.Error.WriteLine("oresnet: " + ex.Message);
+        return 2;
     }
 }
 
@@ -384,6 +428,9 @@ bool validActorPipePlan = args.Length == 2 && args[0] == "plan-actor-pipe";
 bool validActorPipeCompile = args.Length == 4 && args[0] == "compile-actor-pipe" && args[2] == "--out";
 // Whether live actors of a running program can become those of another version.
 bool validActorUpgradeCheck = args.Length == 3 && args[0] == "check-actor-upgrade";
+bool validRuntimeCode = args is ["print-runtime-code-v1"];
+bool validActorCode = args.Length == 2 && args[0] == "print-actor-code-v1";
+bool validProgramImage = args.Length == 3 && args[0] == "build-actor-image-v1";
 bool nominalModuleCheck = args.Length >= 1 && args[0] == "check-owned-nominal-modules";
 bool nominalModuleCommand = args.Length >= 1 && args[0] == "emit-owned-nominal-modules-csharp";
 bool moduleCommand = args.Length >= 1 && args[0] is "check-modules" or "compile-modules" or "emit-owned-nominal-modules-csharp" or "check-owned-nominal-modules";
@@ -393,7 +440,7 @@ if ((deferredStdoutGranted && (mathI64Granted || explicitLanguageVersion.HasValu
         !(validStructuredCompile && args[0] == "compile-structured")) ||
     (!validEmitActorImage && !validEmitActorGeneration && !validScalarClassCompile && !validOwnedUnwind && !validCheck && !validAsyncRun && !validEnumCheck && !validEnumCompile && !validDeclaredReceiveSyntax && !validCompile && !validStrictCompile && !validStructuredCheck && !validStructuredCompile &&
      !validStaticFacts && !validTaskCheck && !validTaskCompile && !validChannelTaskCheck && !validChannelTaskCompile &&
-     !validCriticalTaskCheck && !validCriticalTaskCompile && !validIteratorCheck && !validIteratorCompile && !validUdpCheck && !validUdpCompile && !validActorPipePlan && !validActorPipeCompile && !validDurableCounter && !validEmitActorAwait && !validEmitActorSource && !validEmitHttpActors && !validEmitOwnedNominal && !validExternalReceive && !validCounterMain && !validEmitSource && !validActorUpgradeCheck && !moduleCommand))
+     !validCriticalTaskCheck && !validCriticalTaskCompile && !validIteratorCheck && !validIteratorCompile && !validUdpCheck && !validUdpCompile && !validActorPipePlan && !validActorPipeCompile && !validDurableCounter && !validEmitActorAwait && !validEmitActorSource && !validEmitHttpActors && !validEmitOwnedNominal && !validExternalReceive && !validCounterMain && !validEmitSource && !validActorUpgradeCheck && !validActorCode && !validRuntimeCode && !validProgramImage && !moduleCommand))
 {
     Console.Error.WriteLine("       oresnet compile-class-scalar-v1 input.atto --out path/OresGenerated.dll");
     Console.Error.WriteLine("       oresnet plan-actor-pipe input.atto | oresnet compile-actor-pipe input.atto --out path/OresGenerated.dll");
@@ -403,6 +450,7 @@ if ((deferredStdoutGranted && (mathI64Granted || explicitLanguageVersion.HasValu
     Console.Error.WriteLine("       oresnet check-owned-nominal-modules input.atto --root ROOT");
     Console.Error.WriteLine("       oresnet emit-owned-nominal-modules-csharp input.atto --root ROOT --out path/NominalProgram.g.cs");
     Console.Error.WriteLine("       oresnet check-actor-upgrade OLDER.atto NEWER.atto");
+    Console.Error.WriteLine("       oresnet print-actor-code-v1 input.atto | oresnet build-actor-image-v1 input.atto OUTPUT | oresnet print-runtime-code-v1");
     Console.Error.WriteLine("       oresnet emit-actor-await-csharp AwaitCounter.atto --out path/AwaitActor_Counter.g.cs");
     Console.Error.WriteLine("       oresnet check-udp-task-i64 input.atto | oresnet compile-udp-task-i64 input.atto --out path/OresGenerated.dll");
     Console.Error.WriteLine("       oresnet check-async-iterator-i64 input.atto | oresnet compile-async-iterator-i64 input.atto --out path/OresGenerated.dll");
@@ -413,12 +461,39 @@ if ((deferredStdoutGranted && (mathI64Granted || explicitLanguageVersion.HasValu
 
 try
 {
+    if (validProgramImage)
+    {
+        Console.WriteLine(ActorProgramImage.Build(args[1], args[2]));
+        return 0;
+    }
+    if (validRuntimeCode)
+    {
+        // As SourceActorDeploy.RuntimeCode computes it in a program of this build.
+        byte[] Version(string assembly)
+        {
+            using var file = new PEReader(File.OpenRead(Path.Combine(AppContext.BaseDirectory, assembly + ".dll")));
+            MetadataReader metadata = file.GetMetadataReader();
+            return metadata.GetGuid(metadata.GetModuleDefinition().Mvid).ToByteArray();
+        }
+        Console.WriteLine(Convert.ToHexStringLower(SHA256.HashData([.. Version("Ores.Net.Runtime"), .. Version("Ores.Net.Runtime.Http")])));
+        return 0;
+    }
+    if (validActorCode)
+    {
+        var program = OresStructuredParser.EmitOwnedNominalModules(args[1], [Path.GetDirectoryName(Path.GetFullPath(args[1]))!]);
+        foreach (string warning in program.Warnings) Console.Error.WriteLine(warning);
+        Console.Write(program.ActorCode);
+        return 0;
+    }
     if (validActorUpgradeCheck)
     {
         // Imports are looked up next to each program.
-        IReadOnlyList<SourceActorContract> Actors(string path) => OresStructuredParser.EmitOwnedNominalModules(path,
-            [Path.GetDirectoryName(Path.GetFullPath(path))!], allowLibrary: true).Actors;
-        IReadOnlyList<SourceActorContract> older = Actors(args[1]), newer = Actors(args[2]);
+        OresStructuredParser.OwnedNominalModuleCompilation Compile(string path) => OresStructuredParser.EmitOwnedNominalModules(path,
+            [Path.GetDirectoryName(Path.GetFullPath(path))!], allowLibrary: true);
+        var (before, after) = (Compile(args[1]), Compile(args[2]));
+        // Two versions of one program mostly have the same warnings.
+        foreach (string warning in before.Warnings.Union(after.Warnings)) Console.Error.WriteLine(warning);
+        IReadOnlyList<SourceActorContract> older = before.Actors, newer = after.Actors;
         if (older.Count == 0) throw new FormatException("E_UPGRADE_NO_ACTORS: " + args[1] + " has no actors with receive(ActorMail<T>)");
         int refused = 0;
         foreach (SourceActorContract old in older)
@@ -458,6 +533,7 @@ try
                 throw new ArgumentException("Nominal module source output must have .cs extension");
             var nominal = OresStructuredParser.EmitOwnedNominalModules(args[1],
                 new[] { root }.Concat(dependencies).ToArray(), allowLibrary: nominalModuleCheck);
+            foreach (string warning in nominal.Warnings) Console.Error.WriteLine(warning);
             if (nominalModuleCommand) WriteAtomicSource(output!, nominal.CSharp);
             WriteModuleReceipt(nominalModuleCheck ? "typed-nominal-source-check" : "typed-nominal-static-source",
                 nominal.GraphSha256, nominal.Sources);
@@ -466,6 +542,7 @@ try
         if (output is not null && Path.GetFileName(output) != "OresGenerated.dll")
             throw new ArgumentException("Generated assembly must be named OresGenerated.dll");
         var compilation = OresSourceModuleCompiler.Compile(args[1], new[] { root }.Concat(dependencies).ToArray());
+        foreach (string warning in compilation.Warnings) Console.Error.WriteLine(warning);
         if (output is not null) CilEmitter.EmitLibrary(compilation.Module, output);
         bool usesText = compilation.Module.Helpers.Append(compilation.Module.Main).Any(method =>
             method.ResultType == IrValueType.GuestText || method.Parameters.Contains(IrValueType.GuestText) ||

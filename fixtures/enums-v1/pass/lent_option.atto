@@ -1,0 +1,20 @@
+// exit: 42
+define class Box as
+  pub let int n;
+  constructor(int n) { self.n = n; }
+end
+fnc size(Option<Box> o): int { do match o over on Some(b) -> { return b.n; } on None -> { return 0; } end }
+fnc either(Result<Box, string> r): int { do match r over on Ok(b) -> { return b.n; } on Err(e) -> { return 1; } end }
+pub fnc main(): int {
+  let mut int sum = 0;
+  let Option<Box> o = Some(new Box(5));
+  do match o over on Some(b) -> { set sum <- sum + b.n; } on None -> { } end
+  do match o over on Some(b) -> { set sum <- sum + b.n; } on None -> { } end
+  set sum <- sum + size(o) + size(o);                                            // 20
+  let Result<Box, string> r = Ok(new Box(4));
+  do match r over on Ok(b) -> { set sum <- sum + b.n; } on Err(e) -> { } end
+  set sum <- sum + either(r) + either(r);                                        // 32
+  do match take! r over on Ok(b) -> { let Box kept = take! b; set sum <- sum + kept.n; } on Err(e) -> { } end
+  do match take! o over on Some(b) -> { let Box kept = take! b; set sum <- sum + kept.n + 1; } on None -> { } end
+  return sum;                                                                    // 42
+}

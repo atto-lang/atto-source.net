@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using Atto.Generated;
 using Ores.Net.Runtime;
@@ -131,11 +132,20 @@ internal static partial class AttoDurableKeyedActorsChecks
 
         public string[] Of(string key) { lock (Out) return Out.Where(o => o.Key == key).Select(o => o.Output).ToArray(); }
 
+        /// <summary>Waits while an endpoint converts keys of the shard back: it is Busy then.</summary>
+        private AttoDurableTurnV1 Dispatch(int shard)
+        {
+            for (var clock = System.Diagnostics.Stopwatch.StartNew(); ; Thread.Sleep(1)) {
+                var turn = Table.DispatchNext(shard);
+                if (turn.Status != Durable.Busy || clock.Elapsed > TimeSpan.FromSeconds(10)) return turn;
+            }
+        }
+
         public AttoDurableTurnV1 RunAll()
         {
             AttoDurableTurnV1 last = new(Durable.Idle);
             for (var shard = 0; shard < _shards; shard++)
-                for (AttoDurableTurnV1 turn; (turn = Table.DispatchNext(shard)).Status != Durable.Idle; last = turn)
+                for (AttoDurableTurnV1 turn; (turn = Dispatch(shard)).Status != Durable.Idle; last = turn)
                     if (turn.Status is not (Durable.Ok or Durable.Stopped)) throw new Exception("durable: " + turn);
             return last;
         }
@@ -185,6 +195,16 @@ internal static partial class AttoDurableKeyedActorsChecks
         mover.Leave("tenant", "domain", "counter", "B");
         var local = writer.Activate(key);
         Require(local.Snapshot.State is [2] && local.Inbox.Count == 0 && local.Outbox.Count == 0, "settled once");
+
+        // A process that renews too late keeps its shard when nobody took it, so its work goes on.
+        var kept = new AttoDurableAddressV1("tenant", "domain", "late", "k");
+        var held = writer.Share("tenant", "domain", "late", "E", 1, TimeSpan.FromMilliseconds(1), []).Claims.Single();
+        Require(writer.Bootstrap(kept, "counter", [0]), "provision before a late renewal");
+        var running = writer.Activate(kept, held);
+        Require(writer.Enqueue(kept, new("one", [1])), "input before a late renewal");
+        Thread.Sleep(20);
+        Equal(held, writer.Share("tenant", "domain", "late", "E", 1, lease, []).Claims.Single(), "a late renewal");
+        writer.Commit(kept, running.Epoch, "one", new("counter", 1, [1]), []);
 
         var high = new AttoDurableAddressV1("tenant", "domain", "shrink", "high");
         var orphan = writer.Share("tenant", "domain", "shrink", "C", 2, TimeSpan.FromMilliseconds(1), [])
@@ -818,6 +838,30 @@ internal static partial class AttoDurableKeyedActorsChecks
 
     private const string KeyOk = "";
 
+    /// <summary>The new version may have the cure. Until the end the message waits, as it could fail there too.</summary>
+    private static void KeysThatStoppedOnTheOldVersionGoOnAfterAPromote()
+    {
+        foreach (var canary in (bool[])[false, true]) {
+            using var d = new Deployed(new Host(NewFile(), shards: 8));
+            var h = d.H;
+            h.Store.BeforeCommit = true;
+            h.Table.Tell("k", "m1", 4);
+            h.RunAll();
+            Equal(AttoDurableKeyStateV1.Stopped, h.Table.KeyStatus("k").State, "on the old version");
+            d.Stage("v2");
+            if (canary) d.Do(new AttoDeployChangeV1.StartCanary(new([10_000], 1, 60_000, 0, Held: false)));
+            else d.Traffic(10_000);
+            h.Table.Tell("other", "m1", 4);
+            h.RunAll();
+            Equal(AttoDurableKeyStateV1.Stopped, h.Table.KeyStatus("k").State, "while the new one is tried");
+            if (canary) d.Target.Tick(Environment.TickCount64);
+            else Equal(AttoDeployRouteV1.Ok, d.Do(new AttoDeployChangeV1.Promote()).Status, "promote");
+            h.RunAll();
+            Equal(h.Of("other").Single(), h.Of("k").Single(), "on the new version");
+            Equal(0, d.Target.State().StableUnhealthy, "no stopped key is left");
+        }
+    }
+
     /// <summary>A version that would stop on something in storage is refused before it gets a shard.</summary>
     private static void AVersionThatWouldStopSavedActorsIsNotStaged()
     {
@@ -1267,6 +1311,27 @@ internal static partial class AttoDurableKeyedActorsChecks
     }
 
     /// <summary>
+    /// Processes that start together all find a new file, and one of them prepares it. Connections
+    /// lock each other out in the same way, so threads show it too.
+    /// </summary>
+    private static void ANewFileIsOpenedTogether()
+    {
+        for (var round = 0; round < 40; round++) {
+            var file = NewFile();
+            var failures = new ConcurrentQueue<string>();
+            using var ready = new Barrier(6);
+            var owners = Enumerable.Range(0, 6).Select(_ => new Thread(() => {
+                ready.SignalAndWait();
+                try { using var store = new AttoSqliteActorStoreV1(file); }
+                catch (InvalidOperationException failure) { failures.Enqueue(failure.Message); }
+            })).ToList();
+            owners.ForEach(owner => owner.Start());
+            owners.ForEach(owner => owner.Join());
+            Equal("", string.Join("; ", failures), "every owner opens the new file");
+        }
+    }
+
+    /// <summary>
     /// The owning process is killed at random moments. Afterwards every message
     /// was applied once, in order: the replies, without repeats, are the model's.
     /// Restarts go through the old version, both at once and the new one, and
@@ -1339,6 +1404,7 @@ internal static partial class AttoDurableKeyedActorsChecks
         _folder = Directory.CreateTempSubdirectory("atto-durable-").FullName;
         try {
             ShardClaimFencesBeforeActivation();
+            ANewFileIsOpenedTogether();
             StateAndUnreadMessagesSurviveARestart();
             TheReportShowsWhatWaitsAndWhatStopped();
             AMoveKeepsStateAndOrder();
@@ -1364,6 +1430,7 @@ internal static partial class AttoDurableKeyedActorsChecks
             AVersionThatWouldStopSavedActorsIsNotStaged();
             ABusyShardMovesLaterAndGoesBackAtOnce();
             TheProcessRunsACanary();
+            KeysThatStoppedOnTheOldVersionGoOnAfterAPromote();
             CodeThatCannotLeaveIsTriedAgain();
             KeysWithoutMessagesAreConverted();
             AGoodVersionIsRolledOutInSteps();

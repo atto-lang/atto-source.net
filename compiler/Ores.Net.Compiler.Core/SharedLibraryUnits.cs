@@ -38,16 +38,11 @@ internal static partial class SharedLibraryUnits
     private static readonly FrozenDictionary<string, (string File, string Sha256)> Native =
         new Dictionary<string, (string, string)>
         {
-            ["std/stream"] = ("library/std/stream.atto", "ff048925228490045d1979582bc1d591ecef3f0e8b8ccdae8336dec7a1f2cc8f"),
             ["std/rx"] = ("library/std/rx.atto", "468bef841546327fc6772ec622e06f10d35c11428a8411a0a7e2614b4b99cfba"),
             ["std/flow"] = ("library/std/flow.atto", "6aa0456f69f2285c00f4e7d3ee72c1e5ea5f3a30334d30abc6aafcaac009ec72"),
             ["std/http"] = ("library/std/http.atto", "0a950fa32297169c49fc59c666c738cff202f1ac0f360947738682b948a25cae"),
             ["std/db/sqlite"] = ("library/std/db/sqlite.atto", "9dd8934d6b0366e7d49eec36d5677da7d998c602abe3c0ef6502c581b2b474ba"),
         }.ToFrozenDictionary(StringComparer.Ordinal);
-
-    // It reads the process environment through a runtime operation that this compiler
-    // does not have, and a program must not get that access by accident.
-    private const string Unbound = "std/env";
 
     private static readonly Lazy<FrozenDictionary<string, (string File, string Sha256)>> Locked = new(ReadLock);
 
@@ -59,7 +54,7 @@ internal static partial class SharedLibraryUnits
         if (Native.ContainsKey(name))
             return fromLibrary && Locked.Value.ContainsKey(name) ? Hidden + name["std/".Length..] : name;
         name = Aliases.GetValueOrDefault(name, name);
-        return name != Unbound && Locked.Value.ContainsKey(name) ? name : null;
+        return Locked.Value.ContainsKey(name) ? name : null;
     }
 
     /// <summary>

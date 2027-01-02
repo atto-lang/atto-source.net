@@ -41,6 +41,28 @@ public interface IAttoRestartDeployTargetV1 : IAttoDeployTargetV1
     /// Called at most once, before there is any actor and before any other change.
     /// False, without any effect, if it does not fit this program.</summary>
     bool TryBegin(object image);
+
+    /// <summary>Whether what its actors save is still there for the next process.
+    /// Then the endpoint also records a version before it runs anything, until
+    /// that version has left or is the recorded stable one.</summary>
+    bool StateOutlivesProcess => false;
+
+    /// <summary>Takes in a loaded image that an earlier process was trying when it
+    /// ended, only so that the stable version can go on with what it saved.
+    /// Called after <see cref="TryBegin"/>. The image gets no traffic, and
+    /// <see cref="IAttoDeployTargetV1.Retire"/> says when it is not needed any more.
+    /// False, without any effect, if the stable version cannot go on from it.</summary>
+    bool TryTakeBack(object image) => false;
+}
+
+/// <summary>A target that knows which code its versions have, so that an operator can
+/// compare it with a source. Digests are SHA-256 in lower-case hexadecimal, or null if unknown.</summary>
+public interface IAttoCodeDeployTargetV1 : IAttoDeployTargetV1
+{
+    /// <summary>The code outside the actors. No deploy changes it.</summary>
+    string? ProgramCode { get; }
+    /// <param name="image">A loaded image, or null for what the process began with.</param>
+    string? CodeOf(object? image);
 }
 
 /// <summary>What happens to an actor that has not finished its old work when its time to change is over.</summary>
@@ -71,6 +93,10 @@ public abstract record AttoDeployChangeV1
     public sealed record SetTraffic(int Bps) : AttoDeployChangeV1;
     public sealed record Promote : AttoDeployChangeV1;
     public sealed record Abort : AttoDeployChangeV1;
+    /// <summary>All actors go back to the stable version, and each to its state from before the upgrade if it still
+    /// has that. If one of them has changed its state more often than <paramref name="Changes"/> since, or can
+    /// neither get its earlier state nor carry its present one back, none goes back.</summary>
+    public sealed record Restore(long Changes) : AttoDeployChangeV1;
     public sealed record StartCanary(AttoDeployCanaryPolicyV1 Policy) : AttoDeployChangeV1;
     /// <summary>Lets a held canary go on after its step.</summary>
     public sealed record ContinueCanary : AttoDeployChangeV1;
@@ -80,7 +106,10 @@ public abstract record AttoDeployChangeV1
 
 /// <param name="Status">One of <see cref="AttoDeployRouteV1"/>.</param>
 /// <param name="Reason">Why it was refused, in one line for the operator.</param>
-public readonly record struct AttoDeployOutcomeV1(int Status, int MovedToCandidate = 0, int MovedToStable = 0, string? Reason = null);
+/// <param name="Restored">Actors that get their state from before the upgrade, for <see cref="AttoDeployChangeV1.Restore"/>.</param>
+/// <param name="Carried">Actors that had no such state and go back with their present one.</param>
+public readonly record struct AttoDeployOutcomeV1(int Status, int MovedToCandidate = 0, int MovedToStable = 0, string? Reason = null,
+    int Restored = 0, int Carried = 0);
 
 /// <param name="StepsBps">The candidate's share in each step: rising, and 10,000 at the end.</param>
 /// <param name="Samples">Good messages that the candidate must handle in each step.</param>

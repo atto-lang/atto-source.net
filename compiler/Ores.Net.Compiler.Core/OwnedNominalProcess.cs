@@ -1,3 +1,5 @@
+using System.Globalization;
+
 namespace Ores.Net.Compiler;
 
 public static partial class OresStructuredParser
@@ -58,10 +60,20 @@ public static partial class OresStructuredParser
             "host_fs.read_text" => new("std/fs", "SourceHttpEnvironment.ReadTextAsync", Text, true, new Parameter("path", Text, ParameterMode.Value)),
             "host_fs.write_text" => new("std/fs", "SourceHttpEnvironment.WriteTextAsync", Void, true,
                 new Parameter("path", Text, ParameterMode.Value), new Parameter("text", Text, ParameterMode.Value)),
+            "host_actors.call" => new("std/distributed/transaction", "SourceHttpEnvironment.CallActorsAsync", Text, true, new Parameter("request", Text, ParameterMode.Value)),
+            "env.get" => new("std/env", "GuestEnvironment.Get", new NominalType("Option", Text), false, new Parameter("name", Text, ParameterMode.Value)),
+            "env.has" => new("std/env", "Ores.Net.Runtime.Http.SourceProcessLaunch.HasEnvironment", Bool, false, new Parameter("name", Text, ParameterMode.Value)),
             _ => null,
         };
 
-        private bool AtHostOperation(string identifier) => identifier is "host_fs" && Current.Text == "." &&
+        private const string TransactionModule = "@atto.std/distributed/transaction.atto";
+        private static string EventSourcedClass(int actor) => "EventSourcedActor" + actor.ToString(CultureInfo.InvariantCulture);
+
+        /// <summary>What the program needs of its process, as further arguments of <c>RunProcessAsync</c>.</summary>
+        private string ProcessOptions => (usesOutboundHttp ? ", outboundHttp: true" : "") + (usesNetwork ? ", tcpNetwork: true" : "") +
+            (EventSourcedActors.Count == 0 ? "" : $", actors: [{string.Join(", ", EventSourcedActors.Select((_, at) => EventSourcedClass(at) + ".Program"))}]");
+
+        private bool AtHostOperation(string identifier) => identifier is "host_fs" or "host_actors" or "env" && Current.Text == "." &&
             !currentScope.Imports.ContainsKey(identifier) && !scopes.Any(names => names.ContainsKey(identifier));
 
         private Value HostOperationCall(string module)
@@ -73,7 +85,7 @@ public static partial class OresStructuredParser
                 throw Error("EFFECT", $"E_HOST_OPERATION: only atto.{operation.Library} can call {name}, so import that file");
             if (inStateGuard || operation.Suspends && !method!.Suspend) throw Error("EFFECT", name + " requires a suspending callable");
             string code = $"{operation.Code}({Arguments(operation.Parameters)})";
-            if (!operation.Suspends) return new Value(operation.Result, Access.Value, code);
+            if (!operation.Suspends) return new Value(operation.Result, operation.Result.Owned ? Access.Owned : Access.Value, code, Writable: operation.Result.Owned);
             var type = new NominalType("Future", operation.Result);
             return new Value(type, Access.Owned, operation.Result.Void ? code : FutureExpression(operation.Result, code), Writable: true,
                 StartedCall: true, ReportOwner: borrowObserver?.InitializeTemporary(type, Current.Offset) ?? 0);
@@ -243,12 +255,15 @@ public static partial class OresStructuredParser
             var cases = new List<string>();
             var arms = new List<string>();
             var bodies = new List<(int Start, int Next, NominalType Payload)>();
+            var endpoints = new List<(int From, int To)>();
+            int selected = index;
             // Every endpoint is evaluated before any arm runs. Check them in
             // order against one state, then start each arm after all of them.
             while (Take("when"))
             {
                 if (cases.Count == 32) throw Error("LIMIT", "selection cases");
                 (string Code, NominalType Payload) endpoint;
+                int source = index + 1;
                 if (Take("readch")) endpoint = ReadSelectEndpoint();
                 else
                 {
@@ -260,6 +275,7 @@ public static partial class OresStructuredParser
                     endpoint = ($"SourceSelectCase.AwaitTask({ready.Code})", ready.Type.Argument!);
                 }
                 cases.Add(endpoint.Code);
+                endpoints.Add((source, index));
                 Expect(":");
                 int body = index;
                 SkipSelectArm(close);
@@ -279,14 +295,16 @@ public static partial class OresStructuredParser
                 if (!Take("val") && ReadType() != payload) throw Error("SELECT", "selection binder type differs from endpoint payload");
                 string binder = Name(); Expect("->");
                 scopes.Add(new Dictionary<string, Binding>(StringComparer.Ordinal));
+                int named = index - 2;
                 Binding line = Bind(binder, payload, owner: payload.Owned, mutable: false, writable: payload.Owned);
+                indexObserver?.Initialize(line, named, endpoints[arm].From, endpoints[arm].To, lends: false, part: true, written: false);
                 Value value = Expression(expected: result);
                 value = CheckArgument(value, result, result.Copy ? ParameterMode.Value : ParameterMode.ImplicitTake);
-                string selected = "__selection" + line.Code;
+                string chosen = "__selection" + line.Code;
                 string convert = payload == LineResultType
-                    ? $"GuestProcessIo.WrapLine((SourceLineOutcome){selected})"
-                    : $"({TypeCode(payload)}){selected}";
-                arms.Add($"{selected} => {{ {TypeCode(payload)} {line.Code} = {convert}; return {value.Code}; }}");
+                    ? $"GuestProcessIo.WrapLine((SourceLineOutcome){chosen})"
+                    : $"({TypeCode(payload)}){chosen}";
+                arms.Add($"{chosen} => {{ {TypeCode(payload)} {line.Code} = {convert}; return {value.Code}; }}");
                 LeaveScope();
                 var after = LiveBindings();
                 if (merged is null) merged = after;
@@ -298,6 +316,8 @@ public static partial class OresStructuredParser
                     throw Error("SYNTAX", "selection arm must be one expression");
             }
             index = afterSelection;
+            indexObserver?.Gap(IndexObserver.Selected);
+            indexObserver?.Commas(selected, index);
             if (merged is null) throw Error("SELECT", "selection requires at least one arm");
             Restore(merged);
             long site = ++nextSelectSite;
@@ -321,6 +341,14 @@ public static partial class OresStructuredParser
             }
             throw Error("SYNTAX", "unterminated selection");
         }
+
+        private void EmitEnvironmentCoreTypes() => output.AppendLine("""
+            internal static class GuestEnvironment
+            {
+                internal static GuestOption<string> Get(string name) =>
+                    Ores.Net.Runtime.Http.SourceProcessLaunch.ReadEnvironment(name) is { } text ? GuestOption<string>.Some(text) : GuestOption<string>.None();
+            }
+            """);
 
         private void EmitProcessCoreTypes()
         {

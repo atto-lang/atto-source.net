@@ -32,6 +32,20 @@ internal static class OwnedNominalInvertedTests
         ("snapshots", 20131L),
         ("erase_swap", 233022L),
         ("growing", 51510204L),
+        ("inserts", 3412L),
+        ("removes", 235L),
+        ("whole_inserts", 6514321L),
+        ("sort_name", 7436521L),
+        ("sort_weight", 4217536L),
+        ("generic_structs", 34922L),
+        ("sort_gone", 2561347L),
+        ("sort_distance", 3241567L),
+        ("sort_function", 1234567L),
+        ("sort_failing", 12345670L),
+        ("sort_many", 3000L),
+        ("insert_after_the_last", null),
+        ("insert_before_the_first", null),
+        ("remove_nothing", null),
         ("receivers", 404L),
         ("generics", 130206L),
         ("order", 1234150695L),
@@ -120,6 +134,19 @@ internal static class OwnedNominalInvertedTests
         Reject(Points("val p = ps[0]; ps.push(1, 2); return p.x;"), "BORROW");
         Reject(Points("for (const p of ps) { ps.push(p.x, 2); } return 0;"), "BORROW");
         Reject(Points("for (borrow! mut p of ps) { ps.erase_swap(0); } return 0;"), "BORROW");
+        Reject(Points("for (const p of ps) { ps.insert(0, new Point(1, 2)); } return 0;"), "BORROW");
+        Reject(Points("for (const p of ps) { ps.remove_at(0); } return 0;"), "BORROW");
+        foreach (var (call, code) in new[]
+        {
+            ("ps.sort_by_key(5);", "SORT_KEY"), ("ps.sort_by_key(susp |p| -> p.x);", "SORT_KEY"),
+            ("ps.sort_by_key(|p| -> new Array<int>());", "SORT_KEY"), ("ps.sort_by_key(|a, b| -> 1);", "TYPE"),
+            ("let int n = 0; ps.sort_by_key(|p|: int -> { set n <- n + 1; return n; });", "SORT_KEY"),
+            ("for (const p of ps) { ps.sort_by_key(|q| -> q.x); }", "BORROW"),
+            ("const qs = new InvertedArray<Point>(); qs.sort_by_key(|q| -> q.x);", "BORROW"),
+            ("ps.sort_by_key(|p|: int -> { ps.push(1, 2); return 1; });", "BORROW"),
+        })
+            Reject(Points(call + " return 0;"), code);
+        Reject(Points("ps.insert(0); return 0;"), "INVERTED");
         Reject(Points("val q = keep(ps[0]); return q.x;", "fnc keep(Point p): Point { return p; }"), "OWNERSHIP");
         Reject(Points("return eat(ps[0]);", "fnc eat(take! Point p): int { return p.x; }"), "INVERTED");
         Reject(Points("return eat(take! ps[0]);", "fnc eat(take! Point p): int { return p.x; }"), "OWNERSHIP");
@@ -204,7 +231,12 @@ internal static class OwnedNominalInvertedTests
         Reject(Main(S, "val s = S{x: 1, y: 2}; val t = s; return t.x;"), "OWNERSHIP");
         Reject(Main(S + " define struct L as S a; S b; end", "val s = S{x: 1, y: 2}; val l = L{a: take! s, b: take! s}; return 0;"), "MOVED");
         Reject(Main("define class C as pub val int n; end", "val c = C{n: 1}; return 0;"), "STRUCT");
-        Reject("define struct Cell<T> as let value: T; end" + Nothing, "GENERIC");
+        const string Two = "define struct Two<T> as let T a; let T b; end";
+        Reject(Main(Two, "val s = Two{a: 1, b: 2}; return 0;"), "GENERIC");
+        Reject(Main(Two, "val s = Two<int, int>{a: 1, b: 2}; return 0;"), "TYPE");
+        Reject(Main(Two, "val s = Two<int>{a: 1, b: true}; return 0;"), "TYPE");
+        Reject(Main(Two, "val s = Two<int>{a: 1}; return 0;"), "STRUCT");
+        Reject(Main(Two, "val s = new Two<int>(1, 2); return 0;"), "STRUCT");
         Reject("define struct S as int x; int x; end" + Nothing, "DUPLICATE");
         Reject("define struct S as int x = 1; end" + Nothing, "STRUCT");
         Reject("define struct S as int x; twice(): int { return 2; } end" + Nothing, "STRUCT");

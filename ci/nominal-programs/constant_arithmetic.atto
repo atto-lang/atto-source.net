@@ -1,0 +1,19 @@
+// Arithmetic on constants builds like any other, also when it can only fail:
+// it panics when it runs, and not before.
+fnc never(int n): int {
+  if n > 100 do
+    return Integer.div_trunc(1, 0) + Integer.div_trunc(n, 1 - 1);
+  fi
+  if n > 50 do return 9223372036854775807 + 1; fi
+  return n;
+}
+
+pub fnc main(): int {
+  stdio.println(Integer.div_trunc(7 * 3, 2 + 2));
+  stdio.println(9223372036854775806 + 1);
+  stdio.println(never(5));
+  stdio.println("before");
+  stdio.println(Integer.div_trunc(1, 1 - 1));
+  stdio.println("after");
+  return 0;
+}

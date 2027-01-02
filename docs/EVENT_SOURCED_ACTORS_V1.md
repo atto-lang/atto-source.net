@@ -7,6 +7,48 @@ The C++ runtime in atto-source.llvm stores the events. That repository's
 `docs/EVENT_SOURCED_ACTORS_V1.md` explains the language and the guarantees. atto-spec's
 `architecture/event-sourced-storage-v2.md` describes the files.
 
+## In an Atto program
+
+A program can send commands to its own actors. Import the actor and its commands, and the
+library file `std.distributed.transaction`:
+
+```atto
+import class BankAccount from "./bank_account.atto";
+import enum Command from "./bank_account.atto";
+import transaction from std.distributed.transaction;
+
+pub susp fnc main(): int {
+  const alice = BankAccount.ref_for("alice");
+  const bob = BankAccount.ref_for("bob");
+  const result = await transaction.commit("transfer-17", [
+    alice.command(Command.Withdraw({ amount: 5 })),
+    bob.command(Command.Deposit({ amount: 5 })),
+  ]);
+  return 0;
+}
+```
+
+Either all commands are done or none, also after a crash. `transaction.submit` sends one
+command to one actor. After a lost answer, repeat the call with the same operation ID.
+
+Compile the program as any other one. Its project needs `AllowUnsafeBlocks` and references
+`Ores.Net.Runtime` and `Ores.Net.Runtime.Http`, and the native library must be next to it:
+
+```bash
+oresnet emit-owned-nominal-modules-csharp main.atto --root . --out Program.g.cs
+bash scripts/build-event-sourced-runtime.sh path/to/atto-source.llvm path/to/program
+path/to/program/bank --journal /var/lib/bank/bank.db
+```
+
+- Without `--journal`, the program does not start.
+- `--journal` more than once spreads the actors over several files. Always give the same
+  files in the same order.
+- A folder is a journal [on several computers](#on-several-computers), and several folders are
+  several groups of them. Files and folders cannot be mixed.
+- Several programs can use the same journal at once, also programs from the other compilers.
+- One thread at a time does all the disk work. Commands that come together are stored together.
+- An actor that `Publishes` cannot get commands from an Atto program yet.
+
 ## In a .NET program
 
 ```bash
@@ -82,6 +124,49 @@ var reply = await account.SubmitAsync("operation-1", new Command.Deposit { amoun
   service before the runtime. If the runtime ends first, every command still gets an answer,
   but it can be `OutcomeUnknown`.
 
+### Several actors together
+
+A transfer changes two accounts. `CommitAsync` stores both changes or none, also if the
+program crashes:
+
+```csharp
+var reply = await service.CommitAsync("transfer-17",
+    ada.Command(new Command.Withdraw { amount = 5 }),
+    bob.Command(new Command.Deposit { amount = 5 }));
+```
+
+- If one actor says no, none changes. The reply is `Refused`, `reply.Part` is the number of the
+  first command that was refused, and `reply.Detail` is the reason. `reply.Replies` has the
+  reason of each actor. A refusal is stored and final.
+- To retry, use the same operation ID with the same actors and commands, in any order.
+- The transaction waits in the queue of each actor. Until the reply, these actors take no other
+  command. If one of the queues is full, the transaction gets `Unavailable` and waits in none.
+- After `OutcomeUnknown`, all of the actors are stopped. Open them again and retry.
+- The actors can have different types. There are at most 64, and all of them belong to this
+  service. The actors of `Open`, without a service, have no transactions.
+
+### In several files
+
+If one disk is not enough, the accounts can be spread over several files:
+
+```csharp
+using var store = EventSourcedStoreV1.OpenSeveral(["/disk1/bank.db", "/disk2/bank.db"], "tenant-a");
+```
+
+Everything else stays the same, and `CommitAsync` can have accounts in different files.
+
+- **Always give the same files in the same order.** The name of an actor decides where it lives.
+  Another order is refused with `JOURNAL_ORDER`. You cannot add a file later, and a file that
+  already has actors cannot become one of several.
+- None of these files opens alone. The code is then `ONE_OF_SEVERAL_JOURNALS`.
+- For a moment, one account has changed and another one has not.
+- If the program stops in the middle, the other accounts wait. They go on when somebody opens
+  them. Otherwise any service with these files finishes the transfer after 3 to 6 seconds.
+- After `Unavailable`, open the accounts again before you retry. An account can need that after
+  `Committed` too, if it could not be told. The transfer is stored then, and the next command
+  for that account gets `Unavailable`.
+- All disk work still happens in one actor, so several files are not faster yet.
+
 ## On several computers
 
 The actors can also live on the nodes of
@@ -111,6 +196,22 @@ README of atto-eventlog.rs explains both. Everything else stays the same, except
 - The service keeps its actors by itself. Without the service, call `store.Renew()` several
   times in each lease. An owner that is late loses its actors and gets `Stale`.
 
+The accounts can also be spread over several groups of nodes, as over [several files](#in-several-files):
+
+```csharp
+using var store = EventSourcedStoreV1.OpenSeveralNodes(["/etc/bank/1", "/etc/bank/2"]);
+```
+
+- The rules for files hold here too. All groups must have the same tenant, or the code is
+  `DIFFERENT_TENANTS`.
+- **Start the program once while all nodes of all groups are up.** Otherwise the code is
+  `JOURNAL_OUTDATED`. After that, most of the nodes in each group are enough.
+- A node cannot tell that its group is one of several. So never open one of the groups alone, or
+  an account can exist twice.
+- While one group does not answer, a command that needs it can take half a minute. Everything
+  else in this store waits for it, and the leases of the other groups can end. Then another
+  program can take their accounts.
+
 ## As an object file
 
 ```bash
@@ -130,7 +231,8 @@ wrote. If another one wrote it, the owner computes the state again from the even
 ## Limits
 
 - Actors written in AttoLang cannot call these actors yet. Only C# can.
-- Transactions of several actors work only in C++ programs.
+- Actors in different groups of computers cannot change together. Do not share a group with a
+  program that uses several groups: a group cannot refuse, and an actor could be started twice.
 - Linux and macOS only. Build everything on the same system and processor type.
 
 ## Tests
@@ -147,8 +249,8 @@ actors from this compiler. `LLVM` is a checkout of the commit in
 |---|---|
 | `host` | stored bytes, kills, replaced owners and damaged files, in .NET programs |
 | `native` | the same, in .NET programs that were compiled ahead of time |
-| `async`, `async-native` | the service that does not block: order, full queues, owners, effects, shutdown, kills |
-| `nodes`, `nodes-native` | that service on five nodes: kills of owners and nodes, and frozen owners |
+| `async`, `async-native` | the service that does not block: order, full queues, owners, effects, transactions, shutdown, kills |
+| `nodes`, `nodes-native` | that service on five nodes: kills of owners and nodes, and frozen owners. Also transfers between two groups of five nodes, while programs and nodes are killed |
 | `async-power` | power cuts of a simulated disk under that service (Linux, root) |
 | `storage` | the same as `host`, in C++ programs |
 | `syntax` | the same programs are accepted, and each one compiles, also its C# types |

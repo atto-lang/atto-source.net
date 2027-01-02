@@ -9,7 +9,7 @@ namespace Oreslang.Generated.Doubles;
 internal static class GuestShift
 {
     internal static int Count(long value) => value is >= 0 and <= 63
-        ? (int)value : throw new ArgumentOutOfRangeException(nameof(value));
+        ? (int)value : throw Ores.Net.Runtime.GuestResults.Throw(Ores.Net.Runtime.GuestResults.CreateError("shift count out of range"));
 }
 
 internal sealed partial class GuestArray<T>
@@ -38,7 +38,14 @@ internal sealed partial class GuestArray<T>
     }
 }
 
-internal sealed partial class GuestOption<T>
+/// <summary>An Option or Result inside another one, which a copy copies too.</summary>
+internal interface IGuestSum<T> { T Copy(); }
+internal static class GuestSum
+{
+    internal static T Copy<T>(T value) => value is IGuestSum<T> inner ? inner.Copy() : value;
+}
+
+internal sealed partial class GuestOption<T> : IGuestSum<GuestOption<T>>
 {
     private bool present;
     private T value;
@@ -53,7 +60,7 @@ internal sealed partial class GuestOption<T>
     internal bool IsSome() => present;
     internal bool SomeIs(T other) => present && Ores.Net.Runtime.AttoDouble.Same(value, other);
     /// <summary>The value, left in place; only copyable values are read this way.</summary>
-    internal GuestOption<T> Copy() => new(present, value);
+    public GuestOption<T> Copy() => new(present, GuestSum.Copy(value));
     internal T Peek() => present ? value : throw new InvalidOperationException("None");
     internal T UnwrapOr(T fallback) => present ? value : fallback;
     internal T Unwrap()
@@ -68,7 +75,7 @@ internal sealed partial class GuestOption<T>
 
 internal readonly struct GuestUnit { }
 
-internal sealed partial class GuestResult<T, E>
+internal sealed partial class GuestResult<T, E> : IGuestSum<GuestResult<T, E>>
 {
     private int tag;
     private T value;
@@ -85,7 +92,7 @@ internal sealed partial class GuestResult<T, E>
     internal bool IsOk() => tag == 1;
     internal bool OkIs(T other) => tag == 1 && Ores.Net.Runtime.AttoDouble.Same(value, other);
     internal bool ErrIs(Func<E, bool> test) => tag == 2 && test(error);
-    internal GuestResult<T, E> Copy() => new(tag, value, error);
+    public GuestResult<T, E> Copy() => new(tag, GuestSum.Copy(value), GuestSum.Copy(error));
     internal T Peek() => tag == 1 ? value : throw new InvalidOperationException("Err or consumed Result");
     internal E PeekErr() => tag == 2 ? error : throw new InvalidOperationException("Ok or consumed Result");
     internal T Unwrap()
@@ -391,6 +398,36 @@ internal sealed class Columns_u0_Body
         Column_id[at] = Column_id[last];
         count = last;
     }
+    internal void RemoveAt(long index)
+    {
+        int at = Checked(index), last = count - 1;
+        Array.Copy(Column_x, at + 1, Column_x, at, last - at);
+        Array.Copy(Column_v, at + 1, Column_v, at, last - at);
+        Array.Copy(Column_id, at + 1, Column_id, at, last - at);
+        count = last;
+    }
+    internal void Insert(long index, Class_u0_Body row)
+    {
+        int at = Opened(index);
+        row.PutInto(this, at);
+    }
+    internal void Insert(long index, double Local_x, double Local_v, long Local_id)
+    {
+        int at = Opened(index);
+        Column_x[at] = Local_x;
+        Column_v[at] = Local_v;
+        Column_id[at] = Local_id;
+    }
+    private int Opened(long index)
+    {
+        int at = index == count ? count : Checked(index), last = count;
+        if (last == Column_x.Length) Grow();
+        Array.Copy(Column_x, at, Column_x, at + 1, last - at);
+        Array.Copy(Column_v, at, Column_v, at + 1, last - at);
+        Array.Copy(Column_id, at, Column_id, at + 1, last - at);
+        count = last + 1;
+        return at;
+    }
     internal Rows Entries => new(this);
     internal struct Rows(Columns_u0_Body store)
     {
@@ -481,7 +518,7 @@ internal static partial class NominalProgram
         {
             return 5L;
         }
-        long Local_least_3 = checked(-9223372036854775807L - 1L);
+        long Local_least_3 = checked(-9223372036854775807L - long.CreateChecked(1L));
         if ((((double)(Local_least_3) / (double)(-1L)) != 9.223372036854776E+18D))
         {
             return 6L;
@@ -664,7 +701,7 @@ internal static partial class NominalProgram
         GuestText.Print(Ores.Net.Runtime.AttoDouble.Text(1.5D));
         GuestText.PrintPart(Ores.Net.Runtime.AttoDouble.Text(2D));
         GuestText.Print("");
-        return checked(checked(checked(checked(checked(checked(checked(checked(NominalProgram.Call_u0_arithmetic() + NominalProgram.Call_u0_mixing()) + NominalProgram.Call_u0_columns()) + NominalProgram.Call_u0_containers()) + NominalProgram.Call_u0_equality()) + NominalProgram.Call_u0_replaced()) + NominalProgram.Call_u0_text()) + NominalProgram.Call_u0_taken()) - checked(7L * 42L));
+        return checked(checked(checked(checked(checked(checked(checked(checked(NominalProgram.Call_u0_arithmetic() + NominalProgram.Call_u0_mixing()) + NominalProgram.Call_u0_columns()) + NominalProgram.Call_u0_containers()) + NominalProgram.Call_u0_equality()) + NominalProgram.Call_u0_replaced()) + NominalProgram.Call_u0_text()) + NominalProgram.Call_u0_taken()) - checked(7L * long.CreateChecked(42L)));
     }
 }
 internal sealed partial class Class_u0_Sample
@@ -726,6 +763,33 @@ internal sealed class Columns_u0_Sample
         Column_at[at] = Column_at[last];
         Column_weight[at] = Column_weight[last];
         count = last;
+    }
+    internal void RemoveAt(long index)
+    {
+        int at = Checked(index), last = count - 1;
+        Array.Copy(Column_at, at + 1, Column_at, at, last - at);
+        Array.Copy(Column_weight, at + 1, Column_weight, at, last - at);
+        count = last;
+    }
+    internal void Insert(long index, Class_u0_Sample row)
+    {
+        int at = Opened(index);
+        row.PutInto(this, at);
+    }
+    internal void Insert(long index, double Local_at, double Local_weight)
+    {
+        int at = Opened(index);
+        Column_at[at] = Local_at;
+        Column_weight[at] = Local_weight;
+    }
+    private int Opened(long index)
+    {
+        int at = index == count ? count : Checked(index), last = count;
+        if (last == Column_at.Length) Grow();
+        Array.Copy(Column_at, at, Column_at, at + 1, last - at);
+        Array.Copy(Column_weight, at, Column_weight, at + 1, last - at);
+        count = last + 1;
+        return at;
     }
     internal Rows Entries => new(this);
     internal struct Rows(Columns_u0_Sample store)

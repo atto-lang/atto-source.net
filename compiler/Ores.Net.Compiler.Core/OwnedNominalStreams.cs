@@ -8,6 +8,10 @@ public static partial class OresStructuredParser
         private const string RxModule = "@atto.std/rx.atto";
         private const string FlowModule = "@atto.std/flow.atto";
         private static bool IsStreamModule(string identity) => identity is StreamModule or RxModule or FlowModule;
+
+        // std.stream is a shared library file. This compiler only adds write_lines and the |> stages to it.
+        private bool AtStreamOperation(string identity) => identity is RxModule or FlowModule ||
+            identity == StreamModule && Current.Text == "." && tokens[index + 1].Text == "write_lines";
         private static readonly NominalType PipeGraphType = new("ActorPipeGraph");
         private static bool IsStreamType(NominalType type) => type == PipeGraphType || type.Argument is not null &&
             type.Name is "Stream" or "Observable" or "Flow" or "FlowSubscription";

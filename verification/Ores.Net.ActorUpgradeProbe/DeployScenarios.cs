@@ -31,7 +31,7 @@ internal sealed class Operator(App app, string socket, Func<string, string> imag
 
     internal static bool HasCommand => Command is not null;
 
-    private static async Task<(int Code, string Text)> Run(string[] arguments, string? directory = null)
+    internal static async Task<(int Code, string Text)> Run(string[] arguments, string? directory = null)
     {
         var start = new ProcessStartInfo(Command!, arguments) { RedirectStandardOutput = true, RedirectStandardError = true };
         if (directory is not null) start.Environment["ATTO_DEPLOY_DIR"] = directory;
@@ -146,12 +146,12 @@ internal sealed class Operator(App app, string socket, Func<string, string> imag
                 .. Option("drain-policy") is { } policy ? new[] { "drain:" + policy } : []],
             "traffic" => [space, sequence, epoch, Bps(Option("percent")!)],
             "rollback" when before.GetValueOrDefault("canary") == "running" => [space, sequence],
-            "rollback" => [space, sequence, epoch, "0"],
+            "rollback" => [space, sequence, epoch, Option("lose-changes") ?? "0"],
             "canary" => [space, sequence, epoch, string.Join(',', Option("steps")!.Split(',').Select(Bps)),
                 $"{Option("samples")},{int.Parse(Option("step-timeout")!) * 1000},{Option("failures") ?? "0"}"],
             _ => [space, sequence, epoch]
         };
-        string sent = verb switch { "rollback" => request.Length == 2 ? "canary-cancel" : "traffic", "canary" => "canary-start", _ => verb };
+        string sent = verb switch { "rollback" => request.Length == 2 ? "canary-cancel" : Option("lose-changes") is not null ? "restore" : "traffic", "canary" => "canary-start", _ => verb };
         Reply reply = await Ask([sent, cohort, .. request]);
         string text = string.Join('\n', reply.Fields.Select(field => field.Key + "\t" + field.Value));
         if (reply.Code != 0 || verb != "canary" || Option("wait") == "0") return (reply.Code == 0 ? 0 : 1, reply.Status + "\n" + text);
@@ -487,7 +487,7 @@ internal static class DeployScenarios
             await Begins(one, "v2", v2); // a start without keys keeps the signature
             // Someone who can write to the store still cannot bring in an image.
             string record = Path.Combine(store, "Worker.record"), signed = File.ReadAllText(record);
-            Same(Regex.IsMatch(signed, "\nsignature\t[0-9a-f]{128}\nend\n$"), true, "the record has the signature");
+            Same(Regex.IsMatch(signed, "\nsignature\t[0-9a-f]{128}\noperation\t[0-9]+:[0-9]+\tpromote\t[0-9]+\nend\n$"), true, "the record has the signature");
             File.Copy(other.Image("crew-v3"), Path.Combine(store, v3 + ".image"));
             foreach (string text in new[] { signed.Replace(v2, v3), Regex.Replace(signed.Replace(v2, v3), "signature.*\n", "") })
             {
@@ -516,9 +516,89 @@ internal static class DeployScenarios
         finally { Directory.Delete(work, recursive: true); }
     }
 
+    private static async Task ReleasesASource(Operator app)
+    {
+        string Source(string name) => Path.GetFullPath(Path.Combine(app.Image(name), "..", "..", "source", name, "program.atto"));
+        async Task<string> Command(int code, params string[] rest)
+        {
+            var (actual, text) = await Operator.Run([.. rest, "--compiler", "atto-net", "--socket", app.Socket]);
+            Same(actual, code, $"{string.Join(' ', rest)}\n{text}\nexit status");
+            return text;
+        }
+        Same(await app.Work(), All("v1"), "before");
+        string text = await Command(0, "changed", "--source", Source("crew-v2"));
+        Same(text.Contains("changed\tWorker") && text.Contains("main\tunchanged"), true, text);
+        await Command(0, "release", "--from", Source("crew"), "--source", Source("crew-v2"));
+        Same(await app.Work(), All("v2"), "after");
+        text = await Command(0, "changed", "--source", Source("crew-v2"));
+        Same(text.Contains("unchanged\tWorker") && text.Contains("unchanged\tLate"), true, text);
+        // The way back is a release of the old source. Nothing else is left to do after it.
+        await Command(0, "release", "--from", Source("crew-v2"), "--source", Source("crew"));
+        Same(await app.Work(), All("v1"), "back");
+        await app.App.Finish();
+    }
+
+    // Always what the compiler prints for the source that the version was built from.
+    private static async Task TellsItsCode(Operator app, string program, string next, string changing, string other)
+    {
+        string Printed(string name, string of) => File.ReadLines(Path.GetFullPath(Path.Combine(app.Image(name), "..", "..", name + ".code")))
+            .Single(line => line.StartsWith(of + "\t", StringComparison.Ordinal))[(of.Length + 1)..];
+        string runtime = File.ReadAllText(Path.GetFullPath(Path.Combine(app.Image(program), "..", "..", "runtime.code"))).Trim();
+        string main = Printed(program, "main"), before = Printed(program, "actor\t" + changing), after = Printed(next, "actor\t" + changing), kept = Printed(program, "actor\t" + other);
+        Same(before == after, false, "the new version has other code");
+        async Task Is(string changed, string what)
+        {
+            Same((await app.Ask("inspect")).Get("main_code"), main, what + ": main");
+            Same((await app.Ask("inspect")).Get("runtime_code"), runtime, what + ": the runtime");
+            Same(Show(await app.Inspect(changing), "stable_code", "candidate_code"), changed, what);
+            Same(Show(await app.Inspect(other), "stable_code", "candidate_code"), kept + " -", what + ": another type");
+            Same((await app.Inspect("Broken")).ContainsKey("stable_code"), false, what + ": a target that cannot tell");
+        }
+        await Is(before + " -", "at the start");
+        await app.Stage(0, next, changing);
+        await Is($"{before} {after}", "staged");
+        await app.Deploy(0, "rollback", changing);
+        await app.Deploy(0, "abort", changing);
+        await Is(before + " -", "given up");
+        await app.Stage(0, next, changing);
+        await app.Traffic(0, "100", changing);
+        await app.Deploy(0, "promote", changing);
+        await Is(after + " -", "promoted");
+        await app.App.Kill();
+    }
+
+    /// <summary>UPGRADE-06 in atto-spec conformance/actor-hot-upgrade-v1.json.</summary>
+    private static async Task OnlyActors(Operator app)
+    {
+        string folder = Directory.CreateTempSubdirectory("atto-plain-").FullName;
+        try
+        {
+            foreach (var (name, source) in new[]
+            {
+                ("functions", "pub fnc worker(int n): int { return n * 2; }\n\npub fnc main(): int { return worker(4); }\n"),
+                ("class", "define class Worker as\n  let int n = 1;\n  pub twice(): int { return self.n * 2; }\nend\n\npub fnc main(): int { val w = new Worker(); return w.twice(); }\n")
+            })
+            {
+                string path = Path.Combine(folder, name + ".atto");
+                File.WriteAllText(path, source);
+                string answer = await Operator.Together(2, [app], "stage", "--source", path, "--compiler", "atto-net");
+                if (!answer.Contains("E_UPGRADE_NO_ACTORS", StringComparison.Ordinal)) throw new Failed(name + ": " + answer);
+            }
+        }
+        finally { Directory.Delete(folder, recursive: true); }
+        Same(Show(await app.Inspect(), "stable", "candidate", "epoch", "images"), "host none 1 0", "nothing was staged");
+        Same(await app.Work(), All("v1"), "after");
+        await app.App.Finish();
+    }
+
     internal static readonly (string Name, string Program, int Drain, Func<Operator, Task> Run)[] Each =
     [
+        ("a process tells which code it runs", "crew", 30000, app => TellsItsCode(app, "crew", "crew-built", "Worker", "Late")),
+        ("a server tells which code it runs", "web", 30000, app => TellsItsCode(app, "web", "web-v2", "Counter", "Solo")),
+        // ATTO_NET names the compiler that atto-deploy runs.
+        .. Operator.HasCommand && Environment.GetEnvironmentVariable("ATTO_NET") is { Length: > 0 } ? new (string, string, int, Func<Operator, Task>)[] { ("a release builds the new source", "crew", 30000, ReleasesASource) } : [],
         ("only signed versions are taken", "crew", 30000, SignedOnly),
+        .. Operator.HasCommand && Environment.GetEnvironmentVariable("ATTO_NET") is { Length: > 0 } ? new (string, string, int, Func<Operator, Task>)[] { ("only actors can be deployed", "crew", 30000, OnlyActors) } : [],
         .. Operator.HasCommand ? new (string, string, int, Func<Operator, Task>)[] { ("a process that restarts in the middle of a canary takes the version back from all", "crew", 30000, RestartInCanary) } : [],
         .. Crash is null ? [] : new (string, string, int, Func<Operator, Task>)[] { ("no crash while the store is written loses a version", "crew", 30000, other => Crashes(other, Crash)) },
         ("promoted versions survive a restart", "crew", 30000, other => WithStore(async (store, start) =>
@@ -571,6 +651,64 @@ internal static class DeployScenarios
                 await app.App.Finish();
             });
             await start("crew", soon, async app => { Same(await app.Work(), All("v1"), "the earlier release"); await app.App.Finish(); });
+            await other.App.Finish();
+        }, other.Image)),
+        ("the receipt of the last promotion survives a restart", "crew", 30000, other => WithStore(async (store, start) =>
+        {
+            string second = other.Digests("crew-v2"), third = other.Digests("crew-v3"), epoch = "";
+            (string Space, string Sequence) traffic = ("", ""), promote = ("", ""), canary = ("", "");
+            async Task Recalled(Operator app, (string Space, string Sequence) id, string kind, string version, string what)
+            {
+                Reply kept = await app.Ask("receipt", "Worker", id.Space, id.Sequence);
+                Same(string.Join(' ', new[] { "ran", "replayed", "kind", "operation", "result", "before_restart", "stable", "after_restart" }.Select(kept.Get)),
+                    $"1 1 {kind} {id.Space}:{id.Sequence} OK 1 {version} {version}", what);
+            }
+            await start("crew", 50, async app =>
+            {
+                await app.Stage(0, "crew-v2");
+                traffic = await app.Issue("Worker");
+                Same((await app.Ask("traffic", "Worker", traffic.Space, traffic.Sequence, (await app.Inspect())["epoch"], 10000)).Status, "OK", "traffic");
+                promote = await app.Issue("Worker");
+                epoch = (await app.Inspect())["epoch"];
+                Reply first = await app.Ask("promote", "Worker", promote.Space, promote.Sequence, epoch);
+                Same($"{first.Status} {first.Get("replayed")} {first.Get("before_restart") ?? "-"}", "OK 0 -", "promote");
+                await app.App.Kill();
+            });
+            // Confirming a start writes the record again, and keeps the operation.
+            for (int i = 1; i <= 2; i++)
+                await start("crew", 50, async app =>
+                {
+                    await Recalled(app, promote, "promote", second, "start " + i);
+                    await app.Until("the start is not confirmed", async () => !(await app.Inspect()).ContainsKey("unconfirmed_starts"));
+                    await Recalled(app, promote, "promote", second, "confirmed " + i);
+                    await app.App.Kill();
+                });
+            await start("crew", 50, async app =>
+            {
+                string before = (await app.Inspect())["epoch"], next = (long.Parse(epoch) + 1).ToString();
+                Same((await app.Ask("promote", "Worker", promote.Space, promote.Sequence, epoch)).Get("replayed"), "1", "sent again");
+                foreach (object[] request in new object[][] { ["promote", next], ["abort", epoch], ["traffic", epoch, 0] })
+                {
+                    Reply refused = await app.Ask([request[0], "Worker", promote.Space, promote.Sequence, .. request[1..]]);
+                    Same($"{refused.Status} {refused.Get("ran")}", "OPERATION_CONFLICT 0", "another request: " + request[0]);
+                }
+                Same((await app.Ask("receipt", "Worker", traffic.Space, traffic.Sequence)).Status, "OUTCOME_UNKNOWN", "traffic is gone with its process");
+                Same((await app.Ask("receipt", "Late", promote.Space, promote.Sequence)).Status, "OUTCOME_UNKNOWN", "another actor type");
+                Same((await app.Inspect())["epoch"], before, "nothing ran");
+                // A canary that promotes takes its place.
+                await app.Stage(0, "crew-v3");
+                canary = await app.Issue("Worker");
+                Same((await app.Ask("canary-start", "Worker", canary.Space, canary.Sequence, (await app.Inspect())["epoch"], "10000", "1,60000,0")).Status, "OK", "canary");
+                await app.Until("the canary does not promote", async () => { await app.Work(); return (await app.Inspect())["after_restart"] == third; });
+                await app.App.Kill();
+            });
+            await start("crew", 50, async app =>
+            {
+                await Recalled(app, canary, "canary-start", third, "after the canary");
+                Same((await app.Ask("canary-start", "Worker", canary.Space, canary.Sequence, 1, "10000", "1,60000,0")).Status, "OUTCOME_UNKNOWN", "the canary sent again");
+                Same((await app.Ask("receipt", "Worker", promote.Space, promote.Sequence)).Status, "OUTCOME_UNKNOWN", "only the last promotion");
+                await app.App.Finish();
+            });
             await other.App.Finish();
         }, other.Image)),
         ("a stored version that never starts well is given up", "crew", 30000, other => WithStore(async (store, start) =>

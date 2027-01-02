@@ -13,7 +13,11 @@ public static partial class OresStructuredParser
             Method Receive, Method? TearDown, IReadOnlyDictionary<string, Method> Helpers,
             NominalType? StageInput = null, NominalType? StageOutput = null,
             NominalType? Mail = null, bool Serial = false, Method? Start = null, bool Durable = false,
-            IReadOnlySet<string>? InitAssigned = null);
+            IReadOnlySet<string>? InitAssigned = null)
+        {
+            /// <summary>A general actor that takes requests, because it may wait before it answers.</summary>
+            public bool Answers { get; init; }
+        }
         private readonly Dictionary<string, LocalActor> localActors = new(StringComparer.Ordinal);
         private bool usesLocalActors, usesTasks;
         private int taskCaptureScope = -1;
@@ -88,6 +92,7 @@ public static partial class OresStructuredParser
                 var child = new Binding(name, binding.Type, owns: true, mutable: false, writable: binding.Writable, ordinal: nextBinding++);
                 scopes[^1].Add(name, child);
                 moved.Add((binding, child));
+                indexObserver?.Same(child, binding);
             }
             return moved;
         }
@@ -104,11 +109,14 @@ public static partial class OresStructuredParser
                 writable: true, ordinal: nextBinding++);
             scopes[taskCaptureScope].Add(binding.Name, captured);
             taskOwnedCaptures.Add((binding, captured));
+            indexObserver?.Same(captured, binding);
             return captured;
         }
         private int guardMoveDepth;
         private int guardReadBorrowDepth;
         private NominalType? narrowedReply;
+        // Stands for the answer of a request, in what its mail has given away.
+        private const string AnsweredMail = "!answer";
 
         private static NominalType LocalActorReference(string key) => new("ActorRef:" + key);
         private static string SpawnIdentifier(string key) => "Spawn_" + key;
@@ -153,6 +161,19 @@ public static partial class OresStructuredParser
             return replies[0].Argument!;
         }
 
+        private Dictionary<NominalType, NominalType> ReadAnswers(string key, NominalType requests, NominalType replies)
+        {
+            var contracts = new Dictionary<NominalType, NominalType>();
+            foreach (NominalType request in Alternatives(requests))
+            {
+                NominalType reply = MailReply(request);
+                if (protocolActors.ContainsKey(key) && !Alternatives(replies).Contains(reply)) throw WrongAnswer(request);
+                if (!Alternatives(replies).Contains(reply) || !contracts.TryAdd(request, reply))
+                    throw Error("ACTOR", "actor request and declared reply protocol disagree");
+            }
+            return contracts;
+        }
+
         private readonly HashSet<string> transferable = new(StringComparer.Ordinal);
         private void ValidateActorTransfer(NominalType type, HashSet<string>? visited = null)
         {
@@ -190,13 +211,7 @@ public static partial class OresStructuredParser
             if (stage && (!serial || requests.Name == "Union" || replies.Name == "Union"))
                 throw Error("ACTOR", "stream stage requires a serial actor and concrete ingress/egress types");
             var contracts = new Dictionary<NominalType, NominalType>();
-            foreach (NominalType request in stage ? [] : Alternatives(requests))
-            {
-                NominalType reply = MailReply(request);
-                if (protocolActors.ContainsKey(key) && !Alternatives(replies).Contains(reply)) throw WrongAnswer(request);
-                if (!Alternatives(replies).Contains(reply) || !contracts.TryAdd(request, reply))
-                    throw Error("ACTOR", "actor request and declared reply protocol disagree");
-            }
+            if (!stage) contracts = ReadAnswers(key, requests, replies);
             if (unary && contracts.Count != 1) throw Error("ACTOR", "unary actor requires one nominal request and reply");
             Expect("as");
             Class? state = Take("state") ? ReadLocalActorState(name) : null;
@@ -312,11 +327,12 @@ public static partial class OresStructuredParser
                 return ReadMailSpawn(mailActor, awaitOperand);
             }
             index = spawned;
-            if (!method!.Suspend || method.ActorKey is not null || inStateGuard)
+            if (!method!.Suspend || method.ActorKey is not null && !InMailActor || inStateGuard)
                 throw Error("EFFECT", "actor spawn requires an admitted root suspension scope");
             string key = NominalName();
             if (!localActors.TryGetValue(key, out LocalActor? actor) || actor.Unit != currentScope.Unit.Identity && !actor.Public)
                 throw Error("ACTOR", "unknown or private local actor " + key);
+            if (indexObserver is not null) SpawnInIndex(actor);
             string args = Arguments(actor.Init?.Parameters ?? []);
             bool stage = actor.StageInput is not null;
             var options = ReadSpawnOptions(stage);
@@ -388,23 +404,7 @@ public static partial class OresStructuredParser
                     return new Value(new NominalType("Future", Void), Access.Owned, receiver.Code + ".GetDone()");
                 }
                 if (member is not ("request" or "ask")) throw Error("ACTOR", "unknown typed actor reference operation " + member);
-                Expect("(");
-                Value request = Expression();
-                if (!actor.Contracts.TryGetValue(request.Type, out NominalType? reply))
-                    throw Error("ACTOR", "request does not match the actor's declared receive protocol");
-                request = CheckArgument(request, request.Type, ParameterMode.ImplicitTake);
-                string deadline = "";
-                if (member == "ask" && Take(","))
-                {
-                    Expect("timeout_ms"); Expect(":");
-                    Value timeout = Expression();
-                    RequireType(timeout, Int);
-                    deadline = ", " + timeout.Code;
-                }
-                Expect(")");
-                var result = new NominalType("Result", reply, RequestErrorType);
-                return new Value(new NominalType("Future", result), Access.Owned,
-                    FutureExpression(result, $"GuestLocalActors.Request<{TypeCode(request.Type)}, {TypeCode(reply)}>({receiver.Code}, {request.Code}{deadline})"), Writable: true);
+                return ActorRequest(receiver, actor, member);
             }
             if (receiver.Type == RequestErrorType)
                 return member switch
@@ -451,8 +451,18 @@ public static partial class OresStructuredParser
                 }
                 if (member is "respond_with" or "reply")
                 {
-                    if (actor.Mail is not null || actor.StageInput is not null || actor.Unary || actor.Contracts.Count != 1 && narrowedReply is null)
+                    if (actor.Mail is not null && !actor.Answers || actor.StageInput is not null || actor.Unary || actor.Contracts.Count != 1 && narrowedReply is null)
                         throw Error("ACTOR", "reply requires the narrowed request in an ordinary receive");
+                    // Each path through the receive answers once. In a loop only the runtime can tell.
+                    if (receiver.Binding is { } mail)
+                    {
+                        if (mail.MovedProjections.Contains(AnsweredMail)) throw Error("ACTOR", "duplicate or wrong-mode explicit reply");
+                        if (loops.Count == 0) mail.MovedProjections.Add(AnsweredMail);
+                        // What follows a failure from here on may not answer again.
+                        foreach (var flow in exceptionalFlows)
+                            if (flow.TryGetValue(mail, out var left) && !(left.MovedProjections ?? []).Contains(AnsweredMail))
+                                flow[mail] = left with { MovedProjections = [.. left.MovedProjections ?? [], AnsweredMail] };
+                    }
                     NominalType reply = narrowedReply ?? actor.Contracts.Values.Single();
                     string args = Arguments([new Parameter("reply", reply, reply.Copy ? ParameterMode.Value : ParameterMode.ImplicitTake)]);
                     return new Value(new NominalType("Result", Bool, RequestErrorType), Access.Owned,
@@ -462,10 +472,36 @@ public static partial class OresStructuredParser
             throw Error("ACTOR", "unknown local actor operation " + member);
         }
 
+        // `request` and `ask`: a message and its answer.
+        private Value ActorRequest(Value receiver, LocalActor actor, string member)
+        {
+            if (indexObserver is not null) TargetInIndex(actor.Receive, "send");
+            Expect("(");
+            Value request = Expression();
+            if (!actor.Contracts.TryGetValue(request.Type, out NominalType? reply))
+                throw Error("ACTOR", "request does not match the actor's declared receive protocol");
+            request = CheckArgument(request, request.Type, ParameterMode.ImplicitTake);
+            string deadline = "";
+            string answer = actor.Answers && MessageCode(reply) is { } codec ? ", answer: " + codec : "";
+            if (member == "ask" && Take(","))
+            {
+                Expect("timeout_ms");
+                if (!Take("=")) Expect(":");
+                Value timeout = Expression();
+                RequireType(timeout, Int);
+                deadline = ", " + timeout.Code;
+            }
+            Expect(")");
+            var result = new NominalType("Result", reply, RequestErrorType);
+            return new Value(new NominalType("Future", result), Access.Owned,
+                FutureExpression(result, $"GuestLocalActors.Request<{TypeCode(request.Type)}, {TypeCode(reply)}>({receiver.Code}, {request.Code}{deadline}{answer})"), Writable: true);
+        }
+
         private Value CallLocalActorHelper(Method helper)
         {
             if (inStateGuard) throw Error("STATE", "actor helper cannot enter a state guard");
             if (inActorTask && (helper.StateRead || helper.StateWrite)) throw Error("STATE", "a task cannot use the state of its actor");
+            if (indexObserver is not null) TargetInIndex(helper);
             string args = Arguments(helper.Parameters);
             LocalActor actor = localActors[method!.ActorKey!];
             string state = actor.State is null ? "" : "actorState, ";
@@ -485,8 +521,12 @@ public static partial class OresStructuredParser
 
         private bool ReadLocalMailMatch(int indentation)
         {
+            int matched = index - 1;
             if (Take("<")) { Expect("void"); Expect(">"); }
-            Binding mail = Lookup(Name()); Expect("."); Expect("value"); Expect("over");
+            indexObserver?.MatchStart(matched, index);
+            Binding mail = Lookup(Name()); Expect("."); Expect("value");
+            indexObserver?.MatchSubject(index);
+            Expect("over");
             LocalActor actor = localActors[method!.ActorKey!];
             if (mail.Type.Name != "ActorMail" || mail.Type.Argument?.Name != "Union")
                 throw Error("ACTOR", "nominal mailbox match requires a union ActorMail");
@@ -498,11 +538,15 @@ public static partial class OresStructuredParser
             while (Current.Text is "is" or "on")
             {
                 Restore(before);
+                int arm = index;
                 bool explicitPattern = Take("on");
                 Expect("is");
                 NominalType request = ReadType(); Expect("as");
                 if (explicitPattern) Expect("val");
-                string binder = Name(); Expect("->"); Expect("{");
+                string binder = Name();
+                indexObserver?.Arm(arm);
+                indexObserver?.ArmBody(index);
+                Expect("->"); Expect("{");
                 if (!actor.Contracts.TryGetValue(request, out NominalType? reply) || !variants.Add(request))
                     throw Error("ACTOR", "invalid or duplicate nominal request arm");
                 string condition = $"{mail.Code}.Is<{TypeCode(request)}>()";
@@ -523,6 +567,7 @@ public static partial class OresStructuredParser
                 }
             }
             narrowedReply = prior;
+            indexObserver?.MatchEnd(index);
             Expect("end"); Take(";");
             if (variants.Count != actor.Contracts.Count) throw Error("ACTOR", "mailbox match must cover every nominal request");
             Line(indentation, "else throw new InvalidOperationException(\"Unknown nominal actor request\");");
@@ -546,6 +591,8 @@ public static partial class OresStructuredParser
             }
             if (payload != UnknownType) ValidateType(payload, allowVoid: true);
             Expect("{");
+            int taskBody = index;
+            indexObserver?.EnterBlock(taskBody);
             startsTasks = true;
             Method priorMethod = method;
             int priorBody = taskBodyScope;
@@ -556,8 +603,8 @@ public static partial class OresStructuredParser
             var ownedCaptures = new List<(Binding Original, Binding Child)>();
             int priorLoopFloor = loopBreakFloor;
             loopBreakFloor = loops.Count;
-            var priorCleanup = (inFinally, cleanupSuspends, statementEnd, inActorTask);
-            (inFinally, cleanupSuspends, statementEnd) = (false, true, -1);
+            var priorCleanup = (inFinally, cleanupSuspends, statementEnd, inActorTask, tryValue);
+            (inFinally, cleanupSuspends, statementEnd, tryValue) = (false, true, -1, null);
             inActorTask |= InMailActor;
             output = new StringBuilder();
             taskCaptureScope = scopes.Count;
@@ -574,6 +621,7 @@ public static partial class OresStructuredParser
             {
                 moved = MoveIntoTask(Math.Max(priorBody, lambdas.Count == 0 ? 0 : lambdas[^1].Scope));
                 bool returns = Statements(0, "}");
+                indexObserver?.LeaveBlock(index);
                 Expect("}");
                 if (method.Result == UnknownType) InferResult(Void);
                 payload = method.Result;
@@ -590,7 +638,7 @@ public static partial class OresStructuredParser
                 LeaveScope(); borrowObserver?.LeaveChild(); method = priorMethod; output = priorOutput; taskCaptureScope = priorCapture;
                 parentTaskCaptureScope = priorParentCapture; taskOwnedCaptures = priorOwnedCaptures;
                 loopBreakFloor = priorLoopFloor;
-                (inFinally, cleanupSuspends, statementEnd, inActorTask) = priorCleanup;
+                (inFinally, cleanupSuspends, statementEnd, inActorTask, tryValue) = priorCleanup;
             }
             string discardArgument = discard ? ", discard: true" : "";
             // The handle of a task without a value carries an unused `true`.
@@ -707,35 +755,38 @@ public static partial class OresStructuredParser
             output.AppendLine("""
                 internal static class GuestTrap
                 {
+                    // What a `catch` without a type takes: a throw and a failed check of arithmetic, but no panic or raise.
+                    private static bool Catchable(Exception failure) =>
+                        failure is Ores.Net.Runtime.GuestThrowSignal or OverflowException or DivideByZeroException;
                     internal static GuestResult<GuestUnit, Ores.Net.Runtime.GuestError> CreateVoid(Action body)
                     {
                         try { body(); return GuestResult<GuestUnit, Ores.Net.Runtime.GuestError>.Ok(default); }
-                        catch (Ores.Net.Runtime.GuestThrowSignal failure) { return GuestResult<GuestUnit, Ores.Net.Runtime.GuestError>.Err(failure.Error); }
+                        catch (Exception failure) when (Catchable(failure)) { return GuestResult<GuestUnit, Ores.Net.Runtime.GuestError>.Err(Ores.Net.Runtime.GuestResults.Caught(failure)); }
                     }
                     internal static async Task<GuestResult<GuestUnit, Ores.Net.Runtime.GuestError>> CreateVoidAsync(Func<Task> body)
                     {
                         try { await body(); return GuestResult<GuestUnit, Ores.Net.Runtime.GuestError>.Ok(default); }
-                        catch (Ores.Net.Runtime.GuestThrowSignal failure) { return GuestResult<GuestUnit, Ores.Net.Runtime.GuestError>.Err(failure.Error); }
+                        catch (Exception failure) when (Catchable(failure)) { return GuestResult<GuestUnit, Ores.Net.Runtime.GuestError>.Err(Ores.Net.Runtime.GuestResults.Caught(failure)); }
                     }
                     internal static GuestResult<T, Ores.Net.Runtime.GuestError> Create<T>(Func<T> body)
                     {
                         try { return GuestResult<T, Ores.Net.Runtime.GuestError>.Ok(body()); }
-                        catch (Ores.Net.Runtime.GuestThrowSignal failure) { return GuestResult<T, Ores.Net.Runtime.GuestError>.Err(failure.Error); }
+                        catch (Exception failure) when (Catchable(failure)) { return GuestResult<T, Ores.Net.Runtime.GuestError>.Err(Ores.Net.Runtime.GuestResults.Caught(failure)); }
                     }
                     internal static async Task<GuestResult<T, Ores.Net.Runtime.GuestError>> CreateAsync<T>(Func<Task<T>> body)
                     {
                         try { return GuestResult<T, Ores.Net.Runtime.GuestError>.Ok(await body()); }
-                        catch (Ores.Net.Runtime.GuestThrowSignal failure) { return GuestResult<T, Ores.Net.Runtime.GuestError>.Err(failure.Error); }
+                        catch (Exception failure) when (Catchable(failure)) { return GuestResult<T, Ores.Net.Runtime.GuestError>.Err(Ores.Net.Runtime.GuestResults.Caught(failure)); }
                     }
                     internal static GuestResult<T, Ores.Net.Runtime.GuestError> Preserve<T>(Func<GuestResult<T, Ores.Net.Runtime.GuestError>> body)
                     {
                         try { return body(); }
-                        catch (Ores.Net.Runtime.GuestThrowSignal failure) { return GuestResult<T, Ores.Net.Runtime.GuestError>.Err(failure.Error); }
+                        catch (Exception failure) when (Catchable(failure)) { return GuestResult<T, Ores.Net.Runtime.GuestError>.Err(Ores.Net.Runtime.GuestResults.Caught(failure)); }
                     }
                     internal static async Task<GuestResult<T, Ores.Net.Runtime.GuestError>> PreserveAsync<T>(Func<Task<GuestResult<T, Ores.Net.Runtime.GuestError>>> body)
                     {
                         try { return await body(); }
-                        catch (Ores.Net.Runtime.GuestThrowSignal failure) { return GuestResult<T, Ores.Net.Runtime.GuestError>.Err(failure.Error); }
+                        catch (Exception failure) when (Catchable(failure)) { return GuestResult<T, Ores.Net.Runtime.GuestError>.Err(Ores.Net.Runtime.GuestResults.Caught(failure)); }
                     }
                     internal static GuestResult<T, Ores.Net.Runtime.GuestError> Present<T>(GuestResult<GuestOption<T>, Ores.Net.Runtime.GuestError> settled)
                     {
@@ -755,16 +806,14 @@ public static partial class OresStructuredParser
 
                 internal static class GuestLocalActors
                 {
-                    internal static async Task<GuestResult<R, SourceRequestError>> Request<Q, R>(SourceLocalActorRef actor, Q request, long? timeoutMs = null)
-                    {
-                        var outcome = await actor.Request<Q, R>(request, SourceHttpEnvironment.CurrentSourceCancellation(), timeoutMs);
-                        return outcome.Error is { } error ? GuestResult<R, SourceRequestError>.Err(error) : GuestResult<R, SourceRequestError>.Ok(outcome.Value);
-                    }
-                    internal static GuestResult<bool, SourceRequestError> Respond<T>(SourceLocalActorMail mail, T value)
-                    {
-                        var outcome = mail.RespondWith(value);
-                        return outcome.Error is { } error ? GuestResult<bool, SourceRequestError>.Err(error) : GuestResult<bool, SourceRequestError>.Ok(outcome.Value);
-                    }
+                    internal static async Task<GuestResult<R, SourceRequestError>> Request<Q, R>(SourceLocalActorRef actor, Q request, long? timeoutMs = null) =>
+                        Answered(await actor.Request<Q, R>(request, SourceHttpEnvironment.CurrentSourceCancellation(), timeoutMs));
+                    internal static async Task<GuestResult<R, SourceRequestError>> Request<Q, R>(SourceMailActorRef actor, Q request, long? timeoutMs = null, SourceActorMessage? answer = null) where Q : notnull =>
+                        Answered(await actor.Request<Q, R>(request, SourceHttpEnvironment.CurrentSourceCancellation(), timeoutMs, answer));
+                    internal static GuestResult<bool, SourceRequestError> Respond<T>(SourceLocalActorMail mail, T value) => Answered(mail.RespondWith(value));
+                    internal static GuestResult<bool, SourceRequestError> Respond<T>(SourceMail mail, T value) => Answered(mail.RespondWith(value));
+                    private static GuestResult<R, SourceRequestError> Answered<R>(SourceOperation<R, SourceRequestError> outcome) =>
+                        outcome.Error is { } error ? GuestResult<R, SourceRequestError>.Err(error) : GuestResult<R, SourceRequestError>.Ok(outcome.Value);
                 }
                 """);
         }

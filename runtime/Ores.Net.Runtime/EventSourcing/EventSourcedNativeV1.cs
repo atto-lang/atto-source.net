@@ -44,6 +44,14 @@ internal static unsafe partial class EventSourcedNativeV1
         public Bytes State;
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    private struct TransactionReplyView
+    {
+        public int Status, Stored;
+        public long Part;
+        public Bytes Detail;
+    }
+
     internal sealed class Store() : SafeHandle(0, ownsHandle: true)
     {
         public override bool IsInvalid => handle == 0;
@@ -72,6 +80,42 @@ internal static unsafe partial class EventSourcedNativeV1
         }
     }
 
+    internal sealed class Transaction() : SafeHandle(0, ownsHandle: true)
+    {
+        private Actor[] _actors = [];
+        public override bool IsInvalid => handle == 0;
+        /// <summary>The actors must stay until this is freed.</summary>
+        public static Transaction Create(Actor[] actors)
+        {
+            var kept = 0;
+            try
+            {
+                var handles = new nint[actors.Length];
+                for (; kept < actors.Length; kept++)
+                {
+                    var added = false;
+                    actors[kept].DangerousAddRef(ref added);
+                    handles[kept] = actors[kept].DangerousGetHandle();
+                }
+                Transaction all;
+                fixed (nint* start = handles) all = NewTransaction(start, handles.Length);
+                all._actors = actors;
+                return all;
+            }
+            catch
+            {
+                while (kept > 0) actors[--kept].DangerousRelease();
+                throw;
+            }
+        }
+        protected override bool ReleaseHandle()
+        {
+            FreeTransaction(handle);
+            foreach (var actor in _actors) actor.DangerousRelease();
+            return true;
+        }
+    }
+
     /// <exception cref="EventSourcedExceptionV1">The key or the program is not valid.</exception>
     internal static Actor Create(EventSourcedStoreV1 store, EventSourcedProgramV1 program, string key)
     {
@@ -93,6 +137,20 @@ internal static unsafe partial class EventSourcedNativeV1
     }
 
     // The library copies what it is given.
+    /// <param name="tenant">Null for groups of nodes, because their directories name it.</param>
+    internal static Store OpenSeveral(IReadOnlyList<string> paths, string? tenant, byte* error)
+    {
+        byte[][] files = [.. paths.Select(Utf8.GetBytes)];
+        var views = new Bytes[files.Length];
+        var all = files.SelectMany(file => file).ToArray();
+        var name = Utf8.GetBytes(tenant ?? "");
+        fixed (byte* file = all, nameStart = name)
+        fixed (Bytes* list = views)
+        {
+            for (int i = 0, at = 0; i < files.Length; at += files[i++].Length) views[i] = new(file + at, files[i].Length);
+            return tenant is null ? OpenSeveralNodes(list, files.Length, error) : OpenSeveral(list, files.Length, new Bytes(nameStart, name.Length), error);
+        }
+    }
     internal static int Submit(Actor actor, byte[] operation, ReadOnlySpan<byte> command)
     {
         fixed (byte* start = operation, value = command)
@@ -108,6 +166,25 @@ internal static unsafe partial class EventSourcedNativeV1
         return new((EventSourcedStatusV1)reply.Status, reply.Version, reply.Duplicate != 0,
             reply.State.IsNull ? null : reply.State.ToArray(), reply.Detail.ToString());
     }
+    /// <param name="commands">One for each actor.</param>
+    internal static int Commit(Transaction all, byte[] operation, byte[][] commands)
+    {
+        var views = new Bytes[commands.Length];
+        var encoded = commands.SelectMany(command => command).ToArray();
+        fixed (byte* start = operation, values = encoded)
+        fixed (Bytes* list = views)
+        {
+            var next = values;
+            for (var i = 0; i < commands.Length; next += commands[i++].Length) views[i] = new(next, commands[i].Length);
+            return Commit(all, new Bytes(start, operation.Length), list);
+        }
+    }
+    /// <summary>The reply without those of the actors, and whether they have one.</summary>
+    internal static (EventSourcedTransactionReplyV1 Reply, bool Stored) Reply(Transaction all)
+    {
+        Reply(all, out TransactionReplyView reply);
+        return (new((EventSourcedStatusV1)reply.Status, reply.Part < 0 ? null : (int)reply.Part, reply.Detail.ToString(), []), reply.Stored != 0);
+    }
     internal static EventSourcedEffectV1? TakeEffect(Actor actor) => TakeEffect(actor, out var effect) == 0 ? null
         : new(effect.Id.ToString(), effect.Operation.ToString(), effect.Position, effect.Type.ToString(), effect.Value.ToArray());
 
@@ -115,6 +192,12 @@ internal static unsafe partial class EventSourcedNativeV1
     internal static partial Store OpenStore(Bytes path, Bytes tenant, byte* error);
     [LibraryImport(Library, EntryPoint = Prefix + "store_open_nodes_v1")]
     internal static partial Store OpenNodes(Bytes directory, byte* error);
+    [LibraryImport(Library, EntryPoint = Prefix + "store_open_several_v1")]
+    private static partial Store OpenSeveral(Bytes* paths, long count, Bytes tenant, byte* error);
+    [LibraryImport(Library, EntryPoint = Prefix + "store_open_several_nodes_v1")]
+    private static partial Store OpenSeveralNodes(Bytes* directories, long count, byte* error);
+    [LibraryImport(Library, EntryPoint = Prefix + "store_finish_open_v1")]
+    internal static partial long FinishOpen(Store store);
     [LibraryImport(Library, EntryPoint = Prefix + "store_renew_v1")]
     internal static partial void Renew(Store store);
     [LibraryImport(Library, EntryPoint = Prefix + "store_close_v1")]
@@ -145,4 +228,17 @@ internal static unsafe partial class EventSourcedNativeV1
     internal static partial void StateOf(Actor actor, out StateView state);
     [LibraryImport(Library, EntryPoint = Prefix + "take_effect_v1")]
     private static partial int TakeEffect(Actor actor, out EffectView effect);
+
+    [LibraryImport(Library, EntryPoint = Prefix + "transaction_new_v1")]
+    private static partial Transaction NewTransaction(nint* actors, long count);
+    [LibraryImport(Library, EntryPoint = Prefix + "transaction_free_v1")]
+    private static partial void FreeTransaction(nint all);
+    [LibraryImport(Library, EntryPoint = Prefix + "transaction_commit_v1")]
+    private static partial int Commit(Transaction all, Bytes operation, Bytes* commands);
+    [LibraryImport(Library, EntryPoint = Prefix + "transaction_work_v1")]
+    internal static partial void Work(Transaction all);
+    [LibraryImport(Library, EntryPoint = Prefix + "transaction_next_v1")]
+    internal static partial int Next(Transaction all);
+    [LibraryImport(Library, EntryPoint = Prefix + "transaction_reply_v1")]
+    private static partial void Reply(Transaction all, out TransactionReplyView reply);
 }

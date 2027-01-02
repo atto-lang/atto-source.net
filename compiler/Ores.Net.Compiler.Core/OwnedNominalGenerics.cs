@@ -14,6 +14,7 @@ public static partial class OresStructuredParser
             /// <summary>The class of a method with type parameters of its own.</summary>
             internal Class? Owner { get; init; }
             internal bool Static { get; init; }
+            internal bool Struct { get; init; }
             internal int End { get; set; }
             /// <summary>Generic functions with the same name that take another number of arguments.</summary>
             internal List<(string Name, Template Template)> Overloads { get; } = [];
@@ -32,6 +33,8 @@ public static partial class OresStructuredParser
         // What the type parameters of the declaration being read or compiled stand for.
         private IReadOnlyDictionary<string, NominalType>? typeArguments;
         private int instances;
+        // The written names of instances, for reports.
+        private readonly Dictionary<string, string> genericNames = new(StringComparer.Ordinal);
         private bool declarationsRead;
         // A method of a generic class is compiled when it is called, because it may
         // need more of a type than another method does, such as a copyable one.
@@ -58,9 +61,9 @@ public static partial class OresStructuredParser
                     if (word == "define")
                         members = tokens.Skip(at + 1).Take(4).TakeWhile(token => token.Text is not ("module" or "as")).Any(token => token.Text is "class" or "interface" or "actor");
                     else if (word == "end") members = false;
-                    if (word == "fnc" && members || word is not ("interface" or "class" or "fnc" or "enum") || tokens[at + 2].Text != "<" ||
+                    if (word == "fnc" && members || word is not ("interface" or "class" or "struct" or "fnc" or "enum") || tokens[at + 2].Text != "<" ||
                         tokens[at + 3].Text is "lt" or "lifetime" || at > 0 && tokens[at - 1].Text == "static") continue;
-                    TemplateKind kind = word switch { "interface" => TemplateKind.Interface, "class" => TemplateKind.Class, "enum" => TemplateKind.Enum, _ => TemplateKind.Function };
+                    TemplateKind kind = word switch { "interface" => TemplateKind.Interface, "class" or "struct" => TemplateKind.Class, "enum" => TemplateKind.Enum, _ => TemplateKind.Function };
                     bool isPublic = false, suspend = false;
                     for (int before = at - 1; before >= 0 && tokens[before].Text is "pub" or "define" or "susp" or "suspends" or "async" or "inverted"; before--)
                     {
@@ -72,7 +75,7 @@ public static partial class OresStructuredParser
                     if (!TryReadTypeParameters(out string[] parameters, out Dictionary<string, string> limits)) continue;
                     if (kind != TemplateKind.Function && limits.ContainsValue("Sendable"))
                         throw Error("GENERIC", "only a function can limit a type parameter to Sendable: a class is checked where its suspending methods are called");
-                    var template = new Template(kind, scope, index, parameters, isPublic, suspend) { Limits = limits };
+                    var template = new Template(kind, scope, index, parameters, isPublic, suspend) { Limits = limits, Struct = word == "struct" };
                     if (!templates.TryAdd(name, template))
                     {
                         Template first = templates[name];
@@ -231,12 +234,13 @@ public static partial class OresStructuredParser
             (string suffix, Dictionary<string, NominalType> arguments) = ReadTypeArguments(name, template);
             string key = name + suffix;
             if (classes.ContainsKey(key)) return new NominalType(key);
-            var owner = new Class(key, template.Scope.Unit.Identity, template.Public, interfaceType: template.Kind == TemplateKind.Interface) { TypeArguments = arguments };
+            var owner = new Class(key, template.Scope.Unit.Identity, template.Public, interfaceType: template.Kind == TemplateKind.Interface) { TypeArguments = arguments, Struct = template.Struct };
             classes.Add(key, owner);
             instanceOf.Add(key, name);
             InTemplate(template.Scope, template.Body, arguments, () =>
             {
                 if (owner.Interface) ReadInterfaceBody(owner);
+                else if (owner.Struct) ReadStructBody(owner);
                 else ReadClassBody(owner);
             });
             foreach (var attached in template.Methods)
@@ -317,6 +321,7 @@ public static partial class OresStructuredParser
             {
                 declaration = ReadMethod(null, template.Public, suspend: template.Suspend, named: PlainName(name) + suffix);
                 functions.Add(name + suffix, declaration);
+                genericNames[PlainName(name) + suffix] = PlainName(name);
                 ValidateSignature(declaration);
             });
             return declaration!;

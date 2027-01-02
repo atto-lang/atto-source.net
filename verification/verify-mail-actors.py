@@ -110,6 +110,7 @@ EXPECTED = {
                              "first was 牛乳を買う!",
                              "[x] renamed by e, twice; [ ] e!; [ ] c!; one e,b,",
                              "left one e,b,"]),
+    "text-array-state-full": (0, ["1 turn 1, 1 item 1", "2 turn 5, 2 item 5"]),
     "text-array-state-restart": (0, ["turn 1, 40 row 0 of 1+1 / row 39 of 1", "turn 1,turn 2, 80 row 0 of 1+1+2 / row 39 of 2",
                                      "turn 1,turn 2,turn 5, 120 row 0 of 1+1+2+5 / row 39 of 5"]),
     "text-array-state-reuse": (0, ["173231622 " + "0123456789abcdef" * 16, "0123456789abcdef" * 16 + "2190005"]),
@@ -135,7 +136,7 @@ return 71;
 """
 STDIN = {"stage-failed-turn-send": "a\nthrow\n"}
 REJECTED = {
-    "array-state-escape": "STATE", "array-state-grown-in-loop": "BORROW", "array-state-migration": "STATE",
+    "array-state-escape": "STATE", "array-state-grown-in-loop": "BORROW",
     "array-state-moved-out": "OWNERSHIP", "array-state-replaced-in-loop": "BORROW", "array-state-objects": "STATE",
     "array-state-write-in-read": "BORROW",
     "class-mail-changed": "BORROW", "class-mail-assigned": "OWNERSHIP",
@@ -150,7 +151,7 @@ REJECTED = {
     "receives-mismatch": "TYPE", "slot-spawned-twice": "MOVED", "targets-field-unset": "INIT",
     "targets-in-critical": "STATE", "targets-owned-payload": "TYPE", "targets-read-field": "SEALED",
     "targets-replaced": "OWNERSHIP", "targets-state-read": "SEALED", "targets-unmarked-slot": "OWNERSHIP",
-    "targets-unmarked-spawn": "OWNERSHIP", "targets-taken-in-loop": "OWNERSHIP", "targets-unused-report": "UNUSED", "targets-used-after-take": "MOVED",
+    "targets-unmarked-spawn": "OWNERSHIP", "targets-taken-in-loop": "MOVED", "targets-unused-report": "UNUSED", "targets-used-after-take": "MOVED",
     "targets-without-effect": "STATE", "targets-wrong-actor": "TYPE", "targets-wrong-payload": "TYPE",
 }
 

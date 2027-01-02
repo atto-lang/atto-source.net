@@ -48,7 +48,7 @@ table can only change between versions of the same kind:
 |---|---|---|
 | Declared with | a receive that takes an `int` | `receive(ActorMail<T> mail)`, a general actor |
 | Messages | `int` | `int`, `bool`, `String`; `T` can also be a union of them |
-| State | 1 to 16 fields of `int` and `bool` | fields of `int`, `bool` and `String`, enums of these, and arrays |
+| State | 1 to 16 fields of `int` and `bool` | fields of `int`, `double`, `bool` and `String`, enums of these, and arrays |
 | Outputs of a message | its reply | every `self.send(value)`, up to 4,096 |
 | `await` inside a receive | No | Yes |
 | `init` and `on_start` | No | Once in a key's life |
@@ -90,7 +90,7 @@ The .NET column is for general actors.
 | Order | One message at a time per key | One message at a time per shard; keys take turns |
 | Storage calls | On the executor | On the caller's thread, also in `Tell` |
 | Messages and outputs | `int`, `double`, `bool`, `String` | `int`, `bool`, `String` |
-| State fields | `int`, `bool`, `String`, enums of these | The same, and arrays |
+| State fields | `int`, `bool`, `String`, enums of these | The same, `double`, and arrays |
 | State that an `upgrade from` or `downgrade to` block converts | `int`, `bool`, `String`, enums | The same. `int` only for the other kind |
 | A receive that waits | Holds no thread, and its key waits | Holds no thread, and its shard waits |
 
@@ -173,6 +173,12 @@ endpoint.Start();
   deploys lie between it and the built-in version. The built-in nodes then leave.
 - If the table was used before, or the stored version would stop more actors than
   the built-in one, the built-in one runs, and the endpoint reports it.
+- If the process ends while a version is being tried, the next one starts on the version
+  before, as after an abort. It also loads the tried version, which gets no traffic: the
+  keys that it saved go on through its `downgrade to` block, and it is unloaded once all
+  are converted. A crash between a promote and its record ends the same way. If that
+  version cannot be loaded, the endpoint reports it, and keys that only it can read stop
+  until it is staged again.
 - Files, counted starts and damaged records: see
   [After a restart](GENERAL_ACTOR_UPGRADE_V1.md#after-a-restart).
 
@@ -189,12 +195,16 @@ they are `let` or `val`. If their versions differ, the state is converted. Use t
 same tenant, domain and actor type on both sides. Close one owner before starting
 the other. If both run, the store still stops the earlier one from saving.
 
-`Array<T>` of `int`, `bool` or an enum without payloads, and `InvertedArray<T>` of a
-class with such fields, can be saved on .NET only, because Java does not have them in
-actor state yet. Arrays and columns of `String` or `double` can be in the state of an
-actor, but not in saved state. Each message saves the whole array again. A new version carries an
-array of the same type; a migration block cannot change one yet. A column starts with
-a letter for its type, so those two can follow later.
+`Array<T>` of `int`, `double`, `bool`, `String` or an enum without payloads, and
+`InvertedArray<T>` of a class with such fields, can be saved on .NET only, because Java
+cannot save them yet. Each message saves the whole array again, and a state may have
+1 MiB. A new version carries an array of the same type; a migration block cannot change
+one yet.
+
+A `double` is saved as its 64 bits, so `NaN` and `-0.0` come back unchanged. Java does
+not save one in state yet. In the saved bytes, a value or a column starts with a number
+for its type: 1 `int`, 2 `bool`, 3 `String`, 4 an enum, 8 `double`. 6 is an `Array` and 7
+an `InvertedArray`. Java uses 5 for a reference to an actor.
 
 An enum is saved as the name of its case and its payload. The backends give an enum
 the same schema unless it is declared in a named module or writes its own numbers
@@ -309,7 +319,7 @@ dotnet run --project verification/Ores.Net.DurableKeyedActors -c Release -- 100
 
 `ci/test-durable-general-actors.sh 100 native` does both for general actors. It
 compiles several versions of `ledger.atto`, `gauge.atto` (enums) and `shelf.atto`
-(arrays) from `verification/fixtures/durable-general-actors-v1`. Java runs the first
+(arrays) and `notes.atto` (text and doubles) from `verification/fixtures/durable-general-actors-v1`. Java runs the first
 two unchanged, and both check the same schema, state and message bytes.
 
 The workflow `durable-keyed-actors.yml` runs all of this with NativeAOT binaries on

@@ -13,7 +13,7 @@ public sealed record SourceSendError(long Code, string Message);
 public sealed record SourceMailActorBehavior(Func<SourceMail, Task> RunReceive, SourceActorState? State,
     Func<SourceLocalActorContext, Task>? TearDown = null);
 
-public sealed class SourceActorFailureException(string message, Exception inner) : Exception(message, inner);
+public sealed class SourceActorFailureException(string message, Exception? inner = null) : Exception(message, inner);
 
 /// <summary>One admitted message. Its receive may suspend: every resumed
 /// segment runs as a separate physical turn of the owning actor.</summary>
@@ -36,6 +36,18 @@ public sealed class SourceMail : SourceLocalActorContext
     internal void EndWait()
     {
         if (_payload is SourceQueuedMessage waiting) _payload = waiting.Take(_owner?.CurrentVersion);
+    }
+
+    /// <summary>What the receive has answered. It counts if the receive ends well.</summary>
+    internal object? Answer { get; private set; }
+
+    public SourceOperation<bool, SourceRequestError> RespondWith<T>(T reply)
+    {
+        Actor.ValidateActiveTurn();
+        if (Answer is not null || reply is null)
+            return SourceOperation<bool, SourceRequestError>.Failure(new SourceRequestError(2, "This request already has an answer"));
+        Answer = reply;
+        return SourceOperation<bool, SourceRequestError>.Success(true);
     }
 
     public bool Is<T>() => Payload is T;
@@ -120,7 +132,7 @@ internal sealed class SourceMailQuiescence
 /// <summary>A general actor that receives ActorMail&lt;T&gt;. An ordinary actor
 /// admits further receives while others are suspended; a serial actor admits
 /// one at a time. Guest code only ever runs on this actor's physical turns.</summary>
-public sealed class SourceMailActorRef
+public sealed partial class SourceMailActorRef
 {
     internal const int DataCapacity = 512, MaximumLiveReceives = 64, MaximumRestarts = 3, MaximumTasks = 128;
     private static readonly long RestartWindow = 10 * System.Diagnostics.Stopwatch.Frequency;
@@ -189,11 +201,13 @@ public sealed class SourceMailActorRef
     // waits holds new receives back until the suspended ones have finished.
     private SourceActorVersion? _version;
     // What a rollout chose while the switch to another version was running.
-    private (SourceActorVersion Version, SourceActorDrain Drain)? _next;
+    private (SourceActorVersion Version, SourceActorDrain Drain, SourceActorReturn Back)? _next;
     private int _faults; // failed receives since the last switch
     private long _generation;
     private PendingUpgrade? _upgrade;
     private bool _upgradePosted;
+    // Only in tests. Told what happens under _gate.
+    private AttoActorBoundaryCheckV1? _boundary;
 
     // Set for an actor whose state a host saves. It handles one message at a
     // time, and a failure ends it: the host starts it again from storage.
@@ -202,10 +216,12 @@ public sealed class SourceMailActorRef
     private TaskCompletionSource<(object?[] State, IReadOnlyList<object> Outputs)>? _result;
     private List<object>? _outputs; // turn-confined, null outside a receive
 
-    private sealed class PendingUpgrade(SourceActorVersion version, SourceActorDrain drain)
+    private sealed class PendingUpgrade(SourceActorVersion version, SourceActorDrain drain, SourceActorReturn back)
     {
         internal SourceActorVersion Version { get; } = version;
         internal SourceActorDrain Drain { get; } = drain;
+        /// <summary>Counts only if the version is that of the kept state.</summary>
+        internal SourceActorReturn Back { get; } = back;
         internal bool Running;
         // Its time is over, and whoever asked for it chose to give up what holds it back.
         internal bool Late;
@@ -257,6 +273,9 @@ public sealed class SourceMailActorRef
         if (Frame.Active is { } frame) frame.Panic ??= failure;
         return true;
     }
+    /// <summary>Those of the receive or hook that is running; null in a task or outside an actor.</summary>
+    internal static SourceConversations? Conversations => Frame.Active is { } frame && frame.Identity == SourceHttpEnvironment.TaskIdentity.Value
+        ? frame.Conversations ??= new() : null;
     internal static bool Panicked => Frame.Active?.Panic is not null;
 
     internal void AddTask()
@@ -327,7 +346,7 @@ public sealed class SourceMailActorRef
     internal static SourceMailActorRef Released()
     {
         var actor = new SourceMailActorRef(null!, "released", 1, 1, new(), _ => { }, null!, null!) { _ended = true, _stopping = true };
-        actor._ready.TrySetException(new InvalidOperationException("Actor has ended"));
+        actor._ready.TrySetException(new SourceActorFailureException("the actor has ended"));
         _ = actor._ready.Task.Exception;
         actor._done.TrySetResult();
         return actor;
@@ -336,10 +355,12 @@ public sealed class SourceMailActorRef
     internal static SourceMailActorRef Spawn(long id, ActorRuntime runtime, HostContinuationScheduler scheduler, ActorKind kind,
         string name, bool serial, SourceMailQuiescence quiescence, Action<string> report, Func<Func<Task>, Task> enter,
         Func<SourceLocalActorContext, Task<SourceMailActorBehavior>>? factory,
-        ActorRuntime.ActorWorkersSupervisor? workers = null, int mailboxCapacity = 0, bool nested = false, SourceActorVersion? version = null, string type = "", Func<int, ulong?>? key = null)
+        ActorRuntime.ActorWorkersSupervisor? workers = null, int mailboxCapacity = 0, bool nested = false, SourceActorVersion? version = null, string type = "", Func<int, ulong?>? key = null, SourceActorTrialLimits? trial = null, bool conversation = false)
     {
         var actor = new SourceMailActorRef(runtime, name, serial ? 1 : MaximumLiveReceives,
-            mailboxCapacity == 0 ? DataCapacity : Math.Min(1024, mailboxCapacity), quiescence, report, enter, factory, version) { Id = id, Workers = workers, Type = type, _key = key };
+            mailboxCapacity == 0 ? DataCapacity : Math.Min(1024, mailboxCapacity), quiescence, report, enter, factory, version) { Id = id, Workers = workers, Type = type, _key = key, TrialLimits = trial ?? SourceActorTrialLimits.Default, _converses = conversation };
+        if (AttoActorBoundaryCheckV1.On) actor._boundary = new(name + " " + id);
+        if (factory is not null) actor._boundary?.Spawn(false);
         // The DATA bound is enforced here. The runtime mailbox stays wider so
         // full DATA can never refuse a resumption or a stop.
         string? own = kind == ActorKind.Private ? name : null;
@@ -383,6 +404,7 @@ public sealed class SourceMailActorRef
             bool now = chosen is not null && CountOldMailLocked(chosen.Version) == 0;
             (_factory, _version) = now ? (chosen!.Factory, chosen.Version) : (factory, version);
             if (_ended) return;
+            if (!_interrupted) _boundary?.Spawn(_stopping);
             _runtime.PostHostMessage(_actor, [(byte)Token.Start]);
             if (now) return;
         }
@@ -475,8 +497,21 @@ public sealed class SourceMailActorRef
     private const int MaximumOutputs = 4096;
 
     /// <summary>What source code awaits. It stops waiting when its task or the program is stopped.</summary>
-    public Task GetReady() => SourceHttpEnvironment.UntilStopped(_ready.Task);
-    public Task GetDone() => SourceHttpEnvironment.UntilStopped(_done.Task);
+    public Task GetReady() => Observe(_ready.Task);
+    public Task GetDone() => Observe(_done.Task);
+
+    // For source code the failure of an actor is an error that the await throws,
+    // so that `trap!` and `catch` see it like any other.
+    private static Task Observe(Task outcome)
+    {
+        return outcome.IsCompletedSuccessfully ? outcome : Watch(outcome);
+        static async Task Watch(Task outcome)
+        {
+            try { await SourceHttpEnvironment.UntilStopped(outcome).ConfigureAwait(false); }
+            catch (SourceActorFailureException failure) { throw GuestResults.Throw(GuestResults.CreateError(failure.Message)); }
+        }
+    }
+
     internal Task Ready => _ready.Task;
     internal Task Done => _done.Task;
 
@@ -579,7 +614,15 @@ public sealed class SourceMailActorRef
                 catch (InvalidOperationException) { }
             if (--_outstanding == 0 && _stopping) PostStopLocked();
         }
+        FailCaller(sequence, 1, "did not get the message, because the sender failed");
         _quiescence.Release();
+    }
+
+    // An upgrade is due once the mail that only the present code can read is handled or given
+    // up. Said on the actor's own turn: one that has taken a message begins its receive first.
+    private void ObserveRouteLocked()
+    {
+        if (_upgrade is { Running: false, OldMail: >= 0 } pending) _boundary?.Route(pending.OldMail == 0 || pending.Late);
     }
 
     private void LeaveQueueLocked(Token token, object? message)
@@ -601,7 +644,11 @@ public sealed class SourceMailActorRef
     // State and outbound mail commit together, or neither does.
     private void CommitTurn()
     {
-        _behavior?.State?.Commit();
+        if (_behavior?.State is { } state)
+        {
+            state.Commit();
+            if (state.TakeChanged()) _trial?.Change();
+        }
         foreach (var (target, sequence, bytes) in _outbox) target.PublishReserved(sequence, bytes);
         _outbox.Clear();
     }
@@ -620,6 +667,7 @@ public sealed class SourceMailActorRef
         {
             if (_stopping || _ended) return;
             _stopping = true;
+            _boundary?.Stop();
             if (_outstanding == 0) PostStopLocked();
         }
     }
@@ -634,6 +682,7 @@ public sealed class SourceMailActorRef
             if (_interrupted || _ended) return;
             ending = _ending;
             _interrupted = _stopping = true;
+            _boundary?.Shut();
             if (_outstanding == 0) PostStopLocked();
             else
             {
@@ -658,10 +707,20 @@ public sealed class SourceMailActorRef
         }
     }
 
-    private void Drop(object payload)
+    /// <summary>How many messages it dropped because the program had failed or
+    /// was told to stop. Final once the actor is done.</summary>
+    internal int Unhandled { get { lock (_gate) return _unhandled; } }
+    private int _unhandled;
+
+    private void Drop(long sequence, object payload)
     {
-        lock (_gate) LeaveQueueLocked(TokenOf(payload), payload);
+        lock (_gate)
+        {
+            LeaveQueueLocked(TokenOf(payload), payload);
+            if (_interrupted) ++_unhandled;
+        }
         (payload as SourceQueuedMessage)?.Free();
+        FailCaller(sequence, 5, "dropped the message");
         Settle(1);
     }
 
@@ -673,6 +732,8 @@ public sealed class SourceMailActorRef
         if (_holder == frame) _holder = null;
         if (commit) CommitTurn();
         else UndoTurn(context);
+        FailCaller(frame);
+        frame.Conversations?.Stop();
         if (frame.Completed is not null) { End(context); return; }
         Leave(context, frame);
         SchedulePump();
@@ -682,6 +743,7 @@ public sealed class SourceMailActorRef
     private void Leave(ActorContext context, Frame frame)
     {
         _live.Remove(frame);
+        _boundary?.Ended();
         Settle(1);
         if (_recovering is not null && _live.Count == 0) Recovered(context);
     }
@@ -747,7 +809,8 @@ public sealed class SourceMailActorRef
             };
         }
         if (payload is null) throw new InvalidOperationException("Actor mail lost its payload");
-        if (_interrupted) Drop(payload);
+        if (_interrupted) Drop(sequence, payload);
+        else if (DropUnreadable(sequence, payload)) SchedulePump();
         else if (!CanBegin || _deferred.Count != 0 || _heldResumes.Count != 0)
         {
             _deferred.Enqueue((sequence, payload));
@@ -773,10 +836,28 @@ public sealed class SourceMailActorRef
 
     internal SourceActorStatus? Status()
     {
-        lock (_gate) return _ended || _dropped ? null : new(Id, _name, _generation, _upgrade is not null, _version, _queued);
+        lock (_gate)
+        {
+            var kept = Kept();
+            return _ended || _dropped ? null : new(Id, _name, _generation, _upgrade is not null, _version, _queued, kept?.Version, kept?.Changes ?? 0);
+        }
     }
 
-    internal async Task<SourceActorUpgradeResult> UpgradeAsync(SourceActorVersion version, long generation, SourceActorDrain drain)
+    private (SourceActorVersion Version, long Changes)? Kept() =>
+        Volatile.Read(ref _trial) is { Values: not null } trial ? (trial.Version, trial.Changes) : null;
+
+    internal SourceActorUpgradeOutcome AcceptUpgrade(long generation)
+    {
+        lock (_gate)
+        {
+            if (_ended || _dropped) return SourceActorUpgradeOutcome.ActorEnded;
+            if (generation != _generation) return SourceActorUpgradeOutcome.StaleGeneration;
+            AcceptUpgrade();
+            return SourceActorUpgradeOutcome.Committed;
+        }
+    }
+
+    internal async Task<SourceActorUpgradeResult> UpgradeAsync(SourceActorVersion version, long generation, SourceActorDrain drain, SourceActorReturn back = default)
     {
         SourceActorUpgradeResult Now(SourceActorUpgradeOutcome outcome, params IReadOnlyList<string> reasons) =>
             new(outcome, _generation, reasons);
@@ -786,8 +867,11 @@ public sealed class SourceMailActorRef
             if (_ended || _dropped) return Now(SourceActorUpgradeOutcome.ActorEnded);
             if (_upgrade is not null || generation != _generation) return Now(SourceActorUpgradeOutcome.StaleGeneration);
             if (_version is null) return Now(SourceActorUpgradeOutcome.Refused, "E_UPGRADE_SEAM_INCOMPATIBLE: actor " + _name + ": its version is unknown");
-            if (_version.RefusalsInMemoryTo(version) is { Count: > 0 } reasons) return Now(SourceActorUpgradeOutcome.Refused, reasons);
-            if (BeginUpgradeLocked(version, drain) is not { } begun)
+            if (back.AtOnce && !KeepsStateOf(version, back))
+                return Now(SourceActorUpgradeOutcome.Refused, "E_UPGRADE_NO_WAY_BACK: actor " + _name + (Kept() is { } kept && kept.Version.RunsSameCode(version)
+                    ? $" has changed its state {kept.Changes} times since the upgrade" : " keeps no earlier state of this version"));
+            if (!KeepsStateOf(version, back) && _version.RefusalsInMemoryTo(version) is { Count: > 0 } reasons) return Now(SourceActorUpgradeOutcome.Refused, reasons);
+            if (BeginUpgradeLocked(version, drain, back) is not { } begun)
                 return Now(SourceActorUpgradeOutcome.Refused, "E_UPGRADE_BUSY: the mailbox of actor " + _name + " cannot admit the request");
             pending = begun;
         }
@@ -795,9 +879,9 @@ public sealed class SourceMailActorRef
         return await pending.Done.Task.ConfigureAwait(false);
     }
 
-    private PendingUpgrade? BeginUpgradeLocked(SourceActorVersion version, SourceActorDrain drain)
+    private PendingUpgrade? BeginUpgradeLocked(SourceActorVersion version, SourceActorDrain drain, SourceActorReturn back)
     {
-        var pending = _upgrade = new(version, drain);
+        var pending = _upgrade = new(version, drain, back);
         try { _runtime.PostHostMessage(_actor, [(byte)Token.Upgrade]); }
         catch (InvalidOperationException) { return _upgrade = null; }
         return pending;
@@ -853,6 +937,8 @@ public sealed class SourceMailActorRef
             losses = counted;
             foreach (Frame frame in _live)
                 if (frame.CanBeCut) { frame.Cut = true; ++cancelled; }
+            ObserveRouteLocked();
+            if (cancelled != 0) _boundary?.Late(cancel: true);
             if (cancelled != 0) (ending, _ending) = (_ending, new());
         }
         if (cancelled == 0) return;
@@ -872,7 +958,7 @@ public sealed class SourceMailActorRef
         {
             var waiting = _deferred.Dequeue();
             if (Reads(pending.Version, waiting.Payload)) { _deferred.Enqueue(waiting); continue; }
-            Drop(waiting.Payload);
+            Drop(waiting.Sequence, waiting.Payload);
             ++lost;
         }
         if (lost != 0) pending.Drain.Cancel!.Add(0, lost);
@@ -882,6 +968,8 @@ public sealed class SourceMailActorRef
     private void AbandonUpgradeLocked(PendingUpgrade pending, SourceActorUpgradeOutcome outcome)
     {
         _upgrade = null;
+        if (outcome == SourceActorUpgradeOutcome.DrainTimeout) _boundary?.Late(cancel: false);
+        _boundary?.Route(false); // if it waited for something else than a receive
         pending.Done.TrySetResult(new(outcome, _generation, []));
         // Messages that waited for the switch continue on the old code.
         try { _runtime.PostHostMessage(_actor, [(byte)Token.Upgrade]); }
@@ -891,7 +979,7 @@ public sealed class SourceMailActorRef
     /// <summary>Asks for the code that a rollout chose, and returns at once.
     /// Messages sent from now on run on it, unless the switch fails. An earlier
     /// choice that is still waiting no longer counts.</summary>
-    internal void MoveTo(SourceActorVersion version, SourceActorDrain drain)
+    internal void MoveTo(SourceActorVersion version, SourceActorDrain drain, SourceActorReturn back = default)
     {
         PendingUpgrade? begun;
         lock (_gate)
@@ -901,24 +989,34 @@ public sealed class SourceMailActorRef
             if (_ended || _dropped || _stopping || _version is null) return;
             if (_upgrade is { } pending)
             {
-                if (ReferenceEquals(pending.Version, version)) return;
-                if (pending.Running) { _next = (version, drain); return; }
+                // One that says nothing about the kept state leaves that as it was asked for.
+                if (ReferenceEquals(pending.Version, version) && (pending.Back == back || back == default)) return;
+                if (pending.Running) { _next = (version, drain, back); return; }
                 AbandonUpgradeLocked(pending, SourceActorUpgradeOutcome.Superseded);
             }
-            if (ReferenceEquals(_version, version) || _version.RefusalsInMemoryTo(version).Count != 0) return;
-            begun = BeginUpgradeLocked(version, drain);
+            bool keeps = KeepsStateOf(version, back);
+            // The code is there already, and maybe with a state that was carried back.
+            if (ReferenceEquals(_version, version) && !(keeps && back.AtOnce && Kept() is { Changes: > 0 })) return;
+            if (!keeps && _version.RefusalsInMemoryTo(version).Count != 0) return;
+            begun = BeginUpgradeLocked(version, drain, back);
         }
         if (begun is not null) _ = ExpireAsync(begun);
     }
 
     /// <param name="Version">Null while the actor is only reserved.</param>
     /// <param name="Next">The code it is waiting to switch to.</param>
-    internal readonly record struct Member(SourceActorVersion? Version, SourceActorVersion? Next, int Faults);
+    /// <param name="Kept">The code whose state it still has from before an upgrade.</param>
+    /// <param name="Changes">How often it has changed its state since.</param>
+    internal readonly record struct Member(SourceActorVersion? Version, SourceActorVersion? Next, int Faults, SourceActorVersion? Kept, long Changes);
 
     /// <summary>Null for an actor that is ending or has ended.</summary>
     internal Member? Observe()
     {
-        lock (_gate) return _ended || _dropped || _stopping ? null : new Member(_version, _upgrade?.Version, _faults);
+        lock (_gate)
+        {
+            var kept = Kept();
+            return _ended || _dropped || _stopping ? null : new Member(_version, _upgrade?.Version, _faults, kept?.Version, kept?.Changes ?? 0);
+        }
     }
 
     private void Upgrade(ActorContext context)
@@ -932,6 +1030,7 @@ public sealed class SourceMailActorRef
         {
             pending = _ended ? null : _upgrade;
             if (pending is { OldMail: < 0 }) pending.OldMail = CountOldMailLocked(pending.Version);
+            ObserveRouteLocked();
             if (pending is not null && !CanSwitch(pending)) pending = null;
             if (pending is not null) pending.Running = true;
         }
@@ -949,12 +1048,28 @@ public sealed class SourceMailActorRef
         var outcome = SourceActorUpgradeOutcome.Committed;
         string[] reasons = [];
         object?[] values = [];
-        try { InContext(() => values = from.Migrate(to, old)); }
-        catch (Exception failure)
-        {
-            outcome = SourceActorUpgradeOutcome.MigrationFailed;
-            reasons = [failure.Message];
-        }
+        // Back on the code of the kept state it gets that one, if it has not changed its state since.
+        Trial? trial = _trial;
+        object?[]? kept = trial is not null && trial.Version.RunsSameCode(to) ? trial.Values : null;
+        long changes = trial?.Changes ?? 0;
+        bool exact = kept is not null && (changes == 0 || pending.Back.AtOnce && changes <= pending.Back.Lose);
+        if (!exact)
+            try
+            {
+                // Without a kept state this was checked when the upgrade was asked for.
+                if (kept is not null) values = Carry(from, to, old);
+                else InContext(() => values = from.Migrate(to, old));
+            }
+            catch (Exception failure)
+            {
+                exact = kept is not null && changes <= pending.Back.Lose;
+                if (!exact)
+                {
+                    outcome = SourceActorUpgradeOutcome.MigrationFailed;
+                    reasons = [failure.Message];
+                }
+            }
+        if (exact) values = trial!.Version.ValuesFor(to, kept!);
         if (outcome == SourceActorUpgradeOutcome.Committed)
         {
             StopCleaning();
@@ -973,12 +1088,13 @@ public sealed class SourceMailActorRef
         }
         long generation;
         int discarded = 0;
-        (SourceActorVersion Version, SourceActorDrain Drain)? next;
+        (SourceActorVersion Version, SourceActorDrain Drain, SourceActorReturn Back)? next;
         lock (_gate)
         {
             if (pending.Late && outcome == SourceActorUpgradeOutcome.Committed) discarded = DropOldMailLocked(pending);
             _upgrade = null;
-            next = _next;
+            _boundary?.Switched(outcome == SourceActorUpgradeOutcome.Committed);
+            (next, _next) = (_next, null);
             if (outcome == SourceActorUpgradeOutcome.Committed)
             {
                 _version = to;
@@ -987,6 +1103,13 @@ public sealed class SourceMailActorRef
                 ++_generation;
             }
             generation = _generation;
+        }
+        if (outcome == SourceActorUpgradeOutcome.Committed)
+        {
+            if (exact) { EndTrial(trial); ReportReturn(changes, null); }
+            else if (_trial is { } goesOn) goesOn.Begin();
+            else BeginTrial(from, to, old);
+            if (_behavior?.State is { } changed) changed.Watched = _trial is not null;
         }
         if (discarded != 0) ReportLate(0, discarded);
         if (reasons.Length != 0)
@@ -997,7 +1120,7 @@ public sealed class SourceMailActorRef
         var result = new SourceActorUpgradeResult(outcome, generation, reasons);
         context.StageHostReply(() => pending.Done.TrySetResult(result),
             () => pending.Done.TrySetResult(result with { Outcome = SourceActorUpgradeOutcome.ActorEnded }));
-        if (next is { } chosen) MoveTo(chosen.Version, chosen.Drain);
+        if (next is { } chosen) MoveTo(chosen.Version, chosen.Drain, chosen.Back);
     }
 
     private void Resume(ActorContext context, SourceActorVersion version, object?[] values)
@@ -1019,18 +1142,22 @@ public sealed class SourceMailActorRef
     private void Start(ActorContext context)
     {
         if (_interrupted) { End(context); return; }
-        var start = new SourceLocalActorContext(context) { Stored = _stored, Restarted = _restarted };
+        var start = new SourceLocalActorContext(context) { Stored = _stored, Restarted = _restarted, OnTrial = _trial is not null };
+        _startedFrom = _trial is null ? null : _stored ?? [];
         _stored = null;
         BeginExclusive(context, start, async () => _behavior = await _factory!(start), Started);
     }
 
     private void Started(ActorContext context)
     {
+        _startedFrom = null;
         if (_behavior!.State is { } state)
         {
             state.TurnScoped = true;
             state.Commit();
         }
+        if (_boundary is not null)
+            lock (_gate) { _boundary.Started(); ObserveRouteLocked(); }
         context.StageHostReply(() => _ready.TrySetResult(),
             () => _ready.TrySetException(new InvalidOperationException("Actor " + _name + " start was discarded")));
         if (_stopRequested) BeginTearDown(context);
@@ -1062,7 +1189,12 @@ public sealed class SourceMailActorRef
 
     private void Begin(ActorContext context, long sequence, object payload)
     {
-        lock (_gate) LeaveQueueLocked(TokenOf(payload), payload);
+        lock (_gate)
+        {
+            LeaveQueueLocked(TokenOf(payload), payload);
+            _boundary?.Mail(_maximumLive);
+            ObserveRouteLocked();
+        }
         var mail = new SourceMail(context, sequence, payload, this);
         var frame = new Frame(this, mail, null);
         _live.Add(frame);
@@ -1086,6 +1218,8 @@ public sealed class SourceMailActorRef
     private void Run(ActorContext context, Frame frame, Task segment)
     {
         if (_ended || frame.Retired) return;
+        // Output that the source did not wait for is part of the turn.
+        if (frame.Completed is null && segment != frame.Entry && _holder != frame) _boundary?.Resume();
         if (_holder == frame) _holder = null;
         frame.RunTurn(context, segment);
         if (frame.Panic is { } panic)
@@ -1111,6 +1245,7 @@ public sealed class SourceMailActorRef
             frame.InTurn(context, static mail => mail.DropSaved());
             if (_holder == frame) _holder = null;
             CommitTurn();
+            frame.Conversations?.Stop();
             if (frame.Completed is { } completed)
             {
                 _exclusive = null;
@@ -1119,7 +1254,9 @@ public sealed class SourceMailActorRef
             else
             {
                 _version?.Tally?.Complete();
+                FinishedOnTrial();
                 if (_durable) StageResult(context);
+                else Answer(context, frame);
                 Leave(context, frame);
             }
         }
@@ -1128,7 +1265,11 @@ public sealed class SourceMailActorRef
             try { frame.InTurn(context, static mail => mail.Save()); }
             catch (InvalidOperationException full) { Fail(context, frame, full); return; }
             // An explicit suspension is a commit point; held output is not.
-            if (_holder != frame) CommitTurn();
+            if (_holder != frame)
+            {
+                CommitTurn();
+                if (frame.Completed is null) _boundary?.Suspend();
+            }
         }
         SchedulePump();
     }
@@ -1137,7 +1278,9 @@ public sealed class SourceMailActorRef
     {
         // A failed start settles READY and DONE; it is never restarted.
         DiscardOutbox();
+        frame.Conversations?.Stop();
         _version?.Tally?.Fail();
+        if (StartsInstead(context, frame, failure)) return;
         _failure = failure;
         frame.Retired = true;
         _ready.TrySetException(new SourceActorFailureException("actor " + _name + " failed to start: " + failure.Message, failure));
@@ -1165,7 +1308,7 @@ public sealed class SourceMailActorRef
         _pumpPosted = false;
         if (_ended || _holder is not null) return;
         if (_heldResumes.TryDequeue(out var held)) Run(context, held.Scheduler, held.Task);
-        else if (_interrupted) while (_deferred.TryDequeue(out var unread)) Drop(unread.Payload);
+        else if (_interrupted) while (_deferred.TryDequeue(out var unread)) Drop(unread.Sequence, unread.Payload);
         else if (CanBegin && _deferred.TryDequeue(out var next)) Begin(context, next.Sequence, next.Payload);
         SchedulePump();
     }
@@ -1186,6 +1329,8 @@ public sealed class SourceMailActorRef
     private void Fail(ActorContext context, Frame failed, Exception failure)
     {
         UndoTurn(context);
+        FailCaller(failed);
+        failed.Conversations?.Stop();
         if (_recovering is not null)
         {
             // A panic ends the other cleanup too.
@@ -1194,6 +1339,7 @@ public sealed class SourceMailActorRef
             return;
         }
         _version?.Tally?.Fail();
+        _boundary?.Failed();
         if (_durable)
         {
             lock (_gate)
@@ -1208,7 +1354,9 @@ public sealed class SourceMailActorRef
         long now = System.Diagnostics.Stopwatch.GetTimestamp();
         while (_failures.TryPeek(out long oldest) && now - oldest > RestartWindow) _failures.Dequeue();
         _failures.Enqueue(now);
-        if (_failures.Count > MaximumRestarts || _interrupted) _failure = failure;
+        _trial?.Begin();
+        if (_interrupted) _failure = failure;
+        else _failedForGood = _converses || _failures.Count > MaximumRestarts;
         _recovering = failure;
         ++_recoveries;
         failed.Retired = true;
@@ -1240,10 +1388,8 @@ public sealed class SourceMailActorRef
         Exception failure = _recovering!;
         _recovering = null;
         int abandoned = _live.Count + 1;
-        foreach (Frame frame in _live) frame.Retired = true;
-        lock (_gate)
-            foreach (long resume in _resumes.Keys.ToArray())
-                if (_resumes[resume].Scheduler.Retired) _resumes.Remove(resume);
+        foreach (Frame frame in _live) Forget(frame);
+        ForgetRetired();
         _live.Clear();
         _heldResumes.Clear();
         _holder = null;
@@ -1251,9 +1397,17 @@ public sealed class SourceMailActorRef
         _recoveryLimit?.Cancel();
         _recoveryLimit = null;
         StopCleaning();
+        object?[]? values = null;
+        if (_failedForGood)
+        {
+            _failedForGood = false;
+            if (!_interrupted && _trial is not null) values = Instead(failure, _behavior!.State?.ExportCommitted(context) ?? []);
+            if (values is null) _failure = failure;
+        }
         if (_failure is not null)
         {
-            _report("actor " + _name + " ended after a failure: " + failure.Message);
+            _clientKnows = _converses;
+            if (!_clientKnows) _report("actor " + _name + " ended after a failure: " + failure.Message);
             End(context);
             return;
         }
@@ -1261,25 +1415,45 @@ public sealed class SourceMailActorRef
             if (!_interrupted && _ending.IsCancellationRequested) _ending = new();
         // The program ends meanwhile: tear_down runs on the state as it is.
         if (_interrupted) { Settle(abandoned); SchedulePump(); return; }
-        _report("actor " + _name + " restarted after a failure: " + failure.Message);
+        if (values is null) _report("actor " + _name + " restarted after a failure: " + failure.Message);
         SourceActorState? state = _behavior!.State;
         ReleaseFrames(context);
-        _stored = state?.ExportCommitted(context);
+        _stored = values ?? state?.ExportCommitted(context);
         state?.Release(context);
         _behavior = null;
         _restarted = true;
+        if (_boundary is not null)
+            lock (_gate) if (!_interrupted) _boundary.Restarted(_stopping);
         Settle(abandoned);
         Start(context);
+    }
+
+    private void Forget(Frame frame)
+    {
+        frame.Retired = true;
+        FailCaller(frame);
+        frame.Conversations?.Stop();
+    }
+
+    // An ended receive never runs its suspended segments.
+    private void ForgetRetired()
+    {
+        lock (_gate)
+            foreach (long resume in _resumes.Keys.ToArray())
+                if (_resumes[resume].Scheduler.Retired) _resumes.Remove(resume);
     }
 
     private void End(ActorContext context)
     {
         DiscardOutbox();
+        AcceptUpgrade();
         int abandoned;
         lock (_gate)
         {
             if (_ended) return;
             _ended = _stopping = true;
+            if (_interrupted) _unhandled += _queued;
+            _boundary?.Over(_failure is not null);
             abandoned = _outstanding;
             _outstanding = _queued = _queuedInts = _queuedBools = 0;
             FreeObjectsLocked();
@@ -1289,8 +1463,9 @@ public sealed class SourceMailActorRef
         foreach (var (_, message) in _deferred) (message as SourceQueuedMessage)?.Free();
         _deferred.Clear();
         _heldResumes.Clear();
-        foreach (Frame frame in _live) frame.Retired = true;
+        foreach (Frame frame in _live) Forget(frame);
         _live.Clear();
+        FailCallers();
         _ending.Cancel();
         StopCleaning();
         _quiet.TrySetResult();
@@ -1312,25 +1487,35 @@ public sealed class SourceMailActorRef
         int abandoned;
         lock (_gate)
         {
+            if (_interrupted) _unhandled += _queued;
             abandoned = _outstanding;
             _outstanding = _queued = _queuedInts = _queuedBools = 0;
+            if (!_ended)
+            {
+                // Ended by the runtime below: with its workers, at the end of the program, or for a fault.
+                if (fault is null) _boundary?.Shut();
+                _boundary?.Over(fault is not null);
+            }
             _ended = _stopping = true;
             FreeObjectsLocked();
             EndUpgradeLocked();
             _result?.TrySetException(fault ?? new InvalidOperationException("Actor " + _name + " ended"));
             _result = null;
         }
+        FailCallers();
         if (abandoned != 0) _quiescence.Release(abandoned);
+        AcceptUpgrade();
         _quiet.TrySetResult();
         DiscardOutbox();
         fault ??= _failure;
+        bool starts = !_ready.Task.IsCompletedSuccessfully;
         _onEnd?.Invoke(this);
-        _ready.TrySetException(fault ?? new InvalidOperationException("Actor " + _name + " ended before it was ready"));
+        _ready.TrySetException(fault ?? new SourceActorFailureException("actor " + _name + " stopped before it was ready"));
         _ = _ready.Task.Exception;
-        if (fault is null) _done.TrySetResult();
+        if (fault is null || _clientKnows) _done.TrySetResult();
         else
         {
-            _done.TrySetException(new SourceActorFailureException("actor " + _name + " failed: " + fault.Message, fault));
+            _done.TrySetException(new SourceActorFailureException("actor " + _name + (starts ? " failed to start: " : " failed: ") + fault.Message, fault));
             _ = _done.Task.Exception;
         }
         _behavior = null;
@@ -1366,6 +1551,8 @@ public sealed class SourceMailActorRef
         internal Action<ActorContext>? Completed { get; } = completed;
         internal Task Entry { get; set; } = null!;
         internal Task? Body { get; set; }
+        internal SourceMail? Mail => context as SourceMail;
+        internal SourceConversations? Conversations { get; set; }
         internal SourceMailActorRef Owner => owner;
         /// <summary>Cancelled when this receive shall end. Later ones may go on.</summary>
         internal CancellationToken Ending { get; } = owner._ending.Token;
@@ -1380,6 +1567,7 @@ public sealed class SourceMailActorRef
 
         internal static Frame? Active => s_running;
         internal ActorContext Turn => context.Actor;
+        internal SourceActorState? Built => context.Built;
         internal bool Running => s_running == this;
         internal void Hold() { if (s_running == this) owner._holder = this; }
 

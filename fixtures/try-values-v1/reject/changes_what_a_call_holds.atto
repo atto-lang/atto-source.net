@@ -1,0 +1,13 @@
+// expect: BORROW
+fnc risky(int n): int { if n > 2 do throw! new Error("big"); fi return n * 10; }
+define class C as
+  pub let int x;
+  pub constructor(int x) { self.x = x; }
+  pub grow(mut self)(): int { set self.x <- self.x + 1; return self.x; }
+end
+pub fnc main(): int {
+  let int n = 1;
+  val mut C c = new C(1);
+  return both(borrow! c, try c.grow(); 2 catch (e) 1 end);
+}
+fnc both(C c, int n): int { return c.x * 10 + n; }

@@ -1,0 +1,65 @@
+// Every kind of coverage site. guest.sites has the hits that the program of atto-source.cranelift counts.
+define enum Level { Low, High { by: int } }
+define class Box as
+  let int n;
+  constructor(int n) { self.n = n; }
+  pub mtd get(): int { return self.n; }
+  pub mtd more(int by): void { set self.n <- self.n + by; }
+end
+define actor Meter as
+  state { let int seen = 0; }
+  receive(ActorMail<int> mail): void using state.write {
+    val int n = mail.value;
+    self.handle_state(critical-write |s| -> { s.seen = s.seen + n; });
+    if n > 1 { self.noted(n); }
+  }
+end
+mtd (self: Meter) noted(int n): void { return; }
+fnc pick(int k): int {
+  val x = match k over on 1 -> 10, on _ -> 20 end;
+  if k == 1 { return x; }
+  for (let int i = 0; i < k; set i <- i + 1) { if i == 5 { break; } }
+  return match k over on 2 -> x + 1, on _ -> 3 end;
+}
+fnc same<T>(T value): T { return value; }
+fnc sign(int n): int {
+  if n < 0 do return 0 - 1; elif (n == 0) do return 0; else return 1; fi
+}
+fnc rank(Level level): int {
+  do match level over
+    on Level.Low -> { return 1; }
+    on Level.High { by } -> { return by; }
+  end
+}
+fnc risky(int k): int {
+  val Box b = new Box(k);
+  defer b.more(1);
+  try {
+    unless k < 2 { throw! new Error("no"); }
+    b.more(2);
+  } catch (e) {
+    return b.get();
+  } finally {
+    b.more(4);
+  }
+  return b.get();
+}
+fnc given(int k): int {
+  return try risky(k) + 1 catch (Error e) 0 end;
+}
+susp fnc later(int n): int {
+  val started = task<int> { return n + 1; };
+  return await started;
+}
+pub susp fnc main(): int {
+  val f = |int x| -> x + same(1);
+  val m = spawn Meter();
+  m.send(1);
+  m.send(2);
+  let int total = pick(1) + pick(2) + pick(7) + f(3) + same(4);
+  set total <- total + sign(0 - 3) + sign(0) + sign(9) + rank(Level.Low) + rank(Level.High { by: 5 });
+  let int i = 0;
+  while i < 3 do set i <- i + 1; done
+  set total <- total + given(1) + given(2) + await later(i);
+  return total;
+}

@@ -72,6 +72,8 @@ internal sealed class SelectArmsV1
     private readonly List<Activation> loops = new();
     // Dry means check only: no commits, writes or output.
     private bool dry, selects;
+    // Inside a guard, where a bare > closes the policy list.
+    private bool angle;
 
     private SelectArmsV1(List<Token> tokens) { this.tokens = tokens; }
 
@@ -220,19 +222,20 @@ internal sealed class SelectArmsV1
         return saved;
     }
     private void Restore(SortedSet<int>? saved) { if (scope is not null && saved is not null) scope.Proven = saved; }
+    private bool Relation(string op) => Is(op) && !(angle && op == ">");
     private Expr Comparison()
     {
         int start = at;
         var left = Sum();
         foreach (string op in Comparisons)
         {
-            if (!Is(op)) continue;
+            if (!Relation(op)) continue;
             Operator();
             int from = at;
             var right = Sum();
             if (op is not ("==" or "!=")) ExpectType(start, TypeOf(left), Ty.Int);
             ExpectType(from, TypeOf(right), TypeOf(left));
-            if (Any(Comparisons)) throw Fail("SYNTAX", "comparisons do not chain");
+            if (Comparisons.Any(Relation)) throw Fail("SYNTAX", "comparisons do not chain");
             return new(Op.Compare, op, A: left, B: right);
         }
         return left;
@@ -302,7 +305,15 @@ internal sealed class SelectArmsV1
         if (Now.Kind == Kind.Int) return new(Op.Lit, Number(Max, "TYPE").ToString(Invariant));
         if (Eat("true")) return new(Op.Flag, Flag: true);
         if (Eat("false")) return new(Op.Flag);
-        if (Eat("(")) { var e = ParseExpr(); Need(")"); return e; }
+        if (Eat("("))
+        {
+            bool outer = angle;
+            angle = false;
+            var e = ParseExpr();
+            angle = outer;
+            Need(")");
+            return e;
+        }
         if (Eat("if"))
         {
             var c = Condition();
@@ -412,7 +423,7 @@ internal sealed class SelectArmsV1
                 if (n == 0) throw FailAt(where, "POLICY", key + " must be positive");
             }
             else if (key is "per" or "cooldown") { Need("="); Duration(); }
-            else if (key == "guard") throw FailAt(where, "UNSUPPORTED", "guard policies are not in this profile");
+            else if (key == "guard") { Need("="); n = Guard(); }
             else if (!combination) throw FailAt(where, "POLICY", "unknown policy " + key);
             if (combination) group = key == "all" ? 0 : key == "any" ? 1 : n;
             seen[key] = n;
@@ -421,7 +432,19 @@ internal sealed class SelectArmsV1
         int rl = seen.GetValueOrDefault("rl");
         if (rl == 0 && (seen.ContainsKey("per") || seen.ContainsKey("burst"))) throw FailAt(open, "POLICY", "per and burst require rl");
         if (seen.GetValueOrDefault("burst") > rl) throw FailAt(open, "POLICY", "burst cannot exceed rl");
+        if (seen.GetValueOrDefault("guard", 1) == 0) return (group, 0);
         return (group, seen.TryGetValue("count", out int limit) || seen.TryGetValue("limit", out limit) ? limit : usual);
+    }
+    // The value of a guard, read once when the select starts.
+    private int Guard()
+    {
+        operators = 0;
+        angle = true;
+        int where = at;
+        var e = ParseExpr();
+        angle = false;
+        if (TypeOf(e) != Ty.Bool) throw FailAt(where, "TYPE", "a guard is a bool, and a comparison with > needs parentheses");
+        return (int)Decide(where, e, "guard is not known");
     }
     private int FindChannel()
     {
@@ -692,7 +715,8 @@ internal sealed class SelectArmsV1
         }
         if (dry) return Lower(null, [], site.Type!.Value);
         if (site.Winner is null && site.Arms.All(arm => counters[arm.Wins] >= arm.Limit))
-            throw FailAt(where, "EXHAUSTED", "every arm of this select has reached its limit");
+            throw FailAt(where, "EXHAUSTED", site.Arms.Any(arm => arm.Limit == 0)
+                ? "every arm of this select has a false guard or has reached its limit" : "every arm of this select has reached its limit");
         if (site.Winner is null) throw FailAt(where, "NEVER_READY", "no arm of this select can ever commit");
         return Lower(site.Winner.Body, site.Taken, site.Type!.Value);
     }
@@ -792,8 +816,8 @@ internal sealed class SelectArmsV1
     }
 
     // The value a loop depends on. A dry pass only checks, so any value will do.
-    private long Decide(int where, Expr e) => dry ? 0
-        : Evaluate(e, []) ?? throw FailAt(where, "UNSUPPORTED", "this value overflows, so the loop cannot be followed");
+    private long Decide(int where, Expr e, string problem = "loop cannot be followed") => dry ? 0
+        : Evaluate(e, []) ?? throw FailAt(where, "UNSUPPORTED", "this value overflows, so the " + problem);
     private long Bound()
     {
         int where = at;

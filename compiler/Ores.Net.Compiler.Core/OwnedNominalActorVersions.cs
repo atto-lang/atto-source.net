@@ -51,7 +51,7 @@ public static partial class OresStructuredParser
             do
             {
                 NominalType type = ReadType();
-                if (!MailStateType(type)) throw Error("STATE", title + ": this type cannot be actor state");
+                if (!MailStateType(type) && !StateArrayType(type) && !ClassName(type)) throw Error("STATE", title + ": this type cannot be actor state");
                 storesOptions |= type.Option;
                 string field = Name();
                 if (header.Any(known => known.Name == field)) throw Error("DUPLICATE", $"{title}: duplicate field '{field}'");
@@ -81,13 +81,11 @@ public static partial class OresStructuredParser
         {
             if (!mailMigrations.TryGetValue(actor.Key, out var blocks)) return;
             IReadOnlyList<Field> own = actor.State?.Fields ?? [];
-            Field? array = own.FirstOrDefault(field => StateArrayType(field.Type));
             for (int at = 0; at < blocks.Count; at++)
             {
                 MailMigration block = blocks[at];
                 SwitchScope(sourceByIdentity[block.Unit], block.Start);
-                if (array is not null)
-                    throw Error("STATE", $"{block.Title}: an actor with an array in its state cannot have one yet, and '{array.Name}' is an array");
+                RequireStateObjects(block.Header);
                 if (SameFields(block.Header, own))
                     throw Error("MIGRATION", block.Title + ": these are the actor's own fields, so there is nothing to migrate");
                 if (blocks.Take(at).Any(known => known.Reverse == block.Reverse && SameFields(known.Header, block.Header)))
@@ -118,9 +116,10 @@ public static partial class OresStructuredParser
             for (int at = 0; at < source.Fields.Count; at++)
             {
                 Field field = source.Fields[at];
+                if (StateArrayType(field.Type)) continue; // a block only carries it whole, as its stored values
                 string number = $"(long)values[{at}]!", text = $"(string)values[{at}]!";
                 string read = field.Type == Int ? number : field.Type == Double ? DoubleOfBits(number) : field.Type == Bool ? number + " != 0" : field.Type == Text ? text :
-                    field.Type.Option ? DecodeOption(field.Type, text) : field.Type.Targets ? text : field.Type.ActorReference ? $"SourceMailActorRef.OfId({number})" :
+                    field.Type.Option ? DecodeOption(field.Type, text) : ClassName(field.Type) ? $"{TypeCode(field.Type)}.Decode({text})" : field.Type.Targets ? text : field.Type.ActorReference ? $"SourceMailActorRef.OfId({number})" :
                     EnumOf(field.Type).Plain ? $"new({number})" : $"{TypeCode(field.Type)}.Decode({text})";
                 Line(1, $"internal {(field.Type.Targets ? "string" : TypeCode(field.Type))} {FieldIdentifier(field.Name)} => {read};");
             }
@@ -131,11 +130,11 @@ public static partial class OresStructuredParser
         private string EncodeOption(NominalType type, string code) => $"GuestStateCells.Encode<{TypeCode(type)}>({code}, {CellWriter(type)})";
 
         private string StoredCode(NominalType type, string code) => type == Int || type == Text ? code : type == Double ? DoubleBits(code) : type == Bool ? $"({code} ? 1L : 0L)" :
-            type.Option ? EncodeOption(type, code) : type.ActorReference ? code + ".Id" : EnumOf(type).Plain ? code + ".Tag" : code + ".Encode()";
+            type.Option ? EncodeOption(type, code) : ClassName(type) ? code + ".Encode()" : type.ActorReference ? code + ".Id" : EnumOf(type).Plain ? code + ".Tag" : code + ".Encode()";
 
-        // A start hook or a method it calls may replace a field's literal. An
-        // upgrade runs neither, so such a literal is not what the field starts from.
-        private HashSet<string> StartMayAssign(IReadOnlyDictionary<string, Method> helpers, params Method?[] starts)
+        // A start hook or a method it calls may replace a field's literal, or give an
+        // array elements. An upgrade runs neither, so the field does not start from that.
+        private HashSet<string> StartMayAssign(IReadOnlyList<Field> fields, IReadOnlyDictionary<string, Method> helpers, params Method?[] starts)
         {
             var assigned = new HashSet<string>(StringComparer.Ordinal);
             var seen = new HashSet<Method>(ReferenceEqualityComparer.Instance);
@@ -147,6 +146,7 @@ public static partial class OresStructuredParser
                 for (int at = body.BodyStart; at + 1 < body.BodyEnd; at++)
                 {
                     string next = source[at + 1].Text;
+                    if (at > 0 && source[at - 1].Text == "." && fields.Any(field => StateArrayType(field.Type) && field.Name == source[at].Text)) assigned.Add(source[at].Text);
                     if (next == "(" && helpers.TryGetValue(source[at].Text, out Method? helper)) work.Push(helper);
                     if (at > 0 && source[at - 1].Text == "." && (next is "=" or "<-" or "++" or "--" ||
                         source[Math.Min(at + 2, source.Count - 1)].Text == "=")) assigned.Add(source[at].Text);
@@ -155,7 +155,7 @@ public static partial class OresStructuredParser
             return assigned;
         }
 
-        private static bool LiteralField(Field field) => field.Type.Scalar && field.Default is not (null or "default!");
+        private bool LiteralField(Field field) => (field.Type.Scalar || StateArrayType(field.Type)) && field.Default is not (null or "default!");
 
         private void EmitMailMigration(LocalActor actor, MailMigration block, HashSet<string> replaced)
         {
@@ -193,7 +193,7 @@ public static partial class OresStructuredParser
                     Expect(".");
                     string field = Name();
                     _ = Find(source, field);
-                    if (!dropped.Add(field)) throw Error("MIGRATION", $"{title}: field '{field}' is dropped twice");
+                    if (!dropped.Add(field)) throw Error("MIGRATION", $"{title}: field '{field}' is dropped twice, or after take!");
                 }
                 else if (Take(block.To))
                 {
@@ -202,9 +202,29 @@ public static partial class OresStructuredParser
                     int at = Find(target, field);
                     if (!written.Add(field)) throw MigrationError("E_UPGRADE_STATE_DUPLICATED", $"{title}: field '{field}' is assigned twice");
                     Expect("=");
+                    if (StateArrayType(target[at].Type))
+                    {
+                        if (OldArray(block, target[at]) is not var (array, taken))
+                            Line(2, $"built[{at}] = {NoElements(target[at].Type)};");
+                        else
+                        {
+                            int whole = Find(source, array);
+                            if (source[whole].Type != target[at].Type)
+                                throw Error("TYPE", $"{title}: field '{array}' has another type than '{field}'");
+                            if (dropped.Contains(array))
+                                throw MigrationError("E_UPGRADE_STATE_DUPLICATED", $"{title}: field '{array}' is read after drop! or take!");
+                            read.Add(array);
+                            if (taken) dropped.Add(array);
+                            Line(2, $"built[{at}] = values[{whole}];");
+                        }
+                        Expect(";");
+                        continue;
+                    }
                     foreach (string name in PureReads(block))
                     {
                         Field from = source[Find(source, name)];
+                        if (StateArrayType(from.Type))
+                            throw MigrationError("E_UPGRADE_MIGRATE_IMPURE", $"{title}: field '{name}' is an array, and a block can only carry it whole: s.field = take! {block.From}.{name};");
                         if (from.Type.Targets) throw Error("MIGRATION", $"{title}: field '{name}' can only be carried");
                         if (dropped.Contains(name))
                             throw MigrationError("E_UPGRADE_STATE_DUPLICATED", $"{title}: field '{name}' is read after drop!");
@@ -246,6 +266,31 @@ public static partial class OresStructuredParser
             inMigration = false;
         }
 
+        /// <summary>The old array that an array field is given, and whether it moves
+        /// there. Null for a new array without elements.</summary>
+        private (string Name, bool Taken)? OldArray(MailMigration block, Field target)
+        {
+            if (Take("new"))
+            {
+                if (ReadType() != target.Type) throw Error("TYPE", $"{block.Title}: field '{target.Name}' has another type than its new array");
+                Expect("("); Expect(")");
+                return null;
+            }
+            bool taken = Take("take!"), copied = !taken && Take("copy!");
+            if (Current.Text != block.From || tokens[index + 1].Text != "." || tokens[index + 3].Text != ";") RefuseInMigration();
+            index += 2;
+            string name = Name();
+            if (taken || copied) return (name, taken);
+            throw MigrationError("E_UPGRADE_MIGRATE_IMPURE", $"{block.Title}: field '{name}' is an array: write take! {block.From}.{name} to move it, or copy! {block.From}.{name}");
+        }
+
+        // The stored values of an array without elements, one list for each column.
+        private string NoElements(NominalType type)
+        {
+            IEnumerable<NominalType> columns = type.Inverted ? classes[type.Argument!.Name].Fields.Select(field => field.Type) : [type.Argument!];
+            return $"new Array[] {{ {string.Join(", ", columns.Select(column => $"Array.Empty<{StoredElement(column)}>()"))} }}";
+        }
+
         private bool inMigration;
 
         // `PureReads` sees words, and a bare name can also be a function.
@@ -279,10 +324,10 @@ public static partial class OresStructuredParser
                     if (word == block.From || word == block.To) throw Error("NAME", "a pattern cannot rename a migration binder");
                 }
                 else if (word == block.From && next == "." && tokens[at + 2].Text is { } field &&
-                    tokens[at + 3].Text is not ("." or "(" or "["))
+                    LastMember(at + 2) is var member && tokens[member + 1].Text is not ("(" or "["))
                 {
                     reads.Add(field);
-                    at += 2;
+                    at = member;
                 }
                 else if (word == "Integer" && next == "." && tokens[at + 3].Text == "(" && !currentScope.Imports.ContainsKey(word)) at += 2;
                 else if (word == "Some" && next == "(") { }
@@ -295,6 +340,12 @@ public static partial class OresStructuredParser
             }
             return reads;
 
+            // `old.at.x` reads a field of an object in the old state.
+            int LastMember(int at)
+            {
+                while (tokens[at + 1].Text == "." && tokens[at + 2].Text.Length != 0) at += 2;
+                return at;
+            }
             void Deny(int at)
             {
                 index = at;
@@ -366,7 +417,7 @@ public static partial class OresStructuredParser
 
         private void EmitMailVersion(LocalActor actor, string kind, string behavior)
         {
-            HashSet<string> replaced = StartMayAssign(actor.Helpers, actor.Init, actor.Start);
+            HashSet<string> replaced = StartMayAssign(actor.State?.Fields ?? [], actor.Helpers, actor.Init, actor.Start);
             List<MailMigration> blocks = mailMigrations.GetValueOrDefault(actor.Key) ?? [];
             foreach (MailMigration block in blocks) EmitMailMigration(actor, block, replaced);
             string FieldCode(Field field, bool starts) => $"new(\"{field.Name}\", \"{Definition(field.Type)}\"{(starts ? ", true" : "")})";
@@ -374,6 +425,8 @@ public static partial class OresStructuredParser
             string Blocks(bool reverse) => "[" + string.Join(", ", blocks.Where(block => block.Reverse == reverse).Select(block =>
                 $"new([{string.Join(", ", block.Header.Select(field => FieldCode(field, false)))}], {block.Identifier})")) + "]";
             string?[] messages = actor.Contracts.Keys.Select(MessageCode).ToArray();
+            string?[] answers = actor.Answers ? actor.Contracts.Values.Select(MessageCode).ToArray() : [];
+            if (answers.Contains(null)) messages = [null];
             Parameter[] initial = (actor.Init?.Parameters ?? []).ToArray();
             SourceActorField Described(Field field, bool starts) => new(field.Name, Definition(field.Type), starts);
             IReadOnlyList<SourceActorField>[] Headers(bool reverse) => blocks.Where(block => block.Reverse == reverse)
@@ -382,7 +435,10 @@ public static partial class OresStructuredParser
                 initial.Select(formal => Definition(formal.Type)).ToArray(),
                 messages.Contains(null) ? null : actor.Contracts.Keys.Select(type => Definition(type)).ToArray(),
                 (actor.State?.Fields ?? []).Select(field => Described(field, LiteralField(field) && !replaced.Contains(field.Name))).ToArray(),
-                Headers(reverse: false), Headers(reverse: true));
+                Headers(reverse: false), Headers(reverse: true))
+            {
+                Answers = messages.Contains(null) || !actor.Answers ? [] : [.. actor.Contracts.Values.Select(type => Definition(type))]
+            };
             Line(1, $"internal static readonly SourceActorVersion {VersionIdentifier(actor.Key)} = new(\"{QualifiedName(actor.Key, actor.Unit)}\", {kind},");
             Line(2, $"{(actor.Serial ? "true" : "false")}, [{string.Join(", ", initial.Select(formal => $"\"{Definition(formal.Type)}\""))}],");
             Line(2, messages.Contains(null) ? "null," : $"[{string.Join(", ", messages)}],");
@@ -397,7 +453,7 @@ public static partial class OresStructuredParser
             Line(3, $"return {behavior};");
             Line(2, "},");
             Line(2, $"{FactoryIdentifier(actor.Key)}({string.Join(", ", initial.Select(_ => "default!"))}),");
-            string end = $") {{ InitialNames = [{string.Join(", ", initial.Select(formal => $"\"{formal.Name}\""))}]{(actor.Durable ? ", Durable = true" : "")} }};";
+            string end = $") {{ InitialNames = [{string.Join(", ", initial.Select(formal => $"\"{formal.Name}\""))}]{(answers.Length == 0 || messages.Contains(null) ? "" : $", Answers = [{string.Join(", ", answers)}]")}{(actor.Durable ? ", Durable = true" : "")}{CodePlace(QualifiedName(actor.Key, actor.Unit))} }};";
             Line(2, $"{Blocks(reverse: false)}, {Blocks(reverse: true)}{(CanStartElsewhere(actor) ? "," : end)}");
             if (!CanStartElsewhere(actor)) return;
             if (initial.Length == 0) Line(2, $"static _ => {FactoryIdentifier(actor.Key)}(){end}");
@@ -443,14 +499,14 @@ public static partial class OresStructuredParser
                 foreach (HttpActor actor in httpActors.Values)
                 {
                     string name = "\"" + System.Text.Json.JsonEncodedText.Encode(actor.Key) + "\"";
-                    HashSet<string> replaced = StartMayAssign(actor.Helpers, actor.OnStart);
+                    HashSet<string> replaced = StartMayAssign(actor.State?.Fields ?? [], actor.Helpers, actor.OnStart);
                     SourceActorField[] known = [.. (actor.State?.Fields ?? []).Select(field =>
                         new SourceActorField(field.Name, Definition(field.Type), !replaced.Contains(field.Name)))];
                     string fields = string.Join(", ", known.Select(field => $"new(\"{field.Name}\", \"{field.Type}\"{(field.Starts ? ", true" : "")})"));
                     actorContracts[actor.Key] = new(actor.Key, actor.Isolated ? ActorKind.Private : ActorKind.Shared, actor.Serial, [],
                         SourceActorContract.Requests(actor.Unary), known, [], []);
                     Line(2, $"new({name}, ActorKind.{(actor.Isolated ? "Private" : "Shared")}, {(actor.Serial ? "true" : "false")}, " +
-                        $"{(actor.Unary ? "true" : "false")}, [{fields}], static () => NominalProgram.BindHttpActor({name})),");
+                        $"{(actor.Unary ? "true" : "false")}, [{fields}], static () => NominalProgram.BindHttpActor({name})) {{ {CodePlace(actor.Key)[2..]} }},");
                 }
                 Line(1, "];");
             }

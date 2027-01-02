@@ -153,6 +153,7 @@ public sealed class SourceTaskHandle<T> : ISourceChildTask
                 long priorIdentity = SourceHttpEnvironment.TaskIdentity.Value;
                 SourceHttpEnvironment.TaskCancellation.Value = token;
                 SourceHttpEnvironment.TaskIdentity.Value = identity;
+                SourceConversations conversations = SourceHttpEnvironment.OpenConversations();
                 try
                 {
                     token.ThrowIfCancellationRequested();
@@ -164,6 +165,7 @@ public sealed class SourceTaskHandle<T> : ISourceChildTask
                 finally
                 {
                     actor?.RemoveTask();
+                    conversations.Stop();
                     try { if (retire is not null) await retire(identity); }
                     finally
                     {

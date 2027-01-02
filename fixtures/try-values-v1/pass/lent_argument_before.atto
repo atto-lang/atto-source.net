@@ -1,0 +1,21 @@
+// A local object or array may be lent to an earlier argument, or be the receiver.
+define class Box as
+  pub let int n;
+  constructor(int n) { self.n = n; }
+  pub plus(int k): int { return self.n + k; }
+end
+fnc beside(Box b, int k): int { return b.n + k; }
+fnc first(Array<int> xs, int k): int { return xs[0] + k; }
+fnc risky(int n): int { if n > 2 do throw! new Error("big"); fi return n; }
+
+pub susp fnc main(): int {
+  let Box a = new Box(20);
+  let Box b <- a;
+  let Array<int> xs = [40, 1];
+  if beside(a, try risky(2) catch (Error e) 1 end) != 22 do return 1; fi
+  if beside(a, try risky(3) catch (Error e) a.n end) != 40 do return 2; fi
+  if beside(b, try risky(2) + a.n catch (Error e) 1 end) != 42 do return 3; fi
+  if a.plus(try risky(2) + b.n catch (Error e) 1 end) != 42 do return 4; fi
+  if first(xs, try xs[1] + risky(1) catch (Error e) 1 end) != 42 do return 5; fi
+  return 42;
+}

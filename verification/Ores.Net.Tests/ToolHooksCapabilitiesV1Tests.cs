@@ -18,24 +18,35 @@ internal static class ToolHooksCapabilitiesV1Tests
         Require(tools.GetProperty("index").GetProperty("level").GetString() == "L1", "index level");
         Require(tools.GetProperty("coverage").GetProperty("level").GetString() == "L1" &&
             tools.GetProperty("coverage").GetProperty("modes")[0].GetString() == "aot", "coverage level");
-        foreach (var tool in new[] { "profiler", "debugger", "tracer" })
+        Require(tools.GetProperty("profiler").GetProperty("level").GetString() == "L1", "profiler level");
+        foreach (var tool in new[] { "debugger", "tracer" })
             Require(tools.GetProperty(tool).GetProperty("level").GetString() == "L0" &&
                 tools.GetProperty(tool).GetProperty("modes").GetArrayLength() == 0, tool + " emits no probes");
         var hooks = root.GetProperty("hooks");
         Require(hooks.EnumerateObject().Count() == 29, "complete hook catalogue");
 
-        // Tie the claims to the producer: a branch-free program exports functions and
-        // calls, but no statement sites or guards. Update both together.
-        var kinds = IndexDeclarationsV1.Emit(
-                "fnc add(a: int, b: int): int {\n  val c = a + b;\n  return c;\n}\nfnc main(): int {\n  val x = add(1, 2);\n  return x;\n}\n",
-                "src/line.atto")
+        // OwnedNominalCoverageTests counts these; a raise is numbered and counted like a throw.
+        string[] counted = ["fn.enter", "stmt", "branch.arm", "branch.else_implicit", "error.throw", "error.raise", "error.catch", "cleanup.defer", "cleanup.finally"];
+        foreach (var hook in hooks.EnumerateObject())
+            Require((hook.Value.ValueKind == JsonValueKind.Object && hook.Value.TryGetProperty("coverage", out var status) && status.GetString() == "supported") ==
+                counted.Contains(hook.Name), "coverage of " + hook.Name);
+
+        // ci/test-nominal-calls.sh counts these. It does not tell a throw from a panic.
+        foreach (var (hook, claim) in new[] { ("fn.enter", "supported"), ("fn.exit.normal", "supported"), ("fn.exit.throw", "partial"), ("fn.exit.panic", "partial") })
+            Require(hooks.GetProperty(hook).GetProperty("profiler").GetString() == claim, "profiler " + hook);
+
+        // Tie the claims to the producer. Update both together.
+        string path = Path.Combine(AppContext.BaseDirectory, "nominal-index-v1", "calls.atto");
+        var kinds = OresStructuredParser.NominalIndexFacts(path, "calls.atto", null, out _)
             .Split('\n', StringSplitOptions.RemoveEmptyEntries)
-            .Select(line => { using var row = JsonDocument.Parse(line); return row.RootElement.GetProperty("kind").GetString(); })
+            .Select(line =>
+            {
+                using var row = JsonDocument.Parse(line);
+                return row.RootElement.TryGetProperty("call_kind", out var call) ? call.GetString() : row.RootElement.GetProperty("kind").GetString();
+            })
             .ToHashSet();
-        foreach (var (hook, kind) in new[] { ("fn.enter", "function"), ("call", "call") })
+        foreach (var (hook, kind) in new[]
+            { ("fn.enter", "function"), ("call", "call"), ("stmt", "site"), ("branch.arm", "guard"), ("actor.spawn", "spawn"), ("actor.send", "send") })
             Require(kinds.Contains(kind) && hooks.GetProperty(hook).GetProperty("index").GetString() == "partial", hook);
-        foreach (var (hook, kind) in new[] { ("stmt", "site"), ("branch.arm", "guard") })
-            Require(!kinds.Contains(kind) && !hooks.GetProperty(hook).TryGetProperty("index", out _) &&
-                hooks.GetProperty(hook).GetProperty("coverage").GetString() == "supported", hook);
     }
 }
