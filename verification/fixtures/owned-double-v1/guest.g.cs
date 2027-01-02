@@ -488,7 +488,7 @@ internal static partial class NominalProgram
         {
             return 5L;
         }
-        long Local_least_3 = checked(-9223372036854775807L - 1L);
+        long Local_least_3 = checked(-9223372036854775807L - long.CreateChecked(1L));
         if ((((double)(Local_least_3) / (double)(-1L)) != 9.223372036854776E+18D))
         {
             return 6L;
@@ -671,7 +671,7 @@ internal static partial class NominalProgram
         GuestText.Print(Ores.Net.Runtime.AttoDouble.Text(1.5D));
         GuestText.PrintPart(Ores.Net.Runtime.AttoDouble.Text(2D));
         GuestText.Print("");
-        return checked(checked(checked(checked(checked(checked(checked(checked(NominalProgram.Call_u0_arithmetic() + NominalProgram.Call_u0_mixing()) + NominalProgram.Call_u0_columns()) + NominalProgram.Call_u0_containers()) + NominalProgram.Call_u0_equality()) + NominalProgram.Call_u0_replaced()) + NominalProgram.Call_u0_text()) + NominalProgram.Call_u0_taken()) - checked(7L * 42L));
+        return checked(checked(checked(checked(checked(checked(checked(checked(NominalProgram.Call_u0_arithmetic() + NominalProgram.Call_u0_mixing()) + NominalProgram.Call_u0_columns()) + NominalProgram.Call_u0_containers()) + NominalProgram.Call_u0_equality()) + NominalProgram.Call_u0_replaced()) + NominalProgram.Call_u0_text()) + NominalProgram.Call_u0_taken()) - checked(7L * long.CreateChecked(42L)));
     }
 }
 internal sealed partial class Class_u0_Sample

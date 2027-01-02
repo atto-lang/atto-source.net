@@ -488,9 +488,32 @@ internal static class Scenarios
             app.Send("fail", "x"); await app.Line("two 1 2 3 4 -13 +20 -30 +40");
             Contains(await app.Publish(lists, await app.Load(image("lists-row")), 1), "Refused 1 E_UPGRADE_MIGRATE_MISSING: actor Lists: field 'rows' changed its type");
             Contains(await app.Publish(lists, await app.Load(image("lists-words")), 1), "Refused 1 E_UPGRADE_MIGRATE_MISSING: actor Lists: field 'words' changed its type");
-            Contains(await app.Publish(lists, await app.Load(image("lists-more")), 1), "Refused 1 E_UPGRADE_FIELD_UNSOURCED: actor Lists: new field 'extra'");
             Same(await app.Publish(lists, "1", 1), "Committed 2", "back");
             app.Send("x"); await app.Line("one 1 2 3 4 5 -14 +20 -30 +40 -50");
+            await app.Finish();
+        }),
+        ("arrays move to other fields", "lists", async (app, image) =>
+        {
+            app.Send("x", "x"); await app.Line("one 1 2 -11 +20");
+            long lists = (await app.Actor("Lists")).Id, generation = 0;
+            async Task Publish(string version)
+            {
+                string answer = await app.Publish(lists, version == "1" ? version : await app.Load(image(version)), generation);
+                Same(answer, "Committed " + ++generation, version);
+            }
+            Contains(await app.Publish(lists, await app.Load(image("lists-fails")), 0), "MigrationFailed 0");
+            app.Send("x"); await app.Line("one 1 2 3 -12 +20 -30");
+            await Publish("lists-moved");
+            app.Send("x"); await app.Line("three 1 2 3 4 -13 +20 -30 +40");
+            app.Send("fail", "x"); await app.Line("three 1 2 3 4 5 -14 +20 -30 +40 -50");
+            await Publish("1");
+            app.Send("x"); await app.Line("one 1 2 3 4 5 6 -15 +20 -30 +40 -50 +60");
+            // Another array needs no block, and starts without elements.
+            await Publish("lists-more");
+            app.Send("x"); await app.Line("one 1 2 3 4 5 6 7 -16 +20 -30 +40 -50 +60 -70");
+            Contains(await app.Publish(lists, "1", generation), "Refused 3 E_UPGRADE_MIGRATE_MISSING: actor Lists: field 'extra'");
+            await Publish("lists-empty");
+            app.Send("x"); await app.Line("five 1 -10");
             await app.Finish();
         }),
         // The sender still makes pairs, so code for triples must never get one.

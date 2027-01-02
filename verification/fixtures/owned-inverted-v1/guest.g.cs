@@ -1145,7 +1145,7 @@ internal static partial class NominalProgram
             Local_again_5 = checked(checked(Local_again_5 * 10L) + Local_turn_7.At(0L).Field_y);
         }
         Class_u0_RecursionTotal Local_any_8 = new Class_u0_RecursionGrid();
-        return checked(checked(checked(checked(checked(checked(Local_named_2 * 100000000L) + checked(Local_grid_0.Call_total(3L) * 1000000L)) + checked(Local_climbed_3 * 10000L)) + checked(NominalProgram.Call_u0_recursion_first(Local_held_4) * 100L)) + Local_again_5) + Local_any_8.Call_total(checked(0L - 1L)));
+        return checked(checked(checked(checked(checked(checked(Local_named_2 * 100000000L) + checked(Local_grid_0.Call_total(3L) * 1000000L)) + checked(Local_climbed_3 * 10000L)) + checked(NominalProgram.Call_u0_recursion_first(Local_held_4) * 100L)) + Local_again_5) + Local_any_8.Call_total(checked(0L - long.CreateChecked(1L))));
     }
     internal static long Call_u0_index_loops_cross(Columns_u0_Point Local_a_0, Columns_u0_Point Local_b_1)
     {
@@ -1218,7 +1218,7 @@ internal static partial class NominalProgram
     {
         Columns_u0_Point Local_ps_0 = new Columns_u0_Point();
         Local_ps_0.Add(1L, 2L);
-        return Local_ps_0.At(checked(0L - 1L)).Field_x;
+        return Local_ps_0.At(checked(0L - long.CreateChecked(1L))).Field_x;
     }
     internal static long Call_u0_missing3()
     {

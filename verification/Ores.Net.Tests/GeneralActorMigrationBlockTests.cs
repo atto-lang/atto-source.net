@@ -14,6 +14,10 @@ internal static class GeneralActorMigrationBlockTests
         define enum Mode { Idle, Busy }
         define enum Shape { Dot, Named { name: String, size: int } }
         define enum Link { Nobody, To { sink: ActorRef<Sink>, tries: int } }
+        define inverted class Row as
+          pub let int id; pub let String name;
+          pub constructor(int id) { self.id = id; self.name = ""; }
+        end
         define class Spot as
           pub let int x; pub let String name;
           constructor(int x) { self.x = x; self.name = ""; }
@@ -60,8 +64,42 @@ internal static class GeneralActorMigrationBlockTests
             if (!code.Contains(line, StringComparison.Ordinal)) throw new Exception($"no '{line}' in the generated block");
     }
 
+    // The same cases as an_array_moves_whole in nominal_migration_test.rs.
+    private static void Arrays()
+    {
+        const string state = "let Array<int> kept = new Array<int>(); let InvertedArray<Row> rows = new InvertedArray<Row>(); let int total = 0;";
+        Writes(Accepted(state, "upgrade from (int count, InvertedArray<Row> rows) as |old, s| -> { s.total = old.count; }"), "built[1] = values[1];");
+        Writes(Accepted(state, "upgrade from (InvertedArray<Row> list, Array<int> kept) as |old, s| -> { s.rows = take! old.list; }"), "built[1] = values[0];", "built[0] = values[1];");
+        Writes(Accepted(state, "upgrade from (Array<int> a, int total) as |old, s| -> { s.kept = copy! old.a; drop! old.a; }"), "built[0] = values[0];");
+        Writes(Accepted(state, "upgrade from (InvertedArray<Row> rows, Array<int> gone) as |old, s| -> { drop! old.gone; s.kept = new Array<int>(); s.total = 7; }"),
+            "built[0] = new Array[] { Array.Empty<long>() };");
+        Writes(Accepted(state, "downgrade to (InvertedArray<Row> log, int total) as |cur, s| -> { s.log = new InvertedArray<Row>(); drop! cur.kept; drop! cur.rows; }"),
+            "built[0] = new Array[] { Array.Empty<long>(), Array.Empty<string>() };");
+        foreach (var (header, body, expected) in new[]
+        {
+            ("Array<int> a", "", "E_UPGRADE_FIELD_UNDISPOSED"),
+            ("Array<int> a", "s.kept = old.a;", "write take! old.a"),
+            ("Array<int> a", "s.kept = take! old.a; drop! old.a;", "after take!"),
+            ("Array<int> kept", "s.total = old.kept.size;", "E_UPGRADE_MIGRATE_IMPURE"),
+            ("Array<int> kept", "s.total = old.kept;", "only carry it whole"),
+            ("Array<int> a, Array<bool> b", "s.kept = take! old.b; drop! old.a;", "another type"),
+            ("Array<int> a", "s.kept = new Array<bool>(); drop! old.a;", "another type"),
+            ("Array<int> a", "s.kept = take! s.kept;", "E_UPGRADE_MIGRATE_IMPURE"),
+            ("Array<int> kept", "s.total = 1; s.kept = [1];", "E_UPGRADE_MIGRATE_IMPURE"),
+        })
+            Refused(state, $"upgrade from ({header}) as |old, s| -> {{ {body} }}", expected);
+        const string two = "let Array<int> x = new Array<int>(); let Array<int> y = new Array<int>();";
+        Refused(two, "upgrade from (Array<int> a) as |old, s| -> { s.x = take! old.a; s.y = take! old.a; }", "E_UPGRADE_STATE_DUPLICATED");
+        Accepted(two, "upgrade from (int count) as |old, s| -> { drop! old.count; }");
+        // A start hook that uses a new array can give it elements.
+        Refused("state { let Array<int> x = new Array<int>(); let int total = 0; } " +
+            "on_start(): void using state.write { self.handle_state(critical-write |s| -> { s.x.add(1); }); return; }",
+            "upgrade from (int count) as |old, s| -> { s.total = old.count; }", "E_UPGRADE_FIELD_UNSOURCED");
+    }
+
     internal static void Run()
     {
+        Arrays();
         // The header is in the order that the older program stored.
         Writes(Accepted(State, """
             upgrade from (int count, String title, bool open) as |old, s| -> {
@@ -182,7 +220,7 @@ internal static class GeneralActorMigrationBlockTests
             ("String total, String label, bool open", "", "E_UPGRADE_FIELD_UNDISPOSED"),
             ("int count, int count", "", "duplicate field"),
             ("bool open, int total, String label", "", "own fields"),
-            ("int total, String label, Array<int> open", "", "NET_NOMINAL_STATE"),
+            ("int total, String label, Array<int> open", "", "E_UPGRADE_FIELD_UNDISPOSED"),
         }) Refused(State, $"upgrade from ({header}) as |old, s| -> {{ {body} }}", expected);
         // Same name, other type: not carried.
         Accepted(State, "upgrade from (String total, String label, bool open) as |old, s| -> { drop! old.total; }");
