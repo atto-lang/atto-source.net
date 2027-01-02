@@ -131,6 +131,10 @@ public sealed record StructuredProgram(string Name, IReadOnlyList<StructuredStmt
 /// </summary>
 public static partial class OresStructuredParser
 {
+    /// <summary>A variable gets a new value only with `set a &lt;- b`.</summary>
+    internal static string AssignNeedsArrow(string name) =>
+        $"E_ASSIGN_NEEDS_ARROW: write `set {name} <- value` to give a variable a new value";
+
     private const int MaxChars = 1_048_576;
     private const int MaxTokens = 100_000;
     private const int MaxStatements = 16_384;
@@ -1878,7 +1882,8 @@ public static partial class OresStructuredParser
                     if (imports.Count > 64) throw Error("Import declaration budget exceeded");
                     continue;
                 }
-                if (allowNominalNamedNamespace && TryReadFileNamespace(offset) is { } view)
+                if (allowNominalNamedNamespace &&
+                    (TryReadFileNamespace(offset) ?? TryReadLibraryNamespace(offset)) is { } view)
                 {
                     if (imports.Count >= 64) throw Error("Import declaration budget exceeded");
                     imports.Add(view);
@@ -2084,6 +2089,52 @@ public static partial class OresStructuredParser
             index = source + 1;
             Expect(";");
             return new SourceImport("namespace", alias, path[1..^1], offset, selected);
+        }
+
+        // `import [namespace | ns] x [as y] from std.x`, `import * as y from std.x` and `import std.x`.
+        // The name stands for the library file, whatever that file calls its module.
+        private SourceImport? TryReadLibraryNamespace(int offset)
+        {
+            string Text(int at) => at < tokens.Count ? tokens[at].Text : "";
+            int at = index;
+            // `import std.x [as y];`
+            if (Text(at) is "core" or "alloc" or "std" or "actor" && Text(at + 1) == ".")
+            {
+                int end = at;
+                while (Text(end + 1) == ".") end += 2;
+                string path = string.Concat(tokens.Skip(at).Take(end - at + 1).Select(token => token.Text)), name = Text(end);
+                if (Text(end + 1) is not (";" or "as") || OresSourceModuleCompiler.LibraryUnit(path) is not { } direct ||
+                    direct is "core/math" or "core/hash" or "core/cell") return null;
+                index = end + 1;
+                string bound = Take("as") ? Name() : name;
+                UnsafeStdlibImportAdmission.RequireGuestSafe(path);
+                Expect(";");
+                return new SourceImport("module", bound, path, offset, SharedLibraryUnits.ModuleName(direct, name));
+            }
+            bool all = Text(at) == "*" && Text(at + 1) == "as";
+            if (all) at += 2;
+            else if (Text(at) is "namespace" or "ns" && Text(at + 1) is not ("from" or "as")) at++;
+            else if (Text(at) is "fnc" or "module" or "*") return null;
+            int source = !all && Text(at + 1) == "as" ? at + 4 : at + 2;
+            string first = Text(source);
+            if (Text(source - 1) != "from" || first.Length == 0) return null;
+            bool quoted = first[0] is '"' or '\'';
+            if (quoted ? first.Length < 3 || first[^1] != first[0] || first.Contains('\\')
+                    : first is not ("core" or "alloc" or "std" or "actor") || Text(source + 1) != ".") return null;
+            int last = source;
+            while (!quoted && Text(last + 1) == ".") last += 2;
+            string library = quoted ? first[1..^1] : string.Concat(tokens.Skip(source).Take(last - source + 1).Select(token => token.Text));
+            if (OresSourceModuleCompiler.LibraryUnit(library) is not { } unit ||
+                unit is "core/math" or "core/hash" or "core/cell") return null; // these have a reader of their own
+            index = at;
+            string selected = Name(), alias = !all && Take("as") ? Name() : selected;
+            string leaf = library.EndsWith(".atto", StringComparison.Ordinal) ? "" : library[(library.LastIndexOfAny(['.', '/']) + 1)..];
+            if (!all && !library.Contains('/') && selected != leaf)
+                throw Error($"library '{library}' has no namespace '{selected}'");
+            UnsafeStdlibImportAdmission.RequireGuestSafe(library);
+            index = last + 1;
+            Expect(";");
+            return new SourceImport("module", alias, library, offset, SharedLibraryUnits.ModuleName(unit, selected));
         }
 
         // A bounded declaration batch is normalized before any source module
@@ -4075,7 +4126,6 @@ public static partial class OresStructuredParser
         private StructuredSet ReadLocalUpdate(int depth, int at, bool forHeader)
         {
             // Contextual explicit update, using existing typed local authority.
-            // A local actually named set followed by '=' remains compatible.
             bool Pair(string a, string b)
             {
                 if (index + 1 >= tokens.Count || Current.Text != a ||
@@ -4130,7 +4180,11 @@ public static partial class OresStructuredParser
             bool transfer = !increment && compound is null && TakeBindingArrow();
             if (transfer && (!explicitSet || bang))
                 throw Error("E_OWNERSHIP: transfer arrow requires plain set statement");
-            if (compound is null && !transfer) Expect("=");
+            if (compound is null && !transfer)
+            {
+                if (!bang && Current.Text == "=") throw Error(AssignNeedsArrow(variable));
+                Expect("=");
+            }
             if (compound is not null && binding.Type != IrValueType.I64)
                 throw Error(compound == StructuredOperator.BitXor
                     ? "Compound XOR requires a mutable int local"

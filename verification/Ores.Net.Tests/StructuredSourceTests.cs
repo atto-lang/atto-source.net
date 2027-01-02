@@ -547,7 +547,7 @@ pub async routine main(): void {
             Require(runtime.Body[0] is StructuredLet {
                 Kind: StructuredBindingKind.Const, Initializer: StructuredCall { Name: "inc" }
             }, "typed const preserves runtime call: " + spelling);
-            Reject("fnc inc(int p):int{return p+1;}fnc main():int{" + spelling + "x=0;return x;}",
+            Reject("fnc inc(int p):int{return p+1;}fnc main():int{" + spelling + "set x <- 0;return x;}",
                 "runtime const remains immutable");
         }
         foreach (string spelling in new[] { "const mut int x=42;", "const mut x:int=42;",
@@ -559,7 +559,7 @@ pub async routine main(): void {
                 Name: "x", Kind: StructuredBindingKind.Val, ValueType: IrValueType.I64,
                 Initializer: StructuredInt { Value: 42 }
             }, "const mut and val must share fixed binding: " + spelling);
-            Reject("fnc main():int{" + spelling + "x=7;return x;}", "fixed alias cannot rebind");
+            Reject("fnc main():int{" + spelling + "set x <- 7;return x;}", "fixed alias cannot rebind");
         }
         var shorthandConstant = OresStructuredParser.Parse(
             "fnc main():int{int answer=6*7;return answer;}");
@@ -876,7 +876,7 @@ pub async routine main(): void {
             "const x=true; if x {return 42;}else{return 0;}",
             "const bool x=true as bool;if x{return 42;}else{return 0;}",
             "const x=(7 eq 7) as bool;if x{return 42;}else{return 0;}",
-            "let x=7 as int;x=42;return x;",
+            "let x=7 as int;set x <- 42;return x;",
             "val x=42;const y=x as int;return y;",
             "val bool x=true;const y=x as bool;if y{return 42;}else{return 0;}",
             "val x=42;const int y=x as int;return y;",
@@ -902,7 +902,7 @@ pub async routine main(): void {
         foreach (var invalid in new[] {
             "int x=true;return 42;",
             "bool x=7;return 42;",
-            "int x=7;x=8;return x;",
+            "int x=7;set x <- 8;return x;",
             "const x=7 as bool;return 42;",
             "return 7 as bool;",
             "return true as int;",
@@ -915,10 +915,10 @@ pub async routine main(): void {
             "const x=true;const int y=x;return 42;",
             "const x=7;const bool y=x;return 42;",
             "const x=7 as bool as int;return 42;",
-            "const x=7 as int;x=8;return 42;",
+            "const x=7 as int;set x <- 8;return 42;",
             "const bool x=7 as int;return 42;",
             "const x=true;return x+1;",
-            "let x=true;x=7;return 42;",
+            "let x=true;set x <- 7;return 42;",
             "const x=missing;return 42;",
             "const x=x;return 42;"
         }) Reject("fnc main():int{" + invalid + "}", "scalar cast/inference fail-closed " + invalid);

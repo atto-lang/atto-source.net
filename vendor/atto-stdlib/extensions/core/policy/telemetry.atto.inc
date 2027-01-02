@@ -56,13 +56,13 @@
        points.get(52) != 45 then return false; fi
     let mut bool trace_nonzero = false;
     let mut bool parent_nonzero = false;
-    for (let int i = 3; i <= 54; i = i + 1) {
+    for (let int i = 3; i <= 54; set i <- i + 1) {
       if i != 35 && i != 52; do
         let int scalar = points.get(i);
         if !is_hex_lower(scalar) then return false; fi
         if scalar != 48; do
-          if i >= 3 && i <= 34 then trace_nonzero = true; fi
-          if i >= 36 && i <= 51 then parent_nonzero = true; fi
+          if i >= 3 && i <= 34 then set trace_nonzero <- true; fi
+          if i >= 36 && i <= 51 then set parent_nonzero <- true; fi
         fi
       fi
     }

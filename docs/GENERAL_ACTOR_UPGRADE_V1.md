@@ -106,8 +106,7 @@ these is used:
 
 ```atto
 define actor Store as
-  let String label = "";
-  let int total = 0;
+  state { let String label = ""; let int total = 0; }
 
   upgrade from (String title, int count) as |old, s| -> {
     s.label = old.title;
@@ -372,11 +371,16 @@ HTTP actor have `HttpVersions`.
 - **State:** the rules are those of other actors, but there are no blocks. So a new
   field needs a literal that `on_start` does not replace, and a version with a new
   field has no way back: it takes all requests or none, and cannot be a canary.
+- **After a failure** the state from before the upgrade is not available. Going back,
+  also after a failed canary, converts the worker's present state. A worker that
+  crashed is replaced by one with the state of a new actor.
 - **After a restart** the workers start on the promoted version if there is a store.
 - `--key-argument` is refused, because a request has no start arguments, and
   `--drain-policy`, because a deploy never cancels a request.
 
 `check-actor-upgrade` compares the HTTP actors too.
+
+`ci/test-proxy-hot-upgrade.sh` replaces the worker of a reverse proxy while 64 clients load it.
 
 ### Time and access
 

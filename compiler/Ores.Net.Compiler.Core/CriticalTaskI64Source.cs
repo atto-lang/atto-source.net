@@ -137,11 +137,12 @@ public static class CriticalTaskI64Source
                             throw Error("E_GUARD_REENTRANT: nested acquisition inside a live guard");
                         if (Current() is "await" or "yield" or "select" or "rt" or "spawn" or "readch" or "writech" or "nb")
                             throw Error("E_GUARD_SUSPEND: guarded bodies cannot park");
-                        bool arrowed = tokens[at + 1] != "=" && Take("set");
+                        bool arrowed = tokens[at + 1] is not ("=" or "<") && Take("set");
                         if (!writable.Contains(Current()))
                             throw Error("E_GUARD_ESCAPE: expected assignment to a mutable scalar frame local");
                         int slot = locals[Binding()];
-                        if (arrowed) { Expect("<"); Expect("-"); } else Expect("=");
+                        if (!arrowed || Current() == "=") throw Error(OresStructuredParser.AssignNeedsArrow(tokens[at - 1]));
+                        Expect("<"); Expect("-");
                         if (stores.Count == 16) throw Error("critical body operation budget exceeded");
                         stores.Add(new(slot, Scalar(inGuard: true)));
                     }

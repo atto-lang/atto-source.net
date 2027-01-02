@@ -25,7 +25,7 @@ internal static class ActorScalarSourceTests
     }
 
     private static string Actor(string receive, string start = "", string fields = "let int a = 0; let int b = 0;") =>
-        $"define actor C as {fields} on_start(): void {{ {start} return; }} " +
+        $"define actor C as state {{ {fields} }} on_start(): void {{ {start} return; }} " +
         $"receive(ActorMail<int> mail): void {{ {receive} return; }} end";
 
     public static void Run()

@@ -14,9 +14,11 @@ public sealed class HostContinuationScheduler : TaskScheduler, IDisposable
     private readonly Func<Action, bool> _submit;
     private readonly Action _release;
     internal SharedReactorPool.IReactor? Reactor { get; }
-    private int _pending, _running;
+    private int _pending;
+    private volatile bool _disposed;
+    private int _overflowing; // how many wait
+    private int _accepted; // how many wait or run, each until its chain of awaits ended
     private TaskCompletionSource? _idle;
-    private bool _disposed;
 
     internal HostContinuationScheduler(int reservation, Func<Action, bool> submit, Action release,
         SharedReactorPool.IReactor? reactor)
@@ -35,37 +37,50 @@ public sealed class HostContinuationScheduler : TaskScheduler, IDisposable
     // only while every reserved place is in use.
     private readonly Queue<Task> _overflow = new();
 
+    // What the running continuation queues itself. Its carrier runs that next,
+    // so that one chain of awaits needs no lock, no wake and no second carrier.
+    private const int LocalBudget = 32;
+    [ThreadStatic] private static HostContinuationScheduler? t_running;
+    [ThreadStatic] private static Queue<Task>? t_local;
+
     protected override void QueueTask(Task task)
     {
-        lock (_gate)
+        if (ReferenceEquals(t_running, this)) (t_local ??= new()).Enqueue(task);
+        else Submit(task);
+    }
+
+    private void Submit(Task task)
+    {
+        if (!_disposed)
         {
-            if (_disposed) throw new ObjectDisposedException(nameof(HostContinuationScheduler));
-            if (_pending >= _reservation)
+            Interlocked.Increment(ref _accepted);
+            if (Interlocked.Increment(ref _pending) <= _reservation)
+            {
+                if (_submit(() => Execute(task))) return;
+                Interlocked.Decrement(ref _pending);
+                End();
+                throw new InvalidOperationException("Host continuation scheduler closed");
+            }
+            lock (_gate)
             {
                 _overflow.Enqueue(task);
-                return;
+                Volatile.Write(ref _overflowing, _overflow.Count);
             }
-            ++_pending;
-            if (_submit(() => Execute(task))) return;
-            --_pending;
-            throw new InvalidOperationException("Host continuation scheduler closed");
+            // A place may have become free before the line above.
+            Interlocked.Decrement(ref _pending);
+            FillPlaces();
+            return;
         }
+        throw new ObjectDisposedException(nameof(HostContinuationScheduler));
     }
 
     private void Execute(Task task)
     {
-        Task? orphan = null;
-        lock (_gate)
-        {
-            Interlocked.Increment(ref _running);
-            // Hand this reserved place to the oldest waiting continuation.
-            if (!_overflow.TryDequeue(out Task? next)) --_pending;
-            else if (!_submit(() => Execute(next))) orphan = next;
-        }
-        TryExecuteTask(task);
-        // The carrier pool closed: finish accepted work on this carrier.
-        if (orphan is not null) Execute(orphan);
-        if (Interlocked.Decrement(ref _running) == 0 && Volatile.Read(ref _idle) is not null) SignalIdle();
+        // The place is free before the work runs, which may dispose this.
+        Interlocked.Decrement(ref _pending);
+        FillPlaces();
+        RunChain(task);
+        End();
     }
 
     /// <summary>Completes when no continuation waits or runs here. The last one
@@ -80,14 +95,66 @@ public sealed class HostContinuationScheduler : TaskScheduler, IDisposable
         return idle;
     }
 
+    private void End()
+    {
+        if (Interlocked.Decrement(ref _accepted) == 0 && Volatile.Read(ref _idle) is not null) SignalIdle();
+    }
+
     private void SignalIdle()
     {
         lock (_gate)
         {
-            if (_pending != 0 || Volatile.Read(ref _running) != 0) return;
+            if (Volatile.Read(ref _accepted) != 0) return;
             _idle?.TrySetResult();
             _idle = null;
         }
+    }
+
+    // Hands free places to the oldest waiting continuations.
+    private void FillPlaces()
+    {
+        while (Volatile.Read(ref _overflowing) != 0)
+        {
+            Task next;
+            lock (_gate)
+            {
+                if (_overflow.Count == 0) return;
+                if (Interlocked.Increment(ref _pending) > _reservation)
+                {
+                    Interlocked.Decrement(ref _pending);
+                    return;
+                }
+                next = _overflow.Dequeue();
+                Volatile.Write(ref _overflowing, _overflow.Count);
+            }
+            if (_submit(() => Execute(next))) continue;
+            // The carrier pool closed: finish accepted work on this carrier.
+            Execute(next);
+        }
+    }
+
+    private void RunChain(Task task)
+    {
+        HostContinuationScheduler? outer = t_running;
+        t_running = this;
+        try
+        {
+            TryExecuteTask(task);
+            for (int ran = 1; t_local is { Count: not 0 } local; ++ran)
+            {
+                Task next = local.Dequeue();
+                if (ran < LocalBudget || !TrySubmit(next)) TryExecuteTask(next);
+            }
+        }
+        finally { t_running = outer; }
+    }
+
+    // A long chain goes back to the pool, so that it cannot keep sockets and
+    // actors from their turn. Work accepted here still runs after a disposal.
+    private bool TrySubmit(Task task)
+    {
+        try { Submit(task); return true; }
+        catch (InvalidOperationException) { return false; }
     }
 
     protected override bool TryExecuteTaskInline(Task task, bool taskWasPreviouslyQueued) => false;
@@ -99,9 +166,13 @@ public sealed class HostContinuationScheduler : TaskScheduler, IDisposable
         lock (_gate)
         {
             if (_disposed) return;
-            if (_pending != 0)
-                throw new InvalidOperationException("Drain host continuations before disposal");
             _disposed = true;
+            Interlocked.MemoryBarrier();
+            if (Volatile.Read(ref _pending) != 0 || _overflow.Count != 0)
+            {
+                _disposed = false;
+                throw new InvalidOperationException("Drain host continuations before disposal");
+            }
             _release();
         }
     }
