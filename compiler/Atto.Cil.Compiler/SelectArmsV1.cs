@@ -603,7 +603,7 @@ internal sealed class SelectArmsV1
     }
     private Code Share(Code c) => !c.Text.Contains(' ') || c.Text[0] == 'h' ? c : Helper($"  return {c.Text};\n", c.Vars);
     private Code Branch(Code l, string op, Code r, Code yes, Code no) =>
-        Helper($"  if {l.Text} {op} {r.Text} then return {yes.Text}; fi\n  return {no.Text};\n", Join(l.Vars, r.Vars, yes.Vars, no.Vars));
+        Helper($"  if {l.Text} {op} {r.Text} do return {yes.Text}; fi\n  return {no.Text};\n", Join(l.Vars, r.Vars, yes.Vars, no.Vars));
     private Code Choose(Expr e, int?[] taken, Code yes, Code no)
     {
         switch (e.Op)
