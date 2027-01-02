@@ -112,6 +112,11 @@ internal static class OwnedNominalChannelImmediateTests
             """;
         string aliases = mail.Replace("reader.request(", "reader.ask(").Replace("mail.respond_with(", "mail.reply(");
         OresStructuredParser.EmitOwnedNominalCSharp(aliases);
+        string timed = aliases.Replace("ask(new Ping(42))", "ask(new Ping(42), timeout_ms: 5000)");
+        if (!OresStructuredParser.EmitOwnedNominalCSharp(timed).Contains("5000", StringComparison.Ordinal))
+            throw new Exception("Dropped ask deadline");
+        Reject(timed.Replace("timeout_ms: 5000", "timeout_ms: true"), "NET_NOMINAL_TYPE");
+        Reject(timed.Replace("timeout_ms: 5000", "5000"), "timeout_ms");
         Reject(aliases.Replace("reply(request.n)", "reply(false)"), "NET_NOMINAL_TYPE");
         Reject(aliases.Replace("new Ping(42)", "42"), "NET_NOMINAL_ACTOR");
         string dispatch = OresStructuredParser.EmitOwnedNominalCSharp(mail);
