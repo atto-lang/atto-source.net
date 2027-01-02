@@ -24,6 +24,10 @@ namespace Ores.Net.Runtime.Deploy;
 /// runs. That must be able to continue what a promoted version saved, so build the
 /// promoted version into the next program, or pass it as <c>newer</c>. Actors that
 /// it cannot continue stop, and what they saved stays.</para>
+///
+/// <para><b>A crash</b> while a version is being tried leaves keys that it saved.
+/// With a store the next process loads that version too, only to go on from it:
+/// it gets no traffic, and its keys are converted back as after an abort.</para>
 /// </summary>
 /// <param name="nodes">The table's nodes, all with one version.</param>
 /// <param name="load">Usually <see cref="ActorImageV1.LoadAsync"/>.</param>
@@ -134,6 +138,30 @@ public sealed class AttoDurableDeployTargetV1(AttoDurableKeyedActorsV1 table, IR
         finally { foreach (var node in added) close(node); }
         _promoted = version;
         Leave(_own.Nodes);
+        return true;
+    }
+
+    /// <summary>What the actors save is in the table's store.</summary>
+    public bool StateOutlivesProcess => true;
+
+    /// <summary>
+    /// As after an abort: the stable version goes on with what this one saved,
+    /// through its <c>downgrade to</c> block if need be, and a few keys per tick
+    /// are converted. Then the nodes leave.
+    /// </summary>
+    public bool TryTakeBack(object image)
+    {
+        var version = (Version)image;
+        AttoShardNodeV1[] added = [];
+        try {
+            added = open(version.Code!).ToArray();
+            table.TakeBack(added);
+            (version.Nodes, added) = (added, []);
+        }
+        catch (ArgumentException) { return false; }
+        finally { foreach (var node in added) close(node); }
+        Leave(version.Nodes);
+        foreach (var node in Stable.Nodes) table.RetryStopped(node.Name); // if the table is in use already
         return true;
     }
 
