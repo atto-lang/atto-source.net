@@ -25,6 +25,26 @@ function query(file, sql) {
   try { return db.prepare(sql).all(); } finally { db.close(); }
 }
 
+test('several programs can open a new file at the same moment', async () => {
+  const programs = Array.from({length: 8}, () => {
+    const child = spawn(host, ['open'], {stdio: ['pipe', 'pipe', 'inherit']});
+    running.add(child);
+    return {child, lines: createInterface({input: child.stdout})[Symbol.asyncIterator]()};
+  });
+  const answers = () => Promise.all(programs.map(async ({lines}) => (await lines.next()).value));
+  assert.deepEqual(await answers(), Array(8).fill('ready'));
+  for (let i = 0; i < 50; i++) {
+    for (const {child} of programs) child.stdin.write(`${join(dir, `new-${i}.db`)}\n`);
+    assert.deepEqual(await answers(), Array(8).fill('ok'), `file ${i}`);
+  }
+  await Promise.all(programs.map(async ({child}) => {
+    const ended = once(child, 'exit');
+    child.stdin.end();
+    assert.deepEqual(await ended, [0, null]);
+    running.delete(child);
+  }));
+});
+
 test('the file has the rows of the Rust journal', async () => {
   const file = join(dir, 'rows.db');
   await promisify(execFile)(host, ['steps', file, vectors]);

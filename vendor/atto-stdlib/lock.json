@@ -1,8 +1,8 @@
 {
   "version": 1,
   "upstream": {
-    "commit": "9b7a518800fd20d48d3270130bf2cfca56fb97a2",
-    "tree": "3a296fcd60ed81052b0ad94911580f468e9dcba3"
+    "commit": "29f37d8492d51cab56ed15770f95ee5562f26e64",
+    "tree": "d963ec8dccb215bfad9629a6d20a419a9bf2de46"
   },
   "units": [
     {
@@ -946,6 +946,12 @@
       "output": "stdlib/std/assert.atto",
       "source_sha256": "8aa1511440f62617e1a61f21fe9b564087637016cf8b2b825c7fc5b4adfd070e",
       "output_sha256": "8aa1511440f62617e1a61f21fe9b564087637016cf8b2b825c7fc5b4adfd070e"
+    },
+    {
+      "source": "stdlib/std/async_io.atto",
+      "output": "stdlib/std/async_io.atto",
+      "source_sha256": "a2733e66bc386ac483b68c168e6e9edf40db8e951e8c004b0c04ce3f50c73ad5",
+      "output_sha256": "a2733e66bc386ac483b68c168e6e9edf40db8e951e8c004b0c04ce3f50c73ad5"
     },
     {
       "source": "stdlib/std/buffer.atto",
