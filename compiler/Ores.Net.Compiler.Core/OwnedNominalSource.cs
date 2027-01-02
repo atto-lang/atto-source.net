@@ -1748,7 +1748,7 @@ public static partial class OresStructuredParser
                 internal static class GuestShift
                 {
                     internal static int Count(long value) => value is >= 0 and <= 63
-                        ? (int)value : throw new ArgumentOutOfRangeException(nameof(value));
+                        ? (int)value : throw Ores.Net.Runtime.GuestResults.Throw(Ores.Net.Runtime.GuestResults.CreateError("shift count out of range"));
                 }
 
                 """);
