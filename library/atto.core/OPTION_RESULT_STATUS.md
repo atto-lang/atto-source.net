@@ -1,5 +1,33 @@
 # atto-lang/atto-source.net — native Atto core Option/Result source candidate
 
+## Shared generic compatibility adapters (January 2027)
+
+The historical relative-import files now forward the generic Option and
+Result operations to the compiler's pinned `atto.alloc/option_with` and
+`atto.alloc/result_with` units. These source paths retain the older
+function names, including `to_result`, `to_option`, and the borrowed
+tag queries. They use the current callable syntax, explicit ownership
+transfer for consuming helpers, and borrow-only tag inspection.
+
+The compiler-owned `atto.core/option` and `atto.core/result` selectors
+continue to resolve their separately pinned core files. The relative
+compatibility modules may use alloc-tier generic callback helpers.
+The common source lock is
+`126e079ff634f2f312c1483abc54b64e29d5da60`
+(tree `8a6d8c7a1ec1ef27f8a647668a2a1e937ef8ff9f`).
+
+The nominal compiler can emit a resolved graph containing both canonical
+alloc units and the relative adapters. The executable fixture
+`tests/core_option_result/shared_compatibility_42.atto` exercises all
+17 historical functions, both active tags, affine payload transfer,
+noninvocation of inactive callbacks, and a callback that must run once.
+The accompanying moved-value negative fixture checks the ownership
+boundary. These tests cover the compatibility surface; broader
+allocation/drop and target-specific runtime obligations are tracked by
+the existing generic ownership checks.
+
+## Historical status
+
 These `.atto` modules are intentionally owned by this compiler and may
 diverge in implementation from Java, Rust and other backends. Public semantics,
 not shared source blobs, are the intended parity boundary.

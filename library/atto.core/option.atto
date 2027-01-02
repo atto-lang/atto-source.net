@@ -1,61 +1,36 @@
-// .NET CIL/NativeAOT: no host Nullable/Either substitution. NativeAOT and deterministic drops require independent target proofs.
-// Freestanding AttoLang Option adapters. Backend-owned source candidate.
-// Option<T>/Some/None remain compiler-provided nominal sum values.
-// No heap, OS, actor, host Optional, runtime reflection or implicit clone.
+// Relative-import compatibility surface for the historical generic Option helpers.
+import module option_with as canonical from "atto.alloc/option_with";
+
 define module option as
-  // Loan-only tag queries: no access or move of an affine payload.
-  // This is a compiler admission target, not proof that borrow generics lower.
-  pub fnc is_some_borrowed<T>(borrow Option<T> value): bool {
+  pub fnc is_some_borrowed<T>(borrow! Option<T> value): bool {
     return value.is_some();
   }
 
-  pub fnc is_none_borrowed<T>(borrow Option<T> value): bool {
+  pub fnc is_none_borrowed<T>(borrow! Option<T> value): bool {
     return value.is_none();
   }
 
-  pub fnc flatten<T>(Option<Option<T>> value): Option<T> {
-    return match value over
-      on Some(inner) -> inner,
-      on None -> None,
-    end;
+  pub fnc flatten<T>(rebind Option<Option<T>> value): Option<T> {
+    return canonical.flatten(take! value);
   }
 
-  pub fnc map<T, U>(Option<T> value, Fnc<U(T)> transform): Option<U> {
-    return match value over
-      on Some(item) -> Some(transform(item)),
-      on None -> None,
-    end;
+  pub fnc map<T, U>(rebind Option<T> value, (fnc(T) => U) transform): Option<U> {
+    return canonical.map(take! value, transform);
   }
 
-  pub fnc and_then<T, U>(Option<T> value, Fnc<Option<U>(T)> bind): Option<U> {
-    return match value over
-      on Some(item) -> bind(item),
-      on None -> None,
-    end;
+  pub fnc and_then<T, U>(rebind Option<T> value, (fnc(T) => Option<U>) bind): Option<U> {
+    return canonical.and_then(take! value, bind);
   }
 
-  pub fnc or_else<T>(Option<T> value, Fnc<Option<T>()> recover): Option<T> {
-    return match value over
-      on Some(item) -> Some(item),
-      on None -> recover(),
-    end;
+  pub fnc or_else<T>(rebind Option<T> value, (fnc() => Option<T>) fallback): Option<T> {
+    return canonical.or_else(take! value, fallback);
   }
 
-  // Eager error is a value evaluated at the call site.
-  pub fnc to_result<T, E>(Option<T> value, E error): Result<T, E> {
-    return match value over
-      on Some(item) -> Ok(item),
-      on None -> Err(error),
-    end;
+  pub fnc to_result<T, E>(rebind Option<T> value, rebind E error): Result<T, E> {
+    return canonical.ok_or(take! value, take! error);
   }
 
-  pub fnc transpose<T, E>(Option<Result<T, E>> value): Result<Option<T>, E> {
-    return match value over
-      on Some(inner) -> match inner over
-        on Ok(item) -> Ok(Some(item)),
-        on Err(error) -> Err(error),
-      end,
-      on None -> Ok(None),
-    end;
+  pub fnc transpose<T, E>(rebind Option<Result<T, E>> value): Result<Option<T>, E> {
+    return canonical.transpose(take! value);
   }
 end

@@ -1,0 +1,11 @@
+// The compatibility adapter consumes an owned payload; a later read must fail.
+import module option from "../../library/atto.core/option.atto";
+define class Payload as
+  pub val int n = 42;
+end
+pub fnc main(): int {
+  val Option<Payload> value = Some(new Payload());
+  val int mapped = option.map<Payload, int>(take! value, |Payload p| -> p.n).unwrap();
+  if value.is_some() do return mapped; fi
+  return 0;
+}

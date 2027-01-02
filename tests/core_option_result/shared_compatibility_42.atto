@@ -1,0 +1,88 @@
+// Nominal compatibility guest: all 38 checks must pass before returning 42.
+import module option from "../../library/atto.core/option.atto";
+import module result from "../../library/atto.core/result.atto";
+
+define class Payload as
+  pub val int n;
+  pub constructor(int n) { self.n = n; }
+end
+
+pub fnc main(): int {
+  val Option<int> o = Some(40);
+  val Result<int,int> r = Ok(2);
+  if !option.is_some_borrowed<int>(borrow! o) || option.is_none_borrowed<int>(borrow! o) do return 1; fi
+  if !result.is_ok_borrowed<int,int>(borrow! r) || result.is_err_borrowed<int,int>(borrow! r) do return 2; fi
+  if option.map<int,int>(take! o, |int i| -> i + 1).unwrap() != 41 do return 3; fi
+  if result.map<int,int,int>(take! r, |int i| -> i - 1).unwrap() != 1 do return 4; fi
+  val Option<Option<int>> nested = Some(Some(42));
+  if option.flatten<int>(take! nested).unwrap() != 42 do return 5; fi
+  val Result<Result<int,int>,int> nested_result = Ok(Ok(42));
+  if result.flatten<int,int>(take! nested_result).unwrap() != 42 do return 6; fi
+  val Option<int> first = Some(21);
+  if option.and_then<int,int>(take! first, |int i| : Option<int> -> Some(i + i)).unwrap() != 42 do return 7; fi
+  val Result<int,int> second = Ok(21);
+  if result.and_then<int,int,int>(take! second, |int i| : Result<int,int> -> Ok(i + i)).unwrap() != 42 do return 8; fi
+  val Option<int> absent = None;
+  if option.or_else<int>(take! absent, || : Option<int> -> Some(42)).unwrap() != 42 do return 9; fi
+  val Result<int,int> failure = Err(21);
+  if result.or_else<int,int,int>(take! failure, |int i| : Result<int,int> -> Ok(i + i)).unwrap() != 42 do return 10; fi
+  val Result<int,int> wrong = Err(21);
+  if result.map_err<int,int,int>(take! wrong, |int i| -> i + i).unwrap_err() != 42 do return 11; fi
+  val Option<int> missing = None;
+  if option.to_result<int,int>(take! missing, 42).unwrap_err() != 42 do return 12; fi
+  val Result<int,int> good = Ok(42);
+  if result.to_option<int,int>(take! good).unwrap() != 42 do return 13; fi
+  val Option<Result<int,int>> opt_res = Some(Ok(42));
+  if option.transpose<int,int>(take! opt_res).unwrap().unwrap() != 42 do return 14; fi
+  val Result<Option<int>,int> res_opt = Ok(Some(42));
+  if result.transpose<int,int>(take! res_opt).unwrap().unwrap() != 42 do return 15; fi
+  val Option<Payload> owner = Some(new Payload(42));
+  if !option.is_some_borrowed<Payload>(borrow! owner) do return 16; fi
+  if option.map<Payload,int>(take! owner, |Payload p| -> p.n).unwrap() != 42 do return 17; fi
+  val Option<int> none = None;
+  if option.map<int,int>(take! none, |int n| : int -> { throw! new Error("None invoked map"); }).is_some() do return 18; fi
+  let int hits = 0;
+  val Option<int> some = Some(42);
+  if option.map<int,int>(take! some, |int n| : int -> {
+    set hits <- hits + 1;
+    if hits != 1 do throw! new Error("Some invoked map twice"); fi
+    return n;
+  }).unwrap() != 42 do return 19; fi
+  val Result<int,int> err = Err(42);
+  if result.map<int,int,int>(take! err, |int n| : int -> { throw! new Error("Err invoked map"); }).unwrap_err() != 42 do return 20; fi
+  val Result<int,int> ok = Ok(42);
+  if result.map_err<int,int,int>(take! ok, |int n| : int -> { throw! new Error("Ok invoked map_err"); }).unwrap() != 42 do return 21; fi
+  val Option<int> kept = Some(42);
+  if option.or_else<int>(take! kept, || : Option<int> -> { throw! new Error("Some invoked or_else"); }).unwrap() != 42 do return 22; fi
+  val Result<int,int> kept_result = Ok(42);
+  if result.or_else<int,int,int>(take! kept_result, |int n| : Result<int,int> -> { throw! new Error("Ok invoked or_else"); }).unwrap() != 42 do return 23; fi
+  val Result<Option<int>,int> error_nested = Err(42);
+  if result.transpose<int,int>(take! error_nested).unwrap().unwrap_err() != 42 do return 24; fi
+  val Option<Result<int,int>> none_nested = None;
+  if option.transpose<int,int>(take! none_nested).unwrap().is_some() do return 25; fi
+  val Result<int,int> owned_error = Err(42);
+  if !result.is_err_borrowed<int,int>(borrow! owned_error) || result.is_ok_borrowed<int,int>(borrow! owned_error) do return 26; fi
+  if owned_error.unwrap_err() != 42 do return 27; fi
+  val Option<int> no_owner = None;
+  if !option.is_none_borrowed<int>(borrow! no_owner) || option.is_some_borrowed<int>(borrow! no_owner) do return 28; fi
+  if no_owner.unwrap_or(42) != 42 do return 29; fi
+  val Option<Option<int>> no_inner = Some(None);
+  if option.flatten<int>(take! no_inner).is_some() do return 30; fi
+  val Result<Result<int,int>,int> inner_error = Ok(Err(42));
+  if result.flatten<int,int>(take! inner_error).unwrap_err() != 42 do return 31; fi
+  val Option<int> absent_bind = None;
+  if option.and_then<int,int>(take! absent_bind, |int n| : Option<int> -> { throw! new Error("None invoked bind"); }).is_some() do return 32; fi
+  val Result<int,int> error_bind = Err(42);
+  if result.and_then<int,int,int>(take! error_bind, |int n| : Result<int,int> -> { throw! new Error("Err invoked bind"); }).unwrap_err() != 42 do return 33; fi
+  val Option<int> some_result = Some(42);
+  if option.to_result<int,int>(take! some_result, 1).unwrap() != 42 do return 34; fi
+  val Result<int,int> err_option = Err(42);
+  if result.to_option<int,int>(take! err_option).is_some() do return 35; fi
+  val Option<Result<int,int>> some_err = Some(Err(42));
+  if option.transpose<int,int>(take! some_err).unwrap_err() != 42 do return 36; fi
+  val Result<Option<int>,int> ok_none = Ok(None);
+  if result.transpose<int,int>(take! ok_none).is_some() do return 37; fi
+  val Result<Payload,int> owned_result = Ok(new Payload(42));
+  if !result.is_ok_borrowed<Payload,int>(borrow! owned_result) || result.map<Payload,int,int>(take! owned_result, |Payload p| -> p.n).unwrap() != 42 do return 38; fi
+  return 42;
+}

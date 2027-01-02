@@ -468,13 +468,41 @@ pub fnc main(): int {
         assert result.returncode != 0 and "E_PACKAGE_UNDECLARED" in result.stderr, result.stderr
         assert not generated.exists()
 
+        # The legacy generic source surface delegates to the pinned alloc helpers.
+        project.write_text(standalone.replace("</Project>", f"""  <ItemGroup>
+    <ProjectReference Include="{runtime}" />
+  </ItemGroup>
+</Project>"""))
+        compatibility_root = repo / "tests/core_option_result"
+
+        def compile_compatibility_fixture(name):
+            return subprocess.run(
+                [args.dotnet, "run", "--project", str(compiler), "-c", "Release",
+                 "--no-build", "--", "emit-owned-nominal-modules-csharp",
+                 str(compatibility_root / name), "--root", str(repo), "--out", str(generated)],
+                capture_output=True, text=True, timeout=45)
+
+        result = compile_compatibility_fixture("shared_compatibility_42.atto")
+        assert result.returncode == 0, result.stderr
+        receipt = json.loads(result.stdout)
+        for name in ("option_with", "result_with"):
+            canonical = repo / "stdlib/alloc" / (name + ".atto")
+            assert any(record["path"] == "@atto.alloc/" + canonical.name and
+                       record["sha256"] == hashlib.sha256(canonical.read_bytes()).hexdigest()
+                       for record in receipt["sources"]), receipt
+        publish_guest("shared-option-result-compatibility")
+        result = compile_compatibility_fixture("shared_compatibility_moved_reject.atto")
+        assert result.returncode != 0 and "NET_NOMINAL_MOVED" in result.stderr, result.stderr
+        assert not generated.exists()
+        project.write_text(standalone)
+
         for name, (source, diagnostic) in NEGATIVE.items():
             result = compile_source(name, source)
             assert result.returncode != 0 and f"NET_NOMINAL_{diagnostic}" in result.stderr, (name, result.stderr)
             if name == "bare-mut-callsite":
                 assert "E_CALLSITE_MUT_REQUIRES_BORROW" in result.stderr, result.stderr
             assert not generated.exists(), name
-    print(f"ATTO_NET_OWNED_NOMINAL_NATIVE_AOT_PASS positives={len(POSITIVE) + 1} negatives={len(NEGATIVE) + 2}")
+    print(f"ATTO_NET_OWNED_NOMINAL_NATIVE_AOT_PASS positives={len(POSITIVE) + 2} negatives={len(NEGATIVE) + 3}")
 
 
 if __name__ == "__main__":
