@@ -425,8 +425,14 @@ public static partial class OresStructuredParser
         private int emittedStatements;
         private Token Current => tokens[index];
 
-        private FormatException Error(string code, string message) =>
-            new($"NET_NOMINAL_{code}: {currentScope.Unit.Identity}: {message} at offset {Current.Offset}");
+        // Preserve the native category for .NET tooling. Include a portable
+        // category for callers that compare the same rejection across backends.
+        private FormatException Error(string code, string message, string? category = null)
+        {
+            category ??= code is "BORROW" or "MOVED" or "OWNERSHIP" or "MUTABILITY" ? "E_" + code : null;
+            string prefix = category is null ? "" : category + ": ";
+            return new($"NET_NOMINAL_{code}: {currentScope.Unit.Identity}: {prefix}{message} at offset {Current.Offset}");
+        }
 
         private static string TypeIdentifier(string name) => "Class_" + name;
         private static string FunctionIdentifier(string name) => "Call_" + name;
@@ -1475,7 +1481,7 @@ public static partial class OresStructuredParser
                         !candidates.Any(candidate => candidate.Public && !candidate.Static && candidate.FieldLoan is null &&
                             Conforms(candidate, required)))
                         throw Error("TYPE", KeptButLent(candidates, required) is { } kept
-                            ? $"{owner.Name}.{required.Name} keeps parameter {kept}, but the interface lets a caller lend it; declare it rebind in the interface"
+                            ? $"E_OWNERSHIP: interface implementation {owner.Name}.{required.Name} keeps parameter {kept}, but the interface lets a caller lend it; declare it rebind in the interface"
                             : "missing conforming interface method " + required.Name);
                 }
             }
@@ -1981,7 +1987,7 @@ public static partial class OresStructuredParser
                 foreach (Field field in classes[declaration.Owner!].Fields)
                     if (field.Default is not null) initializedFields.Add(field.Name);
             foreach (Parameter parameter in declaration.Parameters)
-                Bind(parameter.Name, parameter.Type, parameter.Mode == ParameterMode.Take, parameter.Rebind && parameter.Type.Copy,
+                Bind(parameter.Name, parameter.Type, parameter.Mode == ParameterMode.Take, parameter.Rebind && (parameter.Type.Copy || parameter.Mode == ParameterMode.Take),
                     parameter.Mode is ParameterMode.Take or ParameterMode.MutBorrow && parameter.Writable && !parameter.Type.Shared,
                     reportParameter: true);
             RequireKeptHandles(declaration);
@@ -2853,7 +2859,8 @@ public static partial class OresStructuredParser
                 (place.ReadonlyIntermediate || place.Binding is { Owns: true, Writable: false }))
                 throw Error("MUTABILITY", "interior assignment requires writable referent authority");
             if (!fixedField && !place.Rebind)
-                throw Error("OWNERSHIP", "assignment requires a rebindable place");
+                throw Error("OWNERSHIP", "assignment requires a rebindable place",
+                    place.Path.Length == 0 ? "E_IMMUTABLE_REBIND" : "E_MUTABILITY");
             if (HasConflictingLoan(place, mutable: true))
                 throw Error("BORROW", "assignment conflicts with an active loan");
             if (Take("++") || Take("--"))
@@ -3261,7 +3268,7 @@ public static partial class OresStructuredParser
                 if (operand.Type.Targets && operand.Path.Length == 0 && binding is not null)
                 {
                     bool parameterOfInit = InMailActorInit && scopes[0].ContainsValue(binding);
-                    if (!binding.Owns && !parameterOfInit) throw Error("OWNERSHIP", "take! requires an owning local place");
+                    if (!binding.Owns && !parameterOfInit) throw Error("OWNERSHIP", "take! requires an owning local place", "E_BORROW");
                     binding.Live = false;
                     RecordExceptionalMove(binding);
                     return new Value(operand.Type, Access.Value, operand.Code);
@@ -3304,7 +3311,7 @@ public static partial class OresStructuredParser
                     return operand with { Mode = Access.Value, Binding = null, Rebind = false, Writable = false };
                 }
                 if (binding is null || !binding.Owns || operand.Mode != Access.Place)
-                    throw Error("OWNERSHIP", "take! requires an owning local place");
+                    throw Error("OWNERSHIP", "take! requires an owning local place", "E_BORROW");
                 EnsureReadable(operand);
                 int reportOwner = borrowObserver?.Move(binding, Current.Offset) ?? 0;
                 if (HasConflictingLoan(operand, mutable: true))

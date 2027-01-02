@@ -116,6 +116,15 @@ internal static class OwnedNominalCallSiteOwnershipTests
         const string count = "fnc count(rebind int n): int { set n <- n + 1; return n; } pub fnc main(): int { return count(4); }";
         Emit(count);
         Reject(count.Replace("rebind int", "int"), "OWNERSHIP");
+        foreach (string modifier in new[] { "", "mut ", "rebind ", "rebind mut " })
+        {
+            string program = Items + $"fnc replace({modifier}Item p): int {{ set p <- new Item(42); return p.x; }}\n" +
+                "pub fnc main(): int { val a = new Item(41); return replace(take! a); }";
+            if (modifier.StartsWith("rebind", StringComparison.Ordinal)) Emit(program);
+            else Reject(program, "OWNERSHIP", "E_IMMUTABLE_REBIND");
+        }
+        Reject(Guest("val b = wrap(take! a); return a.x;"), "MOVED", "E_MOVED");
+        Reject(Guest("val b = wrap(a); return 0;"), "OWNERSHIP", "E_OWNERSHIP");
         // `rebind` stays usable as a name.
         Emit("fnc same(int rebind): int { return rebind; } pub fnc main(): int { return same(6); }");
     }

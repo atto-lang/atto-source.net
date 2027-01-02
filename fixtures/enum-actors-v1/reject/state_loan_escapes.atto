@@ -1,4 +1,4 @@
-// expect: BORROW: root: loan requires a live reference place
+// expect: BORROW: root: E_BORROW: loan requires a live reference place
 define enum Level { Low, High { by: int, note: String } }
 define actor Meter as
   state { let Level level = Level.Low; }
