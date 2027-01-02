@@ -22,11 +22,12 @@ work=$output.net
 mkdir -p "$work"
 work=$(cd "$work" && pwd -P)
 
-start=
+start= receipt=
 if [ -n "${ATTO_COVERAGE_UNIT:-}" ]; then
   "$dotnet" "$compiler/oresnet.dll" emit-coverage-nominal-csharp-v1 "$root/$(basename "$source")" "$ATTO_COVERAGE_UNIT" \
     --map "$output.map.json" --out "$work/Program.g.cs"
-  start='Ores.Net.Runtime.CoverageCountersV1.WriteReceiptAtExit();\n'
+  receipt=$(cd "$(dirname "$0")" && pwd -P)/coverage-receipt-at-exit.cs
+  start='CoverageReceiptAtExit.Enable();\n'
 else
   "$dotnet" "$compiler/oresnet.dll" emit-owned-nominal-modules-csharp "$root/$(basename "$source")" \
     --root "$root" --out "$work/Program.g.cs" > "$work/receipt.json"
@@ -51,7 +52,7 @@ framework=$("$dotnet" --list-runtimes | sed -n "s/^Microsoft.NETCore.App $versio
   for library in "$runtime"/Ores.*.dll "$runtime"/Atto.*.dll; do
     [ -f "$library" ] && echo "-r:\"$library\""
   done
-  echo "-out:\"$work/Program.dll\" \"$work/Main.cs\" \"$work/Program.g.cs\" \"$work/Usings.cs\""
+  echo "-out:\"$work/Program.dll\" \"$work/Main.cs\" \"$work/Program.g.cs\" \"$work/Usings.cs\"${receipt:+ \"$receipt\"}"
 } > "$work/build.rsp"
 # The namespaces an SDK project imports by default.
 for space in System System.IO System.Linq System.Collections.Generic System.Net.Http System.Threading System.Threading.Tasks; do

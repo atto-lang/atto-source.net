@@ -32,29 +32,6 @@ public static class CoverageCountersV1
         if (!condition) Hit(site);
     }
 
-    /// <summary>
-    /// Writes the receipt to the new file <c>ATTO_COVERAGE_RECEIPT</c> when the process ends, also
-    /// after <c>process.exit</c>. <c>ATTO_COVERAGE_SITES</c> is the number of sites in the map.
-    /// A process that is killed writes none.
-    /// </summary>
-    public static void WriteReceiptAtExit()
-    {
-        string? path = Environment.GetEnvironmentVariable("ATTO_COVERAGE_RECEIPT");
-        if (string.IsNullOrEmpty(path) || Path.Exists(path) ||
-            !int.TryParse(Environment.GetEnvironmentVariable("ATTO_COVERAGE_SITES"), System.Globalization.NumberStyles.None,
-                System.Globalization.CultureInfo.InvariantCulture, out int sites) || sites is < 1 or > MaxSites)
-            throw new ArgumentException("atto-coverage: set ATTO_COVERAGE_RECEIPT to a new file and ATTO_COVERAGE_SITES to the map's site count");
-        int written = 0;
-        void Write(long status)
-        {
-            if (Interlocked.Exchange(ref written, 1) != 0) return;
-            using var file = new FileStream(path, FileMode.CreateNew, FileAccess.Write);
-            file.Write(Receipt(sites, status, status));
-        }
-        AppDomain.CurrentDomain.ProcessExit += (_, _) => Write(Environment.ExitCode);
-        AppDomain.CurrentDomain.UnhandledException += (_, _) => Write(134);
-    }
-
     public static long Read(int site) => Math.Min(Volatile.Read(ref Counters[site]), uint.MaxValue);
 
     /// <summary>

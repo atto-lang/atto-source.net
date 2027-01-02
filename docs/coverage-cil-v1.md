@@ -54,6 +54,36 @@ It is a list of little-endian 64-bit values after the 8 bytes `ATTOCOV1`: signal
 status, result, number of counters, counters. A program that ends in a trap still writes its
 receipt, with a non-zero status. A process that is killed writes none.
 
+## Nominal programs
+
+`emit-coverage-nominal-csharp-v1` does the same for the programs of
+`emit-owned-nominal-modules-csharp`: classes, actors, enums, `match`, errors, cleanup, lambdas,
+tasks, channels and protocols.
+
+```
+oresnet emit-coverage-nominal-csharp-v1 SOURCE.atto LOGICAL_UNIT --map MAP.json --out DIR/NominalProgram.g.cs
+```
+
+The map's target is `csharp-net10.0-nominal` and `artifact_sha256` is the digest of the C#. Keys,
+kinds and positions are those of atto-source.cranelift, whose docs/coverage-object-v1.md lists them:
+
+- Methods are `Class.name/arity`, and an actor's handler is `Actor.receive/1`.
+- The arms of a `match` that gives a value are statements, and so is the value of `|x| -> x + 1`.
+  `val x = match …` counts three times: the declaration, the match, and giving its value to `x`.
+- A `catch` counts as `error` and the block of a `finally` or `defer` as `cleanup`, each with the
+  key `…/coverage/EVENT`.
+- The instances of a generic declaration share its counters.
+
+`E_COVERAGE_UNSUPPORTED` refuses imports and modules, a generic declaration that is never used, and
+a function that returns one of its borrowed parameters. Each build also compiles the program without
+counters, and stops with `E_COVERAGE_INVENTORY` unless removing the counters gives exactly that
+program, every site has a counter and every counter a site.
+
+`scripts/compile-shared-program.sh` with `ATTO_COVERAGE_UNIT=UNIT` builds such a program. It writes
+the receipt described above when the process ends, also after `process.exit`. The C# needs no JIT
+and works under NativeAOT. `ci/test-nominal-coverage.sh` compares the sites and hits of one program
+with those that atto-source.cranelift counted.
+
 ## Level
 
 `oresnet --instrument-capabilities` reports coverage as L1 for ahead-of-time builds.

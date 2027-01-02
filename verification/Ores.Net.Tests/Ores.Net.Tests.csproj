@@ -38,7 +38,6 @@
     <Compile Include="../fixtures/owned-generics-v1/*.g.cs" LinkBase="owned-generics-v1" />
     <Compile Include="../fixtures/owned-inverted-v1/*.g.cs" LinkBase="owned-inverted-v1" />
     <Compile Include="../fixtures/owned-double-v1/*.g.cs" LinkBase="owned-double-v1" />
-    <Compile Include="../fixtures/owned-coverage-v1/*.g.cs" LinkBase="owned-coverage-v1" />
     <Compile Include="../fixtures/event-sourced-actor-v1/*.g.cs" LinkBase="event-sourced-actor-v1" />
     <Content Include="../fixtures/nominal-index-v1/*" LinkBase="nominal-index-v1" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="../fixtures/owned-generics-v1/*" LinkBase="owned-generics-v1" CopyToOutputDirectory="PreserveNewest" />
