@@ -856,6 +856,26 @@ internal static class SourceModuleLinkingSelfTest
             Require(CompilePackage().Warnings.SequenceEqual([wayRound]), "packages that depend on each other compile with one warning");
             Require(OresStructuredParser.EmitOwnedNominalModules(packageEntry, [packageApp]).Warnings.SequenceEqual([wayRound]),
                 "the nominal profile gives the same warning");
+            // The provider imports a file of the app and has one with the same path itself.
+            string appManifest = File.ReadAllText(Path.Combine(packageApp, ".atto.pkg.toml"));
+            File.WriteAllText(Path.Combine(packageApp, ".atto.pkg.toml"), appManifest +
+                "\n[namespaces]\n\"base.api\" = \"base.atto\"\n[exports]\n\"base\" = \"base.api\"\n");
+            const string baseSource = "namespace base.api; define pub module base as pub fnc one(): int { return 1; } end";
+            File.WriteAllText(Path.Combine(packageApp, "base.atto"), baseSource);
+            File.WriteAllText(Path.Combine(packageProvider, "base.atto"), baseSource.Replace("return 1;", "return 900;"));
+            File.WriteAllText(providerFile, "import module base as app from pkg '@acme.demo.app/base'; " +
+                providerSource.Replace("return n * 2;", "return n * 2 + app.one() - 1;"));
+            var circle = CompilePackage();
+            Require(circle.Warnings.SequenceEqual([wayRound]), "a dependency that imports the root gives one warning");
+            string circleAssembly = Path.Combine(packageApp, "OresCircle.dll");
+            CilEmitter.EmitLibrary(circle.Module, circleAssembly);
+            using (var image = AssemblyDefinition.ReadAssembly(circleAssembly))
+                Require(CfgCilTestInterpreter.Evaluate(image.MainModule.Types.Single(t => t.Name == "OresProgram").Methods.Single(m => m.Name == "Run")) == 42,
+                    "a dependency that imports the root gets the root's file");
+            File.WriteAllText(Path.Combine(packageApp, "base.atto"), baseSource.Replace("pub module", "module"));
+            Reject(CompilePackage, "private module of the root", "E_PACKAGE_NAMESPACE");
+            File.WriteAllText(Path.Combine(packageApp, ".atto.pkg.toml"), appManifest);
+            File.WriteAllText(providerFile, providerSource);
             Depend("@acme.demo.provider", "declared-provider");
             Reject(CompilePackage, "package that depends on itself", "E_PACKAGE_CYCLE");
             Console.WriteLine("PASS declared path package exports, CIL result and negative graph boundaries");
