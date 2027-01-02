@@ -1,0 +1,11 @@
+// expect: cannot be set here, because the expression around this try still uses it
+define class Box as
+  pub let int n;
+  constructor(int n) { self.n = n; }
+end
+fnc beside(Box b, int j, int k): int { return b.n + j + k; }
+fnc risky(int n): int { if n > 2 do throw! new Error("big"); fi return n; }
+pub susp fnc main(): int {
+  let Box a = new Box(40);
+  return beside(a, try risky(1) catch (Error e) 0 end, try risky(3) catch (Error e) set a <- new Box(1); 1 end);
+}
