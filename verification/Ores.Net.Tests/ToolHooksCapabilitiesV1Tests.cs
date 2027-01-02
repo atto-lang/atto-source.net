@@ -24,18 +24,18 @@ internal static class ToolHooksCapabilitiesV1Tests
         var hooks = root.GetProperty("hooks");
         Require(hooks.EnumerateObject().Count() == 29, "complete hook catalogue");
 
-        // Tie the claims to the producer: a branch-free program exports functions and
-        // calls, but no statement sites or guards. Update both together.
-        var kinds = IndexDeclarationsV1.Emit(
-                "fnc add(a: int, b: int): int {\n  val c = a + b;\n  return c;\n}\nfnc main(): int {\n  val x = add(1, 2);\n  return x;\n}\n",
-                "src/line.atto")
+        // Tie the claims to the producer. Update both together.
+        string path = Path.Combine(AppContext.BaseDirectory, "nominal-index-v1", "calls.atto");
+        var kinds = OresStructuredParser.NominalIndexFacts(path, "calls.atto", null, out _)
             .Split('\n', StringSplitOptions.RemoveEmptyEntries)
-            .Select(line => { using var row = JsonDocument.Parse(line); return row.RootElement.GetProperty("kind").GetString(); })
+            .Select(line =>
+            {
+                using var row = JsonDocument.Parse(line);
+                return row.RootElement.TryGetProperty("call_kind", out var call) ? call.GetString() : row.RootElement.GetProperty("kind").GetString();
+            })
             .ToHashSet();
-        foreach (var (hook, kind) in new[] { ("fn.enter", "function"), ("call", "call") })
+        foreach (var (hook, kind) in new[]
+            { ("fn.enter", "function"), ("call", "call"), ("stmt", "site"), ("branch.arm", "guard"), ("actor.spawn", "spawn"), ("actor.send", "send") })
             Require(kinds.Contains(kind) && hooks.GetProperty(hook).GetProperty("index").GetString() == "partial", hook);
-        foreach (var (hook, kind) in new[] { ("stmt", "site"), ("branch.arm", "guard") })
-            Require(!kinds.Contains(kind) && !hooks.GetProperty(hook).TryGetProperty("index", out _) &&
-                hooks.GetProperty(hook).GetProperty("coverage").GetString() == "supported", hook);
     }
 }
