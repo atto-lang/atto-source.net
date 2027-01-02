@@ -25,15 +25,26 @@ public static partial class OresParser
                 i++;
             }
         }
+        void Compound(string first, string second)
+        {
+            int start = i;
+            Expect(first, second);
+            if (tokens[start+1].Offset != tokens[start].Offset + 1)
+                throw new FormatException("E_DURABLE_COUNTER_ACTOR_ABI: split assignment operator");
+        }
         Expect("define","durable","actor","Counter","as","state","{","let","int");
         string field = Peek();
         if (field is not ("count" or "balance"))
             throw new FormatException("E_DURABLE_COUNTER_ACTOR_ABI: unsupported field");
-        Expect(field,"=","0",";","}","receive","(","ActorMail","<","int",">");
+        Expect(field);
+        bool explicitSet = Peek() == ":";
+        Expect(explicitSet ? ":" : "=","0",";","}","receive","(","ActorMail","<","int",">");
         string mail = Peek();
         if (mail is not ("mail" or "event"))
             throw new FormatException("E_DURABLE_COUNTER_ACTOR_ABI: unsupported mail parameter");
-        Expect(mail,")","->","void","{");
+        Expect(mail,")");
+        if (explicitSet) Expect(":","void","using","state",".","write","{");
+        else Expect("->","void","{");
         // One guarded update: self.handle_state(critical-write |s| -> { s.f = s.f + mail.value; });
         RefuseDirectState(tokens,"Counter",field);
         if (Peek() == "self") Expect("self",".");
@@ -43,8 +54,20 @@ public static partial class OresParser
             guard == mail || guard == field || guard is "self" or "handle_state" or "critical" or "write" or "read" or "value")
             throw new FormatException("E_DURABLE_COUNTER_ACTOR_ABI: unsupported guard name");
         Expect(guard,"|");
-        if (Peek() == "->") i++; else Expect("-",">");
-        Expect("{",guard,".",field,"=",guard,".",field,"+",mail,".","value",";","}",")",";","}","end","");
+        if (Peek() == "->") i++; else Compound("-",">");
+        Expect("{");
+        if (explicitSet)
+        {
+            Expect("set",guard,".",field);
+            if (Peek() == "+") Compound("+","=");
+            else
+            {
+                Compound("<","-");
+                Expect(guard,".",field,"+");
+            }
+        }
+        else Expect(guard,".",field,"=",guard,".",field,"+");
+        Expect(mail,".","value",";","}",")",";","}","end","");
         if (i != tokens.Count) throw new FormatException("E_DURABLE_COUNTER_ACTOR_ABI: trailing source");
 
         static ulong Fnv(IEnumerable<byte> bytes)

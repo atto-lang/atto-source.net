@@ -27,6 +27,8 @@ public static partial class OresStructuredParser
     {
         /// <summary>The general actors of the program, as a live upgrade compares them.</summary>
         public IReadOnlyList<SourceActorContract> Actors { get; init; } = [];
+        /// <summary>A digest for each actor type, and who sends and starts what, for <c>atto-deploy</c>.</summary>
+        public string ActorCode { get; init; } = "";
     }
 
     public static OwnedNominalModuleCompilation EmitOwnedNominalModules(string entrypoint,
@@ -37,7 +39,7 @@ public static partial class OresStructuredParser
         {
             var reader = new NominalSourceReader(graph.Units) { KnownLoopLoans = loans };
             return new OwnedNominalModuleCompilation(reader.Emit(allowLibrary), graph.Witnesses, graph.GraphSha256)
-                { Actors = reader.ActorContracts };
+                { Actors = reader.ActorContracts, ActorCode = reader.ActorCode };
         });
     }
 
@@ -1496,7 +1498,7 @@ public static partial class OresStructuredParser
             Prepare(allowLibrary);
             EmitProgram();
             // The same text on every host: AppendLine and raw strings follow Windows line endings.
-            return output.Replace("\r\n", "\n").ToString();
+            return WithCodeDigests(output.Replace("\r\n", "\n").ToString());
         }
 
         // Everything that has to be known before a body is read.

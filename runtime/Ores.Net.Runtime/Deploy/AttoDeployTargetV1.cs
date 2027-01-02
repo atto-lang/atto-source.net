@@ -43,6 +43,16 @@ public interface IAttoRestartDeployTargetV1 : IAttoDeployTargetV1
     bool TryBegin(object image);
 }
 
+/// <summary>A target that knows which code its versions have, so that an operator can
+/// compare it with a source. Digests are SHA-256 in lower-case hexadecimal, or null if unknown.</summary>
+public interface IAttoCodeDeployTargetV1 : IAttoDeployTargetV1
+{
+    /// <summary>The code outside the actors. No deploy changes it.</summary>
+    string? ProgramCode { get; }
+    /// <param name="image">A loaded image, or null for what the process began with.</param>
+    string? CodeOf(object? image);
+}
+
 /// <summary>What happens to an actor that has not finished its old work when its time to change is over.</summary>
 public enum AttoDeployDrainV1
 {
